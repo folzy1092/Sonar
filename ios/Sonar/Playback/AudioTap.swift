@@ -105,6 +105,8 @@ final class AudioTapParams: Sendable {
     struct Values: Sendable {
         var gains: [Double] = Equalizer.flat
         var eqEnabled = true
+        var preamp = EqualizerPreamp()
+        var audition: EqualizerAudition?
         var normalize = false
         /// Множитель частоты своего тона (1 — без сдвига).
         var pitchRatio = 1.0
@@ -120,8 +122,12 @@ final class AudioTapParams: Sendable {
 
     private let lock = OSAllocatedUnfairLock(initialState: Values())
 
-    func update(gains: [Double], eqEnabled: Bool, normalize: Bool) {
+    func update(gains: [Double], eqEnabled: Bool, normalize: Bool, compensate: Bool = false,
+                rate: Double = 48_000, audition: EqualizerAudition? = nil) {
+        let preamp = EqualizerPreamp(gains, enabled: eqEnabled && compensate, normalized: normalize, rate: rate)
         lock.withLock { values in
+            values.preamp = preamp
+            values.audition = eqEnabled ? audition : nil
             values.gains = gains
             values.eqEnabled = eqEnabled
             values.normalize = normalize
@@ -172,6 +178,13 @@ final class TapContext: @unchecked Sendable {
     private var channels = 0
     private var channelsPerBuffer = 0
     private var eqOn = false
+    private var fadeFrames = 0
+    private var fading = 0
+    private var curve: [Double] = []
+    private let priorCoefficients = UnsafeMutablePointer<FloatBiquad>.allocate(capacity: TapContext.bands)
+    private let priorActive = UnsafeMutablePointer<Bool>.allocate(capacity: TapContext.bands)
+    private let priorStates = UnsafeMutablePointer<BiquadState>.allocate(capacity: TapContext.bands * TapContext.maxChannels)
+    private var monitor = EqualizerMonitor()
     private var normalize = false
     private var leveler = Leveler.State()
     private var pitchRatio = 1.0
@@ -198,6 +211,9 @@ final class TapContext: @unchecked Sendable {
         self.params = params
         self.useLeveler = leveler
         self.blend = blend
+        priorCoefficients.initialize(repeating: FloatBiquad(.identity), count: Self.bands)
+        priorActive.initialize(repeating: false, count: Self.bands)
+        priorStates.initialize(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
         coefficients.initialize(repeating: FloatBiquad(.identity), count: Self.bands)
         active.initialize(repeating: false, count: Self.bands)
         states.initialize(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
@@ -208,6 +224,9 @@ final class TapContext: @unchecked Sendable {
     deinit {
         hpCoefficients.deallocate()
         hpStates.deallocate()
+        priorCoefficients.deallocate()
+        priorActive.deallocate()
+        priorStates.deallocate()
         coefficients.deallocate()
         active.deallocate()
         states.deallocate()
@@ -231,6 +250,10 @@ final class TapContext: @unchecked Sendable {
         states.update(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
         hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels)
         let count = ready ? channels : 0
+        fading = 0
+        fadeFrames = max(1, Int(0.012 * EqualizerCurve.validRate(sampleRate)))
+        curve = []
+        monitor.prepare(rate: EqualizerCurve.validRate(sampleRate), count: count)
         shifters = (0 ..< count).map { _ in PitchShifter() }
         reverbs = (0 ..< count).map { Reverb(sampleRate: sampleRate, channel: $0) }
         spatializer = count >= 2 ? Spatializer(sampleRate: sampleRate) : nil
@@ -243,7 +266,9 @@ final class TapContext: @unchecked Sendable {
     }
 
     private func refresh() {
-        guard let values = params.values(newerThan: version) else { return }
+        // При быстром движении ползунка берём последний запрос после окончания
+        // текущего перехода, не перескакивая посередине на новую цепочку.
+        guard fading == 0, let values = params.values(newerThan: version) else { return }
         version = values.version
         normalize = values.normalize && useLeveler
         // эффект только что включился — с чистой памятью, без хвоста прошлого раза
@@ -265,7 +290,16 @@ final class TapContext: @unchecked Sendable {
         hpGain = hp.map { Float(HeadphoneEQ.preampGain($0)) } ?? 1
         for i in 0 ..< hpCount { hpCoefficients[i] = FloatBiquad(hpFilters[i]) }
         if hpOn, !wasHp { hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels) }
-        eqOn = values.eqEnabled && !Equalizer.isFlat(values.gains)
+        let next = values.eqEnabled && !Equalizer.isFlat(values.gains)
+        if !curve.isEmpty, next != eqOn || (next && curve != values.gains) {
+            priorActive.update(from: active, count: Self.bands)
+            priorCoefficients.update(from: coefficients, count: Self.bands)
+            priorStates.update(from: states, count: Self.bands * Self.maxChannels)
+            fading = fadeFrames
+        }
+        curve = values.gains
+        eqOn = next
+        monitor.update(eqOn ? values.audition : nil, gain: eqOn ? values.preamp.gain(at: sampleRate) : 1)
         let filters = Equalizer.filters(values.gains, sampleRate: sampleRate)
         for band in 0 ..< Self.bands {
             let filter = band < filters.count ? filters[band] : .identity
@@ -349,7 +383,8 @@ final class TapContext: @unchecked Sendable {
         }
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
-        let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
+        if monitor.active { monitor.begin() }
+        let effectsOn = fading > 0 || pitchOn || reverbOn || blending || space != nil || hpOn || monitor.active
         effectsMask = (eqOn ? 1 : 0) | (pitchOn ? 2 : 0) | (reverbOn ? 4 : 0) | (blending ? 8 : 0)
         effectsMask |= (space != nil ? 16 : 0) | (hpOn ? 32 : 0) | (levelerBusy ? 64 : 0)
         guard eqOn || effectsOn || levelerBusy else { return true }
@@ -367,6 +402,7 @@ final class TapContext: @unchecked Sendable {
             let length = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * stride))
             for c in 0 ..< stride where channelBase + c < Self.maxChannels {
                 let state = states + (channelBase + c) * Self.bands
+                let prior = priorStates + (channelBase + c) * Self.bands
                 let hpState = hpStates + (channelBase + c) * Self.hpBands
                 let hpN = hpOn ? hpCount : 0
                 let hpPre = hpGain
@@ -386,11 +422,20 @@ final class TapContext: @unchecked Sendable {
                         x *= hpPre
                         for band in 0 ..< hpN { x = hpState[band].process(x, hpCoefficients[band]) }
                     }
+                    let dry = x
                     if eqOn {
                         for band in 0 ..< Self.bands where active[band] {
                             x = state[band].process(x, coefficients[band])
                         }
                     }
+                    if frame < fading {
+                        var before = dry
+                        for band in 0 ..< Self.bands where priorActive[band] {
+                            before = prior[band].process(before, priorCoefficients[band])
+                        }
+                        x += (before - x) * (Float(fading - frame) / Float(fadeFrames))
+                    }
+                    if monitor.active { x = monitor.process(dry, x, channel: channel) }
                     if let shifter { x = shifter.process(x, ratio: ratio) }
                     if let reverb { x = Reverb.mix(dry: x, wet: reverb.process(x), amount: amount) }
                     if eqOn || effectsOn { data[i] = x }
@@ -402,6 +447,8 @@ final class TapContext: @unchecked Sendable {
             channelBase += stride
         }
 
+        fading = max(0, fading - frames)
+        monitor.end()
         inputPeak = inFinite ? inMax : nil
         inputSignal = inputPeak.map(BlendPCMObservation.signal)
 

@@ -35,7 +35,8 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
         return
     shutil.copyfile(src / 'Core/Settings/EqualizerExtras.swift', files / 'EqualizerExtras.swift')
     shutil.copyfile(ios / 'SonarTests/EqualizerResponseTests.swift', tests / 'EqualizerResponseTests.swift')
-    for name in ('AudioTap BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
+    shutil.copyfile(ios / 'SonarTests/EqualizerStudioTests.swift', tests / 'EqualizerStudioTests.swift')
+    for name in ('AudioTap EqualizerStudio EqualizerMonitor BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
         shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
     for name in ('BlendAnalysis BlendCamelot BlendCurves+Kinds BlendCurves BlendDeckAutomation '
                  'BlendFixedTempo BlendLoudness BlendPlanner+Score BlendPlanner BlendTempo BlendTimeline '

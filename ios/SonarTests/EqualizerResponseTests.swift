@@ -89,3 +89,96 @@ final class EqualizerResponseTests: XCTestCase {
         return 20 * log10(sqrt(energy / Double(window)) * sqrt(2) / 0.04)
     }
 }
+
+extension EqualizerResponseTests {
+    func testHeadroomUsesActualCascadeAndDoesNotStackWithNormalization() throws {
+        for rate in rates {
+            let hot = Array(repeating: 12.0, count: 12)
+            let gain = EqualizerPreamp(hot, enabled: true, normalized: false, rate: rate).gain(at: rate)
+            let db = EqualizerCurve.plot(hot, rate: rate).headroom
+            XCTAssertEqual(20 * log10(Double(gain)), -db, accuracy: 1e-5)
+            XCTAssertEqual(EqualizerPreamp(hot, enabled: true, normalized: true, rate: rate).gain(at: rate), 1)
+            XCTAssertEqual(EqualizerPreamp(hot, enabled: false, normalized: false, rate: rate).gain(at: rate), 1)
+        }
+        XCTAssertNil(EqualizerAudition.Levels(source: 0, filtered: 1, preamp: 1))
+        XCTAssertNil(EqualizerAudition.Levels(source: .nan, filtered: 1, preamp: 1))
+        let quiet = try XCTUnwrap(EqualizerAudition.Levels(source: 1, filtered: 0.25, preamp: 0.8))
+        XCTAssertEqual(quiet.dry, 0.4)
+        XCTAssertEqual(quiet.wet, 0.8)
+    }
+
+    func testMatchedStereoSwitchAndReturnThroughActualTap() throws {
+        let rate = 48000.0, size = 480
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(size)))
+        let params = AudioTapParams()
+        let audition = EqualizerAudition()
+        var profile = Equalizer.flat
+        profile[5] = 9
+        params.update(gains: profile, eqEnabled: true, normalize: false, audition: audition)
+        let tap = TapContext(params: params, leveler: false, blend: nil)
+        tap.prepare(format: format.streamDescription.pointee, maxFrames: size)
+        defer { tap.unprepare() }
+        var offset = 0, last: Float = 0, step: Float = 0
+        func render(_ blocks: Int, signal: Bool = true) throws -> Double {
+            var energy = 0.0
+            for _ in 0..<blocks {
+                pcm.frameLength = AVAudioFrameCount(size)
+                let data = try XCTUnwrap(pcm.floatChannelData)
+                for i in 0..<size {
+                    let x: Float = signal ? 0.04 * Float(cos(2 * .pi * Double(offset + i) * 1000 / rate)) : 0
+                    data[0][i] = x
+                    data[1][i] = -0.5 * x
+                }
+                let range = CMTimeRange(start: CMTime(value: Int64(offset), timescale: 48000),
+                                        duration: CMTime(value: Int64(size), timescale: 48000))
+                XCTAssertTrue(tap.process(pcm.mutableAudioBufferList, frames: size, range: range))
+                energy = 0
+                for i in 0..<size {
+                    let x = data[0][i]
+                    step = max(step, abs(x - last))
+                    last = x
+                    energy += Double(x) * Double(x)
+                    if abs(data[1][i] + 0.5 * x) > 0.00001 { XCTFail("balance"); break }
+                }
+                offset += size
+            }
+            return 10 * log10(max(1e-12, energy / Double(size)))
+        }
+        _ = try render(80, signal: false)
+        XCTAssertNil(audition.levels)
+        let wet = try render(150)
+        let levels = try XCTUnwrap(audition.levels)
+        XCTAssertEqual(levels.dry, 1)
+        XCTAssertEqual(20 * log10(Double(levels.wet)), -9, accuracy: 0.05)
+        step = 0
+        for i in 0..<24 {
+            audition.select(i.isMultiple(of: 2) ? .dry : .wet)
+            _ = try render(1)
+        }
+        audition.select(.dry)
+        let dry = try render(20)
+        XCTAssertEqual(wet, dry, accuracy: 0.05)
+        XCTAssertLessThan(step, 0.008)
+        params.update(gains: profile, eqEnabled: true, normalize: false)
+        let restored = try render(20)
+        XCTAssertEqual(restored - dry, 9, accuracy: 0.05)
+        params.update(gains: profile, eqEnabled: true, normalize: false, compensate: true)
+        let compensated = try render(20)
+        XCTAssertEqual(restored - compensated, EqualizerCurve.plot(profile, rate: rate).headroom, accuracy: 0.05)
+        params.update(gains: profile, eqEnabled: true, normalize: true, compensate: true)
+        XCTAssertEqual(try render(20), restored, accuracy: 0.05)
+        params.update(gains: Equalizer.flat, eqEnabled: true, normalize: false)
+        XCTAssertEqual(try render(20), dry, accuracy: 0.05)
+        // Переключаем A и B быстрее, чем успевает завершиться сглаживание.
+        var other = profile
+        other[5] = -9
+        for i in 0..<24 {
+            params.update(gains: i.isMultiple(of: 2) ? profile : other, eqEnabled: true, normalize: false)
+            _ = try render(1)
+        }
+        params.update(gains: profile, eqEnabled: true, normalize: false)
+        XCTAssertEqual(try render(20), restored, accuracy: 0.05)
+        XCTAssertLessThan(step, 0.019)
+    }
+}

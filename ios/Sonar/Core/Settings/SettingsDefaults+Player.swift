@@ -25,6 +25,7 @@ extension SettingsDefaults {
             // эквалайзер: 12 чисел через запятую, пусто — ровно
             "audio.eq": .string(""),
             "audio.eq_enabled": .bool(true),
+            "audio.eq_headroom": .bool(false),
             // коррекция наушников AutoEq (`Playback/HeadphoneEQ.swift`): профиль — строка JSON, пусто — нет; только этот телефон
             HeadphoneEQ.key: .string(""),
             HeadphoneEQ.onKey: .bool(true),

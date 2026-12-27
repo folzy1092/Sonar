@@ -347,6 +347,7 @@ final class PlaybackEngine {
     private(set) var hasTrackSound = false
     /// Кривая эквалайзера трека со своим звуком (nil — общая `audio.eq`).
     private(set) var trackEq: [Double]?
+    let equalizer = EqualizerStudio()
     /// Треки, дописанные «Авто похожими» (в очереди — отдельным блоком).
     private(set) var autoIndices: Set<Int> = []
     /// Сейчас играет Sonar Mix или «Волна по треку» — для кнопки ▶/⏸ на Главной.
@@ -508,7 +509,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
     @ObservationIgnored private var naturalEndGate = PlaybackNaturalEndGate()
     @ObservationIgnored private var loadToken = 0 {
-        didSet { if oldValue != loadToken { stopLyricLoop() } }
+        didSet { if oldValue != loadToken { stopLyricLoop(); equalizer.trackChanged() } }
     }
     @ObservationIgnored private var traceIdentity = PlaybackTrace.Identity()
     @ObservationIgnored private var traceSequence = 0
@@ -1142,6 +1143,8 @@ final class PlaybackEngine {
         restore()
         AccountStore.shared.onSignedOut = { [weak self] in self?.accountSignedOut() }
         AccountStore.shared.onAccountKey = { [weak self] key in self?.accountChanged(to: key) }
+        observeEqualizerScope()
+        observeEqualizer()
         observeSettings()
         observeSubscription()
         observePlaylistChanges()
@@ -1228,6 +1231,8 @@ final class PlaybackEngine {
             let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
                 .map { Self.traceRouteFamily($0.outputs.map(\.portType)) }
             MainActor.assumeIsolated {
+                self?.equalizer.resetPreview()
+                self?.refreshEqualizerScope()
                 self?.blend.invalidateHandoff("смена_выхода")
                 let paused = self?.renderRouteChanged(reason) == true
                 self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)", routeReason: reason,
@@ -2275,7 +2280,9 @@ final class PlaybackEngine {
     func setTrackSound(_ on: Bool) {
         guard let ref = current?.ref, on != hasTrackSound else { return }
         if on {
-            trackEq = Equalizer.parse(SettingsStore.shared.string(Equalizer.gainsKey))
+            // Слой сеанса или выхода остаётся только на устройстве.
+            trackEq = eqLayer == .general ? eqGains : nil
+            equalizer.trackChanged()
             hasTrackSound = true
             persistTempo()
         } else {
@@ -2284,17 +2291,69 @@ final class PlaybackEngine {
         }
     }
 
-    /// Кривая эквалайзера, которая сейчас звучит: трека со своим звуком или общая.
-    var eqGains: [Double] { trackEq ?? Equalizer.parse(SettingsStore.shared.string(Equalizer.gainsKey)) }
+    var eqLayer: EqualizerStudio.Layer { equalizer.layer(track: trackEq, own: hasTrackSound) }
 
-    /// Сохранить кривую: у трека со своим звуком — в трек, иначе общую.
-    func saveEq(_ gains: [Double]) {
-        if hasTrackSound {
-            trackEq = gains.map(Equalizer.clamp)
-            persistTempo()
-        } else {
-            SettingsStore.shared.set(Equalizer.gainsKey, .string(Equalizer.isFlat(gains) ? "" : Equalizer.encode(gains)))
+    var eqGains: [Double] {
+        equalizer.effective(track: trackEq, own: hasTrackSound,
+                            general: Equalizer.parse(SettingsStore.shared.string(Equalizer.gainsKey)))
+    }
+
+    var canCompareEQ: Bool {
+        isPlaying && !isLoading && !isHLS && !blend.isActive && outgoing == nil && !RemoteControl.shared.isActive
+    }
+
+    private func observeEqualizerScope() {
+        withObservationTracking {
+            _ = ListeningSession.current
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeEqualizerScope() }
         }
+        refreshEqualizerScope()
+    }
+
+    func refreshEqualizerScope() {
+        let session = ListeningSession.current
+        let route = SingleOutputRoute()
+        let output: EqualizerStudio.Output?
+        if route.isValid, route.ports.count == 1, let port = route.ports.first {
+            output = .init(type: port.type, uid: port.uid)
+        } else { output = nil }
+        equalizer.synchronize(owner: session.owner.directory(in: ListeningOwner.root),
+                              epoch: session.stamp.epoch, output: output)
+    }
+
+    /// Отдельное наблюдение. Сравнение и временное движение ползунка
+    /// не перенастраивают транспорт, скорость, очередь или системную громкость.
+    private func observeEqualizer() {
+        withObservationTracking {
+            let settings = SettingsStore.shared
+            let compensate = settings.bool(EqualizerPreamp.key)
+            let normalize = settings.bool("audio.normalize")
+            AudioTap.params.update(gains: equalizer.preview ?? eqGains, eqEnabled: settings.bool(Equalizer.enabledKey),
+                                   normalize: normalize, compensate: compensate,
+                                   rate: compensate && !normalize ? equalizerSampleRate : 48_000,
+                                   audition: equalizer.audition)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeEqualizer() }
+        }
+    }
+
+    /// Сохранение правит только действующий слой. Скорость и тон используют
+    /// исходный trackEq даже при его временном отключении.
+    @discardableResult func saveEq(_ gains: [Double]) -> Bool {
+        guard EqualizerStudio.valid(gains) else { return false }
+        equalizer.resetPreview()
+        let curve = gains.map(Equalizer.clamp)
+        switch eqLayer {
+        case .track:
+            trackEq = curve
+            persistTempo()
+        case .session: equalizer.useSession(curve)
+        case let .device(device): return equalizer.save(device, gains: curve)
+        case .general:
+            SettingsStore.shared.set(Equalizer.gainsKey, .string(Equalizer.isFlat(curve) ? "" : Equalizer.encode(curve)))
+        }
+        return true
     }
 
     /// Новый трек: свой звук — звучит он; иначе общие тон и реверб и 1× (SPEC §4.3).
@@ -2331,6 +2390,7 @@ final class PlaybackEngine {
         guard hasTrackSound else { return nil }
         let sub = SonarDeep.mine()
         var heard = currentSound
+        if eqLayer != .track || isHLS || !SettingsStore.shared.bool(Equalizer.enabledKey) { heard.eq = nil }
         heard.space = SonarDeep.gatedSpace(heard.space, sub)
         heard.reverb = SonarDeep.gatedReverb(heard.reverb, sub)
         return RoomRules.ownSoundParts(heard, inRoom: inRoom)
@@ -4028,10 +4088,6 @@ final class PlaybackEngine {
 
     private func applySettings() {
         let settings = SettingsStore.shared
-        // у трека со своим звуком — его кривая
-        AudioTap.params.update(gains: trackEq ?? Equalizer.parse(settings.string(Equalizer.gainsKey)),
-                               eqEnabled: settings.bool(Equalizer.enabledKey),
-                               normalize: settings.bool("audio.normalize"))
         AudioTap.params.updateHeadphones(HeadphoneEQ.stored(settings.string(HeadphoneEQ.key)), on: settings.bool(HeadphoneEQ.onKey))
         let wasCrossfade = crossfade
         let wasNormalize = normalize
@@ -6011,7 +6067,7 @@ extension PlaybackEngine {
         var effects = [String]()
         if item.audioMix != nil && !isHLS {
             let prefs = SettingsStore.shared
-            let curve = trackEq ?? Equalizer.parse(prefs.string(Equalizer.gainsKey))
+            let curve = equalizer.preview ?? eqGains
             if prefs.bool(Equalizer.enabledKey) && curve.contains(where: { abs($0) > 0.001 }) {
                 effects.append(t("Эквалайзер"))
             }
