@@ -45,6 +45,67 @@ final class BlendLocalEnvelopeTests: XCTestCase {
         }
     }
 
+    /// E05. Два разных тона с целым числом периодов в 10 мс. В середине B плавный подъём на 6 дБ.
+    func testTwoDeckAmbientPowerComparedWithEqualPowerWithoutGrid() {
+        var a = BlendFixtures.track("sc:a", bpm: 120, gridStable: false)
+        a.localLufs = Array(repeating: -30, count: 134)
+        func boost(_ sec: Double) -> Double {
+            guard (4...14).contains(sec) else { return 0 }
+            let value = sin(Double.pi * (sec - 4) / 10)
+            return 6 * value * value
+        }
+        var b = a
+        b.ref = "ym:b"
+        b.localLufs = (0..<134).map { -30.0 + boost(Double($0)) }
+        let raw = BlendFixtures.planOf(.smooth) {
+            $0.sync = false
+            $0.bars = 8
+            $0.tempoA = 120
+            $0.tempoB = 120
+            $0.inMs = 0
+            $0.inAtBar = 0
+            $0.outMs = 104000
+            $0.endAMs = 120000
+            $0.gainDb = 0
+        }
+        let adjusted = BlendPlanner.balanceAmbient(raw, a, b)
+        for rate in [44100.0, 48000.0] {
+            let n = Int(rate / 100)
+            let x = (0..<n).map { Float(0.02 * sin(2 * Double.pi * 400 * Double($0) / rate)) }
+            let y = (0..<n).map { Float(0.02 * sin(2 * Double.pi * 700 * Double($0) / rate)) }
+            func spread(_ p: TransitionPlan) -> Double {
+                let left = BlendDeckDSP(), right = BlendDeckDSP()
+                for dsp in [left, right] { dsp.prepare(sampleRate: rate, channels: 1, maxFrames: 512) }
+                defer { left.unprepare(); right.unprepare() }
+                let curves = BlendMix.curvesFor(p, nyquist: rate / 2)
+                left.start(.init(curves: curves, side: .a, gainMul: 1, map: .a(p, a)), echoDelaySec: 0)
+                right.start(.init(curves: curves, side: .b, gainMul: 1, map: .b(p, b)), echoDelaySec: 0)
+                var power = Array(repeating: 0.0, count: 16)
+                for block in 0..<1600 {
+                    let time = Double(block) * 10
+                    let gain = Float(pow(10.0, boost(time / 1000) / 20))
+                    XCTAssertTrue(left.begin(startMs: p.outMs + time, durationMs: 10, frames: n))
+                    XCTAssertTrue(right.begin(startMs: time, durationMs: 10, frames: n))
+                    for i in 0..<n {
+                        let v = Double(left.process(x[i], channel: 0, frame: i))
+                        let w = Double(right.process(y[i] * gain, channel: 0, frame: i))
+                        power[block / 100] += (v + w) * (v + w)
+                    }
+                }
+                return 10 * log10(power.max()! / power.min()!)
+            }
+            // У обычного Smooth есть эквализация. Для чистого equal-power задаём единичную поправку.
+            var equal = raw
+            equal.ambientTrim = Array(repeating: 1, count: 17)
+            let smooth = spread(raw), before = spread(equal), after = spread(adjusted)
+            print("E05", Int(rate), "Гц, разброс мощности в дБ. Smooth", smooth, "equal-power", before, "локальный", after)
+            XCTAssertLessThan(after, smooth)
+            XCTAssertGreaterThan(before, 3)
+            XCTAssertLessThan(after, 1)
+            XCTAssertLessThan(after, before / 3)
+        }
+    }
+
     /// Вход — моно синус, усиление рассчитывается по RMS последних 4096 кадров.
     private func response(_ program: BlendDeckProgram, hz: Double, rate: Double) throws -> Double {
         let dsp = BlendDeckDSP()
