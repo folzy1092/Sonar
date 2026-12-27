@@ -2,6 +2,10 @@ package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.storage.PlaylistSelection
+import com.folzy.sonar.core.storage.PlaylistStore
+import java.io.File
+import java.util.concurrent.Executor
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -244,5 +248,51 @@ class AutoBrowseTreeTest {
         assertEquals("https://img/p.jpg", online.children("playlists", 0, 5).single().artworkUri)
         assertEquals(listOf(null, null, null), offline.children("liked", 0, 5).map { it.artworkUri })
         assertNull(offline.children("playlists", 0, 5).single().artworkUri)
+    }
+
+    @Test fun carUsesEntryIdsBeforeOfflinePaginationAndRejectsStaleSelections() {
+        val dir = java.nio.file.Files.createTempDirectory("android-auto").toFile()
+        try {
+            val store = PlaylistStore(File(dir, "playlists"), writer = Executor { it.run() })
+            val songs = (1..512).map { if (it == 500 || it == 501) track(499) else track(it) }
+            val id = store.createSetCopy("Копии", songs)!!
+            val folder = "pl:$id"
+            var testing = false
+            var owner = 1L
+            store.limited = { testing }
+            store.ownerGeneration = { owner }
+            val source = object : AutoSource {
+                override val offline = true
+                override val filter = OfflineFilter { it.substringAfter(":").toInt() >= 471 }
+                override val liked = listOf(track(512))
+                override val recent = emptyList<Track>()
+                override val playlists: List<AutoPlaylist> get() {
+                    val current = store.playlist(id)!!
+                    return listOf(AutoPlaylist(id, current.name, current.tracks, selection = store.selection(current, owner, offline)))
+                }
+                override fun current(selection: PlaylistSelection) = selection.current(store, owner, offline)
+            }
+            val tree = AutoBrowseTree(source)
+            val before = tree.children(folder, 0, 100)
+            assertEquals(42, before.size)
+            assertEquals(42, before.map { it.id }.toSet().size)
+            val pending = tree.playRequest(before[30].id)
+            testing = true
+            assertEquals(false, AutoPlaySelection().start(pending) { error("Режим изменился") })
+            assertNull(tree.node(before[30].id))
+            assertNull(tree.playRequest(before[30].id))
+            assertNull(tree.playRequest("$folder/sc:499"))
+            assertNotNull(tree.playRequest("liked/sc:512"))
+            assertEquals(10, tree.children(folder, 1, 20).size)
+            val second = tree.playRequest(before[29].id) as AutoPlay.Queue
+            assertEquals(29, second.index)
+            assertEquals(30, second.tracks.size)
+            assertTrue(AutoPlaySelection().start(second) { true })
+            owner++
+            assertNull(tree.playRequest(before[29].id))
+            assertEquals(false, AutoPlaySelection().start(second) { error("Профиль изменился") })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

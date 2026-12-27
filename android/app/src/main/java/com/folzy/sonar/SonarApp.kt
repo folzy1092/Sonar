@@ -203,6 +203,8 @@ class SonarApp : Application() {
         PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also {
             it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) }
             it.importProfile = { (accountStore.state.value as? AccountState.SignedIn)?.user?.id }
+            it.ownerGeneration = { accountStore.ownerGeneration.value }
+            it.limited = { FreeTestMode.quotasOn((accountStore.state.value as? AccountState.SignedIn)?.user) }
         }
     }
 

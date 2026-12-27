@@ -458,4 +458,21 @@ class PlaylistSyncTest {
         assertNotEquals(id, PlaylistOrder.itemId("pl_2", "sc:1"))
         assertTrue(id.startsWith("pi_"))
     }
+
+    @Test fun undoAfterSeparateExchangeRestoresTheOriginalDuplicateKey() {
+        val tracks = listOf(testTrack(1), testTrack(2), testTrack(1))
+        val id = a.playlists.createSetCopy("Три", tracks)!!
+        val base = PlaylistOrder.itemId(id, "sc:1")
+        both()
+        val removed = a.playlists.removeAt(listOf(PlaylistSpot(2, tracks[2])), id)
+        both()
+        assertEquals(JsonNull, server.value("playlist_item", "${base}_r2"))
+        assertEquals(1, a.playlists.restore(removed, id))
+        both()
+        assertEquals(tracks, b.playlists.playlist(id)?.tracks)
+        assertEquals(2.0, server.value("playlist_item", "${base}_r2")?.get("position")?.number)
+        assertNull(server.value("playlist_item", "${base}_r3"))
+        assertEquals(0, a.freshEngine().scan())
+        assertEquals(0, b.freshEngine().scan())
+    }
 }

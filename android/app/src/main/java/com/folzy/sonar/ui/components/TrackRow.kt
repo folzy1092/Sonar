@@ -59,6 +59,9 @@ private const val EXPLICIT_SP = 9f
 /** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
 fun interface TrackMenuOpener {
     fun open(track: Track, remove: (() -> Unit)?)
+    fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean) {
+        if (valid()) open(track, remove)
+    }
 
     /** The full player can also show the format currently decoded for this track. */
     fun openPlayer(track: Track) = open(track, null)
@@ -93,6 +96,7 @@ fun TrackRow(
     onRemove: (() -> Unit)? = null,
     downloadError: String? = null,
     locked: Boolean = false,
+    valid: (() -> Boolean)? = null,
 ) {
     val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
     val grid = dense || (libraryDensity != null && LocalTypeGrid.current.enabled)
@@ -106,7 +110,9 @@ fun TrackRow(
     val haptics = LocalHapticFeedback.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val reason = if (locked) t("За лимитом этого плейлиста") else null
-    val openMenu: (() -> Unit)? = if (locked) null else menu?.let { opener -> { opener.open(track, onRemove) } }
+    val openMenu: (() -> Unit)? = if (locked) null else menu?.let { opener ->
+        { if (valid == null) opener.open(track, onRemove) else opener.openChecked(track, onRemove, valid) }
+    }
     Row(
         modifier
             .fillMaxWidth()

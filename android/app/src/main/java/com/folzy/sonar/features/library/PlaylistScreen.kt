@@ -27,8 +27,7 @@ import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.ImportUndo
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.core.storage.PlaylistStore
-import com.folzy.sonar.core.storage.PlaylistAccess
-import com.folzy.sonar.core.storage.entryIds
+import com.folzy.sonar.core.storage.PlaylistSpot
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
@@ -60,34 +59,44 @@ fun PlaylistScreen(
 ) {
     val playlist by remember(store, id) { store.playlistFlow(id) }.collectAsState(initial = store.playlist(id))
     val playing by currentRef.collectAsState(initial = null)
-    val backend = remember(store, id) { TrackListBackend.playlist(store, id) }
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    val revision by store.versionRevision.collectAsState()
+    val context = LocalContext.current
     val current = playlist
     // плейлиста нет (удалили здесь или синк): закрыть экран
     LaunchedEffect(current == null) { if (current == null) onClose() }
     val allTracks = current?.tracks.orEmpty()
-    val offline by OfflineFlag.state.collectAsState()
+    val offline = OfflineFlag.state.collectAsState().value
     val accountState by SonarApp.account.state.collectAsState()
     val viewer = (accountState as? AccountState.SignedIn)?.user?.username
-    val downloaded by SonarApp.downloads.downloaded.collectAsState()
+    val downloaded = SonarApp.downloads.downloaded.collectAsState().value
     // офлайн: только то, что есть на телефоне (`docs/OFFLINE.md` §6)
     val testing by FreeTestMode.owner.collectAsState()
-    val limited = remember(current, accountState, testing) {
-        current != null && current.owner == null && !current.isCollab &&
-            FreeTestMode.quotasOn((accountState as? AccountState.SignedIn)?.user)
+    val selection = remember(current, revision, owner, offline, accountState, testing) {
+        current?.let { store.selection(it, owner, offline) }
     }
-    // Ранги вычисляем по полному списку, позиции строк после фильтра — по исходным вхождениям.
-    val access = remember(current, limited) {
-        if (!limited || current == null) null
-        else PlaylistAccess(store.syncEntryIds(current) ?: current.entryIds(), 500)
+    val indices = remember(selection, downloaded) {
+        selection?.visible(SonarApp.offline::isAvailable).orEmpty()
     }
-    val indices = remember(allTracks, offline, downloaded) {
-        allTracks.indices.filter { !offline || SonarApp.offline.isAvailable(allTracks[it].ref) }
-    }
-    val tracks = remember(allTracks, indices) { if (offline) indices.map(allTracks::get) else allTracks }
-    val allowed = remember(access, indices) {
-        access?.let { policy -> indices.indices.filterTo(hashSetOf()) { policy.allowsIndex(indices[it]) } }
+    val tracks = remember(allTracks, indices, offline) { if (offline) indices.map(allTracks::get) else allTracks }
+    val keys = remember(selection, indices) { selection?.let { indices.map(it.access.ids::get) } }
+    val allowed = remember(selection, indices) {
+        if (selection?.limit == null) null
+        else indices.indices.filterTo(hashSetOf()) { selection.access.allowsIndex(indices[it]) }
     }
     val playable = remember(tracks, allowed) { if (allowed == null) tracks else tracks.filterIndexed { i, _ -> i in allowed } }
+    val valid = remember(selection, if (offline) downloaded else null) {
+        {
+            selection?.current(store, SonarApp.account.ownerGeneration.value, OfflineFlag.isOn) == true &&
+                (!offline || downloaded == SonarApp.downloads.downloaded.value && playable.all { SonarApp.offline.isAvailable(it.ref) })
+        }
+    }
+    val remove = remember(selection) {
+        { spots: List<PlaylistSpot> ->
+            if (selection == null || selection.offline || OfflineFlag.isOn) emptyList()
+            else SonarApp.account.withCurrentOwner(selection.owner) { store.removeChecked(spots, id, selection) }.orEmpty()
+        }
+    }
     val title = current?.name ?: name
     TrackListScreen(
         showDownloads = true,
@@ -115,26 +124,28 @@ fun PlaylistScreen(
         currentRef = playing,
         env = env,
         allowed = allowed,
+        itemIds = keys,
+        valid = valid,
+        downloadable = playable,
         onPlay = { list, index ->
-            val live = SonarApp.account.user
-            if (current != null && store.playlist(id) == current &&
-                limited == (current.owner == null && !current.isCollab && FreeTestMode.quotasOn(live)) &&
-                viewer == live?.username && index in list.indices
-            ) onPlay(list, index, title)
+            if (valid() && index in list.indices) onPlay(list, index, title)
         },
-        onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
-        onUndo = { backend.restore(it.spots) },
+        onRemove = { index, track -> TrackListLogic.undoFor(remove(listOf(PlaylistSpot(index, track)))) },
+        onUndo = { undo ->
+            if (SonarApp.account.withCurrentOwner(owner) { store.restore(undo.spots, id) } == 0)
+                Toast.makeText(context, t("Нечего возвращать"), Toast.LENGTH_SHORT).show()
+        },
         removable = !offline,
         titleInHeader = true,
         removeInMenu = !offline,
-        actions = { DownloadAllButton(playable) },
+        actions = { DownloadAllButton(playable, valid = valid) },
         headerMenu = { showUndo ->
             when {
                 current == null -> Unit
                 // свой плейлист: «⋯» с правками и инструментами списка
-                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo)
+                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo, playable, valid, remove)
                 // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
-                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = allTracks)
+                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = playable, playable = playable, valid = valid, remove = remove)
             }
         },
     )
@@ -142,11 +153,14 @@ fun PlaylistScreen(
 
 /** «⋯»: переименовать, скрыть и удалить — свои диалоги и тосты, как алерты и плашки iPhone. */
 @Composable
-private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo: (ListUndo) -> Unit) {
+private fun PlaylistMenu(
+    store: PlaylistStore, playlist: SonarPlaylist, showUndo: (ListUndo) -> Unit,
+    playable: List<Track>, valid: () -> Boolean, remove: (List<PlaylistSpot>) -> List<PlaylistSpot>,
+) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    var renaming by remember(valid) { mutableStateOf(false) }
+    var deleting by remember(valid) { mutableStateOf(false) }
     var showVersions by remember(playlist.id) { mutableStateOf(false) }
     var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
@@ -156,6 +170,12 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     val privacyValues by SonarApp.privacy.values.collectAsState()
     val hiddenFromOthers = playlist.id in HiddenPlaylists.ids(privacyValues[PrivacyKey.HIDDEN_PLAYLISTS])
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    fun edit(action: () -> Unit) {
+        SonarApp.account.withCurrentOwner(owner) {
+            if (valid()) action() else say(t("Сессия сменилась — повтори"))
+        }
+    }
 
     val importActions = if (!menu) emptyList() else listOfNotNull(
         store.importUndo(playlist.id)?.let { preview ->
@@ -174,21 +194,25 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
                 MenuItem(
                     label = if (playlist.hidden) t("Показать в «Все»") else t("Скрыть из «Все»"),
                     onClick = {
-                        store.setHidden(playlist.id, !playlist.hidden)
-                        say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
+                        edit {
+                            store.setHidden(playlist.id, !playlist.hidden)
+                            say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
+                        }
                     },
                 ),
                 MenuItem(
                     label = if (hiddenFromOthers) t("Показать другим") else t("Скрыть от других"),
                     onClick = {
-                        val hidden = SonarApp.privacy.toggleHiddenPlaylist(playlist.id)
-                        say(if (hidden) t("Плейлист скрыт от других") else t("Плейлист снова виден в профиле"))
+                        edit {
+                            val hidden = SonarApp.privacy.toggleHiddenPlaylist(playlist.id)
+                            say(if (hidden) t("Плейлист скрыт от других") else t("Плейлист снова виден в профиле"))
+                        }
                     },
                 ),
-            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner, playable, playable, valid) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
-    ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)
+    ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove)
     if (showVersions) PlaylistVersionsSheet(store, playlist, owner) { showVersions = false }
     undoImport?.let { preview ->
         ImportUndoDialog(
@@ -211,7 +235,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
             initial = playlist.name,
             confirmLabel = t("Сохранить"),
             onConfirm = {
-                store.rename(playlist.id, it)
+                edit { store.rename(playlist.id, it) }
                 renaming = false
             },
             onDismiss = { renaming = false },
@@ -225,8 +249,10 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
             destructive = true,
             onConfirm = {
                 deleting = false
-                store.delete(playlist.id)
-                say(t("Плейлист «{name}» удалён", mapOf("name" to playlist.name)))
+                edit {
+                    store.delete(playlist.id)
+                    say(t("Плейлист «{name}» удалён", mapOf("name" to playlist.name)))
+                }
             },
             onDismiss = { deleting = false },
         )

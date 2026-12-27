@@ -121,4 +121,17 @@ class ListToolsMenuTest {
         play(tracks.size)
         assertTrue(events.isEmpty())
     }
+
+    @Test fun closedTracksRetainExportAndDeletionButCannotStartConversionOrSet() {
+        val full = listOf(track(501), track(900))
+        val state = ListToolsState()
+        val menu = listToolsItems(state, "Список", full, DupesSource.Playlist("А"),
+            setTracks = emptyList(), playable = emptyList())
+        assertEquals(listOf("Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), menu.map { it.label })
+        var current = true
+        val old = listToolsItems(state, "Список", full, null, playable = full.take(1), valid = { current })
+        current = false
+        old.single { it.label == "Конвертировать" }.onClick()
+        assertFalse(state.converting)
+    }
 }

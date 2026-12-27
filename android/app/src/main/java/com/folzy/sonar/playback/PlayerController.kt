@@ -118,13 +118,13 @@ class PlayerController internal constructor(
      * Итог всегда с текстом, кроме отмены корутины (человек нажал «Отменить подбор по темпу» или запустил новый подбор).
      */
     internal suspend fun prepareFixedTempo(
-        seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot,
+        seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot, current: () -> Boolean = { true },
     ): FixedTempoResult {
         val task = currentCoroutineContext()
         val rate = initial.rate
         val hub = SonarApp.blend
         fun verdict() = FixedTempoGuard.check(
-            initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
+            initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket) && current(), OfflineFlag.isOn,
         )
         fun valid() = verdict() == FixedTempoVerdict.Ok
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })

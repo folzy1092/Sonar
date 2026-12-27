@@ -59,7 +59,9 @@ import kotlinx.coroutines.withContext
 // а он держит состояние «меню для трека X, а убрать из списка — вот так» и показывает `TrackSheet` или
 // `AddToPlaylistSheet`. Переходы к артисту и альбому — через навигацию корня.
 
-private class TrackMenuRequest(val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false)
+private class TrackMenuRequest(
+    val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false, val valid: () -> Boolean = { true },
+)
 
 @Composable
 fun TrackMenuHost(
@@ -77,7 +79,7 @@ fun TrackMenuHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
-    var adding by remember { mutableStateOf<Track?>(null) }
+    var adding by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var sleepOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
     var blendOpen by remember { mutableStateOf(false) }
@@ -88,6 +90,10 @@ fun TrackMenuHost(
         object : TrackMenuOpener {
             override fun open(track: Track, remove: (() -> Unit)?) {
                 request = TrackMenuRequest(track, remove)
+            }
+
+            override fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean) {
+                if (valid()) request = TrackMenuRequest(track, remove, valid = valid)
             }
 
             override fun openPlayer(track: Track) {
@@ -165,7 +171,7 @@ fun TrackMenuHost(
         // действия закрывают лист и только потом делают дело: переход или тост поверх открытого листа не нужен
         fun closing(action: () -> Unit): () -> Unit = {
             request = null
-            action()
+            if (open.valid()) action() else say(t("Сессия сменилась — повтори"))
         }
         TrackSheet(
             track = track,
@@ -187,8 +193,8 @@ fun TrackMenuHost(
             tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
             tempoBpm = playing.fixedTempoBpm,
             actions = TrackSheetActions(
-                onToggleLike = { library.toggleLike(track) },
-                onAddToPlaylist = closing { adding = track },
+                onToggleLike = { if (open.valid()) library.toggleLike(track) },
+                onAddToPlaylist = closing { adding = open },
                 onAddToQueue = closing {
                     onAddToQueue(track)
                     say(t("Добавлено в очередь"))
@@ -216,6 +222,7 @@ fun TrackMenuHost(
                 onDevices = closing { devicesOpen = true },
                 onTempo = {
                     when {
+                        !open.valid() -> request = null
                         playing.fixedTempoTitle != null -> { player.endFixedTempo(); request = null }
                         tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
                         else -> {
@@ -223,7 +230,7 @@ fun TrackMenuHost(
                             val start = player.fixedTempoSnapshot(track)
                             val ticket = player.beginTempoPreparation { cancelPreparation() }
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                val result = player.prepareFixedTempo(track, ticket, start)
+                                val result = player.prepareFixedTempo(track, ticket, start, open.valid)
                                 // итог говорим всегда, даже если меню уже закрыли; молчит только отмена подбора
                                 result.text?.let(::say)
                                 if (result.started && request === open) request = null
@@ -254,9 +261,10 @@ fun TrackMenuHost(
     if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })
     if (devicesOpen) DevicePickerSheet(onDismiss = { devicesOpen = false })
     if (blendOpen) BlendSheet(player, onDismiss = { blendOpen = false })
-    adding?.let { track ->
+    adding?.let { source ->
         AddToPlaylistSheet(
-            track = track,
+            track = source.track,
+            valid = source.valid,
             store = playlists,
             onDone = { message ->
                 adding = null

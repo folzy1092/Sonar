@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import com.folzy.sonar.features.offline.DownloadReport
 import com.folzy.sonar.features.offline.downloadProblem
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,6 +114,9 @@ fun TrackListScreen(
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     allowed: Set<Int>? = null,
+    itemIds: List<String>? = null,
+    valid: (() -> Boolean)? = null,
+    downloadable: List<Track> = tracks,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     PageScrollEffects(listState, env)
@@ -150,7 +154,9 @@ fun TrackListScreen(
         if (playableIndices.size == shown.size) shown else playableIndices.map(tracks::get)
     }
     val filtering = view.size != tracks.size
-    val keys = remember(shown) { TrackListLogic.keys(shown) }
+    val keys = remember(shown, itemIds, view) {
+        if (itemIds == null) TrackListLogic.keys(shown) else view.map { "item:" + itemIds[it] }
+    }
     // Сначала считываем видимую строку при прежней высоте, затем одним кадром применяем выбор и позицию.
     val choice = LocalLibraryDensity.current.choice
     var rows by rememberSaveable { mutableStateOf(choice) }
@@ -190,6 +196,7 @@ fun TrackListScreen(
                 item(key = "header") {
                     ListHeader(
                         title, titleInHeader, subtitle, kicker, art, if (allowed != null) playable else if (onQueueShown == null) tracks else shown, onPlay,
+                        limited = allowed != null && allowed.size < tracks.size && shown.isNotEmpty(),
                         actions = { bar ->
                             if (onQueueShown != null) {
                                 CircleButton(
@@ -207,7 +214,7 @@ fun TrackListScreen(
                     )
                 }
                 if (showDownloads) item(key = "download-summary") {
-                    DownloadReport(tracks, Modifier.padding(horizontal = PageGutter))
+                    DownloadReport(downloadable, Modifier.padding(horizontal = PageGutter), valid)
                 }
                 if (placeholder != null) {
                     item(key = "placeholder") { placeholder() }
@@ -237,6 +244,7 @@ fun TrackListScreen(
                                     if (!locked) onPlay(playable, if (allowed == null) index else playableIndices.indexOf(origin))
                                 },
                                 locked = locked,
+                                valid = valid,
                                 playing = !locked && track.ref == currentRef,
                                 libraryDensity = rows,
                                 downloadError = if (showDownloads) downloadProblem(track.ref) else null,
@@ -278,6 +286,7 @@ private fun ListHeader(
     art: @Composable () -> Unit,
     tracks: List<Track>,
     onPlay: (List<Track>, Int) -> Unit,
+    limited: Boolean,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit,
     showUndo: (ListUndo) -> Unit,
     find: FindState?,
@@ -319,6 +328,12 @@ private fun ListHeader(
             )
             if (find != null) FindButtons(find)
         }
+        if (limited) {
+            val cap = com.folzy.sonar.core.library.PlaylistCompare.FREE_ROWS
+            val reason = if (tracks.isEmpty()) t("За лимитом этого плейлиста")
+                else t("В этом плейлисте можно слушать первые {n} треков", mapOf("n" to cap.toString()))
+            Text(reason, style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.padding(top = Sp.s2))
+        }
         if (find != null && find.searching) {
             LibrarySearchField(find.query, find.onQuery, Modifier.padding(top = Sp.s3), hint = t("Найти в списке"))
         }
@@ -336,6 +351,7 @@ private fun ListHeader(
             )
             CircleButton(
                 icon = R.drawable.ic_shuffle,
+                enabled = tracks.isNotEmpty(),
                 contentDescription = t("Перемешать"),
                 onClick = { if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0) },
                 size = Ctl.l,
@@ -361,14 +377,12 @@ private fun EmptyList(kind: ListEmpty, modifier: Modifier = Modifier) {
 /** Свайп влево убирает строку: красный фон со значком корзины, строка уходит сразу. */
 @Composable
 private fun SwipeToRemove(onRemove: () -> Unit, content: @Composable () -> Unit) {
+    val latestRemove by rememberUpdatedState(onRemove)
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onRemove()
-                true
-            } else {
-                false
-            }
+            if (value == SwipeToDismissBoxValue.EndToStart) latestRemove()
+            // Строка уходит только после подтверждения хранилища. При отказе или отмене она остаётся видимой.
+            false
         },
     )
     SwipeToDismissBox(

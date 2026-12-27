@@ -3,6 +3,7 @@ package com.folzy.sonar.playback
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.storage.PlaylistSelection
 import com.folzy.sonar.ui.format.tracksCount
 
 // Дерево, которое Sonar показывает в машине (Android Auto): корень → «Sonar Mix», «Любимые», «Плейлисты», «Недавнее»; внутри —
@@ -10,13 +11,21 @@ import com.folzy.sonar.ui.format.tracksCount
 // На iPhone аналога нет (CarPlay Apple не даёт без разрешения) — зеркал нет.
 
 /** Свой плейлист для дерева: только то, что нужно показать и сыграть. */
-internal data class AutoPlaylist(val id: String, val name: String, val tracks: List<Track>, val coverUrl: String? = null)
+internal data class AutoPlaylist(
+    val id: String, val name: String, val tracks: List<Track>, val coverUrl: String? = null,
+    val selection: PlaylistSelection? = null,
+) {
+    fun visible(filter: OfflineFilter) = tracks.indices.filter { i ->
+        selection?.access?.allowsIndex(i) != false && filter.isAvailable(tracks[i].ref)
+    }
+}
 
 /** Откуда дерево берёт данные (приложение — `AppAutoSource`, тест — свой). */
 internal interface AutoSource {
     val liked: List<Track>
     val playlists: List<AutoPlaylist>
     val recent: List<Track>
+    fun current(selection: PlaylistSelection): Boolean = false
 
     /** Недоступные без сети треки не показываем и не играем в офлайне (`OfflineFilter.all` — ничего не прячет). */
     val filter: OfflineFilter
@@ -45,7 +54,9 @@ internal sealed interface AutoPlay {
     data object Wave : AutoPlay
 
     /** Очередь из раздела с выбранного трека: [context] — подпись «откуда» в плеере. */
-    data class Queue(val tracks: List<Track>, val index: Int, val context: String) : AutoPlay
+    data class Queue(
+        val tracks: List<Track>, val index: Int, val context: String, val valid: (() -> Boolean)? = null,
+    ) : AutoPlay
 }
 
 internal class AutoBrowseTree(private val source: AutoSource) {
@@ -56,7 +67,11 @@ internal class AutoBrowseTree(private val source: AutoSource) {
     fun node(id: String): AutoNode? {
         if (id == ROOT) return root
         if (id == MIX) return mixNode().takeUnless { source.offline }
-        splitTrackId(id)?.let { (folder, ref) -> return tracksOf(folder)?.firstOrNull { it.ref == ref }?.let { trackNode(folder, it) } }
+        splitTrackId(id)?.let { (folder, key) ->
+            val rows = rowsOf(folder) ?: return null
+            val index = rows.keys.indexOf(key)
+            return rows.tracks.getOrNull(index)?.let { trackNode(folder, key, it) }
+        }
         return folderNode(id)
     }
 
@@ -75,17 +90,22 @@ internal class AutoBrowseTree(private val source: AutoSource) {
     /** Что играть для [id]: «Sonar Mix» — волна, трек — очередь из его раздела с него. Папка и неизвестное — null. */
     fun playRequest(id: String): AutoPlay? {
         if (id == MIX) return AutoPlay.Wave.takeUnless { source.offline }
-        val (folder, ref) = splitTrackId(id) ?: return null
-        val tracks = tracksOf(folder) ?: return null
-        val index = tracks.indexOfFirst { it.ref == ref }
+        val (folder, key) = splitTrackId(id) ?: return null
+        val rows = rowsOf(folder) ?: return null
+        val index = rows.keys.indexOf(key)
         if (index < 0) return null
-        return AutoPlay.Queue(tracks, index, folderTitle(folder))
+        val valid = rows.selection?.let { selection ->
+            { source.current(selection) && (!selection.offline || rows.tracks.all { source.filter.isAvailable(it.ref) }) }
+        }
+        return AutoPlay.Queue(rows.tracks, index, rows.selection?.list?.name ?: folderTitle(folder), valid)
     }
 
     private fun allChildren(parentId: String): List<AutoNode> = when (parentId) {
         ROOT -> rootChildren()
         PLAYLISTS -> shownPlaylists().map(::playlistNode)
-        else -> tracksOf(parentId)?.map { trackNode(parentId, it) }.orEmpty()
+        else -> rowsOf(parentId)?.let { rows ->
+            rows.tracks.mapIndexed { i, track -> trackNode(parentId, rows.keys[i], track) }
+        }.orEmpty()
     }
 
     // Пустые разделы в корне не показываем: в машине пустая папка — тупик. «Sonar Mix» собирается из вкуса, а не из списка; офлайн его нет.
@@ -98,7 +118,7 @@ internal class AutoBrowseTree(private val source: AutoSource) {
     }
 
     private fun hasContent(id: String): Boolean =
-        if (id == PLAYLISTS) shownPlaylists().isNotEmpty() else tracksOf(id)?.isNotEmpty() == true
+        if (id == PLAYLISTS) shownPlaylists().isNotEmpty() else rowsOf(id)?.tracks?.isNotEmpty() == true
 
     private fun mixNode() = AutoNode(MIX, t("Sonar Mix"), AutoNode.Kind.Wave)
 
@@ -112,12 +132,12 @@ internal class AutoBrowseTree(private val source: AutoSource) {
         id = PLAYLIST_PREFIX + list.id,
         title = list.name,
         kind = AutoNode.Kind.Folder,
-        subtitle = tracksCount(source.filter.count(list.tracks)),
+        subtitle = tracksCount(list.visible(source.filter).size),
         artworkUri = remoteCover(list.coverUrl),
     )
 
-    private fun trackNode(folder: String, track: Track): AutoNode = AutoNode(
-        id = "$folder$SEPARATOR${track.ref}",
+    private fun trackNode(folder: String, key: String, track: Track): AutoNode = AutoNode(
+        id = "$folder$SEPARATOR$key",
         title = track.title,
         kind = AutoNode.Kind.Track,
         subtitle = track.artist,
@@ -129,19 +149,31 @@ internal class AutoBrowseTree(private val source: AutoSource) {
     private fun remoteCover(url: String?): String? =
         url?.takeIf { !source.offline && (it.startsWith("https://") || it.startsWith("http://")) }
 
-    /** Треки раздела с учётом офлайна; null — такого раздела нет. */
-    private fun tracksOf(folder: String): List<Track>? {
-        val raw = when {
-            folder == LIKED -> source.liked
-            folder == RECENT -> source.recent
-            folder.startsWith(PLAYLIST_PREFIX) -> source.playlists.firstOrNull { it.id == folder.removePrefix(PLAYLIST_PREFIX) }?.tracks
-            else -> null
+    private data class Rows(val tracks: List<Track>, val keys: List<String>, val selection: PlaylistSelection?)
+
+    /** Личные плейлисты открываем по ID вхождения, а не первой записи с тем же ref.
+     * Отбор по сохранённому порядку идёт до офлайна и разбивки на страницы. */
+    private fun rowsOf(folder: String): Rows? {
+        if (folder.startsWith(PLAYLIST_PREFIX)) {
+            val list = source.playlists.firstOrNull { it.id == folder.removePrefix(PLAYLIST_PREFIX) } ?: return null
+            val visible = list.visible(source.filter)
+            val selection = list.selection
+            val keys = visible.map { index ->
+                if (selection == null) list.tracks[index].ref
+                else "@${selection.owner}:${selection.access.ids[index]}"
+            }
+            return Rows(visible.map(list.tracks::get), keys, selection)
         }
-        return raw?.let(source.filter::tracks)
+        val tracks = source.filter.tracks(when (folder) {
+            LIKED -> source.liked
+            RECENT -> source.recent
+            else -> return null
+        })
+        return Rows(tracks, tracks.map { it.ref }, null)
     }
 
     // В офлайне плейлист без доступных треков — тупик, как и пустой раздел.
-    private fun shownPlaylists(): List<AutoPlaylist> = source.playlists.filter { source.filter.count(it.tracks) > 0 }
+    private fun shownPlaylists(): List<AutoPlaylist> = source.playlists.filter { it.visible(source.filter).isNotEmpty() }
 
     private fun folderTitle(folder: String): String = when {
         folder == LIKED -> t("Любимые")

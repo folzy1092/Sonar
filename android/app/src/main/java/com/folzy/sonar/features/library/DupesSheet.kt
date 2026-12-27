@@ -141,7 +141,10 @@ private fun Flow<List<Track>?>.scans(): Flow<Scan> =
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit, onDismiss: () -> Unit) {
+fun DupesSheet(
+    source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit, onDismiss: () -> Unit,
+    removeChecked: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+) {
     val context = LocalContext.current
     val scan by remember(source) { source.tracks().scans() }.collectAsState(initial = null)
     var groups by remember { mutableStateOf<List<DupeSpotGroup>>(emptyList()) }
@@ -165,7 +168,8 @@ fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit
     fun say(text: String) = Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show()
 
     fun removeMarked() {
-        val removed = source.remove(DupePick.spots(groups, marks))
+        val picked = DupePick.spots(groups, marks)
+        val removed = removeChecked?.invoke(picked) ?: source.remove(picked)
         if (removed.isEmpty()) {
             say(t("Нечего убирать — список уже поменялся"))
         } else {
