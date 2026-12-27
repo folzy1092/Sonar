@@ -1,4 +1,5 @@
 export default {
+  'Не удалось загрузить подборку. Проверь подключение к сети': 'Mix konnte nicht geladen werden. Prüfe deine Verbindung',
   'Этот трек недоступен': 'Dieser Titel ist nicht verfügbar',
   'В темпе трека': 'Im Tempo des Titels',
   'От {bpm} BPM': 'Ab {bpm} BPM',

@@ -1471,6 +1471,7 @@ extension I18n {
         "Не удалось выполнить операцию": "Aktion fehlgeschlagen",
         "Не удалось загрузить друзей": "Freundesliste konnte nicht geladen werden",
         "Не удалось загрузить настроение трека": "Stimmung des Titels konnte nicht geladen werden",
+        "Не удалось загрузить подборку. Проверь подключение к сети": "Mix konnte nicht geladen werden. Prüfe deine Verbindung",
         "Не удалось загрузить список фрагментов": "Segmentliste konnte nicht geladen werden",
         "Не удалось загрузить фрагмент": "Segment konnte nicht geladen werden",
         "Не удалось записать уточнение на этом ПК.": "Dein Hinweis konnte auf diesem PC nicht gespeichert werden.",

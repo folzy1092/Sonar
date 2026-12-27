@@ -1471,6 +1471,7 @@ extension I18n {
         "Не удалось выполнить операцию": "Nie udało się wykonać operacji",
         "Не удалось загрузить друзей": "Nie udało się wczytać listy znajomych",
         "Не удалось загрузить настроение трека": "Nie udało się wczytać nastroju utworu",
+        "Не удалось загрузить подборку. Проверь подключение к сети": "Nie udało się wczytać zestawu. Sprawdź połączenie z siecią",
         "Не удалось загрузить список фрагментов": "Nie udało się pobrać listy fragmentów",
         "Не удалось загрузить фрагмент": "Nie udało się pobrać fragmentu",
         "Не удалось записать уточнение на этом ПК.": "Nie udało się zapisać uwagi na tym komputerze.",

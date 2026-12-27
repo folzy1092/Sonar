@@ -1668,6 +1668,7 @@
  "Не удалось загрузить данные. Попробуй еще раз.": "Could not load the data. Try again.",
  "Не удалось загрузить друзей": "Could not load friends",
  "Не удалось загрузить настроение трека": "Couldn’t load this track’s mood",
+ "Не удалось загрузить подборку. Проверь подключение к сети": "Couldn’t load the mix. Check your connection",
  "Не удалось загрузить список фрагментов": "Couldn’t load the segment list",
  "Не удалось загрузить фрагмент": "Couldn’t download a segment",
  "Не удалось записать уточнение на этом ПК.": "Couldn’t save your feedback on this PC.",
