@@ -141,6 +141,40 @@ def driver_request(port, method, path, data=None, timeout=5):
         client.close()
 
 
+def driver_environment(root, source):
+    # Драйвер должен сам выбрать каталог внутри временного корня. Если
+    # приложению задать другой каталог, драйвер ждёт маркер в пустой папке.
+    env = dict(source, TEMP=str(root), TMP=str(root))
+    env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
+    env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+    return env
+
+
+def watch_installed_window(exe):
+    # В отчёте только флаги состояния конкретного установленного EXE.
+    # Не читаем заголовки пользовательских окон, аргументы или каталоги профиля.
+    return subprocess.Popen(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+        $end = [DateTime]::UtcNow.AddSeconds(85)
+        $seen = @{}
+        do {
+            foreach ($p in @(Get-Process -Name sonar -ErrorAction SilentlyContinue)) {
+                if ($p.Path -ne $env:SONAR_CHECK_EXE) { continue }
+                $seen['process'] = $true
+                if ($p.MainWindowHandle -ne 0) {
+                    $seen['window'] = $true
+                    if ($p.Responding) { $seen['responsive'] = $true }
+                }
+                $child = Get-CimInstance -ClassName Win32_Process -Filter ("Name='msedgewebview2.exe' AND ParentProcessId=" + $p.Id) -Property ProcessId -ErrorAction SilentlyContinue
+                if ($child) { $seen['runtime'] = $true }
+            }
+            if ($seen.responsive -and $seen.runtime) { break }
+            Start-Sleep -Milliseconds 500
+        } while ([DateTime]::UtcNow -lt $end)
+        $seen | ConvertTo-Json -Compress
+    """], env=dict(os.environ, SONAR_CHECK_EXE=str(exe)), stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf8")
+
+
 def driver_address(caps):
     address = caps.get("ms:edgeOptions", {}).get("debuggerAddress", "")
     match = re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})", address)
@@ -157,7 +191,8 @@ def driven_webview(pw, driver, exe, profile):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     report["driver"] = subprocess.check_output([driver, "--version"], timeout=10, text=True).strip()[:100]
-    env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile))
+    profile.mkdir()
+    env = driver_environment(profile, os.environ)
     proc = subprocess.Popen([driver, f"--port={port}"], env=env, stdout=subprocess.DEVNULL)
     sid = None
     try:
@@ -173,7 +208,18 @@ def driven_webview(pw, driver, exe, profile):
         else:
             raise RuntimeError("EdgeDriver did not become ready")
         caps = {"browserName": "webview2", "ms:edgeOptions": {"binary": str(exe)}}
-        session = driver_request(port, "POST", "/session", {"capabilities": {"alwaysMatch": caps}}, timeout=90)
+        watcher = watch_installed_window(exe)
+        try:
+            session = driver_request(port, "POST", "/session", {"capabilities": {"alwaysMatch": caps}}, timeout=90)
+        finally:
+            try:
+                flags = json.loads(watcher.communicate(timeout=4)[0])
+                report["startup"] = {key: flags.get(key) is True for key in ("process", "window", "responsive", "runtime")}
+            except (ValueError, AttributeError, subprocess.TimeoutExpired):
+                if watcher.poll() is None:
+                    watcher.kill()
+                watcher.communicate()
+                report["startup"] = "incomplete"
         sid = session["sessionId"]
         report["driver_started"] = True
         address = driver_address(session["capabilities"])
@@ -478,7 +524,7 @@ def run():
                 with driven_webview(pw, driver, exe, profile) as browser:
                     inspect_window(connect(browser), root)
             finally:
-                report["profile_created"] = profile.is_dir()
+                report["temporary_files_created"] = profile.is_dir() and any(profile.iterdir())
             return
         env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
                    WEBVIEW2_USER_DATA_FOLDER=str(profile))
