@@ -24,6 +24,9 @@ final class DeepLinkIntentTests: XCTestCase {
             ("sonar://album/ytalb:MPRE_123-45", .album("ytalb:MPRE_123-45")),
             ("sonar://album/spalb:0123456789ABCDEFGHIJKL", .album("spalb:0123456789ABCDEFGHIJKL")),
             ("sonar://user/@Sonar.1", .user("@Sonar.1")),
+            ("sonar://playlist/Ab3Cd45", .playlist("Ab3Cd45")),
+            ("https://try-sonar.ru/p/Ab3Cd45", .playlist("Ab3Cd45")),
+            ("https://try-sonar.ru/de/p/Ab3Cd45?source=site", .playlist("Ab3Cd45")),
             (moment.link, .moment(moment)),
             ("sonar://track/sc%3A42?at=62500&duration=180000", .moment(moment))
         ]
@@ -42,6 +45,9 @@ final class DeepLinkIntentTests: XCTestCase {
     }
 
     func testMalformedLinksDoNotDegradeToOrdinaryTracks() throws {
+        for url in ["https://example.invalid/p/Ab3Cd45", "https://try-sonar.ru/p/X", "https://try-sonar.ru/p/Ab3Cd45/more"] {
+            XCTAssertNil(DeepLink(try XCTUnwrap(URL(string: url))), url)
+        }
         let invalid = ["album/sc:1", "album/scalb:1/extra", "album/scalb:1?q", "album/vkalb:7", "album/ymalb:-1", "album/ym:album:-1", "album/ym-album:7/extra",
                        "album/spalb:short", "album/ytalb:A%2FB", "album/ytalb:", "user/foo/bar", "user/a",
                        "user/abc?query", "user/abc#extra", "someone@user/name", "track/sc:42?at=1",

@@ -26,6 +26,10 @@ enum DeepLink: Equatable {
     @MainActor static func cancelOpening() { opening?.cancel() }
 
     init?(_ url: URL) {
+        if url.scheme?.lowercased() == "https", let code = ListShare.code(from: url.absoluteString) {
+            self = .playlist(code)
+            return
+        }
         guard url.scheme?.lowercased() == "sonar", let host = url.host()?.lowercased() else { return nil }
         let value = url.pathComponents.dropFirst().joined(separator: "/")
         guard !value.isEmpty else { return nil }

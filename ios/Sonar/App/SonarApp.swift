@@ -107,7 +107,7 @@ private struct SonarMainContent: View {
             case .auth:
                 DeepLink.handle(url, router: router, chrome: chrome)
                 return
-            case .album, .user, .track, .moment:
+            case .album, .user, .track, .moment, .playlist:
                 waitingForBuildAccess?.cancel()
                 DeepLink.cancelOpening()
                 pendingLink = PendingDeepLink(url: url, state: linkState)

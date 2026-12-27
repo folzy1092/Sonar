@@ -41,6 +41,7 @@ extension DeepLink {
     dm = (core / "DM/DMCore.swift").read_text()
     code = 'import Foundation\n' + dm[dm.index('struct TrackMoment:'):]
     code += 'enum FriendsCore {\n' + block(friends, 'static func validNick') + block(friends, 'static func cleanNick') + '}\n'
+    code += 'enum ListShare {\n' + block((core / "Share/ListShare.swift").read_text(), 'static func code(from input:') + '}\n'
     code += 'enum ShareLinkCodec {\n' + block(codec, 'static func validID') + block(codec, 'static func validCode') + '}\n'
     code += """
 enum PlayTarget: String { case liked }
@@ -73,7 +74,7 @@ struct Track {
 }
 @MainActor class OfflineMode {
     static let shared = OfflineMode()
-    var revision = 1
+    var revision: UInt64 = 1
     var isOn = false
     var availableTracks: [Track] = []
 }
@@ -149,6 +150,8 @@ final class OpeningTests: XCTestCase {
         }
         let album = await open("album/ymalb:30")
         XCTAssertEqual(album.route, .album(ref: "ymalb:30", title: ""))
+        let list = await open("playlist/Ab3Cd45")
+        XCTAssertEqual(list.route, .sharedList(code: "Ab3Cd45"))
         let user = await open("user/@Alice")
         XCTAssertEqual(user.route, .user(username: "alice"))
         let path = "track/sc:42?at=62500&duration=180000"
