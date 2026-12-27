@@ -86,6 +86,7 @@ export interface Track {
   /** Optional diagnostic on the first result of a partial Windows Wave response. */
   wave_shortage?: 'matches' | 'provider'
   wave_discovery_short?: boolean
+  release_year?: number
 }
 
 /** Откуда трек пришёл в волну: `liked` — свой забытый лайк, `artist` — популярное у любимого

@@ -272,6 +272,8 @@ CREATE VIEW listening_corrected AS
     p.scrobbled,p.listened_ms AS original_ms,COALESCE(e.excluded,0) AS excluded
   FROM plays p LEFT JOIN listening_edits e ON e.play_id=p.id;
 CREATE VIEW recommendation_plays AS SELECT * FROM listening_corrected WHERE excluded=0;
+"#, r#"
+ALTER TABLE tracks ADD COLUMN release_year INTEGER;
 "#];
 
 pub fn now_ms() -> i64 {
@@ -322,6 +324,7 @@ fn stub_track(ref_: &str) -> Track {
     available: !(ref_.starts_with("yt:") || ref_.starts_with("sp:")),
     plays: None,
     tags: None,
+    release_year: None,
   }
 }
 
@@ -499,13 +502,13 @@ impl Store {
         // теги, обложка, длительность, название и артист: пустое значение известное не затирает (трек из кэша или очереди
         // приходит без тегов, перенесённая карточка — без обложки и длительности, заглушка — без названия, а
         // дозаполненную может перебить эхо синка)
-        "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
+        "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags, release_year)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''), ?11)
          ON CONFLICT(ref) DO UPDATE SET title = COALESCE(NULLIF(?2, ''), title), artist = COALESCE(NULLIF(?3, ''), artist),
            artists_json = CASE WHEN ?3 = '' OR (?4 = '[]' AND ?3 = artist) THEN artists_json ELSE ?4 END, album_json = COALESCE(?5, album_json),
            duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
            cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = COALESCE(NULLIF(?8, ''), url), fetched_at = ?9,
-           tags = COALESCE(NULLIF(?10, ''), tags)",
+           tags = COALESCE(NULLIF(?10, ''), tags), release_year = COALESCE(?11, release_year)",
       )?;
       let now = now_ms();
       for t in tracks {
@@ -519,7 +522,8 @@ impl Store {
           t.cover_url,
           t.url,
           now,
-          t.tags.as_deref().map(str::trim)
+          t.tags.as_deref().map(str::trim),
+          t.release_year.filter(|year| (1000..=9999).contains(year))
         ])?;
       }
     }
@@ -529,7 +533,7 @@ impl Store {
   /// Треки из кэша в том же порядке, что `refs`; которых нет — пропускаются.
   pub fn tracks(&self, refs: &[String]) -> Result<Vec<Track>> {
     let mut st = self.db.prepare(
-      "SELECT ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, tags FROM tracks WHERE ref = ?1",
+      "SELECT ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, tags, release_year FROM tracks WHERE ref = ?1",
     )?;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
@@ -545,10 +549,11 @@ impl Store {
             row.get::<_, Option<String>>(6)?,
             row.get::<_, Option<String>>(7)?,
             row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<u32>>(9)?,
           ))
         })
         .optional()?;
-      if let Some((ref_, title, artist, artists, album, dur, cover_url, url, tags)) = row {
+      if let Some((ref_, title, artist, artists, album, dur, cover_url, url, tags, release_year)) = row {
         // локальный файл: серый, если его нет в индексе или на диске («Файл не найден»)
         let available = !crate::local::is_local_ref(&ref_) || self.local_file(&ref_)?.is_some_and(|f| f.exists());
         out.push(Track {
@@ -564,6 +569,7 @@ impl Store {
           available,
           plays: None,
           tags,
+          release_year,
         });
       }
     }
@@ -1189,6 +1195,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
@@ -1283,6 +1290,12 @@ mod tests {
     let old = s.tracks(&["sc:1".into()]).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].tags, None);
+    assert_eq!(old[0].release_year, None);
+    let mut dated = old[0].clone();
+    dated.release_year = Some(2024);
+    s.upsert_tracks(&[dated]).unwrap();
+    s.upsert_tracks(&old).unwrap();
+    assert_eq!(s.tracks(&["sc:1".into()]).unwrap()[0].release_year, Some(2024));
     let mut t = track("sc:1");
     t.tags = Some("lofi".into());
     s.upsert_tracks(&[t]).unwrap();

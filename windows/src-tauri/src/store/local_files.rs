@@ -63,6 +63,7 @@ impl LocalFile {
       available,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 }

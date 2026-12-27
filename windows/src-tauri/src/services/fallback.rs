@@ -643,6 +643,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     let e = core.resolve_playable("sp:1", Some(&meta), false, Some(ServiceId::Yt)).await.unwrap_err();
     assert_eq!(e.to_string(), crate::providers::spotify::NEEDS_FALLBACK);

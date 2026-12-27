@@ -272,13 +272,14 @@ fn joined(artists: &[ArtistRef]) -> String {
 /// Альбом, к которому относится трек (у треков альбома своего `albumOfTrack` нет — его дают снаружи).
 #[derive(Debug, Clone, Default)]
 pub struct AlbumCtx {
+  pub year: Option<u32>,
   pub album: Option<AlbumRef>,
   pub cover: Option<String>,
 }
 
 impl AlbumCtx {
   pub fn of(album: &Album) -> Self {
-    Self { album: Some(AlbumRef { ref_: album.ref_.clone(), title: album.title.clone() }), cover: album.cover_url.clone() }
+    Self { year: album.year, album: Some(AlbumRef { ref_: album.ref_.clone(), title: album.title.clone() }), cover: album.cover_url.clone() }
   }
 }
 
@@ -312,6 +313,7 @@ pub fn track(v: &Value, outer: Option<&AlbumCtx>) -> Option<Track> {
     available: true,
     plays: None,
     tags: None,
+    release_year: dates(&alb["date"]).0.or_else(|| outer.and_then(|ctx| ctx.year)),
   })
 }
 

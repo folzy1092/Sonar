@@ -135,6 +135,7 @@ fn graph_track((ref_, title, artist, artists_json, in_library, plays, play_artis
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     },
     in_library,
     plays: u32::try_from(plays.max(0)).unwrap_or(u32::MAX),
@@ -159,6 +160,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 

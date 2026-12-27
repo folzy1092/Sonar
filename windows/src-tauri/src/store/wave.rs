@@ -574,6 +574,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[joint]).unwrap();
     s.add_play(&Play { ref_: "ym:1".into(), artist: "A, B".into(), context: None, played_at: now_ms(), listened_ms: 200_000 }).unwrap();
@@ -605,6 +606,7 @@ mod tests {
       available: true,
       plays: None,
       tags: Some(tags.into()),
+      release_year: None,
     }
   }
 

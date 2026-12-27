@@ -1000,6 +1000,7 @@ mod tests {
         available: true,
         plays: None,
         tags: None,
+        release_year: None,
       };
       s.upsert_tracks(&[card("sc:1"), card("ym:5")]).unwrap();
       s.set_like("sc:1", true).unwrap();

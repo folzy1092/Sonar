@@ -470,6 +470,8 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
     explicit: j["contentWarning"].as_str() == Some("explicit"),
     available: j["available"].as_bool().unwrap_or(true),
     plays: None,
+    release_year: album["year"].as_u64().and_then(|n| u32::try_from(n).ok())
+      .or_else(|| album["releaseDate"].as_str()?.get(..4)?.parse().ok()).filter(|y| (1000..=9999).contains(y)),
     tags: j["albums"][0]["genre"].as_str().filter(|g| !g.is_empty()).map(|g| g.to_lowercase()),
   })
 }

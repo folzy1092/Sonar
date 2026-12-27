@@ -1332,6 +1332,7 @@ mod playlist_apply_tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[stub.clone()]).unwrap();
     s.set_like("sc:1", true).unwrap();
@@ -1357,6 +1358,7 @@ mod playlist_apply_tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[card]).unwrap();
     let batch = [

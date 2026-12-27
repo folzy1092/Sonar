@@ -34,6 +34,9 @@ pub struct Track {
   /// Жанр и теги (SoundCloud — жанр и теги, Яндекс — жанр альбома), для режимов волны.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub tags: Option<String>,
+  /// Только явный год из метаданных трека или релиза. Старые карточки не содержат этого поля.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub release_year: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -210,6 +213,19 @@ mod tests {
   fn http_error_carries_real_status() {
     let e = http_error("Spotify", reqwest::StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(e.to_string(), "Spotify: сервис ответил ошибкой (HTTP 503)");
+  }
+
+  #[test]
+  fn release_year_is_optional_and_not_the_upload_date() {
+    use serde_json::json;
+    let old = super::soundcloud::track_from_json(&json!({"id":1,"title":"Test","created_at":"2025-12-26"})).unwrap();
+    let payload = serde_json::to_value(&old).unwrap();
+    assert!(payload.get("release_year").is_none());
+    assert_eq!(serde_json::from_value::<super::Track>(payload).unwrap().release_year, None);
+    let sc = super::soundcloud::track_from_json(&json!({"id":1,"title":"Test","release_date":"2017-01-02"})).unwrap();
+    let ym = super::yandex::track_from_json(&json!({"id":2,"title":"Test","albums":[{"id":3,"year":2018}]})).unwrap();
+    let sp = super::spotify_gql::track(&json!({"uri":"spotify:track:0c6xIDDpzE81m2q797ordA","name":"Test","albumOfTrack":{"date":{"year":2019}}}), None).unwrap();
+    assert_eq!([sc.release_year, ym.release_year, sp.release_year], [Some(2017),Some(2018),Some(2019)]);
   }
 
   #[test]

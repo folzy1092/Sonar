@@ -2322,7 +2322,7 @@ mod wave_scope_tests {
   fn track() -> Track {
     Track {
       ref_: "sc:42".into(), title: "Тест".into(), artist: "A".into(), artists: vec![], album: None,
-      duration_ms: 180_000, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None,
+      duration_ms: 180_000, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None, release_year: None,
     }
   }
   fn served() -> Option<(&'static str, Vec<ServedEvent>)> {

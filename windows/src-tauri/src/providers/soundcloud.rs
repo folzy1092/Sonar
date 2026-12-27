@@ -440,6 +440,8 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
     available: j["policy"].as_str() != Some("BLOCK"),
     plays: j["playback_count"].as_u64(),
     tags: sc_tags(j),
+    release_year: j["release_year"].as_u64().and_then(|n| u32::try_from(n).ok())
+      .or_else(|| j["release_date"].as_str()?.get(..4)?.parse().ok()).filter(|y| (1000..=9999).contains(y)),
   })
 }
 

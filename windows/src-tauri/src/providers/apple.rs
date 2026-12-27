@@ -130,6 +130,7 @@ fn track(t: &Value, album: Option<(&str, Option<&str>)>) -> Option<Track> {
     available: !t["isDisabled"].as_bool().unwrap_or(false),
     plays: None,
     tags: None,
+    release_year: None,
   })
 }
 

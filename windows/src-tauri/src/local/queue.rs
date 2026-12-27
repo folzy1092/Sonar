@@ -72,7 +72,7 @@ impl Source {
     let (artist, title) = super::tags::from_stem(&self.path);
     Track {
       ref_: local_ref(&self.path), title, artist, artists: vec![], album: None,
-      duration_ms: 0, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None,
+      duration_ms: 0, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None, release_year: None,
     }
   }
 }

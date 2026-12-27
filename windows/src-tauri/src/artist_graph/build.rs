@@ -505,6 +505,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
