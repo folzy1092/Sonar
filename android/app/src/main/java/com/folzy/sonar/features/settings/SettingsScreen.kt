@@ -212,19 +212,13 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
             }
             SettingsEntry.Audio -> {
                 item { QualitySettings() }
-                item { SoundSection() }
                 item { TransitionSection() }
+                item { SoundSection() }
             }
             SettingsEntry.PlayerView -> item {
                 SettingsSection(title = t("Вид плеера")) {
                     val context = LocalContext.current
-                    ToggleRow(
-                        icon = R.drawable.ic_moon,
-                        title = t("Таймер сна в плеере"),
-                        subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
-                        checked = SleepButtonSetting.rememberIsOn(),
-                        onChange = { SleepButtonSetting.set(context, it) },
-                    )
+                    PlayerMaterialRow()
                     RowDivider()
                     ToggleRow(
                         icon = R.drawable.ic_wave_line,
@@ -234,7 +228,13 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
                         onChange = { WaveformSetting.set(context, it) },
                     )
                     RowDivider()
-                    PlayerMaterialRow()
+                    ToggleRow(
+                        icon = R.drawable.ic_moon,
+                        title = t("Таймер сна в плеере"),
+                        subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
+                        checked = SleepButtonSetting.rememberIsOn(),
+                        onChange = { SleepButtonSetting.set(context, it) },
+                    )
                 }
             }
             SettingsEntry.Queue -> {

@@ -367,7 +367,7 @@ private fun CurrentWaveReason(player: PlayerController, state: com.folzy.sonar.p
     val privacy = com.folzy.sonar.playback.privateListening
     if (privacy.state.collectAsState().value.active || !privacy.publicSince(state.visibilityMark) || state.isRecap) return
     val wave by player.waveState.collectAsState()
-    if (!wave.active || wave.loading || state.pos !in state.queueOrigins.automatic || state.pos in state.queueOrigins.manual) return
+    if (!wave.active || wave.loading || state.isLoading || state.waitingForAudio || state.pos !in state.queueOrigins.automatic || state.pos in state.queueOrigins.manual) return
     val ref = state.current?.ref ?: return
     val reason = wave.reasons[ref] ?: return
     Text(t(reason.text), style = TypeScale.small.style(), color = Theme.textSecondary, maxLines = 2,
