@@ -17,7 +17,7 @@ def search(page):
     field = page.locator("header input").first
     field.wait_for(timeout=45000)
     page.evaluate("""async () => {
-        const {api} = await import('/src/lib/api.ts')
+        const {api} = window.audit
         window.pages = []
         api.searchPage = async (q,src,kind,offset) => {
             if (src !== 'sc' || q !== 'onda andar') throw new Error('unexpected request')

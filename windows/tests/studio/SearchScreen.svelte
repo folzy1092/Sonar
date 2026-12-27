@@ -138,6 +138,7 @@
     api.addSearchHistory = async (item, stamp) => { writes.push([stamp, item]) }
   }
   window.audit = {
+    api,
     get pending() { return Boolean(finishImport) && held.length > 0 },
     get current() { return importJob.state.head?.title },
     writes,
