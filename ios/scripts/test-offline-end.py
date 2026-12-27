@@ -165,6 +165,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func resetPreview() { active = false }
 }
 @MainActor final class Engine {
+ var roomDeck:(a:Item,frame:Double?,output:Deck)?
+ func discardRoomBlend(){roomDeck?.output.pause();roomDeck=nil}
  let equalizer = EqProbe()
  var eqScopeUpdates = 0
  func refreshEqualizerScope() {
@@ -262,14 +264,25 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    var failures=0
    func test(_ name:String,_ ok:Bool){print(ok ? "PASS":"FAIL",name);if !ok{failures+=1}}
    func stream()->Engine{OfflineFlag.isOn=true;let e=Engine();e.offlineChanged();return e}
+   do {let e=Engine(), b=Deck()
+     OfflineFlag.isOn=false
+     e.roomDeck=(e.currentItem!,0.9,b)
+     e.emitEnded(e.currentItem!)
+     test("room deck waits for the leader at EOF",e.loaded.isEmpty && e.paused.isEmpty)
+     e.pause()
+     test("manual hold pauses the room deck",b.pauses==1)
+   }
    func waitForFade(_ e:Engine) async {
       let deadline=ContinuousClock.now.advanced(by:.seconds(5))
       while e.paused.isEmpty, ContinuousClock.now < deadline {try? await Task.sleep(for:.milliseconds(5))}
       precondition(!e.paused.isEmpty,"no pause within timeout")
    }
    do {let e=Engine();OfflineFlag.isOn=true
+     let b=Deck()
+     e.roomDeck=(e.currentItem!,0.5,b)
      e.currentItem!.asset=AVURLAsset(url:URL(fileURLWithPath:"/stitched.m4a"))
      e.offlineChanged()
+     test("offline drops the network room deck even when the first file is local", e.roomDeck == nil && b.pauses == 1)
      test("offline preserves an open local stitch after cache eviction", e.offlineFadeTask==nil && e.isPlaying && e.player.pauses==0)
    }
    do {let e=Engine();OfflineFlag.isOn=true;e.pos=1
