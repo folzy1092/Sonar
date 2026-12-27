@@ -262,16 +262,18 @@
       }
       if (!current()) return
       job.cursor = cursorAfter
-      // Сначала выбираем лучшее совпадение для каждого ref. Версии
-      // разных сервисов остаются доступными через выбор источника.
-      const tracks = incoming.tracks.length
+      // Первые ответы разных сервисов ранжируем вместе. Следующие страницы
+      // сортируем отдельно, чтобы уже показанные строки не меняли место.
+      const tracks = !incoming.tracks.length ? more.tracks : cursor === 0
         ? uniqueByRef(orderMatches([...more.tracks, ...incoming.tracks], q, trackFields))
-        : more.tracks
-      const extra = orderMore({
-        artists: appendUnique(more.artists, incoming.artists),
-        albums: appendUnique(more.albums, incoming.albums),
-        playlists: appendUnique(more.playlists, incoming.playlists),
-      }, q)
+        : appendUnique(more.tracks, orderMatches(incoming.tracks, q, trackFields))
+      const page = cursor === 0 ? incoming : orderMore(incoming, q)
+      const combined = {
+        artists: appendUnique(more.artists, page.artists),
+        albums: appendUnique(more.albums, page.albums),
+        playlists: appendUnique(more.playlists, page.playlists),
+      }
+      const extra = cursor === 0 ? orderMore(combined, q) : combined
       more = { tracks, ...extra }
       if (!historyTimer && cursor === 0 && !empty)
         historyTimer = setTimeout(() => { if (current()) searchHistory.add({ kind: 'query', query: q }) }, 1200)
