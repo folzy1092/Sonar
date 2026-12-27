@@ -47,6 +47,7 @@ enum class BlendType(val raw: String) {
 }
 
 /** Слагаемые оценки (§7.2) — в том же порядке, что `WEIGHTS` на ПК: от порядка зависит сумма. */
+@Serializable
 enum class ScorePart(val weight: Double) {
     TEMPO(3.0),
     KEY(2.0),
@@ -64,6 +65,7 @@ sealed interface BlendTiming {
     data class StartBefore(val seconds: Double) : BlendTiming
 }
 
+@Serializable
 enum class BlendTimingReason { AFTER_VOCAL, BEFORE_FADE, REQUESTED_START }
 
 data class PlanOpts(
@@ -90,6 +92,7 @@ data class PlanOpts(
     val heldTempo: Boolean = false,
 )
 
+@Serializable
 data class TransitionPlan(
     val kind: BlendKind,
     /** Темп сводится и доли совпадают. */

@@ -36,11 +36,14 @@ data class QueueOrigins(
     val tail: PlaylistTail? = null,
     val albums: Map<Int, AlbumOrigin> = emptyMap(),
     val pinned: Set<Int> = emptySet(),
+    /** Эфемерные вхождения запуска сборщика. Другая очередь с тем же заголовком не продолжает карту. */
+    val setRows: Map<Int, com.folzy.sonar.playback.blend.SetOccurrence> = emptyMap(),
 ) {
     fun remap(index: (Int) -> Int?): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty()) return this
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty() && setRows.isEmpty()) return this
         return copy(
             manual = manual.mapNotNullTo(hashSetOf(), index),
+            setRows = setRows.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
             pinned = pinned.mapNotNullTo(hashSetOf(), index),
             automatic = automatic.mapNotNullTo(hashSetOf(), index),
             albums = albums.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
@@ -50,7 +53,7 @@ data class QueueOrigins(
 
     /** Для экрана нужны позиции в порядке игры, а не номера в исходном списке. */
     fun inOrder(order: List<Int>): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty()) return this
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty() && setRows.isEmpty()) return this
         val positions = HashMap<Int, Int>(order.size)
         order.forEachIndexed { pos, item -> positions[item] = pos }
         return remap(positions::get)

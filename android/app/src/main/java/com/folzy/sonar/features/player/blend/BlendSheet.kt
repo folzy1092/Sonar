@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player.blend
 
+import com.folzy.sonar.playback.blend.SetPair
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,7 +126,9 @@ internal fun BlendSheetContent(player: PlayerController) {
         }
         if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
         if (rating.ask != null) RateRow(rating, player, remote)
-        if (on) NextCard(player, isDev && prefs.debug, remote)
+        var showPairs by remember { mutableStateOf(false) }
+        if (on && !showPairs) NextCard(player, isDev && prefs.debug, remote)
+        if (!remote) SetMapButton(showPairs, !locked, { showPairs = it })
         OptionsCard(prefs, editor)
         PartyButton(player, partyActive, remote)
         if (on && isDev && prefs.debug) DebugCard(player)
@@ -226,7 +229,10 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
 }
 
 @Composable
-private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: Boolean, position: Long, epoch: Long) {
+internal fun ClipControls(
+    next: BlendNext, alternate: TransitionPlan?, playing: Boolean, position: Long, epoch: Long,
+    replay: SetPair? = null, allowed: () -> Boolean = { true },
+) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
     val owner by SonarApp.account.ownerGeneration.collectAsState()
@@ -237,8 +243,8 @@ private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: B
     var alternativeFailed by remember(next, alternate, owner) { mutableStateOf(false) }
     var loading by remember(next, owner) { mutableStateOf(false) }
     var failed by remember(next, owner) { mutableStateOf(false) }
-    val a = SonarApp.blend.peek(next.from)
-    val b = SonarApp.blend.peek(next.to)
+    val a = replay?.from?.analysis ?: SonarApp.blend.peek(next.from)
+    val b = replay?.to?.analysis ?: SonarApp.blend.peek(next.to)
     LaunchedEffect(next, owner, a, b, requested) {
         if (requested) return@LaunchedEffect
         available = a != null && b != null && a.durationMs in 1.0..600000.0 && b.durationMs in 1.0..600000.0 &&
@@ -254,6 +260,7 @@ private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: B
         failed = false
         loading = true
         try {
+            check(allowed())
             val clip = TransitionClip(next.plan, a, b)
             val data = ClipOutput.render(clip, next.from, next.to, context)
             val second = alternate?.takeUnless { alternativeFailed }?.let {
@@ -271,6 +278,7 @@ private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: B
             output = comparison
             comparison.selected.set(selected)
             loading = false
+            check(allowed())
             if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, comparison)
         } catch (e: CancellationException) {
             throw e
@@ -283,8 +291,10 @@ private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: B
         }
     }
     val hint = when {
+        playing && replay != null -> t("Поставь музыку на паузу, чтобы повторить переход.")
         playing -> t("Поставь плеер на паузу для сравнения.")
         available == null || loading -> t("Загрузка…")
+        available != true && replay != null -> t("Для повтора нужны два доступных файла до 10 минут каждый.")
         available != true -> t("Для сравнения нужны два локальных файла до 10 минут каждый.")
         failed || alternativeFailed -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
         else -> t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
@@ -293,7 +303,11 @@ private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: B
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
         val plans = listOfNotNull(next.plan, alternate?.takeUnless { alternativeFailed })
         plans.forEachIndexed { i, _ ->
-            val title = if (selected == i) t("Остановить") else t("Слушать")
+            val title = when {
+                selected == i -> t("Остановить")
+                replay != null -> t("Повторить переход")
+                else -> t("Слушать")
+            }
             val text = if (plans.size == 1) title else (if (i == 0) "A" else "B") + " · " + title
             BlendPill(text, selected = selected == i, enabled = !playing && available == true,
                 modifier = Modifier.weight(1f)) {

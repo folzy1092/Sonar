@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Кто играет очередь: плеер приложения (`PlaybackEngine` на iPhone). */
 interface BlendSetPlayer {
     fun play(list: List<Track>, at: Int, context: String)
+    fun playSet(list: List<Track>, context: String, source: SetList?, slots: List<Int>, replaced: Int?) =
+        play(list, 0, context)
 }
 
 data class BlendSetState(
@@ -527,12 +529,15 @@ class BlendSetStore(
         val result = result() ?: return
         // сет — сведение, Sonar Deep: без подписки настройку не пишем, сет не запускаем, причина — тостом
         if (deepRefused()) return
-        val list = rows(result).map { it.track }
-        if (list.isEmpty()) return
+        val state = stateFlow.value
+        val rows = rows(result)
+        val list = rows.map { it.track }
+        if (list.isEmpty() || rows.size != result.rows.size) return
+        val slots = rows.map { it.row.slot ?: return }
         val context = title
         enableBlend()
         close()
-        player.play(list, 0, context)
+        player.playSet(list, context, state.sourceList, slots, state.replacedSlot)
     }
 
     /** При отказе хранилища оставляем предпросмотр и закрепления на месте. */

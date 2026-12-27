@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.playback.blend.playedSet
 import com.folzy.sonar.playback.waveform.WaveformSource
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
@@ -599,6 +600,7 @@ class PlaybackService : MediaLibraryService() {
         waveDriver.queueReplaced()
         tracks = newTracks.toList()
         origins = sources.copy(automatic = (firstSuggestion until tracks.size).toSet())
+        origins.setRows[index]?.let { playedSet.begin(it) }
         finishing = null
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
@@ -1786,6 +1788,11 @@ class PlaybackService : MediaLibraryService() {
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
         if (blendPromote && publicTransition) {
             decks.blend.done?.let {
+                val after = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+                val pair = decks.blend.pair
+                if (pair != null && after != null) {
+                    playedSet.accept(origins.setRows, tracks, order[pos], order[after], it, pair.plan, pair.anA, pair.anB)
+                }
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)
             }
