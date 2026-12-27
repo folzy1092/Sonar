@@ -70,6 +70,23 @@ struct PlaybackPrivacy: Equatable, Sendable {
     }
 }
 
+/// Отметка принадлежит индексу, даже если ref встречается ещё раз.
+/// Во время удаления индекс нужен для отмены. На диск идут только живые строки.
+struct QueueMarks: Codable, Equatable, Sendable {
+    var manual: Set<Int> = []
+    var pinned: Set<Int> = []
+
+    func kept(in order: [Int]) -> Self {
+        guard !manual.isEmpty || !pinned.isEmpty else { return self }
+        let live = Set(order)
+        return Self(manual: manual.intersection(live), pinned: pinned.intersection(live))
+    }
+
+    func remapped(_ slots: [Int: Int]) -> Self {
+        Self(manual: Set(manual.compactMap { slots[$0] }), pinned: Set(pinned.compactMap { slots[$0] }))
+    }
+}
+
 /// Что играло — для «Продолжить с прошлого раза» (`general.restore`, как Windows `player_state`):
 /// очередь, порядок, позиция в порядке и секунда трека. Тот же тип идёт в «сейчас играет» (`NowPush`) и в итоги.
 struct PlaybackSnapshot: Equatable, Sendable {
@@ -89,6 +106,7 @@ struct PlaybackSnapshot: Equatable, Sendable {
     var playlistQueue: PlaylistQueue? = nil
     var origin: PlaybackOrigin? = nil
     var privacy: PlaybackPrivacy? = nil
+    var marks = QueueMarks()
 
     /// После выхода из режима на новом треке можно сохранить только его.
     /// Состав, позиция в очереди и источник вновь доступны с новой очереди.
@@ -155,7 +173,7 @@ struct PlaybackSnapshot: Equatable, Sendable {
         return PlaybackSnapshot(tracks: list, order: kept.map { remap[$0]! }, pos: pos - from, position: position,
                                 context: context, shuffle: shuffle, repeatMode: repeatMode,
                                 autoRefs: legacy.sorted().map { refs[$0] }, source: source, autoIndices: indices,
-                                playlistQueue: playlistQueue?.remapped(remap), origin: origin?.remapped(remap))
+                                playlistQueue: playlistQueue?.remapped(remap), origin: origin?.remapped(remap), marks: marks.kept(in: order).remapped(remap))
     }
 }
 
@@ -215,6 +233,7 @@ enum SnapshotCodec {
         var autoIndices: [Int]?
         var playlistQueue: PlaylistQueue?
         var origin: PlaybackOrigin?
+        var marks: QueueMarks?
     }
 
     /// Параметры адреса вроде токена или подписи — в снимок не идут.
@@ -276,7 +295,8 @@ enum SnapshotCodec {
                             tracks: window.tracks, order: window.order, pos: window.pos, position: window.position,
                             contextTitle: window.context, shuffle: window.shuffle, repeatMode: window.repeatMode,
                             autoRefs: window.autoRefs, source: window.source.rawValue, autoIndices: window.autoIndices,
-                            playlistQueue: window.playlistQueue, origin: window.origin?.validated(count: window.tracks.count))
+                            playlistQueue: window.playlistQueue, origin: window.origin?.validated(count: window.tracks.count),
+                            marks: window.marks == QueueMarks() ? nil : window.marks)
             let data = try encoder.encode(body)
             return data.count <= maxBodyBytes ? String(decoding: data, as: UTF8.self) : nil
         }
@@ -306,7 +326,7 @@ enum SnapshotCodec {
                                         repeatMode: body.repeatMode, autoRefs: body.autoRefs,
                                         source: body.source.flatMap(SnapshotSource.init(rawValue:)) ?? .queue,
                                         autoIndices: body.autoIndices, playlistQueue: body.playlistQueue,
-                                        origin: body.origin?.validated(count: body.tracks.count))
+                                        origin: body.origin?.validated(count: body.tracks.count), marks: body.marks ?? QueueMarks())
         return validated(snapshot)
     }
 
@@ -320,7 +340,7 @@ enum SnapshotCodec {
               snapshot.order.indices.contains(snapshot.pos), let current = snapshot.current,
               snapshot.position.isFinite, snapshot.position >= 0,
               current.durationMs == 0 || snapshot.position <= Double(current.durationMs) / 1000 else { return nil }
-        guard snapshot.playlistQueue?.valid(count: n) != false else { return nil }
+        guard snapshot.playlistQueue?.valid(count: n) != false, snapshot.marks.kept(in: snapshot.order) == snapshot.marks else { return nil }
         if let indices = snapshot.autoIndices {
             let rows = Set(indices)
             guard rows.count == indices.count, rows.isSubset(of: snapshot.order) else { return nil }
@@ -366,6 +386,7 @@ enum SnapshotRestore {
         var automatic: Set<Int> = []
         var playlistQueue: PlaylistQueue? = nil
         var origin: PlaybackOrigin? = nil
+        var marks = QueueMarks()
     }
 
     /// Ближайшая доступная позиция: сама, потом вперёд, потом назад. Никого нет — nil. Ничего не удаляет.
@@ -387,12 +408,12 @@ enum SnapshotRestore {
     /// Очередь для восстановления. В сети ничего не удаляем; в офлайне недоступные треки уходят из очереди, индексы и
     /// порядок пересчитываются. Некого играть в офлайне — nil; в сети остаёмся на прежнем месте.
     static func queue(tracks: [Track], order: [Int], pos: Int, offline: Bool, automatic: Set<Int> = [], playlistQueue: PlaylistQueue? = nil,
-                      origin: PlaybackOrigin? = nil, isAvailable: (Track) -> Bool) -> Queue? {
+                      origin: PlaybackOrigin? = nil, marks: QueueMarks = .init(), isAvailable: (Track) -> Bool) -> Queue? {
         guard order.allSatisfy({ tracks.indices.contains($0) }) else { return nil }
         let at = nearestAvailable(order.map { tracks[$0] }, pos: pos, isAvailable: isAvailable)
         if at == nil, offline { return nil }
         let target = at ?? pos
-        guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos, automatic: automatic, playlistQueue: playlistQueue, origin: origin) }
+        guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos, automatic: automatic, playlistQueue: playlistQueue, origin: origin, marks: marks.kept(in: order)) }
         var remap: [Int: Int] = [:]
         var kept: [Track] = []
         for (index, track) in tracks.enumerated() where isAvailable(track) {
@@ -403,6 +424,6 @@ enum SnapshotRestore {
         guard order.indices.contains(target), let now = remap[order[target]], let newPos = newOrder.firstIndex(of: now) else { return nil }
         return Queue(tracks: kept, order: newOrder, pos: newPos, moved: target != pos,
                      automatic: Set(automatic.compactMap { remap[$0] }), playlistQueue: playlistQueue?.remapped(remap),
-                     origin: origin?.remapped(remap))
+                     origin: origin?.remapped(remap), marks: marks.kept(in: order).remapped(remap))
     }
 }

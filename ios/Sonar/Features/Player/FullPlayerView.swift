@@ -1885,7 +1885,7 @@ struct QueueSheet: View {
                                         HStack {
                                             SonarIcon(.check, size: 16)
                                                 .foregroundStyle(selected.contains(entry) ? Theme.accent : Theme.textTertiary)
-                                            row(upcoming[offset], automatic: engine.autoIndices.contains(entry.trackIndex))
+                                            plannedRow(upcoming[offset], entry: entry, offset: offset, automatic: engine.autoIndices.contains(entry.trackIndex))
                                         }
                                     }
                                     .buttonStyle(.plain)
@@ -2046,11 +2046,55 @@ struct QueueSheet: View {
     @ViewBuilder private func rowActions(_ entry: QueueUpcomingSelection?, offset: Int) -> some View {
         let first = engine.holdsNextForEdit ? 1 : 0
         if let entry, !engine.inRoom, !engine.playbackBlocked, offset >= first {
+            if engine.canPlanQueue {
+                if offset > first { Button(t("Следующим")) { schedule(entry, at: .next) } }
+                if engine.plan(.album, moving: entry) != nil {
+                    Button(t("После этого альбома")) { schedule(entry, at: .album) }
+                }
+                if engine.plan(.manual, moving: entry) != nil {
+                    Button(t("После ручных")) { schedule(entry, at: .manual) }
+                }
+                pinAction([entry])
+            }
             if offset > first { Button(t("Выше")) { editRow(entry, step: -1) } }
             if offset + 1 < engine.order.count - engine.pos - 1 {
                 Button(t("Ниже")) { editRow(entry, step: 1) }
             }
             Button(t("Убрать из очереди"), role: .destructive) { editRow(entry, step: nil) }
+        }
+    }
+
+    private func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
+        engine.schedule(entry, at: placement)
+        pendingUndo = nil
+        if voiceOver { requestedFocus = .row(entry) }
+    }
+
+    @ViewBuilder private func pinAction(_ entries: Set<QueueUpcomingSelection>) -> some View {
+        if !entries.isEmpty && engine.canPlanQueue {
+            let pinned = entries.allSatisfy { engine.queueMarks.pinned.contains($0.trackIndex) }
+            Button(pinned ? t("Снять закрепление треков") : t("Закрепить перед перемешиванием")) {
+                engine.pinQueue(entries, on: !pinned)
+                pendingUndo = nil
+                stopChoosing()
+                if voiceOver, let first = entries.min(by: {
+                    (engine.upcomingOffset(for: $0) ?? .max) < (engine.upcomingOffset(for: $1) ?? .max)
+                }) { requestedFocus = .row(first) }
+            }
+        }
+    }
+
+    @ViewBuilder private func plannedRow(_ track: Track, entry: QueueUpcomingSelection?, offset: Int, automatic: Bool) -> some View {
+        if let entry, engine.queueMarks.pinned.contains(entry.trackIndex) {
+            HStack(spacing: Sp.s2) {
+                VStack {
+                    SonarIcon(.pin, size: 14)
+                    Text(String(offset + 1)).sonarFont(.meta)
+                }.foregroundStyle(textAccent).accessibilityLabel(t("Закреплённые треки"))
+                row(track, automatic: automatic)
+            }
+        } else {
+            row(track, automatic: automatic)
         }
     }
 
@@ -2098,6 +2142,15 @@ struct QueueSheet: View {
                 Spacer()
                 Text(String(selected.count)).monospacedDigit()
                 Menu {
+                    pinAction(selected)
+                    if selected.count == 1, let entry = selected.first, engine.canPlanQueue {
+                        if engine.plan(.album, moving: entry) != nil {
+                            Button(t("После этого альбома")) { schedule(entry, at: .album); stopChoosing() }
+                        }
+                        if engine.plan(.manual, moving: entry) != nil {
+                            Button(t("После ручных")) { schedule(entry, at: .manual); stopChoosing() }
+                        }
+                    }
                     Button(t("Следующими")) { apply(selected, .first) }.disabled(selected.isEmpty)
                     Button(t("В конец очереди")) { apply(selected, .last) }.disabled(selected.isEmpty)
                     if !selected.isEmpty && selected != editable {
@@ -2149,8 +2202,9 @@ struct QueueSheet: View {
         return Button {
             guard let live = engine.upcomingOffset(for: selection) else { return }
             engine.jump(toUpcoming: live)
-        } label: { row(track, automatic: automatic) }
+        } label: { plannedRow(track, entry: selection, offset: offset, automatic: automatic) }
         .buttonStyle(.plain)
+        .contextMenu { rowActions(selection, offset: offset) }
         .trackSwipe(.queue, track: track, handle: { action in
             guard let live = engine.upcomingOffset(for: selection) else { return }
             swiped(action, track: track, offset: live)
@@ -2171,7 +2225,7 @@ struct QueueSheet: View {
             engine.message = "Убрано из очереди: «\(track.title)»"
         case .play_next:
             withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: false) }
-            engine.message = "Следующим: «\(track.title)»"
+            engine.message = engine.repeatHint ?? "Следующим: «\(track.title)»"
         case .enqueue:
             withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: true) }
             engine.message = "В конце очереди: «\(track.title)»"

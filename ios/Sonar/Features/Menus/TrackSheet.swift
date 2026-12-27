@@ -162,10 +162,15 @@ struct TrackSheet: View {
                                 ])
                             }
                         }
-                        SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
+                        SheetMenuRow(icon: .next, title: t("Следующим"), subtitle: engine.repeatHint ?? t("Сыграет после текущего")) {
                             guard permitted() else { return }
                             engine.enqueue(track, next: true, occurrence: item.occurrence)
-                            done("Сыграет следующим")
+                            done(engine.repeatHint ?? t("Сыграет следующим"))
+                        }
+                        if engine.canPlanQueue, track.available, !RemovedTracks.shared.refs.contains(track.ref),
+                           OfflineMode.shared.filter.isAvailable(track.ref) {
+                            planRow(.album, title: t("После этого альбома"))
+                            planRow(.manual, title: t("После ручных"))
                         }
                         if fromFullPlayer, isCurrent, engine.quality != nil {
                             playbackQualityRow(PlayerPlaybackQualityLabel.display(engine.quality) ?? (engine.isHLS ? "HLS" : t("Что реально играет")))
@@ -638,6 +643,16 @@ struct TrackSheet: View {
         let router = self.router
         dismiss()
         CoverSaveAction.run(url) { router.say($0) }
+    }
+
+    @ViewBuilder private func planRow(_ placement: QueuePlan.Placement, title: String) -> some View {
+        if engine.plan(placement) != nil {
+            SheetMenuRow(icon: .queue, title: title, subtitle: engine.repeatHint) {
+                guard permitted(), engine.plan(placement) != nil else { return }
+                engine.enqueue(track, next: false, occurrence: item.occurrence, placement: placement)
+                done(engine.repeatHint ?? title)
+            }
+        }
     }
 
     private func done(_ message: String?) {

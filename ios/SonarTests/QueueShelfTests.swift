@@ -11,7 +11,7 @@ final class QueueShelfTests: XCTestCase {
         }
         return PlaybackSnapshot(tracks: rows, order: [3, 2, 1, 0], pos: 1, position: 41.25, context: "Альбом",
                                 shuffle: true, repeatMode: .all, autoRefs: [], autoIndices: [0],
-                                origin: .album("scalb:a", count: 4))
+                                origin: .album("scalb:a", count: 4), marks: .init(manual: [1], pinned: [0,1]))
     }
 
     @MainActor func testTwoQueuesRoundTripDuplicatePositionAndDelete() async throws {
@@ -37,6 +37,7 @@ final class QueueShelfTests: XCTestCase {
         XCTAssertTrue(saved.shuffle)
         XCTAssertEqual(saved.repeatMode, .all)
         XCTAssertEqual(saved.automatic, [0])
+        XCTAssertEqual(saved.marks, snapshot().marks)
         XCTAssertTrue(saved.tracks.allSatisfy { $0.url == nil && $0.coverURL?.contains("token") != true })
         let wrong = try? await cold.recall(first, in: .init(owner: root, account: "b"))
         XCTAssertNil(wrong)
@@ -60,11 +61,13 @@ final class QueueShelfTests: XCTestCase {
         XCTAssertEqual(local.origin?.albumRow(local.order[local.pos])?.number, 2)
         XCTAssertEqual(local.position, 0)
         XCTAssertTrue(local.automatic.isEmpty)
+        XCTAssertEqual(local.marks, .init(manual: [0], pinned: [0]))
         let same = try XCTUnwrap(QueueShelf.restorable(saved, offline: true) { $0.ref == "sc:a" })
         XCTAssertEqual(same.order, [1, 0])
         XCTAssertEqual(same.pos, 0)
         XCTAssertEqual(same.position, 41.25)
         XCTAssertEqual(same.automatic, [0])
+        XCTAssertEqual(same.marks, .init(pinned: [0]))
     }
 
     @MainActor func testDamagedPrivateOrExcessiveQueueCannotReplaceAnother() async throws {

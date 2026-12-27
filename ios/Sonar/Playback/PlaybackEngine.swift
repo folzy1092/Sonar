@@ -350,6 +350,7 @@ final class PlaybackEngine {
     let equalizer = EqualizerStudio()
     /// Треки, дописанные «Авто похожими» (в очереди — отдельным блоком).
     private(set) var autoIndices: Set<Int> = []
+    private(set) var queueMarks = QueueMarks()
     /// Сейчас играет Sonar Mix или «Волна по треку» — для кнопки ▶/⏸ на Главной.
     private(set) var isWave = false
     /// Играет подборка «Для тебя» (`PlaylistScreen` `.mix`) — имя сохранённой очереди «<подборка> · 1 дек» (COMMUNITY Э10).
@@ -962,6 +963,7 @@ final class PlaybackEngine {
     /// Номер очереди: «Авто похожие» не дописывают в очередь, которую уже заменили.
     @ObservationIgnored private var queueId = 0 {
         didSet {
+            queueMarks = QueueMarks()
             stopAutoplayRequest()
             if let tempoRefill, tempoRefill.queue != queueId { clearTempoRefill() }
         }
@@ -1428,6 +1430,7 @@ final class PlaybackEngine {
             shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoIndices = snapshot.automatic
             isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
             queueId += 1; deadQueue = ""; lastFailedRef = nil
+            queueMarks = snapshot.marks
             removeFutureAutoplay(restoring: true)
             if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: snapshot.position) }
             selectPrivacy(snapshot.privacy)
@@ -2068,10 +2071,19 @@ final class PlaybackEngine {
         guard refreshPlaylistQueue() else { return }
         touch()
         shuffle.toggle()
-        guard let next = QueueMath.toggledOrder(order, pos: pos, shuffle: shuffle) else { return }
-        order = next.order
-        pos = next.pos
-        dropPreload()
+        if holdsNextForEdit || order.dropFirst(pos + 1).contains(where: queueMarks.pinned.contains) {
+            guard order.indices.contains(pos),
+                  let next = QueuePlan.arranged(order, pos: pos, hold: holdsNextForEdit, pins: queueMarks.pinned,
+                                                refs: tracks.map(\.ref), shuffle: shuffle),
+                  let at = next.firstIndex(of: order[pos]) else { shuffle.toggle(); return }
+            order = next
+            pos = at
+        } else {
+            guard let next = QueueMath.toggledOrder(order, pos: pos, shuffle: shuffle) else { return }
+            order = next.order
+            pos = next.pos
+        }
+        if !holdsNextForEdit { dropPreload() }
         saveSnapshot(force: true)
     }
 
@@ -2444,14 +2456,14 @@ final class PlaybackEngine {
     private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom ? .varispeed : .timeDomain }
 
     /// «Следующим» / «В очередь».
-    func enqueue(_ track: Track, next: Bool, occurrence: PlaylistOccurrence? = nil) {
+    func enqueue(_ track: Track, next: Bool, occurrence: PlaylistOccurrence? = nil, placement: QueuePlan.Placement? = nil) {
         let link: PlaylistQueue.Link?
         if let occurrence {
             guard occurrence.ref == track.ref, occurrence.blockedReason == nil,
                   let list = PlaylistStore.shared.playlist(occurrence.playlistID) else { return }
             link = list.owner == nil && !list.isCollab ? PlaylistQueue.Link(list, itemID: occurrence.itemID, primary: false) : nil
         } else { link = nil }
-        enqueue(track, next: next, link: link)
+        enqueue(track, next: next, link: link, placement: placement)
     }
 
     func enqueue(_ rows: [PlaylistSpot], from playlist: SonarPlaylist?, next: Bool) {
@@ -2471,7 +2483,13 @@ final class PlaybackEngine {
         }
     }
 
-    private func enqueue(_ track: Track, next: Bool, link: PlaylistQueue.Link?) {
+    private func enqueue(_ track: Track, next: Bool, link: PlaylistQueue.Link?, placement: QueuePlan.Placement? = nil) {
+        let planned: Int?
+        if let placement {
+            guard refreshPlaylistQueue(), let at = plan(placement), track.available,
+                  !RemovedTracks.shared.refs.contains(track.ref), !OfflineFlag.isOn || Self.isLocal(track.ref) else { return }
+            planned = at
+        } else { planned = nil }
         if RemoteControl.shared.forwardEnqueue(track, next: next) { return }
         if link == nil, let offset = BlendPartyStore.shared.automaticOffset(for: track.ref) {
             // Отдать уже зарезервированное вхождение человеку без перезагрузки играющей B.
@@ -2480,7 +2498,7 @@ final class PlaybackEngine {
         }
         touch()
         tempoQueueRevision &+= 1
-        let protect = next && protectingPartyNext
+        let protect = holdsNextForEdit && order.indices.contains(pos + 1)
         if let link {
             if playlistQueue == nil {
                 bindPlaylist(PlaylistQueue(), origin: homeOrigin)
@@ -2489,8 +2507,13 @@ final class PlaybackEngine {
             playlistQueue?.links[tracks.count] = link
         }
         tracks.append(track)
-        order = QueueMath.enqueue(order: order, pos: protect ? pos + 1 : pos, newIndex: tracks.count - 1, next: next)
-        if next && !protect { dropPreload() }
+        queueMarks.manual.insert(tracks.count - 1)
+        if let planned {
+            order.insert(tracks.count - 1, at: planned)
+        } else {
+            order = QueueMath.enqueue(order: order, pos: protect ? pos + 1 : pos, newIndex: tracks.count - 1, next: next)
+        }
+        if (next || planned != nil) && !protect { dropPreload() }
         if order.count == 1 {
             pos = 0
             selectPrivacy()
@@ -2556,13 +2579,13 @@ final class PlaybackEngine {
     }
 
     func removeUpcoming(_ offset: Int) {
-        guard !(offset == 0 && protectingPartyNext) else { return }
+        guard !(offset == 0 && holdsNextForEdit) else { return }
         let next = QueueMath.removeUpcoming(order: order, pos: pos, offset: offset)
         guard next != order else { return }
         let removed = order[pos + 1 + offset]
         touch()
         tempoQueueRevision &+= 1
-        if !protectingPartyNext { dropPreload() }
+        if !holdsNextForEdit { dropPreload() }
         order = next
         playlistQueue?.edited([removed], removed: true)
         BlendPartyStore.shared.removed(removed)
@@ -2572,12 +2595,15 @@ final class PlaybackEngine {
     /// Трек «Далее» — сразу следующим или в конец очереди (жесты в очереди).
     func moveUpcoming(_ offset: Int, toEnd: Bool) {
         let upcoming = order.dropFirst(pos + 1)
-        guard offset >= 0, offset < upcoming.count else { return }
-        waveSlots.remove(order[pos + 1 + offset])
+        guard offset >= 0, offset < upcoming.count, !(offset == 0 && holdsNextForEdit) else { return }
+        let slot = order[pos + 1 + offset]
+        queueMarks.manual.insert(slot)
+        autoIndices.remove(slot)
+        waveSlots.remove(slot)
         BlendPartyStore.shared.picked(order[pos + 1 + offset])
-        let hold = protectingPartyNext ? 1 : 0
+        let hold = holdsNextForEdit ? 1 : 0
         let next = QueueMath.moveUpcoming(order: order, pos: pos + hold, offset: offset - hold, toEnd: toEnd)
-        guard next != order else { return }
+        guard next != order else { saveSnapshot(force: true); return }
         touch()
         tempoQueueRevision &+= 1
         if hold == 0 { dropPreload() }
@@ -3617,7 +3643,10 @@ final class PlaybackEngine {
     private func removeFutureAutoplay(restoring: Bool = false) {
         guard !SettingsStore.shared.bool("general.similar_autoplay"), !inRoom, !isWave,
               walk == nil, scopedTempoTarget == nil else { return }
-        let kept = QueueAutoplay.withoutUpcoming(order, pos: pos, automatic: autoIndices)
+        let unpinned = autoIndices.subtracting(queueMarks.pinned)
+        let kept = queueMarks.pinned.isEmpty
+            ? QueueAutoplay.withoutUpcoming(order, pos: pos, automatic: autoIndices)
+            : QueueAutoplay.withoutUpcoming(order, pos: pos, automatic: unpinned)
         guard kept != order else { return }
         if !restoring {
             tempoQueueRevision &+= 1
@@ -3886,12 +3915,15 @@ final class PlaybackEngine {
     private func rebuildWave() {
         guard isWave, order.indices.contains(pos) else { return }
         let keep = min(order.count, pos + 2)
-        let gone = order[keep...].filter(waveSlots.contains)
+        let gone = order[keep...].filter { waveSlots.contains($0) && !queueMarks.pinned.contains($0) }
         guard !gone.isEmpty else { return }
         if let preloaded, preloaded.pos >= keep { dropPreload() }
-        order = Array(order[..<keep]) + order[keep...].filter { !waveSlots.contains($0) }
+        let removed = Set(gone)
+        order = Array(order[..<keep]) + order[keep...].filter { !removed.contains($0) }
         wave.unserve(gone.map { tracks[$0] })
+        let retained = queueMarks.kept(in: order)
         queueId += 1
+        queueMarks = retained
         topUpWave()
     }
 
@@ -4289,7 +4321,7 @@ final class PlaybackEngine {
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
                                 shuffle: shuffle, repeatMode: repeatMode, autoRefs: indices.map { tracks[$0].ref },
                                 source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices, playlistQueue: playlistQueue,
-                                origin: playingPreview ? nil : homeOrigin, privacy: privacy)
+                                origin: playingPreview ? nil : homeOrigin, privacy: privacy, marks: queueMarks.kept(in: order))
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -4337,6 +4369,7 @@ final class PlaybackEngine {
         repeatMode = snapshot.repeatMode
         autoIndices = snapshot.automatic
         queueId += 1
+        queueMarks = snapshot.marks
         deadQueue = ""
         if let track = current { pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: snapshot.position) }
         if let wave {
@@ -4438,12 +4471,12 @@ final class PlaybackEngine {
     private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode, roomTempo: RoomQueueReturn.Tempo? = nil) {
         let offline = OfflineFlag.isOn
         guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
-                                                automatic: saved.automatic, playlistQueue: saved.playlistQueue, origin: saved.origin,
+                                                automatic: saved.automatic, playlistQueue: saved.playlistQueue, origin: saved.origin, marks: saved.marks,
                                                 isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
         let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
                                      position: queue.moved ? 0 : saved.position, context: saved.context,
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
-                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin)
+                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin, marks: queue.marks)
         guard let snapshot = candidate.restored(mode) else { return }
         install(snapshot, moved: queue.moved, roomTempo: roomTempo, named: false)
     }
@@ -4460,6 +4493,7 @@ final class PlaybackEngine {
         // волна без новой сессии не продолжается (`SnapshotSource`): поднимается обычной очередью с тем же названием
         isMix = snapshot.source == .mix
         queueId += 1
+        queueMarks = snapshot.marks
         if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
         if !named { removeFutureAutoplay(restoring: true) }
         selectPrivacy(snapshot.privacy)
@@ -6169,5 +6203,60 @@ extension PlaybackEngine {
         let formats = try await track.load(.formatDescriptions)
         guard formats.count == 1, let format = formats.first else { return nil }
         return CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee.mSampleRate
+    }
+}
+
+extension PlaybackEngine {
+    var canPlanQueue: Bool {
+        !inRoom && !playbackBlocked && !RemoteControl.shared.isActive && !BlendPartyStore.shared.isActive &&
+            !isRecapQueue && current != nil
+    }
+
+    func plan(_ placement: QueuePlan.Placement, moving selection: QueueUpcomingSelection? = nil) -> Int? {
+        guard canPlanQueue else { return nil }
+        var remaining = order
+        if let selection {
+            guard let offset = upcomingOffset(for: selection), offset >= (holdsNextForEdit ? 1 : 0) else { return nil }
+            remaining.remove(at: pos + 1 + offset)
+        }
+        return QueuePlan.slot(placement, tracks: tracks, order: remaining, pos: pos, hold: holdsNextForEdit,
+                              origin: homeOrigin, manual: queueMarks.manual, automatic: autoIndices)
+    }
+
+    var repeatHint: String? {
+        repeatMode == .one ? t("Повтор трека включён. Для перехода нажми «Далее».") : nil
+    }
+
+    func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
+        guard refreshPlaylistQueue(), let at = plan(placement, moving: entry),
+              let offset = upcomingOffset(for: entry), playlistAllows(entry.trackIndex) else { return }
+        let slot = entry.trackIndex, row = tracks[slot]
+        guard row.available, !RemovedTracks.shared.refs.contains(row.ref), !OfflineFlag.isOn || Self.isLocal(row.ref) else { return }
+        var next = order
+        next.remove(at: pos + 1 + offset)
+        next.insert(slot, at: at)
+        autoIndices.remove(slot)
+        waveSlots.remove(slot)
+        queueMarks.manual.insert(slot)
+        applyUpcoming(next)
+        if let repeatHint { message = repeatHint }
+    }
+
+    func pinQueue(_ selected: Set<QueueUpcomingSelection>, on: Bool) {
+        guard canPlanQueue, refreshPlaylistQueue(), !selected.isEmpty else { return }
+        let start = pos + (holdsNextForEdit ? 2 : 1)
+        let slots = Set(selected.map { $0.trackIndex })
+        guard selected.allSatisfy({ $0.queue == queueId }), slots.isSubset(of: order.dropFirst(start)) else { return }
+        if on {
+            queueMarks.pinned.formUnion(slots)
+            if let ordered = QueuePlan.arranged(order, pos: pos, hold: holdsNextForEdit, pins: queueMarks.pinned,
+                                                refs: tracks.map { $0.ref }, shuffle: nil) {
+                applyUpcoming(ordered)
+            }
+        } else {
+            queueMarks.pinned.subtract(slots)
+            touch()
+            saveSnapshot(force: true)
+        }
     }
 }

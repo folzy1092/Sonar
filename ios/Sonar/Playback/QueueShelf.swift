@@ -107,7 +107,7 @@ extension QueueShelf {
               snapshot.order.contains(where: { snapshot.tracks.indices.contains($0) && available(snapshot.tracks[$0]) }),
               let queue = SnapshotRestore.queue(tracks: snapshot.tracks, order: snapshot.order, pos: snapshot.pos,
                                                  offline: offline, automatic: snapshot.automatic.intersection(snapshot.order),
-                                                 playlistQueue: snapshot.playlistQueue, origin: snapshot.origin, isAvailable: available)
+                                                 playlistQueue: snapshot.playlistQueue, origin: snapshot.origin, marks: snapshot.marks, isAvailable: available)
         else { return nil }
         var saved = snapshot
         saved.tracks = queue.tracks
@@ -117,6 +117,7 @@ extension QueueShelf {
         saved.autoIndices = queue.automatic.sorted()
         saved.playlistQueue = queue.playlistQueue
         saved.origin = queue.origin
+        saved.marks = queue.marks
         return saved
     }
 }
