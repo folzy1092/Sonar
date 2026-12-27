@@ -432,18 +432,27 @@ def local_player(page, folder):
             if "офлайн" not in str(e):
                 raise
             report["checks"]["offline"] = "blocked"
+    dev = os.getenv("GITHUB_REF") == "refs/heads/dev"
+    if dev and invoke(page, "liked_refs"):
+        raise RuntimeError("Expected a clean guest before checking local hearts")
     covers = {"Dark": "#242424", "Light": "#ededed"}
     for title, color in covers.items():
         fixture(page, folder, title, color)
     invoke(page, "set_setting", key="storage.music_folders", value=[str(folder)])
     invoke(page, "local_rescan")
     assert len(invoke(page, "local_tracks")) == 2
-    if os.getenv("GITHUB_REF") == "refs/heads/dev":
+    if dev:
         with check(page, "WIN-A02"):
             legacy_queue(page)
     for title in covers:
         with check(page, title):
             inspect_track(page, title)
+            if dev:
+                # Сценарий сердечка сам добавил этот WAV. Вернуть исходное
+                # состояние через тот же контрол до проверки пустой базы T08.
+                expect(page.locator(".side h1[data-fx-title]")).to_have_text(title)
+                page.locator(".on-cover.on").click()
+                page.wait_for_function("async () => !(await window.__TAURI_INTERNALS__.invoke('liked_refs')).length")
         if page.locator(".fs").is_visible():
             page.keyboard.press("Escape")
 
