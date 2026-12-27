@@ -67,6 +67,7 @@ class FriendsStore(
     private val isOffline: () -> Boolean,
     private val hasSession: () -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val ownerGeneration: () -> Long = { 0L },
 ) {
     /** Часы сервера из ответа `/friends/now` и наши часы в тот момент — для досчёта позиции трека друга. */
     data class NowClock(val serverNow: Long = 0, val receivedAt: Long = 0)
@@ -155,6 +156,28 @@ class FriendsStore(
     suspend fun relation(username: String): FriendRelation {
         if (!hasSession()) throw SocialErrors.signedOut()
         return api.relation(username)
+    }
+
+    /** Проекция строится на сервере, без подстановки данных владельца или другого режима. */
+    suspend fun preview(viewer: ProfileViewer, username: String): FriendProfile? = current {
+        val profile = api.preview(viewer)
+        if (viewer == ProfileViewer.Blocked) {
+            if (profile != null) throw ApiError.badResponse
+        } else if (profile == null || !profile.username.equals(username, ignoreCase = true)) throw ApiError.badResponse
+        profile
+    }
+
+    suspend fun previewLikes(viewer: ProfileViewer, after: Int): FriendLikesPage = current {
+        api.previewLikes(viewer, after)
+    }
+
+    private suspend fun <T> current(request: suspend () -> T): T {
+        requireClient()
+        val generation = ownerGeneration()
+        val revision = seq.get()
+        val result = request()
+        if (generation != ownerGeneration() || revision != seq.get() || !available) throw CancellationException()
+        return result
     }
 
     /** Шапка публичного профиля глазами меня; `null` — нет входа, офлайн или сервер не ответил. */

@@ -9,6 +9,7 @@ import com.folzy.sonar.core.model.Track
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 // Друзья: модели ответов сервера и запросы — порт моделей `ios/Sonar/Core/Account/Friends.swift` (на ПК — типы в
@@ -102,6 +103,12 @@ data class ServerTaste(
 @Serializable
 data class FriendLikesPage(val count: Int, val tracks: List<InboxCard> = emptyList(), val next: Int? = null)
 
+enum class ProfileViewer(val segment: String, val title: String, val hint: String) {
+    Guest("guest", "Гость", "Так твой профиль увидят по ссылке"),
+    Friend("friend", "Друг", "Так твой профиль увидят друзья"),
+    Blocked("blocked", "В блокировке", "Если ты заблокировал человека"),
+}
+
 /** Нужное из `PublicProfile` (API.md §1): шапка, что играет, друзья, лучшие артисты, любимые, плейлисты. */
 @Serializable
 data class FriendProfile(
@@ -117,7 +124,27 @@ data class FriendProfile(
     @SerialName("playlist_count") val playlistCount: Int? = null,
     /** Сервер шлёт `true` только если у человека есть Sonar Deep (значок «Deep» у имени). */
     val deep: Boolean? = null,
+    @SerialName("last_played") val lastPlayed: Last? = null,
+    val stats: Stats? = null,
+    @SerialName("listening_rhythm") val rhythm: List<Int>? = null,
+    @SerialName("top_tracks") val topTracks: List<InboxCard>? = null,
+    val showcase: List<Showcase> = emptyList(),
 ) {
+    @Serializable
+    data class Last(val track: Now, val at: Long)
+
+    @Serializable
+    data class Stats(
+        val plays: Long,
+        @SerialName("total_ms") val totalMs: Long,
+        val tracks: Long,
+        val artists: Long,
+        @SerialName("streak_days") val streakDays: Int,
+    )
+
+    @Serializable
+    data class Showcase(val title: String, val subtitle: String = "", @SerialName("cover_url") val coverUrl: String? = null)
+
     @Serializable
     data class Now(
         val ref: String? = null,
@@ -185,6 +212,10 @@ interface FriendsApi {
     suspend fun block(username: String)
 
     suspend fun unblock(username: String)
+
+    suspend fun preview(viewer: ProfileViewer): FriendProfile?
+
+    suspend fun previewLikes(viewer: ProfileViewer, after: Int): FriendLikesPage
 
     suspend fun profile(username: String): FriendProfile
 
@@ -263,6 +294,25 @@ class ApiFriends(private val client: ApiClient) : FriendsApi {
     override suspend fun block(username: String) = client.call("POST", "users/${path(username)}/block")
 
     override suspend fun unblock(username: String) = client.call("DELETE", "users/${path(username)}/block")
+
+    override suspend fun preview(viewer: ProfileViewer): FriendProfile? {
+        val body = get("friends/preview/${viewer.segment}", JsonObject.serializer())
+        if (viewer == ProfileViewer.Blocked) {
+            if (body.size != 1 || body["visible"] != JsonPrimitive(false)) throw ApiError.badResponse
+            return null
+        }
+        if (body.keys.any { it in setOf("visible", "private", "mutual", "taste") }) throw ApiError.badResponse
+        return try {
+            SonarJson.decodeFromJsonElement(FriendProfile.serializer(), body)
+        } catch (_: IllegalArgumentException) {
+            throw ApiError.badResponse
+        }
+    }
+
+    override suspend fun previewLikes(viewer: ProfileViewer, after: Int): FriendLikesPage {
+        if (viewer == ProfileViewer.Blocked || after < 0) throw ApiError.badResponse
+        return get("friends/preview/${viewer.segment}/likes", FriendLikesPage.serializer(), listOf("after" to after.toString()))
+    }
 
     override suspend fun profile(username: String): FriendProfile =
         get("public/users/${path(username)}", FriendProfile.serializer())

@@ -112,6 +112,8 @@ class FriendsStoreTest {
         override suspend fun remove(username: String) = record("remove:$username")
         override suspend fun block(username: String) = record("block:$username")
         override suspend fun unblock(username: String) = record("unblock:$username")
+        override suspend fun preview(viewer: ProfileViewer): FriendProfile? = null
+        override suspend fun previewLikes(viewer: ProfileViewer, after: Int) = FriendLikesPage(0)
         override suspend fun profile(username: String): FriendProfile = FriendProfile(username).also { record("profile:$username") }
         override suspend fun likes(username: String, after: Int): FriendLikesPage = FriendLikesPage(0).also { record("likes:$username:$after") }
         override suspend fun taste(username: String): ServerTaste? = tasteBody.also { record("taste:$username") }
@@ -321,6 +323,46 @@ class ApiFriendsTest {
     }
 
     private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
+
+    @Test
+    fun previewHasNoViewerIdentityAndNoOwnerFallback() = runBlocking<Unit> {
+        val api = api()
+        val store = FriendsStore(api, { false }, { true })
+        server.enqueue(json("""{"username":"ann","showcase":[],"last_played":{"track":{"title":"A","artist":"B"},"at":5}}"""))
+        val guest = store.preview(ProfileViewer.Guest, "ann")!!
+        assertEquals("A", guest.lastPlayed?.track?.title)
+        assertNull(guest.likes)
+        val request = server.takeRequest()
+        assertEquals("/api/friends/preview/guest", request.url.encodedPath)
+        assertNull(request.url.query)
+        assertEquals("Bearer tok", request.headers["Authorization"])
+        server.enqueue(json("""{"username":"ann","likes":{"count":2,"tracks":[{"ref":"sc:1","title":"A","artist":"B"}]}}"""))
+        assertEquals(2, store.preview(ProfileViewer.Friend, "ann")!!.likes!!.count)
+        assertEquals("/api/friends/preview/friend", server.takeRequest().url.encodedPath)
+        server.enqueue(json("""{"count":2,"tracks":[{"ref":"sc:2","title":"C","artist":"D"}],"next":null}"""))
+        assertEquals("C", store.previewLikes(ProfileViewer.Friend, 1).tracks.single().title)
+        val page = server.takeRequest()
+        assertEquals("/api/friends/preview/friend/likes", page.url.encodedPath)
+        assertEquals("after=1", page.url.query)
+        server.enqueue(json("""{"visible":false}"""))
+        assertNull(store.preview(ProfileViewer.Blocked, "ann"))
+        assertEquals("/api/friends/preview/blocked", server.takeRequest().url.encodedPath)
+        assertFailsWith<ApiError> { store.previewLikes(ProfileViewer.Blocked, 0) }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun previewRejectsWrongAccountAndUnexpectedProjections() = runBlocking<Unit> {
+        val store = FriendsStore(api(), { false }, { true })
+        server.enqueue(json("""{"username":"old"}"""))
+        assertFailsWith<ApiError> { store.preview(ProfileViewer.Guest, "ann") }
+        server.enqueue(json("""{"username":"ann","private":["likes"]}"""))
+        assertFailsWith<ApiError> { store.preview(ProfileViewer.Friend, "ann") }
+        server.enqueue(json("""{"visible":false,"username":"ann"}"""))
+        assertFailsWith<ApiError> { store.preview(ProfileViewer.Blocked, "ann") }
+        server.enqueue(MockResponse.Builder().code(404).build())
+        assertFailsWith<ApiError> { store.previewLikes(ProfileViewer.Guest, 1) }
+    }
 
     @Test
     fun listAndRequestsAreParsed() = runBlocking<Unit> {

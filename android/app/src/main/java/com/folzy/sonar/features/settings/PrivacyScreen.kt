@@ -13,6 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.folzy.sonar.R
@@ -38,6 +41,8 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
     val reliability by SonarApp.reliabilityConsent.state.collectAsState()
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var preview by remember(owner) { mutableStateOf(false) }
     val direction = LocalLayoutDirection.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -91,8 +96,11 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
                     if (index > 0) RowDivider()
                     AudienceRow(privacy, row, values)
                 }
+                RowDivider()
+                ActionRow(t(if (preview) "Закрыть" else "Как видят мой профиль"), onClick = { preview = !preview })
             }
         }
+        if (preview) item("profile-preview") { ProfilePreview() }
         item {
             SettingsSection(title = t("Комнаты и сообщения"), footer = t("Кто может писать, звать в комнату и видит её")) {
                 PrivacyKey.social.forEachIndexed { index, row ->

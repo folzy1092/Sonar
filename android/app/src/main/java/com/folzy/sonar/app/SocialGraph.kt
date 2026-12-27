@@ -62,7 +62,7 @@ class SocialGraph(
 
     /** Друзья и заявки (A9): запросы — общий клиент; без входа и в офлайне тихо пусто. */
     val friends: FriendsStore by lazy {
-        FriendsStore(ApiFriends(api()), isOffline = { OfflineFlag.isOn }, hasSession = hasSession)
+        FriendsStore(ApiFriends(api()), isOffline = { OfflineFlag.isOn }, hasSession = hasSession, ownerGeneration = ownerGeneration)
     }
 
     /**
