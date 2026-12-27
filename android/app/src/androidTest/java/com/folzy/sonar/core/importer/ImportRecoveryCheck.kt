@@ -115,6 +115,10 @@ class ImportRecoveryCheck : Instrumentation() {
                         "studio-library" -> checkStudioLibrary(directory)
                         "home-reading" -> checkHomeReading(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+                        "eq-audition" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkEqAudition(targetContext)
+                        }
                         "home-write", "home-restore" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkHomeRelaunch(targetContext, mode == "home-restore")
