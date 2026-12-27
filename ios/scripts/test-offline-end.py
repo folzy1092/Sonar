@@ -149,7 +149,17 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var commands: [Intent] = []
  func transport(_ intent:Intent) { commands.append(intent) }
 }
+@MainActor final class EqProbe {
+ var active = true
+ func resetPreview() { active = false }
+}
 @MainActor final class Engine {
+ let equalizer = EqProbe()
+ var eqScopeUpdates = 0
+ func refreshEqualizerScope() {
+    precondition(!equalizer.active)
+    eqScopeUpdates += 1
+ }
  var finishingPlaylistSlot:Int?
  @discardableResult func refreshPlaylistQueue(continuous:Bool=true)->Bool {true}
  func endPlaylistPass()->Bool {false}
@@ -323,6 +333,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      let e=Engine();e.emitControl(.playing);e.beginInterruption()
      AVAudioSession.ports=[.builtInSpeaker]
      e.route(.categoryChange);e.endInterruption(allow:true)
+     test("смена выхода закрывает сравнение до выбора профиля", !e.equalizer.active && e.eqScopeUpdates == 1)
      test("interruption cannot resume from \(port) on speaker", !e.loadIntent.autoplay && e.player.starts==0)
    }
    for manual in [false,true] {
