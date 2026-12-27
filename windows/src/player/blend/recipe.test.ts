@@ -4,6 +4,8 @@ import type { PreviewBinding } from './saved-preview'
 import type { TransitionPlan } from './planner'
 import { shareRecipe, openRecipe } from './recipe'
 
+import vectors from '../../../../shared/studio/recipes.json'
+
 function pair() {
   const source = { stable: true, durationMs: 120000 }
   const choice: LaneChoice = {
@@ -19,6 +21,15 @@ function pair() {
   return { choice, binding, markers:{start:1, end:31, swap:17 + 1/64}, signal: new AbortController().signal }
 }
 describe('Перенос правки перехода между локальными парами', () => {
+  it.each(vectors)('F08 общий пример для $plan.kind сохраняет точные доли', async v => {
+    const {binding,signal,choice} = pair()
+    binding.read = async ref => new TextEncoder().encode(ref === binding.address.refs[0] ? v.first : v.second).buffer
+    const {vocalPickup, bassSwapBar, ...fields} = v.plan
+    choice.plan = {...choice.plan,...fields,kind:fields.kind as TransitionPlan['kind'],
+      bassSwapBar:bassSwapBar ?? undefined, vocalPickup:vocalPickup ?? undefined}
+    await expect(openRecipe(v.code,binding,choice,signal)).resolves.toEqual(v.markers)
+  })
+
   it('при другой библиотеке и путях переносит только метки и не связывает два экспорта постоянным номером', async () => {
     const {binding, choice, markers, signal} = pair()
     const code = await shareRecipe(binding, choice, markers, signal)
