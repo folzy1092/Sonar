@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.updateAndGet
 // при запуске 1×. Очередь «В темпе трека» переносит выбранную скорость на следующие записи до выхода.
 // **Менять в обоих местах: iOS PlaybackEngine.swift (`applyTrackSound`, `persistTempo`) и здесь.**
 // Сервис (`PlaybackService`) подписан на [state] и применяет его к ExoPlayer и эквалайзеру; экран пишет сюда через
-// `PlayerController`. Реверб, пространство и «звук для этого трека» — не делаем.
+// `PlayerController`. Локальные слои эквалайзера вычисляет EqProfiles.
 
 internal fun SoundState.forNextTrack(tempoSelection: Boolean): SoundState =
     if (tempoSelection) this else copy(rate = 1.0, deckRate = null)
@@ -68,6 +68,11 @@ class SoundPrefs(private val store: SoundStore) {
 
     val state: StateFlow<SoundState> = mutableState.asStateFlow()
 
+    internal val profiles = EqProfiles(store, mutableState.value.eqGains, writeBase = { normalized ->
+        LocalSettings.drop(EqMath.GAINS_KEY)
+        store.putString(EqMath.GAINS_KEY, EqMath.encode(normalized))
+    }, publish = { gains -> mutableState.update { it.copy(eqGains = gains) } })
+
     /** Скорость 0.5…2, только в памяти. При связи тон идёт за ней. */
     fun setRate(value: Double) {
         val rate = SoundMath.clampRate(value)
@@ -107,10 +112,7 @@ class SoundPrefs(private val store: SoundStore) {
 
     /** Кривая эквалайзера: 12 чисел, лишнее и недостающее приводятся (`EqMath.normalize`). */
     fun setEqGains(gains: List<Double>) {
-        val normalized = EqMath.normalize(gains)
-        mutableState.update { it.copy(eqGains = normalized) }
-        LocalSettings.drop(EqMath.GAINS_KEY)
-        store.putString(EqMath.GAINS_KEY, EqMath.encode(normalized))
+        profiles.edit(gains)
     }
 
     fun setEqEnabled(on: Boolean) {
@@ -121,7 +123,8 @@ class SoundPrefs(private val store: SoundStore) {
 
     internal fun reloadProfile() {
         val next = load()
-        mutableState.update { next.copy(rate = it.rate, deckRate = it.deckRate) }
+        profiles.reload(next.eqGains)
+        mutableState.update { next.copy(rate = it.rate, deckRate = it.deckRate, eqGains = it.eqGains) }
     }
 
     private fun load(): SoundState {

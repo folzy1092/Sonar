@@ -270,6 +270,7 @@ class SonarApp : Application() {
 
     private fun selectLocalSettings(id: String?) {
         LocalSettings.select(this, id)
+        com.folzy.sonar.playback.SoundPrefs.of(this).profiles.owner(serverBaseUrl(), id)
         refreshLocalSettings()
     }
 

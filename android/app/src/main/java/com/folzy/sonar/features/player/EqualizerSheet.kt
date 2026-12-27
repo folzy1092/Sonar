@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.EqChoice
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -106,6 +107,12 @@ internal fun EqualizerContent() {
     val prefs = remember { SoundPrefs.of(context) }
     val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
     val sound by prefs.state.collectAsState()
+    val shown by prefs.profiles.state.collectAsState()
+    val mix = shown.compare
+    fun usePreset(name: String, values: List<Double>) {
+        if (mix != null) prefs.profiles.preview(mix.token) { it.choose(EqChoice(name, EqMath.normalize(values))) }
+        else if (prefs.profiles.state.value == shown) prefs.setEqGains(values)
+    }
     val local by LocalSettings.values.collectAsState()
     val localPresets = local[EqualizerUserPresets.KEY] as? String
     var mine by remember(localPresets) {
@@ -137,8 +144,11 @@ internal fun EqualizerContent() {
     ) {
         Header(
             enabled = enabled,
-            canReset = enabled && !EqMath.isFlat(gains),
-            onToggle = prefs::setEqEnabled,
+            canReset = enabled && mix == null && !EqMath.isFlat(gains),
+            onToggle = {
+                mix?.let { preview -> prefs.profiles.finish(preview.token, false) }
+                prefs.setEqEnabled(it)
+            },
             onReset = {
                 selectedCommunity = null
                 prefs.setEqGains(EqMath.flat)
@@ -157,6 +167,8 @@ internal fun EqualizerContent() {
             }
         }
         val selected = selectedCommunity?.takeIf { it.gains == gains }
+        val label = selected?.name ?: current?.let { if (it.builtin) t(it.name) else it.name } ?: t("Свой")
+        EqProfileActions(prefs.profiles, shown, label, enabled)
         CommunityPresets(
             presets = fromCommunity,
             selectedId = selected?.id,
@@ -166,7 +178,7 @@ internal fun EqualizerContent() {
                 if (owner != null) {
                     SonarApp.account.withCurrentOwner(owner.generation) {
                         if (SonarApp.account.user?.id == owner.accountId) {
-                            prefs.setEqGains(preset.gains)
+                            usePreset(preset.name, preset.gains)
                             selectedCommunity = preset
                         }
                     }
@@ -179,7 +191,7 @@ internal fun EqualizerContent() {
             enabled = enabled,
             onApply = {
                 selectedCommunity = null
-                prefs.setEqGains(it.gains)
+                usePreset(if (it in EqMath.presets) t(it.name) else it.name, it.gains)
             },
             onSave = { naming = true },
             onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
@@ -194,7 +206,7 @@ internal fun EqualizerContent() {
                 gains = gains,
                 response = curve,
                 active = active,
-                enabled = enabled,
+                enabled = enabled && mix == null,
                 onActive = { active = it },
                 onGain = { band, db ->
                     val now = prefs.state.value.eqGains
@@ -356,7 +368,7 @@ private fun UserChip(
 }
 
 @Composable
-private fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+internal fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
     Box(
         Modifier
             .height(Ctl.m)

@@ -289,6 +289,23 @@ class PlaybackService : MediaLibraryService() {
             BlendPlayerDeck(first, firstFx.dsp, scope, canPlay = { exo === first || canPrepareNext() }),
             BlendPlayerDeck(second, secondFx.dsp, scope, canPlay = { exo === second || canPrepareNext() }),
         )
+        for ((player, fx) in fxByPlayer) {
+            fx.route.changed = { if (player === exo && player.isPlaying) updateEqOutput() }
+            player.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (mediaItem != null) fx.applyEqualizer(soundFor(player, heardSound()))
+                }
+            })
+        }
+        scope.launch {
+            eqProfiles.state.collect {
+                // Изменение слоя под активным треком не трогает скорость, но может повлиять на дек B.
+                val sound = heardSound()
+                fxByPlayer.forEach { (player, fx) ->
+                    if (player !== exo) fx.applyEqualizer(soundFor(player, sound))
+                }
+            }
+        }
         // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
         scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { applySound(it) } }
         session = MediaLibrarySession.Builder(this, queuePlayers.getValue(first), AutoLibraryCallback(SessionEvents(this), this, scope))
@@ -359,16 +376,28 @@ class PlaybackService : MediaLibraryService() {
     private val rateReturn = BlendRateReturn()
     private var rateReturnJob: Job? = null
 
+    private val eqProfiles by lazy { SoundPrefs.of(this).profiles }
+
+    private fun updateEqOutput() {
+        eqProfiles.route(fxByPlayer[exo]?.route?.current())
+    }
+
+    private fun soundFor(player: ExoPlayer, sound: SoundState): SoundState {
+        val ref = player.currentMediaItem?.mediaId ?: return sound
+        val gains = eqProfiles.forDeck(ref)
+        return if (sound.eqGains == gains) sound else sound.copy(eqGains = gains)
+    }
+
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
     private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
         val state = effectiveSound(own)
-        fxByPlayer.values.forEach { it.applyEqualizer(state) }
+        fxByPlayer.forEach { (player, fx) -> fx.applyEqualizer(soundFor(player, state)) }
         // скоростью дека правит сведение: пока идёт переход — не трогаем, потом `holdRate(false)` решает, что делать
         if (decks.holdingRate || (scopedFixedTempo != null && exo.currentMediaItem?.mediaId != currentTrack?.ref)) return
         // возврат после сведения ещё идёт и человек звук не менял — скоростью правит возврат
         if (!holdSound.shouldWrite(state)) return
         stopRateReturn()
-        fxByPlayer.getValue(exo).apply(exo, state)
+        fxByPlayer.getValue(exo).apply(exo, soundFor(exo, state))
     }
 
     /** Обычная очередь сбрасывает скорость, подбор по звучанию сохраняет выбор слушателя. */
@@ -415,7 +444,7 @@ class PlaybackService : MediaLibraryService() {
     /** Скорость [speed] главному деку с тоном по звуку пользователя (связанный идёт за скоростью, свой — держится). */
     private fun writeDeckSpeed(speed: Double) {
         val sound = heardSound()
-        fxByPlayer.getValue(exo).apply(exo, sound.copy(deckRate = speed))
+        fxByPlayer.getValue(exo).apply(exo, soundFor(exo, sound.copy(deckRate = speed)))
     }
 
     /**
@@ -466,6 +495,9 @@ class PlaybackService : MediaLibraryService() {
         loadLock.release()
         session?.release()
         session = null
+        fxByPlayer.values.forEach { it.route.close() }
+        eqProfiles.playing(null)
+        eqProfiles.route(null)
         queuePlayers.keys.forEach { it.release() }
         mutableHeardRate.value = null
         mutableBlend.value = BlendUiState()
@@ -580,7 +612,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Простой кроссфейд не управляет темпом. На старте B уже играет с личной скоростью и тоном. */
     internal fun prepareCrossfadeSound(player: ExoPlayer) {
-        if (scopedFixedTempo != null) fxByPlayer.getValue(player).apply(player, heardSound())
+        if (scopedFixedTempo != null) fxByPlayer.getValue(player).apply(player, soundFor(player, heardSound()))
     }
 
     internal fun launchFixedTempo(
@@ -1607,6 +1639,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
             if (!loading && !refreshPlaylist(allowFinish = false)) return
+            if (isPlaying) updateEqOutput()
             if (isPlaying && shared?.handoff == true) consumeSharedDecoder(true)
             ticker?.cancel()
             if (!isPlaying) return
@@ -1739,6 +1772,7 @@ class PlaybackService : MediaLibraryService() {
         old.removeListener(events)
         old.setAudioAttributes(MUSIC_ATTRIBUTES, false)
         exo = deck.exo
+        if (exo.isPlaying) updateEqOutput()
         exo.addListener(events)
         exo.setAudioAttributes(MUSIC_ATTRIBUTES, true)
         exo.repeatMode = exoRepeatMode()
@@ -1832,6 +1866,7 @@ class PlaybackService : MediaLibraryService() {
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
+        eqProfiles.playing(track?.ref?.takeUnless { recap.isActive })
         val target = lyricsTarget()
         if (hasLyricsLoop && lyricsLoop?.target != target) {
             clearLyricsLoop()
