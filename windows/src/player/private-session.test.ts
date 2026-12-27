@@ -148,3 +148,13 @@ it('R02 · возврат из временной очереди не откры
   player['saveState']()
   expect(api.savePlayerState).not.toHaveBeenCalled()
 })
+
+it('TRIAL19. Поля истории у принятой деки остаются целыми миллисекундами', () => {
+  Object.assign(player, {pos:1, context:'search', startedAt:1_798_349_543_089 + 1/3, listenedMs:31_158.75})
+  player['finishPlay']()
+  player['finishPlay']()
+  expect(api.recordPlay).toHaveBeenCalledOnce()
+  expect(api.recordPlay).toHaveBeenCalledWith({
+    ref:'sc:13', artist:track.artist, context:'search', played_at:1_798_349_543_089, listened_ms:31_159,
+  },'a',scope)
+})

@@ -2465,8 +2465,10 @@ class Player {
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
     if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms) &&
       this.snapAccount && this.snapScope && this.sameSession(this.snapAccount, this.snapScope)) {
+      // При передаче между деками Web Audio даёт дробные миллисекунды.
+      // Сохраняем точность часов до отправки, обе метки Play у хранилища целочисленные.
       void api
-        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened }, this.snapAccount, this.snapScope)
+        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: Math.round(this.startedAt), listened_ms: listened }, this.snapAccount, this.snapScope)
         .catch(() => {})
     }
     this.startedAt = 0
