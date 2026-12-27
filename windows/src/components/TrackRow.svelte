@@ -2,6 +2,7 @@
   import '../theme/library.css'
   // Строка трека (pc/Screenshot_28): обложка со значком источника, название, исполнители
   // (ссылки на их страницы), прослушивания, значки, ❤, длительность, ⋮. Правый клик — то же меню трека.
+  import { moveCover } from '../lib/cover-journey'
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
   import SourceIcon from './SourceIcon.svelte'
@@ -109,6 +110,10 @@
     if (canAct && !canAct(track)) return
     if (missing) return findInServices()
     if (preview) return onplay()
+    if (!isCurrent && track.available && variant==='list') {
+      const ref = track.ref
+      moveCover('list',()=>player.current?.ref===ref,e?.currentTarget)
+    }
     if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
     else if (!settings.get('queue.add_following') && variant !== 'queue') void player.playList([track], 0, ownContext)

@@ -4,6 +4,7 @@ import { mapAnnotations, type Annotation } from './core/annotations'
 import { untrack } from 'svelte'
 import { listen } from '@tauri-apps/api/event'
 import { api, type Track } from '../lib/api'
+import { moveCover } from '../lib/cover-journey'
 import { player } from '../player/player.svelte'
 import { vocalTimingOf } from '../player/blend/vocal-cues'
 import type { BlendVocalSnapshot } from '../player/blend/controller.svelte'
@@ -504,10 +505,15 @@ class LyricsStore {
   }
 
   open() {
-    if (player.current) this.fullscreen = true
+    const ref = player.current?.ref
+    if (!ref || this.fullscreen) return
+    moveCover('open',()=>this.fullscreen && player.current?.ref===ref)
+    this.fullscreen = true
   }
 
   close() {
+    const ref = player.current?.ref
+    if (this.fullscreen && ref) moveCover('close',()=>!this.fullscreen && player.current?.ref===ref)
     this.fullscreen = false
   }
 }

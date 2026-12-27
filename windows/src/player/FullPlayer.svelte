@@ -270,6 +270,7 @@
 
   /** Появление: лёгкое приближение + проявление. */
   function zoom(_node: Element, { duration = 280 } = {}) {
+    if (reducedMotion()) return { duration: 0 }
     return {
       duration,
       easing: cubicOut,
