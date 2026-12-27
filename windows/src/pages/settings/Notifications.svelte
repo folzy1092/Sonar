@@ -15,8 +15,7 @@
   import { inbox } from '../../lib/inbox.svelte'
   import { eventSections, type InboxItem } from '../../lib/inbox-core'
   import { trackMenu } from '../../lib/menu.svelte'
-  import { exactTrack } from '../../lib/track-link-live'
-  import { isShareService, validId } from '../../lib/share-link'
+  import { inboxTrack } from '../../lib/catalog-track'
   import { onDestroy } from 'svelte'
   import { agoText } from '../../lib/update-core'
   import { errorText } from '../../lib/api'
@@ -31,13 +30,13 @@
   onDestroy(() => { seq++ })
   async function inspect(item: InboxItem, button: HTMLButtonElement) {
     const request = ++seq, session = account.sessionGeneration
+    const owner = account.user?.id, server = account.server
     const current = () => request === seq && live && session === account.sessionGeneration
+      && owner === account.user?.id && server === account.server && inbox.items.some(row => row.id === item.id && row.track?.ref === ref)
     const ref = item.track?.ref ?? ''
-    const [service, id, ...extra] = ref.split(':')
     missing = ''
     resolving = item.id
-    const track = !extra.length && isShareService(service) && validId(service, id)
-      ? await exactTrack(ref, current).catch(() => undefined) : undefined
+    const track = await inboxTrack(ref).catch(() => undefined)
     if (request === seq) resolving = ''
     if (!current()) return
     if (!track?.available || track.ref !== ref) { missing = item.id; return }
@@ -48,6 +47,11 @@
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
   $effect(() => {
+    void account.user?.id
+    void account.server
+    void account.sessionGeneration
+    seq++
+    missing = resolving = ''
     if (!live) return
     untrack(() => {
       void friends.refresh()

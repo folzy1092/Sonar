@@ -10,6 +10,7 @@ import { toast } from './toast.svelte'
 import { trackMenu } from './menu.svelte'
 import { sharedLinkDrain, sharedLinkOpener, trackOpener } from './track-link'
 import { matchesMoment, validMoment, type TrackMoment } from './dm/moment'
+import { catalogTrack } from './catalog-track'
 import { importScopeEpoch } from './import-scope'
 
 export async function exactTrack(ref: string, latest: () => boolean): Promise<Track | undefined> {
@@ -18,11 +19,7 @@ export async function exactTrack(ref: string, latest: () => boolean): Promise<Tr
   const cached = (await api.cachedTracks([ref])).find(tr => tr.ref === ref && tr.available)
   if (!latest()) return undefined
   if (cached) return cached
-  const [service, id] = ref.split(':')
-  if (service === 'sc' || service === 'ym') return (await api.fillTracks([ref])).tracks.find(tr => tr.ref === ref)
-  const url = service === 'sp' ? 'https://open.spotify.com/track/' + id : 'https://youtu.be/' + id
-  const item = await api.resolveLink(url)
-  return item.kind === 'track' ? item.track : undefined
+  return catalogTrack(ref)
 }
 
 export async function watchSharedLinks(): Promise<void> {

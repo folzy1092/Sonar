@@ -11,7 +11,9 @@ import { toast } from './toast.svelte'
 import { errorText, type Track } from './api'
 import { t } from './i18n.svelte'
 import { player } from '../player/player.svelte'
-import { canReact, cardTrack, mergeItems, newReactions, pending, trackCard, type InboxAnswer, type InboxItem } from './inbox-core'
+import { inboxTrack } from './catalog-track'
+import { removedTracks } from './removed-tracks.svelte'
+import { canReact, mergeItems, newReactions, pending, trackCard, type InboxAnswer, type InboxItem } from './inbox-core'
 
 export const POLL_MS = 60_000
 const TOAST_MS = 4000
@@ -165,21 +167,34 @@ class Inbox {
   /** Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — в очередь. Уже отвечено (здесь или с
    *  другого устройства) — в очередь не ставим; ошибка (например, 409 «уже ответили») — список подтягиваем заново. */
   async answer(item: InboxItem, action: InboxAnswer) {
-    if (!item.track || item.answer || this.answering.has(item.id) || !this.items.some(i => i.id === item.id)) return
-    const session = account.sessionGeneration
+    if (!item.track || item.kind !== 'suggestion' || item.answer || this.answering.has(item.id)) return
+    const ref = item.track.ref
+    const owner = this.scope()
+    const active = () => owner === this.scope() && account.signedIn && !offline.on
+    const pendingHere = () => active() && this.items.some(i => i.id === item.id && !i.answer && i.track?.ref === ref)
+    if (!pendingHere()) return
     this.answering = new Set(this.answering).add(item.id)
     try {
+      // До отправки согласия проверяем именно этот ref, в том числе после возврата из уведомлений.
+      const track = action === 'no' ? undefined : await inboxTrack(ref)
+      if (!pendingHere()) return
+      if (!track && action !== 'no') return toast.show(t('Объект больше недоступен'))
       const { repeat, ...saved } = await serverApi<InboxItem>('POST', `suggestions/${encodeURIComponent(item.id)}/answer`, { action })
-      if (session !== account.sessionGeneration) return
+      if (!active() || saved.id !== item.id || saved.kind !== 'suggestion') return
       this.items = mergeItems(this.items, [saved])
-      if (action !== 'no' && !repeat) await player.addToQueue([cardTrack(item.track)], action === 'next')
+      if (track && !repeat && saved.answer === action && saved.track?.ref === ref && !removedTracks.refs.has(ref)) {
+        await player.addToQueue([track], action === 'next')
+      }
     } catch (e) {
+      if (!active()) return
       toast.show(errorText(e))
       void this.load()
     } finally {
-      const next = new Set(this.answering)
-      next.delete(item.id)
-      this.answering = next
+      if (owner === this.owner) {
+        const next = new Set(this.answering)
+        next.delete(item.id)
+        this.answering = next
+      }
     }
   }
 }

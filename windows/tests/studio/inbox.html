@@ -6,6 +6,9 @@
 <title>Sonar · События и релизы</title>
 <main style="margin: 2rem auto;max-width: 660px"><div id="bell" style="float:right"></div><div id="events" style="padding-top:40px"></div></main>
 <script type="module">
+  import InboxCard from '../../src/app/InboxCard.svelte'
+  import { player } from '../../src/player/player.svelte'
+  import { toast } from '../../src/lib/toast.svelte'
   import { mount } from 'svelte'
   import '../../src/app.css'
   import { api } from '../../src/lib/api'
@@ -22,7 +25,10 @@
   api.setSetting = async () => {}
   friends.refresh = async () => {}
   api.cachedTracks = async () => []
-  api.fillTracks = async () => ({tracks:[]})
+  window.lookups = 0
+  api.fillTracks = async () => { window.lookups++; return {tracks:[]} }
+  window.inviteState = () => [player.tracks.length, inbox.waiting.length, toast.text]
+  window.clearNotice = () => toast.hide()
   await settings.load()
   const now = Date.now()
   const track = {ref:'sc:585',title:'Полдень',artist:'Север',duration_ms:120000,cover_url:null}
@@ -30,13 +36,18 @@
   const event = {kind:'reaction', id:'r',from:sender,track,emoji:'❤️',created_at:now,updated_at:now,answer:null}
   account.user = {id:'fixture',username:'test'}
   account.signedIn = true
-  inbox.items = [{...event,id:'s',kind:'suggestion',emoji:null},event]
+  const rows = [{...event,id:'s',kind:'suggestion',emoji:null},event]
+  inbox.items = rows
+  window.switchId = () => { account.user = { ...account.user, id:'fixture2' } }
+  window.newRows = () => { inbox.items = rows }
+  window.newSession = () => { account.sessionGeneration++ }
   const day = new Date(now - 86400000).toISOString().slice(0,10)
   tasteAuto.releaseFilter = async () => null
   const album = {kind:'album',ref:'ym:album:35',title:'Утро',artist:'Север',released:day,cover_url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEAQH/69qWEQAAAABJRU5ErkJggg=='}
   api.releaseFeed = async () => [album,{...album,ref:'sp:album:55'},{...track,kind:'track',track,released:day}]
   await newReleases.check()
   window.bellState = () => [newReleases.fresh.length,newReleases.unread]
+  mount(InboxCard,{target:document.body})
   mount(Bell,{target:document.getElementById('bell')})
   mount(Notifications,{target:document.getElementById('events')})
 </script>
