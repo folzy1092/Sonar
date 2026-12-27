@@ -82,11 +82,13 @@ extension CoverImage {
 
 /// Столбики «сейчас играет» (в плашке длительности, `IMG_6770`): играет — прыгают, пауза — замирают.
 struct EqualizerBars: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var playing: Bool
     var color: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !playing)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !playing || reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .center, spacing: 2.5) {
                 ForEach(0 ..< 4, id: \.self) { i in

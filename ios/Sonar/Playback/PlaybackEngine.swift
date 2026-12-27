@@ -187,7 +187,14 @@ final class PlaybackEngine {
     }
     /// Откуда играем: «Любимые», «Поиск», название плейлиста.
     private(set) var contextTitle = ""
-    private(set) var isPlaying = false
+    private(set) var isPlaying = false {
+        didSet {
+            if !isPlaying && oldValue {
+                fadeTask?.cancel()
+                fadeTask = nil
+            }
+        }
+    }
     /// Очередь доиграла до конца (стоит на последнем треке, пауза): «Слушать» на экране подборки начинает
     /// её заново (`ListenAction`), а не повторяет последний трек. Снимается при загрузке трека и при игре.
     private(set) var queueEnded = false
@@ -661,6 +668,7 @@ final class PlaybackEngine {
                 self.outputSeekPending = nil
                 let actual = current.currentTime().seconds
                 if actual.isFinite, actual >= 0 { self.position = actual }
+                if self.sleep?.isEndOfTrack == true { self.updateFades() }
                 self.nowPlaying.update()
                 // Finished OR cancelled: only evidence captured after this callback can describe current output.
                 self.armOutputWatch()
@@ -1172,6 +1180,15 @@ final class PlaybackEngine {
                     self.player.currentItem !== self.currentItem else { return }
                 self.blend.invalidateHandoff("восстановление")
                 self.rateReturn.cancel()
+            }
+        })
+        // До затухания таймер ждёт одной задачей. После перевода системных часов
+        // пересчитываем срок по настенным часам, а не по прошедшему интервалу.
+        observers.append(center.addObserver(forName: UIApplication.significantTimeChangeNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.sleep?.isEndOfTrack == false else { return }
+                self.updateFades()
             }
         })
         // ушли в фон — запомнить, где остановились (iOS может выгрузить приложение)
@@ -1866,6 +1883,7 @@ final class PlaybackEngine {
             deck.position(position) { [weak self, weak deck] _ in
                 guard let self, let deck, self.rendered === deck, !deck.seeking else { return }
                 self.position = deck.currentTime
+                if self.sleep?.isEndOfTrack == true { self.updateFades() }
                 self.nowPlaying.update()
             }
         } else if let intended {
@@ -2925,6 +2943,7 @@ final class PlaybackEngine {
         traceProgress(time, on: deck)
         listened(at: seconds)
         position = seconds
+        armTrackFade()
         // Не ставить B в AVQueuePlayer и не запускать новый переход, пока A должен остановиться.
         guard !holdsOfflineStop else { return }
         if keepLyricLoop(at: seconds) { return }
@@ -3837,40 +3856,38 @@ final class PlaybackEngine {
         }
     }
 
-    /// Громкость дек: нормализация (R128), кроссфейд (уходящая затихает, текущая нарастает), возвращение
-    /// после звонка, таймер сна. Пока что-то меняется — обновляется 20 раз в секунду, иначе стоит на месте.
+    /// Громкость меняется с шагом 50 мс только во время самих огибающих.
+    /// Явная смена таймера, переход или seek отменяют прежнее ожидание.
     private func updateFades() {
+        fadeTask?.cancel()
+        fadeTask = nil
         applyVolumes()
-        guard isPlaying, rampStart != nil || fadeIn != nil || outgoing != nil || sleep != nil else {
-            fadeTask?.cancel()
-            fadeTask = nil
-            return
-        }
-        guard fadeTask == nil else { return }
+        guard let initial = fadeDelay else { return }
         fadeTask = Task { [weak self] in
+            var delay = initial
             while !Task.isCancelled {
-                // далеко до затухания (таймер сна на час) — раз в полсекунды, а не 20 раз
-                let busy = self?.fadeBusy ?? false
-                try? await Task.sleep(for: .milliseconds(busy ? 50 : 500))
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 self.applyVolumes()
                 self.checkSleep()
-                if !self.isPlaying || (self.rampStart == nil && self.fadeIn == nil && self.outgoing == nil && self.sleep == nil) {
+                guard !Task.isCancelled else { return }
+                guard let remaining = self.fadeDelay else {
                     self.fadeTask = nil
                     return
                 }
+                delay = remaining
             }
         }
     }
 
-    /// Громкость меняется прямо сейчас (или вот-вот начнёт).
-    private var fadeBusy: Bool {
-        if rampStart != nil || fadeIn != nil || outgoing != nil { return true }
-        guard let sleep else { return false }
-        switch sleep.mode {
-        case let .deadline(date): return date.timeIntervalSinceNow < SleepTimer.fadeSeconds + 1
-        case .endOfTrack: return duration - position < SleepTimer.trackFadeSeconds + 1
-        }
+    private var fadeDelay: TimeInterval? {
+        guard isPlaying else { return nil }
+        return PlayerFadeSchedule.delay(changing: rampStart != nil || fadeIn != nil || outgoing != nil,
+                                        sleep: sleep, now: Date(), position: position, duration: duration)
+    }
+
+    private func armTrackFade() {
+        if sleep?.isEndOfTrack == true, fadeTask == nil, fadeDelay != nil { updateFades() }
     }
 
     private func applyVolumes() {
@@ -5213,6 +5230,7 @@ private extension PlaybackEngine {
         }
         listened(at: seconds)
         position = seconds
+        armTrackFade()
         if renderedRate != deck.actualRate || deck.fresh != renderAdvancing {
             renderedRate = deck.actualRate
             renderAdvancing = deck.fresh

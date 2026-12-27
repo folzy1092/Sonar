@@ -214,7 +214,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func needsSingleDeckFallback(to:String)->Bool{false}
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
  func activateSession()->Bool{!sessionActivation.interrupted}
- func updateFades(){}
+ func updateFades(){};func armTrackFade(){}
  var downloadPriorityUpdates=0
  func updateDownloadPriority(){downloadPriorityUpdates+=1}
  func topUpFixedTempo(){}

@@ -4,6 +4,7 @@ import SwiftUI
 /// на ПК; позицию досчитываем своими часами между `state`. Повтор и перемешивание — только показываем
 /// (их меняют на ПК), очередь «Далее» — тап играет трек на ПК.
 struct RemotePlayerView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var showDevices: Bool
     @Environment(Router.self) private var router
     @State private var scrubbing: Double?
@@ -29,7 +30,7 @@ struct RemotePlayerView: View {
                     titleBlock(state)
                         .padding(.top, 22)
                     if let state, state.track != nil {
-                        TimelineView(.periodic(from: .now, by: Self.tick)) { context in
+                        TimelineView(ScreenTicks(active: scenePhase == .active && state.playing, interval: Self.tick)) { context in
                             progress(state, now: context.date)
                         }
                         .padding(.top, 18)
@@ -377,6 +378,7 @@ struct RemotePlayerView: View {
 /// Мини-плеер в режиме пульта: обложка трека ПК в кольце прогресса, название и «Играет на <ПК>», пауза.
 /// Тап — полный плеер пульта.
 struct RemoteMiniPlayer: View {
+    @Environment(\.scenePhase) private var scenePhase
     var compact = false
     let open: @MainActor () -> Void
 
@@ -387,7 +389,7 @@ struct RemoteMiniPlayer: View {
         let playing = state?.playing ?? false
         // размеры — как у локального мини-плеера (IOS_COMPACT Э4): обложка 40, 15/13, ⏯ 40
         HStack(spacing: compact ? Sp.s2 : 10) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(ScreenTicks(active: scenePhase == .active && playing, interval: 1)) { context in
                 CoverRing(url: state?.track?.coverURL, progress: fraction(state, now: context.date),
                           side: 40, loading: !remote.isConnected)
             }

@@ -16,6 +16,7 @@ private struct PullRefreshModifier: ViewModifier {
     let enabled: Bool
     let topInset: CGFloat
     let action: @MainActor () async -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Насколько вытянули за верх, точки.
     @State private var pull: Double = 0
@@ -64,7 +65,7 @@ private struct PullRefreshModifier: ViewModifier {
     }
 
     private var indicator: some View {
-        TimelineView(.animation(paused: !loading || reduceMotion)) { context in
+        TimelineView(.animation(paused: scenePhase != .active || !loading || reduceMotion)) { context in
             let elapsed = context.date.timeIntervalSince(loadingSince)
             let spinning = reduceMotion ? releaseAngle : PullRefreshMath.spinAngle(elapsed: elapsed, from: releaseAngle)
             let angle = loading ? spinning : (reduceMotion ? 0 : PullRefreshMath.angle(pull))

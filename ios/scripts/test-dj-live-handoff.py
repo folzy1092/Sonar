@@ -90,6 +90,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var sleep:Sleep?,recapGain=1.0,gain=1.0,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
  var outgoing:(deck:Player,start:Date,span:Double,gain:Double)?,fadeIn:Int?,rampStart:Date?
  var fadeTask:Task<Void,Never>?,fadeBusy=false
+ var fadeDelay:TimeInterval?{sleep == nil ? nil : 0.05}
  func checkSleep(){};func stopOutgoing(){outgoing=nil};func fadeFactor(now:Date)->Double{gain}
  func currentSeconds()->Double{player.currentItem?.t ?? 0}
  func preloadTargetMatches(_ p:Int,ref:String)->Bool {p==1 && ref=="B"}

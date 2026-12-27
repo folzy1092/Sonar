@@ -33,6 +33,8 @@ final class SmoothClock {
         self.rate = Double(rate)
     }
 
+    func suspend() { running = false }
+
     func time(at date: Date, fallback: Double = 0) -> Double {
         guard let base else { return fallback }
         return running ? base + max(0, date.timeIntervalSince(at)) * rate : base
@@ -54,9 +56,9 @@ struct LyricsView: View {
     var bottomInset: CGFloat = 260
     let onSeek: @MainActor (Double) -> Void
     let onTouch: @MainActor () -> Void
-    let onLineChange: @MainActor (Int?) -> Void
 
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = SmoothClock()
     @State private var manual = false
@@ -71,8 +73,16 @@ struct LyricsView: View {
     private var browsing: Bool { tools || manual }
     private var range: Range<Double>? { reading.interval(in: lyrics, offset: offset, duration: engine.duration) }
 
-    private func syncClock() {
-        clock.sync(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate)
+    private struct Sample: Equatable {
+        let position: Double
+        let playing: Bool
+        let rate: Float
+    }
+
+    // Скрытый текст и текст без синхронизации не подписываются на тики деки.
+    private var sample: Sample? {
+        guard scenePhase == .active, lyrics.synced else { return nil }
+        return Sample(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate)
     }
 
     private func find() {
@@ -176,8 +186,9 @@ struct LyricsView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !engine.isPlaying)) { context in
-            let t = clock.time(at: context.date, fallback: engine.position) + offset
+        let value = sample
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: value?.playing != true)) { context in
+            let t = clock.time(at: context.date, fallback: value?.position ?? 0) + offset
             let current = lyrics.synced ? LyricsClock.activeLine(lyrics.lines, at: t) : nil
             let gap = lyrics.synced && LyricsClock.isGap(lyrics.lines, at: t)
             let gapProgress = gap ? LyricsClock.gapProgress(lyrics.lines, at: t) : 0
@@ -227,7 +238,7 @@ struct LyricsView: View {
                     } else { follow() }
                 }
                 .onChange(of: current) { old, line in
-                    onLineChange(line)
+                    guard scenePhase == .active else { return }
                     // выбирают строки для карточки — список не уезжает из-под пальца
                     guard let line, !browsing, !LyricPick.shared.on else { return }
                     let anchor = UnitPoint(x: 0.5, y: LyricsMotion.anchor)
@@ -248,10 +259,10 @@ struct LyricsView: View {
             }
             }
         }
-        .onAppear { syncClock() }
-        .onChange(of: engine.position) { syncClock() }
-        .onChange(of: engine.isPlaying) { syncClock() }
-        .onChange(of: engine.heardRate) { syncClock() }
+        .onChange(of: value, initial: true) { _, latest in
+            guard let latest else { clock.suspend(); return }
+            clock.sync(position: latest.position, playing: latest.playing, rate: latest.rate)
+        }
         .onChange(of: lyrics) {
             reading = LyricsReading()
             if tools && !selecting { find() }

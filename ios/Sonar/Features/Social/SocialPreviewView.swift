@@ -5,6 +5,7 @@ import SwiftUI
 /// работают по правам роли зрителя (`RoomCore.canControl` и т. д.). Имя типа осталось от предпросмотра: на него
 /// ссылается экран приватности. Без входа и в офлайне — только подсказка.
 struct SocialPreviewView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(PlaybackEngine.self) private var engine
     @State private var live = RoomLive.shared
     @State private var friends = FriendsStore.shared
@@ -135,7 +136,7 @@ struct SocialPreviewView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                TimelineView(ScreenTicks(active: scenePhase == .active && room.playing, interval: 0.5)) { _ in
                     let duration = current?.durationMs ?? 0
                     let position = min(duration, RoomCore.anchorPosition(room, serverNow: live.now()))
                     VStack(spacing: 6) {

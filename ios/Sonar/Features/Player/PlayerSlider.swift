@@ -104,10 +104,11 @@ private struct WavyLine: View {
     let playing: Bool
     var thick = false
     var extraThickness: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !playing || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !playing || reduceMotion)) { context in
             let phase = playing && !reduceMotion ? context.date.timeIntervalSinceReferenceDate * 4 : 0
             Canvas { canvas, size in
                 let mid = size.height / 2
@@ -141,6 +142,7 @@ private struct LocalWaveform<Placeholder: View>: View {
     let height: CGFloat
     @ViewBuilder let placeholder: () -> Placeholder
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
     @State private var ready: (request: Request, waveform: TimelineWaveform)?
 
     private struct Request: Equatable {
@@ -165,7 +167,7 @@ private struct LocalWaveform<Placeholder: View>: View {
     }
 
     private var source: Request? {
-        guard let ref = engine.current?.ref, let media = engine.timelineWaveformSource() else { return nil }
+        guard scenePhase == .active, let ref = engine.current?.ref, let media = engine.timelineWaveformSource() else { return nil }
         let account = AccountStore.shared
         return Request(ref: ref, generation: engine.timelineGeneration,
                        owner: PlaybackSnapshotStore.accountKey(account.user?.id), session: account.sessionStamp,

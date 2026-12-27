@@ -29,6 +29,7 @@ struct FullPlayerView: View {
     @State private var coverOnly = false
     @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
     @State private var coverFrame: CGRect = .zero
@@ -219,14 +220,13 @@ struct FullPlayerView: View {
             cancelCoverTaps()
             LyricPick.shared.cancel()
         }
-        // простой ~2,5 с в тексте — по таймеру, а не только по смене строки: в проигрыше и у текста
-        // без времени строки не меняются
-        .task(id: showLyrics) {
-            guard showLyrics else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                idleCheck()
-            }
+        // Одна отменяемая задача вместо опроса дважды в секунду весь трек.
+        .task(id: idleDeadline) {
+            guard let deadline = idleDeadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+            catch { return }
+            guard !Task.isCancelled, idleDeadline == deadline else { return }
+            chromeHidden = true
         }
         .statusBarHidden(coverOnly || (showLyrics && chromeHidden))
         .persistentSystemOverlays(coverOnly || (showLyrics && chromeHidden) ? .hidden : .automatic)
@@ -333,8 +333,8 @@ struct FullPlayerView: View {
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
                     // До первой непустой синхронной строки место не занимаем.
-                    let peek = peekState(track)
-                    if peek.isVisible {
+                    let peek = scenePhase == .active ? peekState(track) : nil
+                    if let peek, peek.isVisible {
                         LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
                             .padding(.horizontal, titleSideInset)
                             .padding(.top, Sp.s1)
@@ -526,7 +526,7 @@ struct FullPlayerView: View {
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
     /// бороздок и иглы (владелец 2026-11-22: «не в буквальном смысле»; как на ПК).
     private var vinyl: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !engine.isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: scenePhase != .active || !engine.isPlaying || reduceMotion)) { context in
             let angle = spinBase + (spinStart.map { context.date.timeIntervalSince($0) } ?? 0) * Self.spinSpeed
             GeometryReader { proxy in
                 let side = min(proxy.size.width, proxy.size.height)
@@ -717,8 +717,7 @@ struct FullPlayerView: View {
                         topInset: PlayerMetrics.LyricsField.topInset,
                         bottomInset: lyricsPlaybackBottomInset,
                         onSeek: { engine.userSeek(to: $0) },
-                        onTouch: touched,
-                        onLineChange: { _ in lineChanged() }
+                        onTouch: touched
                     )
                     .id(track.ref)
                 } else if lyricsStore.trackRef != track.ref || lyricsStore.loading {
@@ -860,17 +859,12 @@ struct FullPlayerView: View {
         if chromeHidden { chromeHidden = false }
     }
 
-    /// Новая строка: если ~2,5 с не трогали и музыка играет — кнопки плавно уходят.
-    private func lineChanged() {
-        idleCheck()
-    }
-
-    /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
-    private func idleCheck() {
-        guard showLyrics, !readingTools, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !addToPlaylist, !showSpeed, !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
-              !LyricPick.shared.on, cardItem == nil else { return }
-        if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
+    private var idleDeadline: Date? {
+        guard scenePhase == .active, showLyrics, !readingTools, !chromeHidden, engine.isPlaying,
+              !showLyricsMenu, trackMenu == nil, !showQueue, !addToPlaylist, !showSpeed,
+              !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
+              !LyricPick.shared.on, cardItem == nil else { return nil }
+        return lastTouch.addingTimeInterval(2.5)
     }
 
     // MARK: - Карточка строк
