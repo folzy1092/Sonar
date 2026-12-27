@@ -6,7 +6,10 @@ import com.folzy.sonar.core.blend.BlendMix
 import com.folzy.sonar.core.blend.BlendPhrase
 import com.folzy.sonar.core.blend.BlendPlanner
 import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendSection
+import com.folzy.sonar.core.blend.BlendSectionRole
 import com.folzy.sonar.core.blend.BlendTimeline
+import com.folzy.sonar.core.blend.BlendTiming
 import com.folzy.sonar.core.blend.BlendType
 import com.folzy.sonar.core.blend.PhraseKind
 import com.folzy.sonar.core.blend.SetCurve
@@ -78,6 +81,26 @@ class BlendSetTimeTest {
         val short = build(listOf(row(1, 10_000.0), row(2, 12_000.0)))
         assertEquals(10_000.0 / 3, short.overlapMs, 1e-6)
         assertEquals(22_000.0 - 10_000.0 / 3, short.durationMs, 1e-6)
+    }
+
+    @Test fun forecastAndSavedPointsRespectThePauseKeptByServiceDecks() {
+        val first = timedSetAnalysis("a", 120.0).copy(
+            phrases = listOf(BlendPhrase(0, PhraseKind.INTRO), BlendPhrase(82, PhraseKind.BODY), BlendPhrase(89, PhraseKind.OUTRO)),
+            sections = listOf(BlendSection(0, BlendSectionRole.INTRO, 0.8), BlendSection(82, BlendSectionRole.BREAK, 0.8),
+                BlendSection(89, BlendSectionRole.OUTRO, 0.8)),
+        )
+        assertTrue(first.validFor("a"))
+        val rows = listOf(TimedTrack("a", 180_000.0, first), TimedTrack("b", 180_000.0, timedSetAnalysis("b", 120.0)))
+        val order = listOf(0, 1)
+        val timed = BlendSetTime.build(rows, SetCurve.WAVE, 20, settings, 6.0, order)
+        assertEquals(360_000.0, timed.durationMs)
+        assertEquals(0.0, timed.overlapMs)
+        assertEquals(SetTransition(0, 1, "crossfade", 180_000.0, 0.0, 0.0), BlendSetTime.points(rows, order, settings, 6.0) {}.single())
+        val manual = settings.copy(timing = BlendTiming.CutLimit)
+        assertTrue(BlendSetTime.points(rows, order, manual, 6.0) {}.single().outMs!! < 178_000)
+        // Без анализа B контроллер не принял решения по паре, разрешён штатный кроссфейд.
+        val missing = listOf(rows.first(), rows.last().copy(analysis = null))
+        assertEquals(6_000.0, BlendSetTime.points(missing, order, settings, 6.0) {}.single().overlapMs)
     }
 
     @Test fun heldTempoAndIncomingPositionCountOnlyOnce() {
