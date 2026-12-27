@@ -32,6 +32,143 @@
           "en": {}
         }
       }
+    },
+    "1.2.0": {
+      "windows": {
+        "tag": "windows-v1.2.0+569",
+        "notes": {
+          "ru": {
+            "added": [
+              "При первом входе можно выбрать одного-двух любимых артистов, с которых начнётся твоя волна. Этот шаг можно пропустить.",
+              "В Sonar Mix можно настроить, сколько новой музыки включать, а также выбрать язык и жанр треков.",
+              "В полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом.",
+              "Своё видео можно поставить фоном для трека и подвинуть его начало. Файл остаётся на компьютере, музыку по-прежнему играет Sonar."
+            ],
+            "changed": [
+              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
+              "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
+              "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
+              "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
+              "В «Недавнем» помещается до 30 треков, а из списка можно перейти к исполнителю.",
+              "Кнопки полноэкранного плеера скрываются, когда ты не двигаешь мышь, и остаются на экране, пока открыто меню.",
+              "После «Найти текст заново» видно, нашёлся ли новый текст или изменилось только время подсветки строк.",
+              "В меню звука видно, какие настройки действуют только для этого трека, а какие сохраняются для следующих.",
+              "Движущаяся обложка сохраняет свои цвета даже в нейтральной теме."
+            ],
+            "fixed": [
+              "Меню трека больше не прячется за нижним краем окна. Можно пролистать длинный список друзей и вернуться назад.",
+              "После нажатия «Найти дубли» в меню плейлиста открывается список совпадений."
+            ],
+            "removed": [
+              "Из настроек убрали выбор значка приложения. Окно, панель задач и трей используют один значок."
+            ]
+          },
+          "en": {
+            "added": [
+              "When you first sign in, you can pick one or two favorite artists to start your wave. You can skip this step.",
+              "In Sonar Mix, you can choose how much new music to hear and set the language and genre of tracks.",
+              "The fullscreen player now has one panel for appearance and lyrics settings.",
+              "Set a video from your computer as a track’s background and adjust where it starts. The file stays on your device; Sonar still plays the music."
+            ],
+            "changed": [
+              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
+              "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
+              "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
+              "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",
+              "Recent shows up to 30 tracks and lets you open an artist from the list.",
+              "Fullscreen controls disappear when the pointer is idle and stay visible while a menu is open.",
+              "Searching for lyrics again tells you whether the words changed or just the line timing.",
+              "The sound menu shows which settings apply just to this track and which carry over to upcoming tracks.",
+              "Animated artwork keeps its colors in the neutral theme."
+            ],
+            "fixed": [
+              "The track menu stays inside the window. You can scroll a long friends list and navigate back.",
+              "Choosing Find duplicates from a playlist menu now opens the matches."
+            ],
+            "removed": [
+              "The app icon picker has been removed. The window, taskbar, and system tray use the same icon."
+            ]
+          }
+        }
+      },
+      "ios": {
+        "tag": "ios-build-2572",
+        "notes": {
+          "ru": {
+            "added": [
+              "При первом входе можно выбрать одного-двух любимых артистов, с которых начнётся твоя волна. Этот шаг можно пропустить.",
+              "В Sonar Mix можно настроить, сколько новой музыки включать, а также выбрать язык и жанр треков.",
+              "В меню плейлиста выбери «Собрать сет». Можно задать длину, закрепить треки на своих местах и проверить, что доступно офлайн."
+            ],
+            "changed": [
+              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
+              "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
+              "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
+              "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
+              "Перед автообновлением Sonar определяет идентификатор приложения по профилю подписи."
+            ],
+            "fixed": [
+              "Если в плейлисте несколько одинаковых треков, при синхронизации удаляется именно выбранная копия."
+            ]
+          },
+          "en": {
+            "added": [
+              "When you first sign in, you can pick one or two favorite artists to start your wave. You can skip this step.",
+              "In Sonar Mix, you can choose how much new music to hear and set the language and genre of tracks.",
+              "Choose Build a set in the playlist menu to set its length, pin tracks in place, and check what is available offline."
+            ],
+            "changed": [
+              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
+              "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
+              "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
+              "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",
+              "Before updating, Sonar determines the app identifier from your signing profile."
+            ],
+            "fixed": [
+              "When a playlist contains the same track more than once, syncing removes the copy you selected."
+            ]
+          }
+        }
+      },
+      "android": {
+        "tag": "android-build-2572",
+        "notes": {
+          "ru": {
+            "added": [
+              "При первом входе можно выбрать одного-двух любимых артистов, с которых начнётся твоя волна. Этот шаг можно пропустить.",
+              "В Sonar Mix можно настроить, сколько новой музыки включать, а также выбрать язык и жанр треков.",
+              "Из меню трека можно запустить «В темпе трека», чтобы подобрать музыку с похожим темпом."
+            ],
+            "changed": [
+              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
+              "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
+              "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
+              "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
+              "Поиск по локальной музыке и плейлистам учитывает опечатки и неверную раскладку."
+            ],
+            "fixed": [
+              "Если нажать паузу, пока звук занят другим приложением, музыка останется на паузе и после его закрытия."
+            ]
+          },
+          "en": {
+            "added": [
+              "When you first sign in, you can pick one or two favorite artists to start your wave. You can skip this step.",
+              "In Sonar Mix, you can choose how much new music to hear and set the language and genre of tracks.",
+              "Open “At this track’s tempo” from the track menu to find songs with a similar tempo."
+            ],
+            "changed": [
+              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
+              "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
+              "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
+              "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",
+              "Local music and playlist search now handles typos and keyboard layout mistakes."
+            ],
+            "fixed": [
+              "Pausing while another app has audio focus keeps playback paused when focus returns."
+            ]
+          }
+        }
+      }
     }
   }
 }
