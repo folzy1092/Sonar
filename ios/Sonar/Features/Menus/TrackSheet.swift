@@ -16,6 +16,7 @@ struct TrackSheet: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @State private var addToPlaylist = false
+    @State private var removingHere = false
     @State private var showDevices = false
     @State private var showSleep = false
     /// «Сведение» — из «⋯» играющего трека (в плеере внизу только «Т» и «Звук», IOS_COMPACT Э5).
@@ -39,6 +40,15 @@ struct TrackSheet: View {
     private var tempoSearching: Bool { engine.tempoSearchRef != nil }
 
     private var track: Track { item.track }
+
+    private func permitted() -> Bool {
+        if let reason = item.occurrence?.blockedReason {
+            done(reason)
+            return false
+        }
+        return true
+    }
+
     /// Главный артист (у совместного трека — первый) — для «Чаще · Реже · Никогда».
     private var mainArtistName: String {
         (track.artists.first?.name ?? track.artist).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -143,6 +153,7 @@ struct TrackSheet: View {
                     VStack(spacing: 4) {
                         if fromFullPlayer, isCurrent { outputMarkerRows }
                         SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
+                            guard permitted() else { return }
                             engine.enqueue(track, next: true)
                             done("Сыграет следующим")
                         }
@@ -150,6 +161,7 @@ struct TrackSheet: View {
                             playbackQualityRow(PlayerPlaybackQualityLabel.display(engine.quality) ?? (engine.isHLS ? "HLS" : t("Что реально играет")))
                         }
                         SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
+                            guard permitted() else { return }
                             engine.playWave(from: track)
                             done(nil)
                         }
@@ -167,6 +179,7 @@ struct TrackSheet: View {
                                     tempoCancelledHere = true
                                     engine.cancelFixedTempo()
                                 } else {
+                                    guard permitted() else { return }
                                     engine.startFixedTempo(from: track)
                                 }
                             }
@@ -193,6 +206,7 @@ struct TrackSheet: View {
                         }
                         if canPickSource {
                             SheetMenuRow(icon: .transfer, title: t("Играть из"), subtitle: sourceSubtitle) {
+                                guard permitted() else { return }
                                 showSource = true
                             }
                         }
@@ -239,6 +253,7 @@ struct TrackSheet: View {
                         }
                         if let remove = item.remove {
                             SheetMenuRow(icon: .minusCircle, title: "Удалить из плейлиста", tint: Theme.danger) {
+                                removingHere = true
                                 dismiss()
                                 remove()
                             }
@@ -250,6 +265,9 @@ struct TrackSheet: View {
                 .padding(.horizontal, Theme.gutter)
             }
             .padding(.bottom, 30)
+        }
+        .onChange(of: item.occurrence?.blockedReason, initial: true) { _, reason in
+            if let reason, !removingHere { done(reason) }
         }
         .onChange(of: engine.tempoSearchRef) { old, new in
             // идущий подбор кончился (любой трек: лист B показывал подбор, запущенный из листа A): тост приложения лежит
@@ -339,7 +357,7 @@ struct TrackSheet: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addToPlaylist) {
-            AddToPlaylistSheet(tracks: [track]) { message in
+            AddToPlaylistSheet(tracks: [track], stillCurrent: { item.occurrence?.blockedReason == nil }) { message in
                 // закрыть оба листа разом (вложенный и лист трека) и показать плашку; dismiss, а не
                 // router.trackMenu — лист открывается и из полного плеера, своим `sheet`
                 addToPlaylist = false
@@ -447,9 +465,11 @@ struct TrackSheet: View {
                 withAnimation(Motion.spring) { library.toggleLike(track) }
             }
             capsuleButton(.plus, label: t("Добавить в плейлист")) {
+                guard permitted() else { return }
                 addToPlaylist = true
             }
             capsuleButton(.queue, label: "В очередь") {
+                guard permitted() else { return }
                 engine.enqueue(track, next: false)
                 done("Добавлено в очередь")
             }
@@ -530,6 +550,7 @@ struct TrackSheet: View {
                              enabled: false) {}
             } else {
                 SheetMenuRow(icon: .download, title: t("Скачать"), subtitle: label) {
+                    guard permitted() else { return }
                     downloads.download(track)
                     done(t("Скачиваю «{title}»", ["title": Self.unwrapQuotes(track.title)]))
                 }

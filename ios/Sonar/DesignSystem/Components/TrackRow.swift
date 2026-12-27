@@ -117,6 +117,7 @@ struct TrackRow: View {
     /// Строка под исполнителем — почему трек здесь (подборки Главной); пусто — нет строки.
     var note: String = ""
     var locked = false
+    var occurrence: PlaylistOccurrence?
     /// Своё меню трека вместо общего `router.trackMenu` — для листов, поверх которых общий лист не покажется.
     var onMenu: (@MainActor () -> Void)?
     let action: @MainActor () -> Void
@@ -163,7 +164,7 @@ struct TrackRow: View {
         .padding(.vertical, stacked ? Sp.s2 : 0)
         .frame(minHeight: density.minHeight)
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
-        .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove))
+        .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove, occurrence: occurrence))
         .opacity(track.available ? 1 : 0.4)
         .animation(Motion.spring, value: customSound)
     }
@@ -203,7 +204,9 @@ struct TrackRow: View {
 
     private func open() {
         if locked { router.say(t("За лимитом этого плейлиста")); return }
-        if let onMenu { onMenu() } else { router.showMenu(track, remove: remove) }
+        if let reason = occurrence?.blockedReason { router.say(reason); return }
+        if let onMenu { onMenu() }
+        else { router.trackMenu = TrackMenuItem(track: track, remove: remove, occurrence: occurrence) }
     }
 
     static func time(_ ms: Int) -> String {
@@ -281,15 +284,36 @@ struct DurationPill: View {
     }
 }
 
+extension PlaylistOccurrence {
+    @MainActor var blockedReason: String? {
+        let store = PlaylistStore.shared
+        guard resolve(in: store, limit: nil, available: { _ in true }) != nil else {
+            return t("Состав изменился. Сравни версии ещё раз.")
+        }
+        if resolve(in: store, limit: SonarDeep.myPlaylistLimit, available: { _ in true }) == nil {
+            return t("За лимитом этого плейлиста")
+        }
+        return OfflineMode.shared.filter.isAvailable(ref) ? nil : t("Офлайн")
+    }
+}
+
 /// Свайпы строки — только если они не мешают листать (`TrackRow.swipes`).
 private struct OptionalTrackSwipe: ViewModifier {
     let on: Bool
     let track: Track
     let remove: (@MainActor () -> Void)?
+    let occurrence: PlaylistOccurrence?
+    @Environment(Router.self) private var router
 
     func body(content: Content) -> some View {
         if on {
-            content.trackSwipe(.library, track: track, remove: remove)
+            content.trackSwipe(.library, track: track, remove: remove) { action in
+                if action != .delete, let reason = occurrence?.blockedReason {
+                    router.say(reason)
+                    return
+                }
+                GestureRunner.perform(action, track: track, remove: remove)
+            }
         } else {
             content
         }

@@ -107,16 +107,21 @@ extension DupesSource {
         }
     }
 
-    /// Ключ сверки: меняется, когда список поменяли (правка, «Отменить», синк) — лист ищет заново.
-    @MainActor
-    var scanKey: String {
+    struct Snapshot: Equatable {
+        let session: ListeningSession
+        let createdAt: Int?
+        let keys: [String]?
+        let tracks: [Track]?
+    }
+
+    /// Перестановка одинаковых карточек возможна даже при прежнем updatedAt.
+    @MainActor var scanKey: Snapshot {
         switch self {
         case let .playlist(id):
-            return String(PlaylistStore.shared.playlist(id)?.updatedAt ?? 0)
+            let list = PlaylistStore.shared.playlist(id)
+            return Snapshot(session: .current, createdAt: list?.createdAt, keys: list.map(PlaylistVersion.keys), tracks: list?.tracks)
         case .liked:
-            var hasher = Hasher()
-            for track in LibraryStore.shared.liked { hasher.combine(track.ref) }
-            return String(hasher.finalize())
+            return Snapshot(session: .current, createdAt: nil, keys: nil, tracks: LibraryStore.shared.liked)
         }
     }
 
@@ -164,6 +169,7 @@ struct DupesSheet: View {
     @State private var groups: [DupeSpotGroup] = []
     @State private var marks: Set<Int> = []
     @State private var loading = true
+    @State private var scanned: DupesSource.Snapshot?
 
     private var toRemove: Int { DupePick.spots(groups, marks).count }
 
@@ -351,7 +357,10 @@ struct DupesSheet: View {
     // MARK: - Действия
 
     private func scan() async {
-        guard let tracks = source.tracks else {
+        let snapshot = source.scanKey
+        scanned = nil
+        loading = true
+        guard let tracks = snapshot.tracks else {
             groups = []
             marks = []
             loading = false
@@ -360,7 +369,8 @@ struct DupesSheet: View {
         // тысячи треков считаются заметно — не на главном потоке
         let newestFirst = source.newestFirst
         let found = await Task.detached(priority: .userInitiated) { DupePick.groups(tracks, newestFirst: newestFirst) }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, source.scanKey == snapshot else { return }
+        scanned = snapshot
         groups = found
         marks = DupePick.initialMarks(found)
         loading = false
@@ -369,14 +379,16 @@ struct DupesSheet: View {
     /// Убрать отмеченные по местам; тост «Отменить» возвращает их на те же места. Лист закрывается — тост лежит
     /// под ним, а так он виден сразу.
     private func removeMarked() {
-        let removed = source.remove(DupePick.spots(groups, marks))
+        let removed = scanned == source.scanKey ? source.remove(DupePick.spots(groups, marks)) : []
+        let after = source.scanKey
         let origin = source
         if removed.isEmpty {
             router.say(t("Нечего убирать — список уже поменялся"))
         } else {
             router.say(t("Убрано {tracks}", ["tracks": tracksCount(removed.count)]), seconds: 8, actions: [
                 Router.ToastAction(label: t("Отменить")) { [router] in
-                    let back = origin.restore(removed)
+                    guard after.session == .current else { return }
+                    let back = origin == .liked || origin.scanKey == after ? origin.restore(removed) : 0
                     router.say(back > 0 ? t("Вернул {tracks}", ["tracks": tracksCount(back)]) : t("Нечего возвращать"))
                 },
             ])

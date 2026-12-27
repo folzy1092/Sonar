@@ -40,7 +40,7 @@ struct PlaylistCompareSheet: View {
         case .liked: return Input(name: t("Любимые"), tracks: LibraryStore.shared.liked, limited: false)
         case let .playlist(id):
             guard let list = store.playlist(id) else { return nil }
-            return Input(name: list.name, tracks: list.tracks, limited: SonarDeep.myQuotasOn)
+            return Input(name: list.name, tracks: list.tracks, limited: list.personalLimit(SonarDeep.myPlaylistLimit) == PlaylistCompare.freeRows)
         }
     }
 
@@ -204,8 +204,8 @@ struct PlaylistCompareSheet: View {
         if !SonarDeep.canCreatePlaylist(count: store.playlists.count, SonarDeep.mine(), quotas: SonarDeep.myQuotasOn) {
             return t("Без Sonar Deep до {n} своих плейлистов", ["n": String(SonarDeep.freePlaylists)])
         }
-        if SonarDeep.myQuotasOn && count > PlaylistCompare.freeRows {
-            return t("В новый плейлист помещается до {n} треков", ["n": String(PlaylistCompare.freeRows)])
+        if let limit = SonarDeep.myPlaylistLimit, count > limit {
+            return t("В новый плейлист помещается до {n} треков", ["n": String(limit)])
         }
         return nil
     }

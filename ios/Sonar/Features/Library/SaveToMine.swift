@@ -12,9 +12,19 @@ enum SaveToMine {
         Router.ToastAction(label: t("Открыть")) { open(id) }
     }
 
+    /// Скопировать можно только целиком. Размер сохранённого списка считаем после той же дедупликации, что в хранилище.
+    private static func fits(_ tracks: [Track], preserveOccurrences: Bool = false, router: Router?) -> Bool {
+        guard let limit = SonarDeep.myPlaylistLimit, tracks.count > limit,
+              preserveOccurrences || Set(tracks.map(\.ref)).count > limit else { return true }
+        let reason = t("В плейлисте поместится до {n} треков", ["n": String(limit)])
+        if let router { router.say(reason) } else { DeepAccess.shared.refuse(reason) }
+        return false
+    }
+
     /// Простая копия: «<название> (копия)», занято — с номером.
     @discardableResult
     private static func plainCopy(name: String, tracks: [Track], preserveOccurrences: Bool = false, router: Router, open: @escaping (String) -> Void) -> String? {
+        guard fits(tracks, preserveOccurrences: preserveOccurrences, router: router) else { return nil }
         let store = PlaylistStore.shared
         guard let id = store.create(name: PlaylistCopy.copyName(name, taken: names, word: t("копия")), tracks: tracks, preserveOccurrences: preserveOccurrences) else { return nil }
         router.say(t("Сохранено в мои плейлисты"), seconds: toastSeconds, actions: [opener(id, open)])
@@ -38,6 +48,7 @@ enum SaveToMine {
             ])
             return nil
         }
+        guard fits(tracks, router: router) else { return nil }
         let copy = PlaylistCopy.copyName(name, taken: names, word: t("копия"))
         guard let id = store.create(name: copy, tracks: tracks, sourceRef: source) else { return nil }
         router.say(t("Сохранено в мои плейлисты"), seconds: toastSeconds, actions: [opener(id, open)])
@@ -49,7 +60,7 @@ enum SaveToMine {
     @discardableResult
     static func saveQueue(engine: PlaybackEngine, router: Router?, open: @escaping (String) -> Void = { _ in }) -> String? {
         let list = PlaylistCopy.queueTracks(engine.tracks, order: engine.order, ref: \.ref)
-        guard !list.isEmpty else { return nil }
+        guard !list.isEmpty, fits(list, router: router) else { return nil }
         let context: String? = engine.isWave ? "wave" : engine.isMix ? "mix:" : nil
         let from = switch PlaylistCopy.origin(context: context, title: engine.contextTitle) {
         case .wave: "Sonar Mix"

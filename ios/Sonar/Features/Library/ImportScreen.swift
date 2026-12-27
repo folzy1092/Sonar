@@ -601,6 +601,8 @@ struct ImportScreen: View {
         let revision = model.report.revision
         let keep = model.keepRepeats
         let count = model.previewCount
+        let limit = SonarDeep.myPlaylistLimit
+        let fits = PlaylistAccess.fits(count, limit: limit)
         return VStack(spacing: Sp.s3) {
             TextField(head.title, text: $name)
                 .autocorrectionDisabled()
@@ -626,18 +628,24 @@ struct ImportScreen: View {
                             model.toggleRepeats()
                         }
                     }
-                    Text(t("Будет добавлено треков — {n}", ["n": String(count)]))
-                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    if !fits, let limit {
+                        Text(t("В плейлисте поместится до {n} треков", ["n": String(limit)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Text(t("Будет добавлено треков — {n}", ["n": String(count)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    }
                 }
                 AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) {
-                    guard revision == model.report.revision, keep == model.keepRepeats, count == model.previewCount else {
+                    guard revision == model.report.revision, keep == model.keepRepeats, count == model.previewCount,
+                          limit == SonarDeep.myPlaylistLimit, fits else {
                         router.say(t("Источник изменился. Проверь список перед импортом."))
                         return
                     }
                     save()
                 }
-                    .disabled(model.running || summary.matched == 0)
-                    .opacity(model.running || summary.matched == 0 ? 0.5 : 1)
+                    .disabled(model.running || summary.matched == 0 || !fits)
+                    .opacity(model.running || summary.matched == 0 || !fits ? 0.5 : 1)
             }
         }
         .padding(.top, Sp.s4)

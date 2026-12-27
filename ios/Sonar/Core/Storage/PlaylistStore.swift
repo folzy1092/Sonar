@@ -83,6 +83,8 @@ struct FollowedArtist: Codable, Hashable, Sendable {
 struct PlaylistSpot: Sendable, Hashable {
     let index: Int
     let track: Track
+    /// В личном плейлисте отличает даже внешне одинаковые копии.
+    var itemID: String?
 }
 
 /// Правила плейлистов без хранения — их гоняют тесты.
@@ -176,10 +178,12 @@ final class PlaylistStore {
     }
 
     @ObservationIgnored private let file: URL
+    @ObservationIgnored private let playlistLimit: @MainActor () -> Int?
     /// Часы — тесты подставляют свои.
     @ObservationIgnored var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
-    init(file: URL? = nil) {
+    init(file: URL? = nil, playlistLimit: @escaping @MainActor () -> Int? = { SonarDeep.myPlaylistLimit }) {
+        self.playlistLimit = playlistLimit
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         self.file = file ?? base.appendingPathComponent("Sonar/collections.json")
@@ -246,6 +250,7 @@ final class PlaylistStore {
         let stamp = now()
         let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
         let list = preserveOccurrences ? tracks : PlaylistMath.add(tracks, to: [], atStart: false).list
+        guard PlaylistAccess.fits(list.count, limit: playlistLimit()) else { return nil }
         let playlist = SonarPlaylist(id: id, name: clean, tracks: list, hidden: false, sourceRef: sourceRef,
                                      createdAt: stamp, updatedAt: stamp)
         if let importRun {
@@ -267,7 +272,7 @@ final class PlaylistStore {
                        canCommit: @MainActor () -> Bool) -> String? {
         guard !degraded, canCommit(), !tracks.isEmpty, let clean = PlaylistMath.cleanName(name),
               SonarDeep.roomForPlaylist(count: playlists.count),
-              !SonarDeep.myQuotasOn || tracks.count <= PlaylistCompare.freeRows else { return nil }
+              PlaylistAccess.fits(tracks.count, limit: playlistLimit()) else { return nil }
         let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
         let stamp = now()
         let list = SonarPlaylist(id: id, name: clean, tracks: tracks, hidden: false, sourceRef: nil,
@@ -341,7 +346,8 @@ final class PlaylistStore {
     func add(_ tracks: [Track], to id: String, atStart: Bool) -> Int {
         guard let current = playlist(id) else { return 0 }
         let result = PlaylistMath.add(tracks, to: current.tracks, atStart: atStart)
-        guard result.added > 0 else { return 0 }
+        guard result.added > 0,
+              PlaylistAccess.fits(result.list.count, limit: current.personalLimit(playlistLimit())) else { return 0 }
         edit(id) { $0.tracks = result.list }
         return result.added
     }
@@ -358,18 +364,31 @@ final class PlaylistStore {
     @discardableResult
     func removeAt(_ spots: [PlaylistSpot], from id: String) -> [PlaylistSpot] {
         guard let current = playlist(id) else { return [] }
+        let keys = PlaylistVersion.keys(current)
+        guard spots.allSatisfy({ spot in
+            guard let key = spot.itemID else { return true }
+            return keys.indices.contains(spot.index) && keys[spot.index] == key
+        }) else { return [] }
         let result = PlaylistMath.removing(spots, from: current.tracks)
         guard !result.removed.isEmpty else { return [] }
         edit(id, removing: result.removed.map(\.index)) { $0.tracks = result.list }
-        return result.removed
+        return result.removed.map { PlaylistSpot(index: $0.index, track: current.tracks[$0.index], itemID: keys[$0.index]) }
     }
 
     /// «Отменить» после `removeAt`: треки встают на прежние места. Возвращает, сколько вернулось.
     @discardableResult
     func restore(_ spots: [PlaylistSpot], to id: String) -> Int {
         guard !spots.isEmpty, let current = playlist(id) else { return 0 }
+        let keys = spots.compactMap(\.itemID)
+        guard keys.count == spots.count, Set(keys).count == keys.count,
+              Set(keys).isDisjoint(with: PlaylistVersion.keys(current)),
+              Set(spots.map(\.index)).count == spots.count,
+              spots.sorted(by: { $0.index < $1.index }).enumerated().allSatisfy({
+                  (0...current.tracks.count + $0.offset).contains($0.element.index)
+              }) else { return 0 }
         let list = PlaylistMath.restoring(spots, into: current.tracks)
-        edit(id, restoring: Set(spots.map(\.index))) { playlist in
+        let restored = Dictionary(uniqueKeysWithValues: zip(spots.map(\.index), keys))
+        edit(id, restoring: restored) { playlist in
             playlist.tracks = list
             // Отмена последнего удаления не отменяет выбор более ранних копий.
             if var steps = current.removedSlots, let last = steps.last, last.order == nil,
@@ -390,23 +409,39 @@ final class PlaylistStore {
     }
 
     /// План от открытого редактора указывает на места в свежем списке.
-    func applyEditedTracks(_ plan: PlaylistEditPlan, in id: String) {
+    @discardableResult
+    func applyEditedTracks(_ plan: PlaylistEditPlan, in id: String) -> (@MainActor () -> Int)? {
         guard let current = playlist(id), plan.indexes.count + plan.removedCount == current.tracks.count,
-              Set(plan.indexes + plan.removedIndices) == Set(current.tracks.indices) else { return }
+              Set(plan.indexes + plan.removedIndices) == Set(current.tracks.indices),
+              !plan.indexes.elementsEqual(current.tracks.indices) else { return nil }
         let list = plan.indexes.map { current.tracks[$0] }
-        guard !plan.indexes.elementsEqual(current.tracks.indices) else { return }
         let order = plan.indexes == plan.indexes.sorted() ? nil : plan.indexes
+        let owner = ListeningSession.current
         edit(id, removing: plan.removedIndices, order: order) { $0.tracks = list }
+        guard plan.removedCount > 0, let after = playlist(id) else { return nil }
+        // Возвращаем весь результат одного нажатия ✓, включая перестановку. Внешняя правка отменяет Undo.
+        return { [weak self] in
+            guard let self, owner == .current, let live = self.playlist(id),
+                  live.createdAt == after.createdAt, live.tracks == after.tracks,
+                  PlaylistVersion.keys(live) == PlaylistVersion.keys(after) else { return 0 }
+            let original = Dictionary(uniqueKeysWithValues: PlaylistVersion.keys(current).enumerated().map { ($0.offset, $0.element) })
+            self.edit(id, restoring: original) { playlist in
+                playlist.tracks = current.tracks
+                playlist.removedSlots = live.removedSlots == after.removedSlots ? current.removedSlots : nil
+            }
+            return plan.removedCount
+        }
     }
 
     func applyEditedTracks(_ tracks: [Track], in id: String) {
-        guard let current = playlist(id), current.tracks != tracks else { return }
+        guard let current = playlist(id), current.tracks != tracks,
+              tracks.count <= current.tracks.count || PlaylistAccess.fits(tracks.count, limit: current.personalLimit(playlistLimit())) else { return }
         edit(id) { $0.tracks = tracks }
     }
 
     /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
     private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, order: [Int]? = nil,
-                      restoring: Set<Int> = [], _ change: (inout SonarPlaylist) -> Void) {
+                      restoring: [Int: String] = [:], _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
         let original = playlists[index]
         let before = original.tracks

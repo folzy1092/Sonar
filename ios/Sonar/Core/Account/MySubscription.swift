@@ -69,6 +69,12 @@ extension SonarDeep {
     /// Пределы плейлистов / переноса действуют сейчас (`quotasOn`: тест Free или включённые владельцем).
     @MainActor static var myQuotasOn: Bool { quotasOn(mine(), testing: testFreeOn) }
 
+    /// Вместимость обычного личного плейлиста. Лимит импорта и число списков независимы.
+    @MainActor static var myPlaylistLimit: Int? {
+        if myQuotasOn { return PlaylistCompare.freeRows }
+        return freeQuotasLive && mine().enforced ? 2_000 : nil
+    }
+
     /// Пометка к отказу по пределу в тесте Free: для настоящих Free предел ещё не включён (docs/DEEP.md).
     @MainActor static var quotaTestNote: String { t("Для всех этот предел ещё не включён — он действует только в режиме тестирования.") }
 }

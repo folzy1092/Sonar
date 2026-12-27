@@ -51,6 +51,7 @@ struct TrackMenuItem: Identifiable {
     let id = UUID()
     let track: Track
     var remove: (@MainActor () -> Void)?
+    var occurrence: PlaylistOccurrence?
 }
 
 /// Переходы и общие листы: у каждой вкладки свой стек (как в Shadow — вкладка помнит, где была), лист

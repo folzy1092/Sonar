@@ -48,7 +48,7 @@ struct PlaylistVersion: Codable, Equatable, Identifiable, Sendable {
     /// У редактора есть точное соответствие мест. При добавлении и замене
     /// карточек сохраняем порядок вхождений каждого ref и не берём занятые ID.
     static func editing(_ old: SonarPlaylist, tracks: [Track], removing: [Int]?, order: [Int]?,
-                        restoring: Set<Int> = []) -> [String] {
+                        restoring: [Int: String] = [:]) -> [String] {
         let prior = keys(old)
         if let removing {
             let gone = Set(removing)
@@ -57,10 +57,11 @@ struct PlaylistVersion: Codable, Equatable, Identifiable, Sendable {
         }
         var pool: [String: [String]] = [:]
         for index in prior.indices.reversed() { pool[old.tracks[index].ref, default: []].append(prior[index]) }
-        var used = Set(prior)
+        var used = Set(prior).union(restoring.values)
         var counts: [String: Int] = [:]
         return tracks.enumerated().map { index, track in
-            if !restoring.contains(index), let key = pool[track.ref]?.popLast() { return key }
+            if let key = restoring[index] { return key }
+            if let key = pool[track.ref]?.popLast() { return key }
             let base = PlaylistOrder.itemId(playlist: old.id, ref: track.ref)
             if used.insert(base).inserted { return base }
             var n = counts[base] ?? 2
@@ -78,7 +79,8 @@ struct PlaylistRestore: Identifiable, Sendable {
     var id: UUID { target.id }
 
     @MainActor var exceedsLimit: Bool {
-        SonarDeep.myQuotasOn && target.list.tracks.count > max(PlaylistCompare.freeRows, current.tracks.count)
+        guard let limit = current.personalLimit(SonarDeep.myPlaylistLimit) else { return false }
+        return target.list.tracks.count > max(limit, current.tracks.count)
     }
 
     struct Row: Identifiable {
