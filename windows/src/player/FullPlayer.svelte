@@ -1,4 +1,7 @@
 <script lang="ts">
+  import SidePane from '../app/SidePane.svelte'
+  import { hasLayer } from '../lib/focus-layer'
+  import { CoverGesture } from './cover-gesture'
   import { repeatIcon, repeatLabel, shuffleLabel } from './repeat-ui'
   import { onMount, tick } from 'svelte'
   import { fullscreenIdle } from './full-player-idle'
@@ -66,7 +69,20 @@
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   let clipView = $state<LyricsViewMode | null>(null)
-  const withCover = $derived(lyrics.coverShown)
+  let queueOpen = $state(false)
+  let queuePane = $state<SidePane>()
+  function backQueue() {
+    if (!queuePane?.back()) void setQueue(false)
+  }
+  const withCover = $derived(queueOpen || lyrics.coverShown)
+  async function setQueue(on: boolean) {
+    closeMenu()
+    idle.input()
+    queueOpen = on
+    await tick()
+    if (!hasLayer() && on === queueOpen)
+      root?.querySelector<HTMLElement>(on ? '[data-queue-scroll]' : '.show-queue')?.focus({preventScroll:true})
+  }
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
@@ -77,6 +93,7 @@
   const quiet = $derived(largeArt && !!track && !clipStaged)
   $effect(() => {
     if (clipStaged || !track) largeArt = false
+    if (clipStaged || !track || lyricPick.on) queueOpen = false
   })
   async function setLargeArt(on: boolean) {
     closeMenu()
@@ -95,6 +112,7 @@
     if (!clipStaged && clips.view.kind !== 'idle') clipView = null
   })
   function changeView(next: LyricsViewMode) {
+    queueOpen = false
     if (clipStaged) clipView = next
     else lyrics.setView(next)
   }
@@ -260,9 +278,11 @@
   }
 
   onMount(() => {
+    if (!hasLayer()) root?.focus({preventScroll:true})
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || menuAt || card || otherPopover || trackMenu.target || clipMenu) return
+      if (e.key !== 'Escape' || e.defaultPrevented || hasLayer() || menuAt || card || otherPopover || trackMenu.target || clipMenu) return
       if (quiet) void setLargeArt(false)
+      else if (queueOpen) backQueue()
       else if (lyricPick.on) lyricPick.cancel()
       else lyrics.close()
     }
@@ -321,7 +341,7 @@
   })
 
   $effect(() => {
-    idle.allow(!quiet && (player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
+    idle.allow(!quiet && !queueOpen && (player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
       !lyricPick.on && !selected && !pointerHeld && !keyboardFocus && !otherPopover && !scrubbing && !clipMenu)
   })
 
@@ -340,8 +360,9 @@
     const changed = new MutationObserver(popover)
     if (node) changed.observe(node, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-expanded']})
     const afterFocus = () => queueMicrotask(focused)
-    const release = () => { pointerHeld = false; scrubbing = false }
+    const release = () => { swipe.cancel(); pointerHeld = false; scrubbing = false }
     const key = (e: KeyboardEvent) => {
+      if (hasLayer()) return
       const wasHidden = away
       idle.input()
       afterFocus()
@@ -358,6 +379,7 @@
     document.addEventListener('focusout',afterFocus)
     document.addEventListener('selectionchange',selection)
     window.addEventListener('keydown',key,true)
+    window.addEventListener('pointerup',finishSwipe,true)
     window.addEventListener('pointerup',release,true)
     window.addEventListener('pointercancel',release,true)
     window.addEventListener('blur',release)
@@ -368,19 +390,42 @@
       document.removeEventListener('focusout',afterFocus)
       document.removeEventListener('selectionchange',selection)
       window.removeEventListener('keydown',key,true)
+      window.removeEventListener('pointerup',finishSwipe,true)
       window.removeEventListener('pointerup',release,true)
       window.removeEventListener('pointercancel',release,true)
       window.removeEventListener('blur',release)
     }
   })
 
+  const swipe = new CoverGesture()
+  $effect(() => {
+    void track
+    swipe.cancel()
+  })
+
+  function finishSwipe(e: PointerEvent) {
+    const action = swipe.end(e)
+    if (!action || !track || clipCovered || clipStaged || quiet || lyricPick.on || hasLayer()) return
+    if (action === 'next') void player.command('next')
+    if (action === 'previous') void player.command('prev')
+    if (action === 'queue') void setQueue(true)
+    if (action === 'back') {
+      if (queueOpen) backQueue()
+      else lyrics.close()
+    }
+  }
+
   function move(e: PointerEvent) {
+    swipe.move(e)
     if (lastPosition?.[0] === e.clientX && lastPosition[1] === e.clientY) return
     lastPosition = [e.clientX, e.clientY]
     idle.input()
   }
 
   function pointerDown(e: PointerEvent) {
+    swipe.cancel()
+    const art = e.target instanceof Element ? e.target.closest<HTMLElement>('.col > .art') : null
+    if (art && !away && !clipCovered && !hasLayer()) swipe.begin(e, art.offsetWidth)
     ignoreClick = away
     pointerHeld = true
     if (ignoreClick) {
@@ -443,6 +488,9 @@
           <Icon name="chevronDown" size={20} />
         </button>
         {#if track && !clipStaged && !lyricPick.on && !card}
+          <button class="collapse show-queue" aria-label={t('Очередь')} title={t('Очередь')} aria-pressed={queueOpen} onclick={() => setQueue(!queueOpen)}>
+            <Icon name="queue" size={18} />
+          </button>
           <button class="collapse large-cover" aria-label={t('Крупная обложка')} title={t('Крупная обложка')} onclick={() => setLargeArt(true)}>
             <Icon name="expand" size={17} />
           </button>
@@ -561,7 +609,7 @@
       {/if}
     </div>
   {:else}
-  <div class="body" class:text={withText && withCol} class:only-text={!withCol}>
+  <div class="body" class:queued={queueOpen} class:text={withText && withCol && !queueOpen} class:only-text={!withCol}>
     {#if withCol}
     <section class="col" transition:fade={{ duration: 220 }}>
       <div class="art">
@@ -588,7 +636,9 @@
     </section>
     {/if}
 
-    {#if withText}
+    {#if queueOpen}
+      <SidePane queueOnly bind:this={queuePane} />
+    {:else if withText}
       <section class="lyrics-col">
         <!-- на каждый текст — свежий экран: прокрутка, часы и текущая строка не тянутся с прошлого трека -->
         {#key lyrics.data}
@@ -842,7 +892,7 @@
     color: rgba(255, 255, 255, 0.6);
     transition: color var(--fast) var(--ease);
   }
-  .collapse:hover {
+  .collapse:hover, .collapse[aria-pressed=true] {
     color: #fff;
   }
   .center {
@@ -889,6 +939,22 @@
     min-height: 0;
     padding: 0 var(--sp-7);
     gap: var(--sp-8);
+  }
+  .col > .art { touch-action: pinch-zoom; }
+  .body.queued {
+    --art: min(55vh, 528px, 40vw, max(120px, calc(100vh - var(--controls-height) - 124px - 72px * var(--fs, 1))));
+    grid-template-columns: var(--art) minmax(0, clamp(376px, 39vw, 572px));
+    grid-template-rows: minmax(0, 1fr);
+    justify-content: center;
+    justify-items: stretch;
+    gap: clamp(20px, 4vw, 72px);
+    padding-block: var(--sp-3);
+  }
+  .body.queued .col { --art: inherit; }
+  .body.queued :global(.pane) { align-self: stretch; min-width: 0; }
+  @media (max-width: 779px) {
+    .body.queued { grid-template-columns: minmax(0, 528px); padding-inline: var(--sp-3); }
+    .body.queued .col { display: none; }
   }
   /* обложка и текст — одна пара по центру окна (владелец 2026-11-25): колонка текста чуть шире обложки,
      а не половина окна — иначе короткие строки жмутся к середине, а справа пусто */

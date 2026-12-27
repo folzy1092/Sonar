@@ -25,11 +25,13 @@
   import Icon from '../components/Icon.svelte'
   import { saveQueue } from '../lib/save-mine.svelte'
 
+  // В большом плеере вид временный, выбранная панель основного окна остаётся как была.
+  let { queueOnly = false }: { queueOnly?: boolean } = $props()
   const ref = $derived(player.current?.ref ?? null)
   const avail = $derived(lyricsAvail(lyrics.status, lyrics.ref, ref))
   // новый трек с текстом — текст, без текста — очередь; выбор руками держится до смены трека
-  $effect(() => sidePane.sync(ref, avail))
-  const mode = $derived(sidePane.shown(avail))
+  $effect(() => { if (!queueOnly) sidePane.sync(ref, avail) })
+  const mode = $derived(queueOnly ? 'queue' : sidePane.shown(avail))
   // переключатель — только когда текст есть; пока текст следующего трека ищется, не прячется и не мигает
   let hasText = $state(false)
   $effect.pre(() => {
@@ -38,6 +40,8 @@
   })
   const modes: PaneMode[] = ['lyrics', 'queue']
   const editor = new QueueSelection()
+  let tools = $state<QueueTools>()
+  export function back() { return tools?.back() ?? false }
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
@@ -68,7 +72,7 @@
 </script>
 
 <aside class="pane" class:player-material={mode === 'queue'} transition:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
-  {#if hasText}
+  {#if hasText && !queueOnly}
     <div class="switch-row" transition:reveal>
       <div class="switch" role="tablist" aria-label={t('Вид панели')} use:indicator={{ key: mode, kind: 'pill' }}>
         {#each modes as m (m)}
@@ -90,7 +94,7 @@
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
-        <QueueTools {editor} />
+        <QueueTools {editor} bind:this={tools} />
         {#if player.tracks.length}
           <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
           <div class="q-tools">

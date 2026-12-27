@@ -69,7 +69,7 @@
   import { reupload } from './lib/reupload.svelte'
   import { startObsFeed } from './lib/obs-feed.svelte'
   import { library } from './lib/library.svelte'
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
   import { player } from './player/player.svelte'
   import FullPlayer from './player/FullPlayer.svelte'
@@ -279,6 +279,20 @@
     startObsFeed()
   }
 
+  // При повороте окна фокус остаётся внутри того же экземпляра плеера.
+  $effect.pre(() => {
+    if (!lyrics.fullscreen) return
+    const opener = document.activeElement
+    return () => {
+      void tick().then(() => {
+        if (!lyrics.fullscreen && !hasLayer() && opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || document.activeElement?.closest('.fs'))) {
+          opener.focus({preventScroll:true})
+        }
+      })
+    }
+  })
+
   /** Боковые кнопки мыши: «назад» (button 3) и «вперёд» (button 4). В полноэкранном
    *  плеере «назад» сворачивает его. mousedown гасим, чтобы WebView не трогал свою историю. */
   function mouseNav(e: MouseEvent) {
@@ -287,7 +301,11 @@
     if (e.type !== 'mouseup') return
     if (e.button === 3 ? backLayer() : hasLayer()) return
     if (e.button === 3) {
-      if (lyrics.fullscreen) lyrics.close()
+      if (lyrics.fullscreen) {
+        // Тот же путь, что у Escape, в том числе у вложенного меню, обложки и очереди.
+        const target = document.activeElement ?? window
+        target.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true, cancelable:true }))
+      }
       else if (settingsPanel.open) settingsPanel.close()
       else router.back()
     } else if (!lyrics.fullscreen && !settingsPanel.open) router.forward()
@@ -414,7 +432,7 @@
 <SettingsPanel />
 
 <div class="stage">
-<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open} style:--island-w={islandW ? `${islandW}px` : null}>
+<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open || lyrics.fullscreen} style:--island-w={islandW ? `${islandW}px` : null}>
   {#if tabsAt === 'top' && !floatTabs && !titleTabs}
     <!-- островок вкладок сверху узкий — окно таскается и за пустое место вокруг него -->
     <div class="top-drag" data-tauri-drag-region></div>

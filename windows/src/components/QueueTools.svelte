@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { isPartyContext } from '../player/blend/party-core'
   import { isTauri } from '../lib/tauri'
   import { MAX_QUEUE_FILES, copySelection, reviewFiles } from '../player/queue-files'
@@ -13,6 +14,20 @@
 
   let { editor }: { editor: QueueSelection } = $props()
   let shelf = $state(false)
+  let shelfButton = $state<HTMLButtonElement>()
+  let selectButton = $state<HTMLButtonElement>()
+  export function back() {
+    if (shelf) {
+      shelf = false
+      shelfButton?.focus()
+    } else if (editor.confirm) {
+      editor.confirm = false
+    } else if (editor.enabled) {
+      editor.close()
+      void tick().then(() => selectButton?.focus())
+    } else return false
+    return true
+  }
   $effect(() => { if (!player.queueShelf || editor.enabled) shelf = false })
   const remaining = $derived(player.queueUnbounded ? t('Без ограничения по времени')
     : player.queueWallTime == null ? t('Длительность очереди неизвестна')
@@ -29,7 +44,7 @@
   <div class="queue-tools" class:active={editor.enabled}>
     {#if player.current && !editor.enabled}<span class="remaining">{remaining}</span>{/if}
     {#if !editor.enabled && player.queueShelf}
-      <button class="press" aria-expanded={shelf} onclick={() => shelf = !shelf}><Icon name="bookmark" size={15} />{t('Мои очереди')}</button>
+      <button class="press" bind:this={shelfButton} aria-expanded={shelf} onclick={() => shelf = !shelf}><Icon name="bookmark" size={15} />{t('Мои очереди')}</button>
     {/if}
     {#if player.current && isTauri && !player.sharedSessionProtected && (editor.enabled ? n && !editor.confirm : isLocalRef(player.current.ref))}
       <button class="press copy" disabled={!copying || !!tooMany} onclick={() => copying && reviewFiles(copying)}>
@@ -54,7 +69,7 @@
       {/if}
       <button class="press" class:danger={editor.confirm} onclick={editor.clear}>{editor.confirm ? t('Очистить очередь?') : t('Очистить очередь')}</button>
     {:else if editor.entries.length}
-      <button class="press" onclick={() => editor.enabled = true}><Icon name="check" size={15} />{t('Выбрать треки')}</button>
+      <button class="press" bind:this={selectButton} onclick={() => editor.enabled = true}><Icon name="check" size={15} />{t('Выбрать треки')}</button>
     {/if}
     {#if shelf && player.queueShelf}
       {#key player.queueShelf}
