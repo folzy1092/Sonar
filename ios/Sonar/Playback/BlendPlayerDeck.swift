@@ -91,8 +91,10 @@ final class BlendPlayerDeck: BlendDeckControl {
         return renderGate.accept(block: block, age: BlendClock.now() - BlendClock.seconds(ticks: block))
     }
 
+    var mayPlay: @MainActor () -> Bool = { true }
+
     func play() {
-        guard ownsCurrentItem else { return }
+        guard ownsCurrentItem, mayPlay() else { return }
         renderGate.reset()
         dsp.setSpeed(Double(player.defaultRate))
         player.playImmediately(atRate: player.defaultRate)

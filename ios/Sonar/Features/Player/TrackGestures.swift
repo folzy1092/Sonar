@@ -7,7 +7,7 @@ import UIKit
 enum GestureRunner {
     /// - track: над каким треком жест (строка, мини-плеер, обложка).
     /// - remove: «Удалить» — убрать из списка, где показан (Любимые, плейлист, очередь); нет — не умеем.
-    static func perform(_ action: GestureAction, track: Track?, remove: (@MainActor () -> Void)? = nil) {
+    static func perform(_ action: GestureAction, track: Track?, remove: (@MainActor () -> Void)? = nil, occurrence: PlaylistOccurrence? = nil) {
         let engine = PlaybackEngine.shared
         let library = LibraryStore.shared
         // Для переключения отдельный микроотклик только после принятого шага.
@@ -21,11 +21,11 @@ enum GestureRunner {
             engine.message = library.isLiked(track) ? "В Любимых: «\(track.title)»" : "Убрано из Любимых"
         case .enqueue:
             guard let track else { return }
-            engine.enqueue(track, next: false)
+            engine.enqueue(track, next: false, occurrence: occurrence)
             engine.message = "В конце очереди: «\(track.title)»"
         case .play_next:
             guard let track else { return }
-            engine.enqueue(track, next: true)
+            engine.enqueue(track, next: true, occurrence: occurrence)
             engine.message = "Следующим: «\(track.title)»"
         case .next:
             return Haptics.trackStep(at: engine.pos) { engine.next() }

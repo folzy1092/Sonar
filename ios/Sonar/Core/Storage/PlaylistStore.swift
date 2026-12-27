@@ -162,7 +162,10 @@ final class PlaylistStore {
     static let shared = PlaylistStore()
 
     /// Новые сверху.
-    private(set) var playlists: [SonarPlaylist] = []
+    private(set) var playbackRevision: UInt64 = 0
+    private(set) var playlists: [SonarPlaylist] = [] {
+        didSet { playbackRevision &+= 1 }
+    }
     private(set) var albums: [SavedAlbum] = []
     private(set) var artists: [FollowedArtist] = []
 

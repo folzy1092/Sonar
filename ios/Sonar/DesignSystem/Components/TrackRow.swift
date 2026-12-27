@@ -312,7 +312,7 @@ private struct OptionalTrackSwipe: ViewModifier {
                     router.say(reason)
                     return
                 }
-                GestureRunner.perform(action, track: track, remove: remove)
+                GestureRunner.perform(action, track: track, remove: remove, occurrence: occurrence)
             }
         } else {
             content

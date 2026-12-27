@@ -43,6 +43,11 @@ struct PlaylistRows {
         positions = indices
     }
 
+    func provenance(limited: Bool) -> PlaylistQueue? {
+        guard snapshot != nil else { return nil }
+        return PlaylistQueue(snapshot, visible: visible, selected: visible.filter { position(of: $0) != nil }, limited: limited)
+    }
+
     func position(of spot: PlaylistSpot) -> Int? {
         guard let i = positions[spot.anchor], playable[i].ref == spot.track.ref else { return nil }
         return i

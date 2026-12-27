@@ -154,7 +154,7 @@ struct TrackSheet: View {
                         if fromFullPlayer, isCurrent { outputMarkerRows }
                         SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
                             guard permitted() else { return }
-                            engine.enqueue(track, next: true)
+                            engine.enqueue(track, next: true, occurrence: item.occurrence)
                             done("Сыграет следующим")
                         }
                         if fromFullPlayer, isCurrent, engine.quality != nil {
@@ -470,7 +470,7 @@ struct TrackSheet: View {
             }
             capsuleButton(.queue, label: "В очередь") {
                 guard permitted() else { return }
-                engine.enqueue(track, next: false)
+                engine.enqueue(track, next: false, occurrence: item.occurrence)
                 done("Добавлено в очередь")
             }
             if ShareLinkCodec.canShare(track) {

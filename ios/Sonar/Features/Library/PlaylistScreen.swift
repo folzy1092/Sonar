@@ -152,6 +152,15 @@ struct PlaylistScreen: View {
         t("В очередь не попадут {n}", ["n": tracksCount(count)])
     }
 
+    private func enqueueList(next: Bool) {
+        let available = offline.filter
+        let rows = PlaylistRows(allTracks, allowed: allowedIndices, playlist: own) { available.isAvailable($0.ref) }
+        let selected = rows.visible.filter { rows.position(of: $0) != nil }
+        guard !selected.isEmpty else { router.say(excluded(rows.visible.count)); return }
+        engine.enqueue(next ? Array(selected.reversed()) : selected, from: own, next: next)
+        router.say(next ? t("Треки будут играть следующими") : t("Треки добавлены в очередь"))
+    }
+
     private var availableQueue: [Track] {
         guard let allowed = allowedIndices else { return tracks }
         let available = offline.filter
@@ -196,7 +205,9 @@ struct PlaylistScreen: View {
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
-        .resolve(page: title, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
+        if let bound = engine.playlistContextID, bound != own?.id { return .start }
+        if let own, own.owner == nil, !own.isCollab, engine.playlistContextID != own.id, SonarDeep.myQuotasOn { return .start }
+        return .resolve(page: title, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
     }
 
     // MARK: - Вид
@@ -811,7 +822,8 @@ struct PlaylistScreen: View {
                             router.say(t("За лимитом этого плейлиста"))
                             return
                         }
-                        engine.play(current.playable, at: position, context: title, tapped: true, mix: isMixSource)
+                        engine.play(current.playable, at: position, context: title, tapped: true, mix: isMixSource,
+                                    playlist: current.provenance(limited: SonarDeep.myQuotasOn))
                     }
                     .coverPrefetch(list, from: index)
                 }
@@ -1002,7 +1014,7 @@ struct PlaylistScreen: View {
             panelButton(.queue, label: "В очередь", enabled: canEnqueue) {
                 let queued = liveSelection.queue
                 guard !queued.isEmpty else { router.say(excluded(draft.selected.count)); return }
-                for row in queued { engine.enqueue(row.track, next: false) }
+                engine.enqueue(queued, from: own, next: false)
                 router.say("В очереди: " + tracksCount(queued.count))
             }
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
@@ -1087,13 +1099,15 @@ struct PlaylistScreen: View {
     // MARK: - Действия
 
     private func play(shuffle: Bool) {
-        let list = shown.playable
+        let rows = shown
+        let list = rows.playable
         guard !list.isEmpty else {
             if let hint = limitHint { router.say(hint) }
             return
         }
         if shuffle != engine.shuffle { engine.toggleShuffle() }
-        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource)
+        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource,
+                    playlist: rows.provenance(limited: SonarDeep.myQuotasOn))
     }
 
     private var isMixSource: Bool {
@@ -1154,18 +1168,11 @@ struct PlaylistScreen: View {
             let note = skipped > 0 ? excluded(skipped) : nil
             rows.append(.init(icon: .next, title: t("Следующими"), subtitle: note ?? t("Сыграют после текущего")) {
                 guard owner == .current else { return }
-                let queue = availableQueue
-                guard !queue.isEmpty else { router.say(excluded(list.count)); return }
-                // каждый встаёт сразу за текущим — идём с конца, чтобы порядок сохранился
-                for track in queue.reversed() { engine.enqueue(track, next: true) }
-                router.say(t("Треки будут играть следующими"))
+                enqueueList(next: true)
             })
             rows.append(.init(icon: .queue, title: t("В очередь"), subtitle: note ?? t("В конец очереди")) {
                 guard owner == .current else { return }
-                let queue = availableQueue
-                guard !queue.isEmpty else { router.say(excluded(list.count)); return }
-                for track in queue { engine.enqueue(track, next: false) }
-                router.say(t("Треки добавлены в очередь"))
+                enqueueList(next: false)
             })
             if source != .liked {
                 rows.append(.init(icon: .heart, title: t("Лайкнуть все треки"), subtitle: t("Все — в Любимые")) {

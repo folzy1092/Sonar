@@ -35,6 +35,144 @@ final class PlaybackEngine {
     static let preloadLead: Double = 30
 
     private(set) var tracks: [Track] = []
+    private var playlistQueue: PlaylistQueue?
+    @ObservationIgnored private var playlistStamp: PlaylistStamp?
+    @ObservationIgnored private var finishingPlaylistSlot: Int?
+    @ObservationIgnored private var refreshingPlaylist = false
+
+    private struct PlaylistStamp: Equatable {
+        let session: ListeningSession
+        let revision: UInt64
+        let limit: Int?
+
+        @MainActor init() {
+            session = .current
+            revision = PlaylistStore.shared.playbackRevision
+            limit = SonarDeep.freeQuotasLive || DeepAccess.shared.testOwnerID != nil ? SonarDeep.myPlaylistLimit : nil
+        }
+    }
+
+    var playlistContextID: String? { playlistQueue?.source?.playlistID }
+
+    private func bindPlaylist(_ value: PlaylistQueue?) {
+        playlistQueue = value
+        playlistStamp = nil
+        finishingPlaylistSlot = nil
+    }
+
+    /// Прямые проверки перед выдачей потока, включая таймер Blend между двумя обновлениями экрана.
+    private func playlistAllows(_ slot: Int) -> Bool {
+        guard let link = playlistQueue?.links[slot] else { return true }
+        let stamp = PlaylistStamp()
+        guard playlistStamp == nil || playlistStamp?.session == stamp.session else { return false }
+        guard stamp.limit != nil || playlistStamp?.limit != nil else { return true }
+        if !refreshingPlaylist, stamp == playlistStamp, order.contains(slot) { return slot != finishingPlaylistSlot }
+        guard let list = PlaylistStore.shared.playlist(link.playlistID), list.createdAt == link.createdAt,
+              let rank = PlaylistVersion.keys(list).firstIndex(of: link.itemID),
+              tracks.indices.contains(slot), list.tracks[rank].ref == tracks[slot].ref else { return false }
+        return list.personalLimit(stamp.limit) != PlaylistCompare.freeRows || rank < PlaylistCompare.freeRows
+    }
+
+    /// Никогда не вызывает play. При потере текущего вхождения следующий допустимый
+    /// трек остаётся на паузе без переноса секунды и без сетевого запроса.
+    @discardableResult
+    private func refreshPlaylistQueue(continuous: Bool = true) -> Bool {
+        guard !refreshingPlaylist, var bound = playlistQueue, order.indices.contains(pos) else { return true }
+        let stamp = PlaylistStamp()
+        let previous = playlistStamp
+        let changedOwner = previous.map { $0.session != stamp.session } ?? false
+        let canFinish = continuous && isPlaying && loadIntent.autoplay && !sessionActivation.interrupted &&
+            position > 0 && (rendered?.fresh == true || player.timeControlStatus == .playing)
+        if previous == stamp, finishingPlaylistSlot == nil || (canFinish && finishingPlaylistSlot == order[pos]) { return true }
+        playlistStamp = stamp
+        guard stamp.limit != nil || previous?.limit != nil || bound.source?.admitted != nil else { return true }
+        refreshingPlaylist = true
+        defer { refreshingPlaylist = false }
+        var list = tracks
+        let update = bound.refresh(tracks: &list, order: order, pos: pos, limit: stamp.limit,
+                                   continuous: canFinish, shuffle: shuffle, ownerChanged: changedOwner,
+                                   playlist: { PlaylistStore.shared.playlist($0) },
+                                   local: { !OfflineFlag.isOn || Self.isLocal($0) })
+        finishingPlaylistSlot = update.finishing
+        if update.finishing != nil { stopLyricLoop() }
+        if update.invalidated || previous?.limit != stamp.limit {
+            stopAutoplayRequest()
+            blend.abort()
+            dropPreload()
+            stopOutgoing()
+            BlendAnalysisHub.shared.stopFollowing()
+        }
+        if update.order.isEmpty {
+            dropQueueInMemory()
+            message = t("За лимитом этого плейлиста")
+            return false
+        }
+        if update.moved {
+            pause()
+            stopRender()
+            loadToken &+= 1
+            BackgroundHold.shared.end(&loadHold)
+            player.removeAllItems()
+            currentItem = nil
+            itemStatus = nil
+            pendingStart = nil
+            pendingLegacySeek = nil
+            isPlaying = false
+            isLoading = false
+            position = 0
+            quality = nil
+            servedBy = nil
+            servedAlias = nil
+            naturalEndGate.clear()
+            resetListening()
+        }
+        if list.count != tracks.count { tracks = list }
+        playlistQueue = bound
+        if order != update.order {
+            order = update.order
+            pos = update.pos
+            tempoQueueRevision &+= 1
+            autoIndices.formIntersection(order)
+            pruneAnalysis()
+        }
+        if update.moved {
+            duration = Double(current?.durationMs ?? 0) / 1000
+            nowPlaying.update()
+            message = t("За лимитом этого плейлиста")
+        }
+        if update.invalidated || (previous != nil && previous?.limit != stamp.limit) { saveSnapshot(force: true) }
+        return !update.moved
+    }
+
+    private func endPlaylistPass() -> Bool {
+        guard let slot = finishingPlaylistSlot, order.indices.contains(pos), order[pos] == slot else { return false }
+        finishPlay(skipped: false)
+        if sleep?.isEndOfTrack != true, loadIntent.autoplay, !sessionActivation.interrupted,
+           let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode == .one ? .off : loopMode, manual: false),
+           order.indices.contains(target), target != pos {
+            pos = target
+            load(autoplay: true)
+        } else {
+            if sleep?.isEndOfTrack == true { sleep = nil }
+            pause()
+            queueEnded = true
+        }
+        return true
+    }
+
+    private func observePlaylistChanges() {
+        withObservationTracking {
+            _ = PlaylistStore.shared.playbackRevision
+            _ = ListeningSession.current
+            _ = DeepAccess.shared.testOwnerID
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.refreshPlaylistQueue()
+                self?.observePlaylistChanges()
+            }
+        }
+    }
+
     /// Индексы в `tracks` в порядке воспроизведения.
     private(set) var order: [Int] = [] {
         didSet {
@@ -221,7 +359,7 @@ final class PlaybackEngine {
         guard lyricLoop == nil, let next = PlayerNextFooterSelection.position(
             pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true
         ) else { return nil }
-        return tracks[order[next]]
+        return playlistAllows(order[next]) ? tracks[order[next]] : nil
     }
 
     /// Хранилище запрашивает снимок перед предварительным расчётом и перед самой очисткой.
@@ -322,6 +460,7 @@ final class PlaybackEngine {
         // but must not immediately launch a second conventional fade.
         var withoutOverlap = false
         var blendOwner: PlaybackLegacyOwnership.Handoff?
+        var slot: Int
     }
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloadLease = PlaybackPreloadLease()
@@ -927,6 +1066,7 @@ final class PlaybackEngine {
         AccountStore.shared.onAccountKey = { [weak self] key in self?.accountChanged(to: key) }
         observeSettings()
         observeSubscription()
+        observePlaylistChanges()
         BlendAnalysisHub.shared.trackOf = { [weak self] ref in
             self?.tracks.first { $0.ref == ref } ?? BlendPartyStore.shared.track(ref) ?? BlendSetStore.shared.track(ref)
         }
@@ -1168,6 +1308,7 @@ final class PlaybackEngine {
         }
         guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
         if let snapshot = before {
+            bindPlaylist(snapshot.playlistQueue)
             tracks = snapshot.tracks; order = snapshot.order; pos = snapshot.pos; contextTitle = snapshot.context
             shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoIndices = snapshot.automatic
             isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
@@ -1182,14 +1323,15 @@ final class PlaybackEngine {
     /// Играть список с трека index. context — откуда («Поиск», «Любимые»…). tapped — нажали на трек в
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
-    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false, prepared: SharedItem? = nil) {
+    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false,
+              mix: Bool = false, prepared: SharedItem? = nil, playlist: PlaylistQueue? = nil) {
         Journal.shared.action(.play)
         guard !playbackBlocked, list.indices.contains(index) else { return }
         // человек выбрал другой список: идущий старт волны / Sonar Mix не должен его перебить через секунду
         cancelWaveStart()
         if prepared == nil { touch() } else { restoredUntouched = false }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
-            play([list[index]], at: 0, context: context, mix: mix)
+            play([list[index]], at: 0, context: context, mix: mix, playlist: playlist?.remapped([index: 0], single: true))
             return
         }
         if !recap, !RoomContext.isRoom(context) { tapFeedback() }
@@ -1208,6 +1350,7 @@ final class PlaybackEngine {
         isMix = mix
         waveSeed = nil
         waveReasons = [:]
+        bindPlaylist(playlist)
         tracks = list
         contextTitle = context
         queueId += 1
@@ -1345,6 +1488,7 @@ final class PlaybackEngine {
         walk = nil
         waveSeed = nil
         waveReasons = [:]
+        bindPlaylist(order.indices.contains(pos) ? playlistQueue?.remapped([order[pos]: 0], single: true) : nil)
         tracks = [current ?? seed] + eligible
         order = Array(tracks.indices)
         pos = 0
@@ -1403,6 +1547,7 @@ final class PlaybackEngine {
     }
 
     func resume() {
+        guard refreshPlaylistQueue(continuous: false) else { return }
         logMarkedAction("resume")
         Journal.shared.action(.play)
         guard current != nil, !playbackBlocked, !holdsOfflineStop,
@@ -1437,6 +1582,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        defer { if finishingPlaylistSlot != nil { refreshPlaylistQueue(continuous: false) } }
         handoffPauseSequence &+= 1
         logMarkedAction("pause")
         BlendAnalysisHub.shared.stopFollowing()
@@ -1483,6 +1629,7 @@ final class PlaybackEngine {
     }
 
     func next() {
+        guard refreshPlaylistQueue() else { return }
         guard InstalledBuildAccess.shared.permitsUse else { return }
         if inRoom { currentRoom?.transport(.next); return }
         Journal.shared.action(.next)
@@ -1496,6 +1643,7 @@ final class PlaybackEngine {
 
     /// Назад: после 3 секунд или на первой позиции — в начало трека, иначе — предыдущий.
     func previous() {
+        guard refreshPlaylistQueue() else { return }
         guard InstalledBuildAccess.shared.permitsUse else { return }
         if inRoom { currentRoom?.transport(.previous); return }
         if position > 3 {
@@ -1517,12 +1665,13 @@ final class PlaybackEngine {
     func neighbor(for action: GestureAction) -> Track? {
         guard let target = CoverCarousel.neighborPos(action, pos: pos, length: order.count, repeat: loopMode),
               order.indices.contains(target) else { return nil }
-        return tracks[order[target]]
+        return playlistAllows(order[target]) ? tracks[order[target]] : nil
     }
 
     /// Засчитанный свайп карусели: сразу на соседний трек (звук не ждёт конца анимации). «Назад» — именно предыдущий
     /// трек, без перемотки в начало: карусель уже показала его обложку.
     func swipe(to action: GestureAction) {
+        guard refreshPlaylistQueue() else { return }
         switch action {
         case .next:
             next()
@@ -1543,6 +1692,7 @@ final class PlaybackEngine {
     }
 
     func jump(toHistory selection: QueueHistorySelection) {
+        guard refreshPlaylistQueue() else { return }
         // В комнате очередь ведёт сервер. Не перепрыгиваем его локальной командой.
         guard !playbackBlocked, !inRoom,
               let target = selection.target(queue: queueId, order: order, pos: pos) else { return }
@@ -1571,6 +1721,8 @@ final class PlaybackEngine {
     }
 
     func jump(toUpcoming offset: Int) {
+        let intended = upcomingSelection(at: offset)
+        guard refreshPlaylistQueue(), intended == upcomingSelection(at: offset) else { return }
         let target = pos + 1 + offset
         guard order.indices.contains(target) else { return }
         tapFeedback()
@@ -1634,6 +1786,7 @@ final class PlaybackEngine {
     }
 
     private func seek(to seconds: Double, internalLoop: Bool) {
+        guard refreshPlaylistQueue(continuous: false) else { return }
         guard seconds.isFinite else { return }
         let intended = legacySelection
         let item = currentItem
@@ -1694,6 +1847,7 @@ final class PlaybackEngine {
     }
 
     func toggleShuffle() {
+        guard refreshPlaylistQueue() else { return }
         touch()
         shuffle.toggle()
         guard let next = QueueMath.toggledOrder(order, pos: pos, shuffle: shuffle) else { return }
@@ -2019,9 +2173,36 @@ final class PlaybackEngine {
     private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom && currentTempoRate == nil ? .varispeed : .timeDomain }
 
     /// «Следующим» / «В очередь».
-    func enqueue(_ track: Track, next: Bool) {
+    func enqueue(_ track: Track, next: Bool, occurrence: PlaylistOccurrence? = nil) {
+        let link: PlaylistQueue.Link?
+        if let occurrence {
+            guard occurrence.ref == track.ref, occurrence.blockedReason == nil,
+                  let list = PlaylistStore.shared.playlist(occurrence.playlistID) else { return }
+            link = list.owner == nil && !list.isCollab ? PlaylistQueue.Link(list, itemID: occurrence.itemID, primary: false) : nil
+        } else { link = nil }
+        enqueue(track, next: next, link: link)
+    }
+
+    func enqueue(_ rows: [PlaylistSpot], from playlist: SonarPlaylist?, next: Bool) {
+        let personal = playlist.flatMap { $0.owner == nil && !$0.isCollab ? $0 : nil }
+        if let personal, PlaylistStore.shared.playlist(personal.id) != personal { return }
+        let ids = personal.map(PlaylistVersion.keys)
+        let allowed = personal?.allowedIndices(limit: SonarDeep.myPlaylistLimit)
+        let offline = OfflineMode.shared.filter
+        for row in rows where offline.isAvailable(row.track.ref) {
+            var link: PlaylistQueue.Link?
+            if let personal, let ids {
+                guard ids.indices.contains(row.index), ids[row.index] == row.itemID,
+                      allowed?.contains(row.index) != false, personal.tracks[row.index].ref == row.track.ref else { continue }
+                link = PlaylistQueue.Link(personal, itemID: ids[row.index], primary: false)
+            }
+            enqueue(row.track, next: next, link: link)
+        }
+    }
+
+    private func enqueue(_ track: Track, next: Bool, link: PlaylistQueue.Link?) {
         if RemoteControl.shared.forwardEnqueue(track, next: next) { return }
-        if let offset = BlendPartyStore.shared.automaticOffset(for: track.ref) {
+        if link == nil, let offset = BlendPartyStore.shared.automaticOffset(for: track.ref) {
             // Отдать уже зарезервированное вхождение человеку без перезагрузки играющей B.
             moveUpcoming(offset, toEnd: !next)
             return
@@ -2029,6 +2210,13 @@ final class PlaybackEngine {
         touch()
         tempoQueueRevision &+= 1
         let protect = next && protectingPartyNext
+        if let link {
+            if playlistQueue == nil {
+                bindPlaylist(PlaylistQueue())
+                playlistStamp = PlaylistStamp()
+            }
+            playlistQueue?.links[tracks.count] = link
+        }
         tracks.append(track)
         order = QueueMath.enqueue(order: order, pos: protect ? pos + 1 : pos, newIndex: tracks.count - 1, next: next)
         if next && !protect { dropPreload() }
@@ -2066,6 +2254,7 @@ final class PlaybackEngine {
         guard !inRoom, !playbackBlocked, selected.allSatisfy({ $0.queue == queueId }),
               let edit = QueueBatchEdit(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit,
                                         selected: Set(selected.map { $0.trackIndex }), action: action) else { return nil }
+        playlistQueue?.edited(edit.deleted, removed: true)
         applyUpcoming(edit.updated)
         for item in selected {
             if edit.deleted.contains(item.trackIndex) { BlendPartyStore.shared.removed(item.trackIndex) }
@@ -2077,11 +2266,12 @@ final class PlaybackEngine {
     func undoUpcoming(_ edit: QueueBatchEdit) {
         guard !inRoom, !playbackBlocked,
               let restored = edit.undo(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit, available: { index in
-                  guard tracks.indices.contains(index) else { return false }
+                  guard tracks.indices.contains(index), playlistAllows(index) else { return false }
                   let track = tracks[index]
                   return track.available && !RemovedTracks.shared.refs.contains(track.ref) &&
                       (!OfflineFlag.isOn || Self.isLocal(track.ref))
               }), restored != order else { return }
+        playlistQueue?.edited(edit.deleted, removed: false)
         applyUpcoming(restored)
     }
 
@@ -2102,6 +2292,7 @@ final class PlaybackEngine {
         tempoQueueRevision &+= 1
         if !protectingPartyNext { dropPreload() }
         order = next
+        playlistQueue?.edited([removed], removed: true)
         BlendPartyStore.shared.removed(removed)
         saveSnapshot(force: true)
     }
@@ -2320,6 +2511,7 @@ final class PlaybackEngine {
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
     private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil, userSelection: Bool = false) {
+        guard refreshPlaylistQueue(continuous: false) else { return }
         let environment = renderRevision
         naturalEndGate.clear()
         if autoplay { restoredUntouched = false }
@@ -2390,6 +2582,7 @@ final class PlaybackEngine {
             .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
         Task {
             do {
+                guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else { return }
                 let incoming = prepared.flatMap { $0.ref == track.ref && (!OfflineFlag.isOn || $0.local) ? $0 : nil }
                 let playable: MusicCore.Playable
                 if prepared?.handoffTime != nil, incoming == nil {
@@ -2400,7 +2593,7 @@ final class PlaybackEngine {
                 }
                 if let incoming { playable = incoming.playable }
                 else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, trace: trace) }
-                guard token == self.loadToken else {
+                guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else {
                     Journal.shared.trace(trace, "resolve.stale")
                     Journal.shared.action(.cancel, op: operation)
                     return
@@ -2416,7 +2609,7 @@ final class PlaybackEngine {
                 if incoming == nil, !fresh, !safe, !broken, playable.via == nil,
                    await self.openRender(track, source: source, start: resolvedStart, token: token,
                                          revision: environment, pendingSeek: pendingAtResolve) { return }
-                guard token == self.loadToken else { return }
+                guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else { return }
                 // Refusing a graph admission because the PC now owns playback must
                 // not fall through to a newly started local AVQueuePlayer.
                 if PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: self.inRoom) {
@@ -2640,7 +2833,8 @@ final class PlaybackEngine {
         guard order.indices.contains(pos), order.indices.contains(target), target != pos,
               QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) == target,
               tracks.indices.contains(order[target]) else { return false }
-        return tracks[order[target]].ref == ref
+        if let staged = preloaded, staged.pos == target, staged.slot != order[target] { return false }
+        return tracks[order[target]].ref == ref && playlistAllows(order[target])
     }
 
     private func dropPreload() {
@@ -2664,6 +2858,7 @@ final class PlaybackEngine {
     // MARK: - Время и переходы
 
     private func tick(deck: Int) {
+        guard refreshPlaylistQueue() else { return }
         guard InstalledBuildAccess.shared.permitsUse else {
             if decks[deck].rate != 0 { suspendForBuildAccess() }
             return
@@ -2737,12 +2932,15 @@ final class PlaybackEngine {
     /// выключено (и нет кроссфейда) — следующий грузится, когда текущий кончился, с короткой паузой.
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
+        guard finishingPlaylistSlot == nil else { return }
         guard lyricLoop == nil, preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt, sleep?.isEndOfTrack != true, let currentItem,
               player.currentItem === currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               target != pos, order.indices.contains(target), tracks.indices.contains(order[target]) else { return }
-        let track = tracks[order[target]]
+        let requestedSlot = order[target]
+        guard playlistAllows(requestedSlot) else { return }
+        let track = tracks[requestedSlot]
         guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
         let lease = preloadLease.begin(position: target, ref: track.ref)
@@ -2753,8 +2951,10 @@ final class PlaybackEngine {
             @MainActor func stillOwnsRequest() -> Bool {
                 self.preloadLease.owns(lease) && token == self.loadToken && self.currentItem === currentItem &&
                     self.player.currentItem === currentItem && self.preloaded == nil && self.outgoing == nil &&
-                    self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: track.ref)
+                    self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: track.ref) &&
+                    self.order[target] == requestedSlot
             }
+            guard stillOwnsRequest() else { return }
             let playable: MusicCore.Playable
             do {
                 playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
@@ -2779,11 +2979,13 @@ final class PlaybackEngine {
             Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
             // После неудачного сведения не переиспользуем вторую деку для обычного кроссфейда.
             let overlap = self.overlapSec > 0 && !self.needsSingleDeckFallback(to: track.ref)
+            // В режиме проверки удерживаем B отдельно: AVQueuePlayer не может сам запустить закрытый слот.
+            let separate = overlap || (self.playlistQueue?.links[requestedSlot] != nil && self.playlistStamp?.limit != nil)
             guard self.gapless || overlap else { return }
             self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
-            if overlap {
+            if separate {
                 let deck = self.standby
                 deck.pause()
                 deck.removeAllItems()
@@ -2793,7 +2995,7 @@ final class PlaybackEngine {
                 self.player.insert(item, after: currentItem)
             }
             let hls = Self.streamsHLS(source)
-            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via, preview: playable.preview)
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: separate, quality: Self.label(source), hls: hls, via: playable.via, preview: playable.preview, withoutOverlap: !overlap, slot: requestedSlot)
             if !hls {
                 let leveler = track.loudness == nil
                 self.preloadStatus = item.publisher(for: \.status)
@@ -2820,7 +3022,7 @@ final class PlaybackEngine {
     /// нарастает. Для истории и волны ушедший трек — дослушан.
     private func startCrossfade(span: Double) {
         guard InstalledBuildAccess.shared.permitsUse, let next = preloaded, next.onStandby else { return }
-        guard order.indices.contains(next.pos), !needsSingleDeckFallback(to: tracks[order[next.pos]].ref) else {
+        guard preloadTargetMatches(next.pos, ref: next.ref), !needsSingleDeckFallback(to: tracks[order[next.pos]].ref) else {
             dropPreload()
             return
         }
@@ -2943,6 +3145,7 @@ final class PlaybackEngine {
 
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
+        guard !endPlaylistPass(), refreshPlaylistQueue() else { return }
         guard InstalledBuildAccess.shared.permitsUse else { pause(); return }
         switch naturalEndGate.receive(generation: loadToken, autoplay: loadIntent.autoplay,
                                       interrupted: sessionActivation.interrupted, offline: holdsOfflineStop) {
@@ -2987,6 +3190,7 @@ final class PlaybackEngine {
         }
         // A pending beatmix cue must not turn into a raw advance at a
         // transition-only offset when the outgoing item has ended.
+        if let next = preloaded, !preloadTargetMatches(next.pos, ref: next.ref) { dropPreload() }
         if preloaded?.forBlend == true { dropPreload() }
         if let next = preloaded, next.onStandby, !next.withoutOverlap,
            order.indices.contains(next.pos), needsSingleDeckFallback(to: tracks[order[next.pos]].ref) {
@@ -3075,6 +3279,7 @@ final class PlaybackEngine {
 
     /// «Авто похожие»: до конца очереди меньше трёх треков — дописать похожие (повтор трека — не надо).
     private func topUpAutoplay() {
+        guard finishingPlaylistSlot == nil else { return }
         // офлайн: похожие и волна — из сети, не добираем; в комнате очередь только общая
         guard !OfflineFlag.isOn, !inRoom else { return }
         if isWave {
@@ -3104,7 +3309,13 @@ final class PlaybackEngine {
             // ни один сид не ответил — это сеть, а не «похожих нет»: очередь не хороним, повтор — с тика
             guard !lists.isEmpty else { return }
             let prefs = SettingsStore.shared.artistPrefs
-            let fresh = Autoplay.freshSimilar(lists, inQueue: self.tracks, disliked: { LibraryStore.shared.isDisliked($0) },
+            let boundary: String? = {
+                guard let root = self.playlistQueue?.source, let list = PlaylistStore.shared.playlist(root.playlistID),
+                      list.createdAt == root.createdAt, list.personalLimit(SonarDeep.myPlaylistLimit) == PlaylistCompare.freeRows,
+                      list.tracks.indices.contains(PlaylistCompare.freeRows) else { return nil }
+                return list.tracks[PlaylistCompare.freeRows].ref
+            }()
+            let fresh = Autoplay.freshSimilar(lists, inQueue: self.tracks, disliked: { $0 == boundary || LibraryStore.shared.isDisliked($0) },
                                               limit: Autoplay.batch, never: { ArtistPrefs.level(prefs, track: $0) == .never })
             guard !fresh.isEmpty else {
                 self.deadQueue = key
@@ -3467,7 +3678,7 @@ final class PlaybackEngine {
             let switchedToSpeaker = privateBeforeInterruption && AVAudioSession.sharedInstance().currentRoute.outputs.contains {
                 $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver
             }
-            guard resume, !switchedToSpeaker, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop,
+            guard refreshPlaylistQueue(continuous: false), resume, !switchedToSpeaker, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop,
                   !PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: inRoom) else {
                 // Both an async resolver and the end notification of an already attached item
                 // consult this intent. Neither is permission to play the successor after a call.
@@ -3513,6 +3724,7 @@ final class PlaybackEngine {
             _ = SonarDeep.amDev
         } onChange: { [weak self] in
             Task { @MainActor in
+                self?.refreshPlaylistQueue()
                 self?.checkRenderAccess()
                 self?.applyTempo()
                 self?.observeSubscription()
@@ -3734,7 +3946,7 @@ final class PlaybackEngine {
         let indices = autoIndices.isEmpty ? [] : autoIndices.intersection(order).sorted()
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
                                 shuffle: shuffle, repeatMode: repeatMode, autoRefs: indices.map { tracks[$0].ref },
-                                source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices)
+                                source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices, playlistQueue: playlistQueue)
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -3773,6 +3985,7 @@ final class PlaybackEngine {
         pause()
         isWave = false
         isMix = false
+        bindPlaylist(snapshot.playlistQueue)
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
@@ -3811,12 +4024,13 @@ final class PlaybackEngine {
     private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode, roomTempo: RoomQueueReturn.Tempo? = nil) {
         let offline = OfflineFlag.isOn
         guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
-                                                automatic: saved.automatic, isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
+                                                automatic: saved.automatic, playlistQueue: saved.playlistQueue, isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
         let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
                                      position: queue.moved ? 0 : saved.position, context: saved.context,
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
-                                     source: saved.source, autoIndices: queue.automatic.sorted())
+                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue)
         guard let snapshot = candidate.restored(mode) else { return }
+        bindPlaylist(snapshot.playlistQueue)
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
@@ -3830,6 +4044,7 @@ final class PlaybackEngine {
         if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
         removeFutureAutoplay(restoring: true)
         restoredUntouched = true
+        guard refreshPlaylistQueue(continuous: false) else { return }
         if let track = current {
             duration = Double(track.durationMs) / 1000
             position = max(0, min(snapshot.position, duration - 1))
@@ -3952,6 +4167,7 @@ final class PlaybackEngine {
         recapBefore = nil
         recapHolding = false
         recapWave = nil
+        bindPlaylist(nil)
         tracks = []
         order = []
         pos = 0
@@ -4070,6 +4286,7 @@ extension PlaybackEngine: BlendHost {
 
     /// Тик текущего трека → контроллер. true — переход ведёт сведение.
     fileprivate func considerBlend(seconds: Double) -> Bool {
+        guard finishingPlaylistSlot == nil else { return false }
         let hub = BlendAnalysisHub.shared
         guard let track = current, loopMode != .one else {
             hub.stopFollowing()
@@ -4304,13 +4521,14 @@ extension PlaybackEngine: BlendHost {
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue), .init("blendGen", owner.plan)])
         let lease = preloadLease.begin(position: target, ref: ref)
         var pendingDeck: BlendPlayerDeck?
-        let task = Task { @MainActor in
+        let task = Task { @MainActor [self] in
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
                 self.preloadLease.owns(lease) && self.blendOwner(at: target) == owner &&
                     self.currentItem === currentItem && self.player.currentItem === currentItem &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: ref)
             }
+            guard stillOwnsRequest() else { done(nil); return }
             let playable: MusicCore.Playable
             do {
                 playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
@@ -4331,7 +4549,7 @@ extension PlaybackEngine: BlendHost {
             let gain = Loudness.gain(lufs: track.loudness, enabled: self.normalize)
             let standby = self.installBlendStandby(item, gain: gain)
             self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
-                                       via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner)
+                                       via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner, slot: self.order[target])
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.
             if hls {
@@ -4341,6 +4559,12 @@ extension PlaybackEngine: BlendHost {
                 return
             }
             let deck = self.blendDeck(for: item, on: standby, hls: false)
+            let selected = self.order[target]
+            deck.mayPlay = { [weak self, weak item] in
+                guard let self, let item else { return false }
+                if self.currentItem === item { return self.order.indices.contains(self.pos) && self.playlistAllows(self.order[self.pos]) }
+                return self.preloaded?.item === item && self.preloadTargetMatches(target, ref: ref) && self.order[target] == selected
+            }
             pendingDeck = deck
             Journal.shared.trace(trace, "ready.wait", Self.traceItem(item))
             let ready = await Self.blendReady(item)
@@ -4799,7 +5023,7 @@ private extension PlaybackEngine {
               let file = Self.renderFile(track.ref), file.url == url,
               let peer = Self.renderFile(tracks[pair.next].ref), localRenderQueue else { return false }
         let prepared = try? await RenderStream.prepare(file, seconds: start)
-        guard token == loadToken, current?.ref == track.ref else {
+        guard token == loadToken, current?.ref == track.ref, refreshPlaylistQueue(continuous: false) else {
             prepared?.cancelled.store(true, ordering: .releasing); return true
         }
         // Re-evaluate the exact verified account and exclusive playback environment,
@@ -4824,7 +5048,7 @@ private extension PlaybackEngine {
         guard let stream = prepared else { return false } // unsupported but still-authorized file
         guard revision == renderRevision, !inRoom, !playbackBlocked, !sessionActivation.interrupted, loadIntent.autoplay,
               activateSession(), loadIntent.autoplay else { stream.cancelled.store(true, ordering: .releasing); return false }
-        guard token == loadToken, current?.ref == track.ref else {
+        guard token == loadToken, current?.ref == track.ref, refreshPlaylistQueue(continuous: false) else {
             stream.cancelled.store(true, ordering: .releasing); return true
         }
         guard renderAccess.permits(account: account) else {
@@ -4915,6 +5139,7 @@ private extension PlaybackEngine {
     }
 
     func pollRender() {
+        guard refreshPlaylistQueue() else { return }
         guard let deck = rendered, let output else { return }
         output.bus.collect()
         guard checkRenderAccess() else { return }
@@ -4953,6 +5178,7 @@ private extension PlaybackEngine {
         } else { saveSnapshot() }
         if keepLyricLoop(at: seconds, ended: deck.ended) { return }
         if deck.ended {
+            if endPlaylistPass() { return }
             if sleep?.isEndOfTrack != true, blend.isActive || blend.phase == .prerolling,
                blend.finishNow(naturalEnd: true) { return }
             if sleep?.isEndOfTrack != true, startPlain(deck, atEnd: true) { return }
@@ -5000,6 +5226,10 @@ private extension PlaybackEngine {
         let track = tracks[nextIndex]
         let request = renderRequest, token = loadToken, revision = renderRevision, requestedQueue = queueId
         renderPreload = Task { [weak self, weak graph, weak owner] in
+            guard self?.preloadTargetMatches(target, ref: ref) == true, self?.order[target] == nextIndex else {
+                if self?.renderRequest == request { self?.renderPreload = nil; done(nil) }
+                return
+            }
             let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true)
             guard let self, request == self.renderRequest else { return }
             guard let playable, case let .file(url, label) = playable.source, url == file.url,
@@ -5019,7 +5249,15 @@ private extension PlaybackEngine {
                   Self.renderAuthorizationCurrent(file) else { stream.cancelled.store(true, ordering: .releasing); done(nil); return }
             let deck = RenderDeck(output: graph, slot: 1 - owner.slot, file: file, stream: stream,
                                   quality: label, leveler: track.loudness == nil,
-                                  isAuthorizationCurrent: { Self.renderAuthorizationCurrent(file) })
+                                  isAuthorizationCurrent: { [weak self] in
+                                      guard let self, Self.renderAuthorizationCurrent(file) else { return false }
+                                      guard self.playlistQueue?.links[nextIndex] != nil else { return true }
+                                      guard self.queueId == requestedQueue else { return false }
+                                      if self.order.indices.contains(self.pos), self.order[self.pos] == nextIndex {
+                                          return self.finishingPlaylistSlot == nextIndex || self.playlistAllows(nextIndex)
+                                      }
+                                      return self.preloadTargetMatches(target, ref: ref) && self.order[target] == nextIndex
+                                  })
             deck.voice.gain.store(Float(Loudness.gain(lufs: track.loudness, enabled: self.normalize)), ordering: .releasing)
             graph.install(deck)
             done(deck)
@@ -5137,6 +5375,7 @@ private extension PlaybackEngine {
     }
 
     func resumeRender() {
+        guard refreshPlaylistQueue(continuous: false) else { return }
         guard checkRenderAccess() else { return }
         guard let output, let rendered, loadIntent.autoplay, !playbackBlocked,
               !sessionActivation.interrupted, activateSession(), loadIntent.autoplay else { return }
@@ -5287,7 +5526,8 @@ extension PlaybackEngine {
         }
 
         var current: Bool {
-            ownsSelection && !engine.playbackBlocked && !OfflineFlag.isOn &&
+            ownsSelection && engine.refreshPlaylistQueue() && engine.finishingPlaylistSlot == nil &&
+                !engine.playbackBlocked && !OfflineFlag.isOn &&
                 !engine.sharedSessionProtected && !engine.sessionActivation.interrupted &&
                 !engine.blendHold && engine.renderTail == nil && !engine.holdsOfflineStop &&
                 SettingsStore.shared.string("privacy.now_playing") != "nobody"
