@@ -304,6 +304,10 @@ struct RootView: View {
                 engine.message = nil
             }
         }
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+            InboxStore.shared.resetIfOtherAccount()
+            Task { await InboxStore.shared.load() }
+        }
         .onChange(of: InboxStore.shared.toast?.id) { _, _ in
             // реакция друга на мой трек (PACK_2 §12) — тостом; выключается «Реакции друзей на твой трек»
             if let item = InboxStore.shared.toast {

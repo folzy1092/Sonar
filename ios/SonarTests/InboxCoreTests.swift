@@ -22,6 +22,16 @@ final class InboxCoreTests: XCTestCase {
         XCTAssertEqual(out.first { $0.id == "a" }?.answer, "next")
     }
 
+    func testEventsKeepDeletedTrackAndReadingDoesNotAnswer() {
+        var r = item("r", kind: "reaction", noTrack: true)
+        var s = item("s")
+        r.readAt = now
+        s.readAt = now
+        XCTAssertEqual(InboxCore.events([r, s], kind: "reaction", now: now), [r])
+        XCTAssertEqual(InboxCore.newReactions([], [r]), [])
+        XCTAssertEqual(InboxCore.pending([r, s], now: now), [s])
+    }
+
     func testCursorIsMaxUpdatedAt() {
         XCTAssertEqual(InboxCore.cursor([]), 0)
         XCTAssertEqual(InboxCore.cursor([item(updated: 5), item(updated: 9)]), 9)

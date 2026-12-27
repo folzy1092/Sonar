@@ -57,11 +57,13 @@ struct InboxItem: Codable, Hashable, Sendable, Identifiable {
     var answer: String?
     var createdAt: Int64
     var updatedAt: Int64
+    var readAt: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, kind, from, track, emoji, answer
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case readAt = "read_at"
     }
 
     var name: String { from.displayName.isEmpty ? from.username : from.displayName }
@@ -95,6 +97,10 @@ enum InboxCore {
         items.reduce(0) { max($0, $1.updatedAt) }
     }
 
+    static func events(_ items: [InboxItem], kind: String, now: Int64) -> [InboxItem] {
+        items.filter { $0.kind == kind && now - $0.createdAt < keepMs }
+    }
+
     static func recent(_ items: [InboxItem], now: Int64) -> [InboxItem] {
         items.filter { now - $0.createdAt < keepMs && $0.track != nil }
     }
@@ -109,7 +115,7 @@ enum InboxCore {
     /// Реакции из свежей пачки, которых ещё не было, — для тоста после опроса (как ПК `newReactions`).
     static func newReactions(_ old: [InboxItem], _ fresh: [InboxItem]) -> [InboxItem] {
         let known = Set(old.map(\.id))
-        return fresh.filter { $0.kind == "reaction" && !known.contains($0.id) }
+        return fresh.filter { $0.kind == "reaction" && $0.readAt == nil && !known.contains($0.id) }
     }
 
     static func canReact(_ lastSent: Int64?, now: Int64) -> Bool {
@@ -130,13 +136,25 @@ final class InboxStore {
     static let pollEvery: TimeInterval = 60
     static let notifyKey = "notify.reactions"
 
-    private(set) var items: [InboxItem] = []
+    private var stored: [InboxItem] = []
+    private var stamp: AccountStore.SessionStamp?
+    private var currentScope: Bool {
+        stamp == AccountStore.shared.sessionStamp && owner == (AccountStore.shared.user?.id ?? "")
+    }
+    private(set) var items: [InboxItem] {
+        get { currentScope ? stored : [] }
+        set { stored = newValue }
+    }
     /// Когда я последний раз реагировал другу (ник → мс).
     private(set) var sent: [String: Int64] = [:]
     /// Свежая реакция для тоста (`RootView` показывает и обнуляет).
-    var toast: InboxItem?
+    private var pendingToast: InboxItem?
+    var toast: InboxItem? {
+        get { currentScope ? pendingToast : nil }
+        set { pendingToast = newValue }
+    }
     private var owner = ""
-    private var loading = false
+    private var loading: UUID?
     private var pageAfter: InboxItem?
     /// Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю, без тостов).
     private var primed = false
@@ -161,16 +179,26 @@ final class InboxStore {
     var waiting: [InboxItem] { InboxCore.pending(items, now: Self.nowMs()) }
 
     /// Что предлагали мне за неделю (экран «Друзья»).
-    var suggested: [InboxItem] { InboxCore.recent(items, now: Self.nowMs()).filter { $0.kind == "suggestion" } }
+    var suggested: [InboxItem] { InboxCore.events(items, kind: "suggestion", now: Self.nowMs()) }
+    var reactions: [InboxItem] { InboxCore.events(items, kind: "reaction", now: Self.nowMs()) }
+
+    func markRead(_ item: InboxItem) async throws {
+        guard item.readAt == nil, items.contains(where: { $0.id == item.id }) else { return }
+        let stamp = AccountStore.shared.sessionStamp
+        let saved = try await needClient().send("POST", "inbox/\(item.id)/read", as: InboxItem.self)
+        guard saved.id == item.id, stamp == AccountStore.shared.sessionStamp else { return }
+        items = InboxCore.merge(items, [saved])
+    }
 
     func canReact(to username: String) -> Bool {
         InboxCore.canReact(sent[username], now: Self.nowMs())
     }
 
-    private func resetIfOtherAccount() {
-        let me = AccountStore.shared.user?.username ?? ""
-        guard owner != me else { return }
-        owner = me
+    func resetIfOtherAccount() {
+        guard !currentScope else { return }
+        owner = AccountStore.shared.user?.id ?? ""
+        stamp = AccountStore.shared.sessionStamp
+        loading = nil
         items = []
         sent = [:]
         toast = nil
@@ -182,16 +210,16 @@ final class InboxStore {
     private struct ListBody: Decodable { var items: [InboxItem] }
 
     func load() async {
-        guard let client, !loading else { return }
         resetIfOtherAccount()
-        loading = true
-        defer { loading = false }
-        let startedOwner = owner
+        guard let client, loading == nil else { return }
+        let ticket = UUID()
+        loading = ticket
+        defer { if loading == ticket { loading = nil } }
         while !Task.isCancelled {
             var query = [("since", String(pageAfter?.updatedAt ?? 0))]
             if let pageAfter { query.append(("since_id", pageAfter.id)) }
             guard let r = try? await client.send("GET", "inbox", query: query, as: ListBody.self),
-                  startedOwner == owner, startedOwner == AccountStore.shared.user?.username else { return }
+                  currentScope, loading == ticket else { return }
             if let after = r.items.last { pageAfter = after }
             let fresh = InboxCore.newReactions(items, r.items)
             items = InboxCore.merge(items, r.items)
@@ -224,7 +252,7 @@ final class InboxStore {
         resetIfOtherAccount()
         let known = items.contains { $0.id == item.id }
         items = InboxCore.merge(items, [item])
-        if !known, item.kind == "reaction", SettingsStore.shared.bool(Self.notifyKey) { toast = item }
+        if !known, item.kind == "reaction", item.readAt == nil, SettingsStore.shared.bool(Self.notifyKey) { toast = item }
     }
 
     private struct ReactBody: Encodable { var to: String; var ref: String; var emoji: String; var track: InboxCard }
@@ -269,8 +297,9 @@ final class InboxStore {
     /// Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — в очередь. Уже отвечено (здесь, с
     /// другого устройства, 409) — в очередь не ставим, список подтягиваем заново.
     func answer(_ item: InboxItem, _ action: InboxAnswer) async throws {
-        guard let card = item.track, item.answer == nil, !answering.contains(item.id) else { return }
+        guard currentScope, items.contains(where: { $0.id == item.id }), let card = item.track, item.answer == nil, !answering.contains(item.id) else { return }
         let client = try needClient()
+        let stamp = AccountStore.shared.sessionStamp
         answering.insert(item.id)
         defer { answering.remove(item.id) }
         // id — из сервера (`i_` + base64url), `APIClient` сам кодирует путь: своё кодирование дало бы двойное
@@ -281,6 +310,7 @@ final class InboxStore {
             await load()
             return
         }
+        guard currentScope, stamp == AccountStore.shared.sessionStamp else { return }
         items = InboxCore.merge(items, [saved.item])
         if action != .no, !saved.repeated { PlaybackEngine.shared.enqueue(card.track, next: action == .next) }
     }

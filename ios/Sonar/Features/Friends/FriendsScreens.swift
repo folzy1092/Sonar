@@ -12,6 +12,8 @@ struct FriendsScreen: View {
     @State private var searching = false
     @State private var sent: Set<String> = []
     @State private var busy: Set<String> = []
+    @State private var unavailable: String?
+    @State private var lookup = UUID()
 
     /// Кому «Добавить» уже не нужно: друзья, отправленные заявки, только что отправленные.
     private var known: Set<String> {
@@ -77,9 +79,13 @@ struct FriendsScreen: View {
                     } else {
                         note(t("Загружаю…"))
                     }
+                    if !inbox.reactions.isEmpty {
+                        header(t("Реакции друзей на твой трек"), count: inbox.reactions.filter { $0.readAt == nil }.count)
+                        ForEach(inbox.reactions) { eventRow($0) }
+                    }
                     if !inbox.suggested.isEmpty {
-                        header(t("Предложили мне"), count: 0)
-                        ForEach(inbox.suggested) { suggestion($0) }
+                        header(t("Предложили мне"), count: inbox.suggested.filter { $0.readAt == nil }.count)
+                        ForEach(inbox.suggested) { eventRow($0) }
                     }
                     if !store.outgoing.isEmpty {
                         header(t("Отправленные"), count: store.outgoing.count)
@@ -100,6 +106,7 @@ struct FriendsScreen: View {
             }
         }
         .statusBarBackdrop(page: true)
+        .onDisappear { lookup = UUID() }
         .task { await store.refresh() }
         .task(id: FriendsCore.cleanNick(query)) {
             let q = FriendsCore.cleanNick(query)
@@ -166,34 +173,60 @@ struct FriendsScreen: View {
         Text(text).sonarFont(.small).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    /// «Предложили мне» за неделю (PACK_2 §13), как ПК `FriendsPage`: ответил — подпись, нет — кнопки.
-    @ViewBuilder
-    private func suggestion(_ i: InboxItem) -> some View {
-        if let card = i.track {
-            VStack(alignment: .leading, spacing: Sp.s2) {
-                HStack(spacing: Sp.s3) {
-                    CoverImage(url: card.coverURL, cornerRadius: 8).frame(width: Ctl.m, height: Ctl.m)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(card.title) — \(card.artist)").sonarFont(.body, weight: .medium).lineLimit(1)
-                        Text(t("{name} предлагает", ["name": i.name])).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    if let answer = i.answer {
-                        Text(Self.answerText(answer)).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+    private func inspect(_ event: InboxItem) async {
+        let stamp = AccountStore.shared.sessionStamp
+        let token = UUID()
+        lookup = token
+        unavailable = nil
+        guard let card = event.track else { unavailable = event.id; return }
+        guard inbox.items.contains(where: { $0.id == event.id && $0.track?.ref == card.ref }) else { return }
+        let track = await MusicCore.shared.track(ref: card.ref)
+        guard inbox.items.contains(where: { $0.id == event.id && $0.track?.ref == card.ref }),
+              token == lookup, !Task.isCancelled, stamp == AccountStore.shared.sessionStamp else { return }
+        guard let track, track.ref == card.ref, track.available else { unavailable = event.id; return }
+        router.showMenu(track)
+    }
+
+    private func eventRow(_ i: InboxItem) -> some View {
+        VStack(alignment: .leading, spacing: Sp.s2) {
+            HStack(spacing: Sp.s3) {
+                Button { Task { await inspect(i) } } label: {
+                    HStack(spacing: Sp.s3) {
+                        CoverImage(url: i.track?.coverURL, cornerRadius: 8).frame(width: Ctl.m, height: Ctl.m)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(i.track.map { "\($0.title) — \($0.artist)" } ?? t("Объект больше недоступен"))
+                                .sonarFont(.body, weight: .medium).lineLimit(2)
+                            Text(i.kind == "reaction" ? i.name + " " + (i.emoji ?? "") : t("{name} предлагает", ["name": i.name]))
+                                .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if i.readAt == nil {
+                    CircleButton(icon: .check, label: t("Отметить прочитанным") + " · " + i.name) {
+                        Task { await act({ try await inbox.markRead(i) }) }
                     }
                 }
-                if i.answer == nil {
+            }
+            if unavailable == i.id {
+                HStack {
+                    note(t("Объект больше недоступен"))
+                    Button(t("Назад")) { unavailable = nil }.frame(minHeight: 44)
+                }
+            }
+            if i.kind == "suggestion", i.track != nil, unavailable != i.id {
+                if let answer = i.answer {
+                    note(Self.answerText(answer))
+                } else {
                     HStack(spacing: Sp.s2) {
                         pill(t("Играть следом"), primary: true) { await act({ try await inbox.answer(i, .next) }) }
                         pill(t("В очередь")) { await act({ try await inbox.answer(i, .queue) }) }
                         pill(t("Не надо")) { await act({ try await inbox.answer(i, .no) }) }
-                    }
-                    .padding(.leading, Ctl.m + Sp.s3)
-                    .disabled(inbox.answering.contains(i.id))
+                    }.disabled(inbox.answering.contains(i.id))
                 }
             }
-            .foregroundStyle(Theme.text)
         }
+        .foregroundStyle(Theme.text)
     }
 
     static func answerText(_ a: String) -> String {
