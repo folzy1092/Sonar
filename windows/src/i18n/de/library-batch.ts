@@ -1,0 +1,15 @@
+export default {
+  "Изменить выбранные треки": "Ausgewählte Titel bearbeiten",
+  "Добавить тег": "Tag hinzufügen",
+  "Снять тег": "Tag entfernen",
+  "Повторы одной записи изменятся вместе.": "Alle Kopien einer Aufnahme werden gemeinsam geändert.",
+  "К изменению: {n}": "Zu ändern: {n}",
+  "Готово: {done} · Ошибок: {failed}": "Erledigt: {done} · Fehler: {failed}",
+  "Повторить ошибки": "Fehlgeschlagene erneut versuchen",
+  "Данные изменились. Проверь список ещё раз.": "Die Daten haben sich geändert. Prüfe die Liste noch einmal.",
+  "Без сети эти треки могут стать недоступны.": "Diese Titel sind offline eventuell nicht mehr verfügbar.",
+  "Нет подходящей записи": "Keine passende Aufnahme",
+  "Недоступные ссылки: {n}": "Nicht verfügbare Links: {n}",
+  "Подобрать другой источник": "Andere Quelle suchen",
+  "Ссылка останется прежней. Проверим новый источник при воспроизведении.": "Der Link bleibt gleich. Die neue Quelle wird bei der Wiedergabe geprüft.",
+}

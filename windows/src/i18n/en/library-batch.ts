@@ -1,0 +1,15 @@
+export default {
+  "Изменить выбранные треки": "Edit selected tracks",
+  "Добавить тег": "Add tag",
+  "Снять тег": "Remove tag",
+  "Повторы одной записи изменятся вместе.": "All copies of the same recording will change together.",
+  "К изменению: {n}": "To change: {n}",
+  "Готово: {done} · Ошибок: {failed}": "Done: {done} · Errors: {failed}",
+  "Повторить ошибки": "Retry failed items",
+  "Данные изменились. Проверь список ещё раз.": "The data changed. Review the list again.",
+  "Без сети эти треки могут стать недоступны.": "These tracks may become unavailable offline.",
+  "Нет подходящей записи": "No matching recording",
+  "Недоступные ссылки: {n}": "Unavailable links: {n}",
+  "Подобрать другой источник": "Find another source",
+  "Ссылка останется прежней. Проверим новый источник при воспроизведении.": "The link stays the same. The new source will be checked on playback.",
+}
