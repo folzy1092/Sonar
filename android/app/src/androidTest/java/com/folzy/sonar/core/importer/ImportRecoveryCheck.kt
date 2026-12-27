@@ -112,6 +112,10 @@ class ImportRecoveryCheck : Instrumentation() {
                         "density" -> densityCheck()
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
+                        "home-write", "home-restore" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkHomeRelaunch(targetContext, mode == "home-restore")
+                        }
                         "queue-workspace" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkQueueWorkspace(targetContext)

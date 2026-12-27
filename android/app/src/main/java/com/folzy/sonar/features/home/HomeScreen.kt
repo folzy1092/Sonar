@@ -254,6 +254,18 @@ private fun HomeList(
     val (layout, save) = rememberHomeLayout()
     var changing by rememberSaveable { mutableStateOf(false) }
     if (changing && !offline) HomeSectionsSheet(layout, grid, save) { changing = false }
+    val visible = remember(layout, grid) { layout.visible(grid) }
+    val keys = remember(visible, grid, offline) {
+        buildList {
+            add("header")
+            if (!grid) add("field")
+            if (!offline) {
+                addAll(listOf("wave", "wave-feedback", "wave-filter-notice"))
+                visible.mapTo(this) { it.name }
+            }
+        }
+    }
+    KeepHomeReading(listState, keys, env.active)
     PageScrollEffects(listState, env)
 
     LazyColumn(
@@ -281,7 +293,7 @@ private fun HomeList(
         }
         item(key = "wave-feedback") { MixFeedback(player, wave) }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
-        for (section in layout.visible(grid)) {
+        for (section in visible) {
             item(key = section.name) {
                 when (section) {
                     HomeSection.resume -> HomeContinue(player, env.active)

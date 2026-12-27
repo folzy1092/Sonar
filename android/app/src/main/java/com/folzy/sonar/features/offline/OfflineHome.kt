@@ -92,6 +92,20 @@ fun OfflineHome(
     val mixContext = t("Sonar Mix офлайн")
     val allContext = t("Всё доступное")
     val listState = rememberLazyListState()
+    val keys = remember(content, hidden, grid) {
+        buildList {
+            add("header")
+            if (HomeSection.resume !in hidden) add("resume")
+            add("actions")
+            if (content.isEmpty) add("empty") else {
+                if (content.albums.isNotEmpty()) add("albums")
+                if (!grid && content.artists.isNotEmpty()) add("artists")
+                content.shelves.mapTo(this) { "shelf-${it.kind}" }
+                if (grid && content.artists.isNotEmpty()) add("artists")
+            }
+        }
+    }
+    com.folzy.sonar.features.home.KeepHomeReading(listState, keys, env.active)
     PageScrollEffects(listState, env)
 
     LazyColumn(

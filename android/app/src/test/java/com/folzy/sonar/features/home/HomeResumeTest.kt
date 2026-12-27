@@ -101,6 +101,29 @@ class HomeResumeTest {
         assertNull(target(own))
     }
 
+    @Test fun playlistOccurrenceIsStableAcrossFreshLibraryAndQueueRestore() {
+        val first = paused()
+        val snapshot = PlaybackSnapshot.build("me", 8, 3, first.queue, listOf(2, 0, 1), 1, first.positionMs,
+            true, RepeatMode.Off, "Лето", origins = first.queueOrigins)!!
+        val raw = PlaybackSnapshot.encode(snapshot)
+        val fresh = PlaylistStore(File(folder.root, "lists"), writer = Executor { it.run() })
+        fresh.ownerGeneration = { owner + 3 }
+        val restored = PlaybackSnapshot.parse(raw, "me")!!
+        assertNull(PlaybackSnapshot.parse(raw, "other"))
+        for (mode in listOf(RestoreMode.TRACK, RestoreMode.QUEUE)) {
+            val result = QueueRestore.plan(restored, mode) { true }!!
+            val state = first.copy(fromSnapshot = true, queue = result.order.map(result.tracks::get),
+                pos = result.pos, queueOrigins = result.origins.inOrder(result.order))
+            val candidate = HomeResume.resolve(state, 8, false, QueueLibrary(fresh, true) { true }, emptySet(), emptySet())
+            assertEquals(1, candidate?.row)
+            assertEquals(3, candidate?.total)
+            assertEquals("Лето", candidate?.title)
+            assertEquals(first.queueOrigins.playlists[0]?.itemId, candidate?.playlist?.itemId)
+            assertNull(HomeResume.resolve(state, 8, false, QueueLibrary(fresh, true) { false }, emptySet(), emptySet()))
+            assertNull(HomeResume.resolve(state, 8, false, QueueLibrary(fresh, true) { true }, setOf(id), emptySet()))
+        }
+    }
+
     @Test fun albumRowSurvivesTwoPermutationsTrackAndQueueRestore() {
         val paused = paused(AlbumOrigin.origins("scalb:7", songs, rows))
         val snapshot = PlaybackSnapshot.build("me", 8, 3, paused.queue, listOf(2, 0, 1), 1, paused.positionMs,
