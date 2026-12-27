@@ -36,8 +36,9 @@ data class PlaybackSnapshot(
     @SerialName("auto_indices") val autoIndices: Set<Int> = emptySet(),
     @SerialName("playlist_origins") val playlistOrigins: Map<Int, PlaylistOrigin> = emptyMap(),
     @SerialName("playlist_tail") val playlistTail: PlaylistTail? = null,
+    @SerialName("album_origins") val albumOrigins: Map<Int, AlbumOrigin> = emptyMap(),
 ) {
-    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail)
+    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail, albumOrigins)
 
     companion object {
         const val VERSION = 2
@@ -123,6 +124,7 @@ data class PlaybackSnapshot(
                 manualIndices = sources.manual,
                 autoIndices = sources.automatic,
                 playlistOrigins = sources.playlists,
+                albumOrigins = sources.albums.filter { (i, row) -> row.matches(list[i]) },
                 playlistTail = sources.tail,
             )
         }
@@ -157,6 +159,9 @@ data class PlaybackSnapshot(
             return data.copy(
                 tracks = data.tracks.map(::sanitize),
                 manualIndices = manual,
+                albumOrigins = data.albumOrigins.filter { (i, row) ->
+                    i !in data.playlistOrigins && data.tracks.getOrNull(i)?.let(row::matches) == true
+                },
                 autoIndices = data.autoIndices.filterTo(hashSetOf()) { it in data.tracks.indices && it !in manual },
             )
         }

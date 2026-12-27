@@ -661,6 +661,15 @@ class PlaybackService : MediaLibraryService() {
         if (wasActive) publish()
     }
 
+    /** Домашняя карточка относится к конкретной паузе, включая повтор одного ref. */
+    internal fun resumeFromHome(shown: PlaybackState) {
+        if (handoffBlocked || PlaybackCommands.forwarder?.isActive == true || exo.playbackState == Player.STATE_ENDED ||
+            shown !== mutableState.value || isWantingToPlay() || !refreshPlaylist(allowFinish = false)) return
+        if (timelineEpoch.current != shown.timelineEpoch || queueLayoutEpoch.current != shown.queueLayoutEpoch ||
+            shown.pos != pos || shown.current?.ref != currentTrack?.ref || shown.accountGeneration != playbackOwner) return
+        resume()
+    }
+
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
         // These are live service values, not the snapshot at UP. Check and toggle in the same main-loop task.
         timelineEpoch.runIfCurrent(epoch, ref, currentTrack?.ref) { userCommand(RoomCommand.Toggle, RoomControl.Cover) }

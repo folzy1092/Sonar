@@ -147,6 +147,7 @@ fun HomeScreen(
     onOpenRecap: (RecapRef) -> Unit,
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
+    onOpenLiked: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenCapsule: (() -> Unit)? = null,
     onOpenRecent: (() -> Unit)? = null,
@@ -178,7 +179,7 @@ fun HomeScreen(
     }
 
     val list: @Composable () -> Unit = {
-        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenCapsule, onOpenRecent, { showModes = true }, modifier)
+        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenLiked, onOpenCapsule, onOpenRecent, { showModes = true }, modifier)
     }
     if (offline) {
         list()
@@ -234,6 +235,7 @@ private fun HomeList(
     onOpenRecap: (RecapRef) -> Unit,
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
+    onOpenLiked: () -> Unit,
     onOpenCapsule: (() -> Unit)?,
     onOpenRecent: (() -> Unit)?,
     onOpenModes: () -> Unit,
@@ -278,6 +280,8 @@ private fun HomeList(
         for (section in layout.visible(grid)) {
             item(key = section.name) {
                 when (section) {
+                    HomeSection.resume -> HomeContinue(player, env.active)
+                    HomeSection.liked -> HomeLiked(onOpenLiked)
                     HomeSection.recap -> RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter))
                     HomeSection.friends -> FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop))
                     HomeSection.community -> CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop))

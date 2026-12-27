@@ -507,6 +507,7 @@ private fun RootContent(
                             onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                             onOpenFriends = { nav.push(tab, Route.Friends) },
                             onOpenCommunity = { nav.push(tab, Route.Community) },
+                            onOpenLiked = { nav.push(tab, Route.Liked) },
                             onOpenCapsule = { nav.push(tab, Route.DailyCapsule) },
                         )
                     }
@@ -622,7 +623,7 @@ private fun RootContent(
                         model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
                         title = route.title,
                         env = env,
-                        onPlay = player::play,
+                        onPlay = player::playPlaylist,
                     )
                     Route.Settings -> SettingsScreen(
                         onOpenServices = { nav.push(tab, Route.Services) },

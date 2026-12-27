@@ -32,6 +32,8 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 internal enum class HomeSection(val label: String, val icon: Int) {
     recap("Итоги", R.drawable.ic_calendar),
+    resume("Продолжить", R.drawable.ic_play),
+    liked("Любимые", R.drawable.ic_heart),
     friends("Сейчас слушают друзья", R.drawable.ic_user_heart),
     community("Сообщество", R.drawable.ic_user),
     server("Чарты Sonar", R.drawable.ic_chart),
@@ -44,7 +46,7 @@ internal enum class HomeSection(val label: String, val icon: Int) {
 internal data class HomeLayout(val order: List<HomeSection> = emptyList(), val hidden: Set<HomeSection> = emptySet()) {
     fun ordered(grid: Boolean): List<HomeSection> {
         val base = if (!grid) HomeSection.entries else run {
-            listOf(HomeSection.recap, HomeSection.mixes, HomeSection.recent, HomeSection.friends,
+            listOf(HomeSection.recap, HomeSection.resume, HomeSection.liked, HomeSection.mixes, HomeSection.recent, HomeSection.friends,
                 HomeSection.community, HomeSection.server, HomeSection.releases)
         }
         return (order + base).distinct()
