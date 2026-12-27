@@ -77,6 +77,30 @@ extension RoomLiveDeps {
         return out
     }
 
+    @MainActor
+    private static func selectionAccess() -> RoomSelection.Access? {
+        let account = AccountStore.shared, settings = SettingsStore.shared
+        guard !OfflineMode.shared.isOn, !OfflineFlag.isOn, account.signedIn, account.reachable,
+              account.banned == nil, account.smartPlaylistScope != .device,
+              let me = account.user?.username, !me.isEmpty,
+              let privacy = PrivateSession.shared.mark, let revision = settings.roomVisibilityRevision,
+              RoomSelection.visible(room: settings.string("privacy.room_visible"),
+                                    playing: settings.string("privacy.now_playing")) else { return nil }
+        let stamp = account.sessionStamp
+        return RoomSelection.Access(username: me, session: stamp.epoch, server: stamp.serverRevision,
+                                    privacy: privacy, visibility: revision, offline: OfflineFlag.revision)
+    }
+
+    /// Только уже полученные карточки этого сеанса и изменения на самом устройстве.
+    @MainActor
+    private static func selectionCards(_ cached: [String: Track]) -> [String: Track] {
+        var current = cached
+        for track in PlaybackEngine.shared.tracks where cached[track.ref] != nil { current[track.ref] = track }
+        for track in LibraryStore.shared.liked where cached[track.ref] != nil { current[track.ref] = track }
+        let removed = RemovedTracks.shared.refs
+        return current.filter { !removed.contains($0.key) }
+    }
+
     static var live: RoomLiveDeps {
         RoomLiveDeps(
             me: { AccountStore.shared.user?.username ?? "" },
@@ -111,6 +135,8 @@ extension RoomLiveDeps {
             },
             pause: { ms in try? await Task.sleep(for: .milliseconds(ms)) },
             fetchTracks: { await lookUp($0) },
+            selectionAccess: { selectionAccess() },
+            selectionCards: { selectionCards($0) },
             keepSocket: { RoomSocketKeeper.shared.keep($0) },
             connected: { DMStore.shared.isLive },
             say: { text, actions in RoomLive.sayHook?(text, actions) })

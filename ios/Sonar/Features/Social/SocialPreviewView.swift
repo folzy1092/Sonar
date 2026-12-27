@@ -36,6 +36,7 @@ struct SocialPreviewView: View {
             if !live.usable {
                 unavailable.cascade(0)
             } else {
+                if let songs = live.roomSongs { RoomSongsCard(live: live, preview: songs).id(songs.id) }
                 invitesCard.cascade(0)
                 if live.entry == nil { roomContent.cascade(1) }
             }
@@ -499,6 +500,54 @@ struct RoomSpeedControl: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onChange(of: room.rev) { _, _ in preview = nil }
+        }
+    }
+}
+
+/// Сохраняем именно проверенные вхождения. Разбиение ограничивает высоту карточки.
+private struct RoomSongsCard: View {
+    @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
+    let live: RoomLive
+    let preview: RoomSelection.Preview
+    @State private var page = 0
+
+    var body: some View {
+        let title = t("Треки из комнаты")
+        let pages = (preview.songs.count + 4) / 5
+        let start = min(page * 5, preview.songs.count)
+        SystemSection(title: "\(title) · \(preview.songs.count)",
+                      footer: t("Доступные тебе треки из общей очереди. Подборку можно сохранить в новый плейлист.")) {
+            if preview.changed {
+                SystemRow(icon: .info, title: t("Состав изменился. Проверь список перед сохранением."))
+                RowDivider()
+            }
+            ForEach(Array(preview.songs.dropFirst(start).prefix(5)), id: \.ref) { song in
+                SystemRow(title: song.title, subtitle: song.artist)
+                RowDivider()
+            }
+            if pages > 1 {
+                HStack {
+                    Button(t("Назад")) { page -= 1 }.disabled(page == 0)
+                    Spacer()
+                    Text("\(page + 1) / \(pages)").monospacedDigit().foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    Button(t("Далее")) { page += 1 }.disabled(page + 1 >= pages)
+                }
+                .buttonStyle(PressableStyle()).foregroundStyle(Theme.text)
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                RowDivider()
+            }
+            SystemButtonRow(icon: .plus, title: t("Сохранить подборку")) {
+                live.saveSongs(preview.id) { tracks in
+                    SaveToMine.save(name: title, tracks: tracks, router: router,
+                                    stillCurrent: { live.roomSongs?.id == preview.id }) { id in
+                        router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+                    } != nil
+                }
+            }
+            RowDivider()
+            SystemButtonRow(icon: .close, title: t("Закрыть")) { live.dismissSongs(preview.id) }
         }
     }
 }

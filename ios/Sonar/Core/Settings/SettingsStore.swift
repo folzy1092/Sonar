@@ -71,7 +71,16 @@ final class SettingsStore {
     ]
 
     private static let storageKey = "sonar.settings"
-    private var values: [String: SettingValue]
+    private var values: [String: SettingValue] {
+        didSet {
+            if values["privacy.room_visible"] != oldValue["privacy.room_visible"] ||
+                values["privacy.now_playing"] != oldValue["privacy.now_playing"] {
+                roomVisibilityRevision? &+= 1
+            }
+        }
+    }
+    /// При первом запуске действуют умолчания. Нечитаемые настройки не подтверждают видимость комнаты.
+    private(set) var roomVisibilityRevision: UInt64? = 0
     // Отмечаем и краткий уход с сервера A на B с последующим возвратом на A.
     @ObservationIgnored private(set) var serverRevision: UInt64 = 0
     private func serverSetting(_ key: String) -> Bool {
@@ -97,6 +106,7 @@ final class SettingsStore {
             values = saved
         } else {
             values = [:]
+            if storage.object(forKey: Self.storageKey) != nil { roomVisibilityRevision = nil }
         }
         // При создании shared ещё может инициализироваться AccountStore.
         wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { key in
@@ -269,6 +279,7 @@ final class SettingsStore {
     func reset() {
         clearProfile()
         if values.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
+        if roomVisibilityRevision == nil { roomVisibilityRevision = 0 }
         values = [:]
         observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)

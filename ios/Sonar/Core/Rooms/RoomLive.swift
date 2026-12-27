@@ -184,6 +184,8 @@ struct RoomLiveDeps {
     var pause: @MainActor (Int) async -> Void
     /// Карточки по ref (кэш, потом сервис); нет карточки — нет ключа.
     var fetchTracks: @MainActor ([String]) async -> [String: Track]
+    var selectionAccess: @MainActor () -> RoomSelection.Access?
+    var selectionCards: @MainActor ([String: Track]) -> [String: Track]
     /// Нужен ли сокет (экран открыт или есть комната) — включает и выключает его.
     var keepSocket: @MainActor (Bool) -> Void
     /// Сокет сейчас открыт: тогда запасной опрос REST не нужен (как ПК `live_connected`).
@@ -243,6 +245,33 @@ final class RoomLive {
     private(set) var limit = RoomLimit.standard
     /// Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния.
     private(set) var tracks: [String: Track] = [:]
+    private var selection = RoomSelection()
+    private var selectionAccess: RoomSelection.Access? {
+        guard usable, me == owner, let access = deps.selectionAccess(), access.username == me else { return nil }
+        return access
+    }
+
+    var roomSongs: RoomSelection.Preview? { selection.shown(selectionAccess) }
+
+    func dismissSongs(_ id: UUID) {
+        guard roomSongs?.id == id else { return }
+        selection = .init()
+        tracks = [:]
+    }
+
+    private func finishSelection(_ snapshot: Room, requested: Bool) {
+        selection.finish(snapshot, requested: requested, cards: deps.selectionCards(tracks), current: selectionAccess)
+        let keep = Set(roomSongs?.songs.map(\.ref) ?? [])
+        tracks = tracks.filter { keep.contains($0.key) }
+    }
+
+    func saveSongs(_ id: UUID, save: ([Track]) -> Bool) {
+        guard roomSongs?.id == id else { return }
+        let current = selectionAccess
+        guard let checked = selection.reviewed(id, cards: deps.selectionCards(tracks), current: current),
+              roomSongs?.id == id, save(checked) else { return }
+        dismissSongs(id)
+    }
     private(set) var listLoad = SocialListLoad()
     var loaded: Bool { listLoad.loaded }
     private(set) var busy = false
@@ -338,7 +367,12 @@ final class RoomLive {
     }
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
-    private func clear() {
+    private func clear(keepingSelection: Bool = false) {
+        if !keepingSelection {
+            selection = .init()
+            tracks = [:]
+        }
+        asking = []
         removing = nil
         canRemoveMembers = false
         accessRequest &+= 1
@@ -493,6 +527,10 @@ final class RoomLive {
             clear()
             return
         }
+        if snapshot.closed {
+            selection.leaving(base, current: selectionAccess)
+            finishSelection(snapshot, requested: false)
+        }
         let taken = base.map { max(0, snapshot.rev - $0.rev) } ?? 0
         confirmed = snapshot
         if checked {
@@ -530,7 +568,7 @@ final class RoomLive {
         self.room = room
         if room.closed || !RoomCore.canEditQueue(room, me) { suggestions = [] }
         let refs = room.queue.map(\.ref)
-        Task { await fillTracks(refs) }
+        if !room.closed { requestCards(refs) }
         if room.closed {
             localPaused = false
             roomId = nil // сервер отписал нас сам; закрытую комнату оставляем на экране
@@ -546,6 +584,7 @@ final class RoomLive {
 
     private func onError(_ errorRoom: String, _ code: String) {
         if errorRoom == leaving {
+            if roomId == nil { selection = .init(); tracks = [:] }
             leaving = nil // `not_member` / `closed`: нас там уже нет — выход состоялся
             keepSocket()
             return
@@ -598,7 +637,10 @@ final class RoomLive {
 
     /// Снимок комнаты, из которой выходим: без меня (или закрытая) — выход подтверждён, иначе опоздавший.
     private func onLeaveState(_ snapshot: Room) {
-        guard snapshot.closed || !snapshot.members.contains(where: { $0.username == me }) else { return }
+        guard !selection.stale(snapshot), snapshot.closed || !snapshot.isMember(me) else { return }
+        if roomId == nil {
+            finishSelection(snapshot, requested: true)
+        }
         leaving = nil
         keepSocket()
     }
@@ -607,7 +649,7 @@ final class RoomLive {
         guard id == roomId, let room, !room.closed, RoomCore.canEditQueue(room, me), RoomSeed.catalogRef(ref) else { return }
         if suggestions.contains(where: { $0.by == by && $0.ref == ref }) { return }
         suggestions = Array((suggestions + [RoomSuggestion(by: by, ref: ref)]).suffix(Self.suggestionsMax))
-        Task { await fillTracks([ref]) }
+        requestCards([ref])
         say(t("{name} предлагает трек в комнату", ["name": nameOf(by)]))
     }
 
@@ -671,6 +713,7 @@ final class RoomLive {
     private func openRoom(_ room: Room) {
         clear()
         roomId = room.id
+        selection = RoomSelection(roomID: room.id, access: selectionAccess)
         confirmed = room
         adopt(room)
         requestJoin()
@@ -745,6 +788,9 @@ final class RoomLive {
         pending = []
         pendingPause = nil
         self.roomId = roomId
+        tracks = [:]
+        asking = []
+        selection = RoomSelection(roomID: roomId, access: selectionAccess)
         confirmed = nil
         room = nil
         cancelJoin = deps.after(Self.joinTTLMs) { [weak self] in self?.joinExpired(roomId) }
@@ -933,7 +979,8 @@ final class RoomLive {
     /// Выйти из комнаты (хост — закрывает её: так решает сервер).
     func leave() {
         let id = roomId
-        clear()
+        selection.leaving(confirmed, current: selectionAccess)
+        clear(keepingSelection: id != nil)
         guard let id else { return }
         leaving = id
         keepSocket()
@@ -1107,7 +1154,9 @@ final class RoomLive {
     /// Карточка трека: кэш, потом сервис.
     func track(_ ref: String) async -> Track? {
         if let known = tracks[ref] { return known }
+        let epoch = roomEpoch
         let found = await deps.fetchTracks([ref]).filter { !$0.value.title.isEmpty }
+        guard epoch == roomEpoch, owner == me, room?.closed != true else { return nil }
         remember(found)
         return found[ref]
     }
@@ -1119,15 +1168,23 @@ final class RoomLive {
     }
 
     /// Недостающие карточки очереди — пачками: из кэша, остальное у сервиса (плеер ждёт их через `track`).
-    private func fillTracks(_ refs: [String]) async {
+    private func requestCards(_ refs: [String]) {
+        let epoch = roomEpoch
+        Task { await fillTracks(refs, epoch: epoch) }
+    }
+
+    private func fillTracks(_ refs: [String], epoch: Int) async {
+        guard epoch == roomEpoch, owner == me, room?.closed != true else { return }
         var seen = Set<String>()
         let need = refs.filter { tracks[$0] == nil && !asking.contains($0) && seen.insert($0).inserted }
         guard !need.isEmpty else { return }
         asking.formUnion(need)
-        defer { asking.subtract(need) }
+        defer { if epoch == roomEpoch { asking.subtract(need) } }
         for start in stride(from: 0, to: need.count, by: Self.fillChunk) {
             let chunk = Array(need[start ..< min(start + Self.fillChunk, need.count)])
-            remember(await deps.fetchTracks(chunk).filter { !$0.value.title.isEmpty })
+            let found = await deps.fetchTracks(chunk).filter { !$0.value.title.isEmpty }
+            guard epoch == roomEpoch, owner == me, room?.closed != true else { return }
+            remember(found)
         }
     }
 

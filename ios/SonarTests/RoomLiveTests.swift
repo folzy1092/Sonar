@@ -56,6 +56,10 @@ final class RoomLiveTests: XCTestCase {
         var failList = false
         var keep: [Bool] = []
         var tracks: [String: Track] = [:]
+        var visibility: RoomSelection.Access? = .init(username: "host", session: 1, server: 1, privacy: 1,
+                                                     visibility: 1, offline: 1)
+        var cardRequests = 0
+        var afterCards: (() -> Void)?
         var created: Room?
         var staged: [RoomSeed.Part] = []
         var manifests: [RoomSeed.Manifest] = []
@@ -120,7 +124,14 @@ final class RoomLiveTests: XCTestCase {
                     var out: [String: Track] = [:]
                     guard let self else { return out }
                     for ref in refs { if let track = self.tracks[ref] { out[ref] = track } }
+                    self.cardRequests += 1
+                    self.afterCards?()
                     return out
+                },
+                selectionAccess: { [weak self] in self?.visibility },
+                selectionCards: { [weak self] known in
+                    guard let self else { return [:] }
+                    return self.tracks.filter { known[$0.key] != nil }
                 },
                 keepSocket: { [weak self] on in self?.keep.append(on) },
                 connected: { [weak self] in self?.socketOn ?? false },
@@ -1074,6 +1085,121 @@ final class RoomLiveTests: XCTestCase {
     }
 
     // MARK: предложения, часы, прочее
+
+    private func selectionRig() async -> (Rig, Room) {
+        let rig = Rig()
+        let before = room(host: "other", members: ["host"],
+                          queue: ["sc:1", "sc:2", "sc:1", "sc:3", "local:private", "sc:4"], rev: 7)
+        for ref in before.queue.map(\.ref) { rig.tracks[ref] = makeTrack(ref, "A") }
+        rig.tracks["sc:2"]?.available = false
+        rig.rooms = [before]
+        await rig.live.load()
+        await settle()
+        var final = before
+        final.rev += 1
+        final.queue.swapAt(0, 3)
+        final.queue[5].entryID = "unseen"
+        return (rig, final)
+    }
+
+    func testSongsOnlyAfterConfirmedExitWithLocalRecheckAndNoSecondSave() async throws {
+        var (rig, final) = await selectionRig()
+        let n = rig.cardRequests
+        rig.live.leave()
+        XCTAssertNil(rig.live.roomSongs)
+        rig.live.receive(state(final))
+        XCTAssertNil(rig.live.roomSongs)
+        final.members.removeLast()
+        var old = final
+        old.rev -= 1
+        rig.live.receive(state(old))
+        XCTAssertNil(rig.live.roomSongs)
+        rig.live.receive(state(final))
+        let first = try XCTUnwrap(rig.live.roomSongs)
+        XCTAssertEqual(first.songs.map(\.ref), ["sc:3", "sc:1"])
+        XCTAssertFalse(first.changed)
+        var creations = [[String]]()
+        func create(_ tracks: [Track]) -> Bool {
+            creations.append(tracks.map(\.ref))
+            return true
+        }
+        rig.tracks["sc:3"]?.available = false
+        rig.tracks["sc:1"]?.title = "Новое название"
+        rig.live.saveSongs(first.id, save: create)
+        let reviewed = try XCTUnwrap(rig.live.roomSongs)
+        XCTAssertTrue(reviewed.changed)
+        XCTAssertEqual(reviewed.songs.map(\.title), ["Новое название"])
+        rig.live.dismissSongs(first.id)
+        rig.live.saveSongs(first.id, save: create)
+        XCTAssertTrue(creations.isEmpty)
+        rig.live.saveSongs(reviewed.id) { _ in false }
+        XCTAssertEqual(rig.live.roomSongs?.id, reviewed.id)
+        rig.live.saveSongs(reviewed.id, save: create)
+        rig.live.saveSongs(reviewed.id, save: create)
+        XCTAssertNil(rig.live.roomSongs)
+        XCTAssertEqual(creations, [["sc:1"]])
+        XCTAssertEqual(rig.cardRequests, n)
+    }
+
+    func testClosedSongsRejectPrivateSessionReturnAccountSwitchAndLostAccess() async throws {
+        for issue in 0...7 {
+            var (rig, final) = await selectionRig()
+            final.closed = true
+            rig.live.receive(state(final))
+            let preview = try XCTUnwrap(rig.live.roomSongs)
+            switch issue {
+            case 0: rig.visibility?.privacy += 2
+            case 1: rig.visibility = nil
+            case 2: rig.visibility?.session += 1
+            case 3: rig.visibility?.visibility += 2
+            case 4: rig.visibility?.offline += 2
+            case 5: rig.me = "someone"
+            case 6: rig.usable = false
+            default: rig.visibility?.server += 2
+            }
+            XCTAssertNil(rig.live.roomSongs)
+            rig.live.saveSongs(preview.id) { _ in XCTFail("Unexpected save \(issue)"); return false }
+        }
+    }
+
+    func testSongsNeverOfferedOnRemovalOldReplyOrUnconfirmedExit() async {
+        for issue in 0...5 {
+            var (rig, final) = await selectionRig()
+            final.members.removeLast()
+            switch issue {
+            case 0: break
+            case 1: rig.live.leave(); final.rev -= 1
+            case 2: rig.live.leave(); await rig.live.accept("other")
+            case 3: rig.live.leave(); rig.visibility?.privacy += 2
+            case 4: rig.live.leave(); rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"not_member"}"#))
+            default: rig.live.leave(); final.queue[0].ref = "sc:1"; final.queue = [final.queue[0]]
+            }
+            rig.live.receive(state(final))
+            XCTAssertNil(rig.live.roomSongs, "\(issue)")
+        }
+    }
+
+    func testSongsRequireTwoKnownVisiblePreferences() {
+        let allowed = ["friends", "everyone"]
+        for key in allowed {
+            for other in allowed { XCTAssertTrue(RoomSelection.visible(room: key, playing: other)) }
+            for other in ["", "unknown", "nobody", "false", "private"] {
+                XCTAssertFalse(RoomSelection.visible(room: key, playing: other))
+                XCTAssertFalse(RoomSelection.visible(room: other, playing: key))
+            }
+        }
+    }
+
+    func testOldCardsCannotFillNewRoomAfterLeave() async {
+        let rig = Rig()
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A")
+        rig.rooms = [room()]
+        rig.afterCards = { [weak rig] in rig?.live.leave() }
+        await rig.live.load()
+        await settle()
+        XCTAssertTrue(rig.live.tracks.isEmpty)
+        XCTAssertNil(rig.live.roomSongs)
+    }
 
     func testChoiceWireIsRevisionBoundWithoutLocalMetadata() throws {
         for (op, expected) in [
