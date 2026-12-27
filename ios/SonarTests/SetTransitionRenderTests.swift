@@ -5,7 +5,7 @@ import XCTest
 /// Сохранённая пара после повторного открытия архива. Дек A звучит только слева, B только справа.
 @MainActor
 final class SetTransitionRenderTests: XCTestCase {
-    private func fixture(_ dir: URL, track: Track, channel: Int) throws -> DownloadStore.Entry {
+    private func fixture(_ dir: URL, track: Track, channel: Int, seconds: Int = 40) throws -> DownloadStore.Entry {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
         pcm.frameLength = pcm.frameCapacity
@@ -18,7 +18,7 @@ final class SetTransitionRenderTests: XCTestCase {
         let url = dir.appendingPathComponent(name)
         do {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            for _ in 0..<40 { try file.write(from: pcm) }
+            for _ in 0..<seconds { try file.write(from: pcm) }
         }
         let bytes = try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         return .init(track: track, file: name, quality: "PCM", bytes: Int64(bytes))
@@ -58,5 +58,74 @@ final class SetTransitionRenderTests: XCTestCase {
         XCTAssertLessThan(before.map { abs($0.y) }.max() ?? 1, 0.001)
         XCTAssertGreaterThan(after.map { abs($0.y) }.max() ?? 0, 0.16)
         XCTAssertLessThan(after.map { abs($0.x) }.max() ?? 1, 0.001)
+    }
+
+    /// IOS-02/06. Два полных перехода, повтор одного и смена выхода в паузе.
+    /// До завершения замены не отдаём очередь MainActor задачам старых перемоток.
+    func testRenderLateSeekAndReleaseOnABARepeatAndRouteRestart() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tracks = [makeTrack("sc:4", "A"), makeTrack("sc:7", "B")]
+        let entries = try tracks.enumerated().map { try fixture(dir, track: $0.element, channel: $0.offset, seconds: 2) }
+        try JSONEncoder().encode(entries).write(to: dir.appendingPathComponent("downloads.json"))
+        let store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: dir)
+        let output = RenderOutput()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        try output.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+        try output.start()
+        defer { output.stop() }
+        func pull() throws -> SIMD2<Float> {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+            XCTAssertEqual(try output.engine.renderOffline(480, to: buffer), .success)
+            let plane = try XCTUnwrap(buffer.floatChannelData)
+            var peaks = SIMD2<Float>.zero
+            for i in 0..<480 {
+                for k in 0..<2 { peaks[k] = max(peaks[k], abs(plane[k][i])) }
+            }
+            return peaks
+        }
+        var decks = [RenderDeck]()
+        for slot in [0, 1, 0, 0] {
+            let file = try XCTUnwrap(store.singleOutputAuthorization(ref: tracks[slot].ref))
+            let stream = try await RenderStream.prepare(file, seconds: 0)
+            decks.append(RenderDeck(output: output, slot: slot, file: file, stream: stream, quality: "PCM", leveler: false))
+        }
+        var completions = [Int]()
+        for (i, deck) in decks.prefix(3).enumerated() {
+            output.install(deck)
+            deck.play()
+            let peaks = try pull()
+            XCTAssertGreaterThan(peaks[deck.slot], 0)
+            XCTAssertEqual(peaks[1 - deck.slot], 0)
+            deck.position(0.75) { latency in
+                XCTAssertNil(latency)
+                completions.append(i)
+            }
+            output.release(deck)
+        }
+        let now = decks[3]
+        output.install(now)
+        now.play()
+        _ = try pull()
+        now.pause()
+        output.pause()
+        let pausedAt = now.currentTime
+        for deck in decks.prefix(3) {
+            output.release(deck)
+            deck.play()
+            deck.position(1) { XCTAssertNil($0) }
+        }
+        for _ in 0..<200 where completions.count < 3 { await Task.yield() }
+        XCTAssertEqual(completions.sorted(), [0, 1, 2])
+        XCTAssertTrue(output.slots[0] === now)
+        XCTAssertNil(output.slots[1])
+        try output.start()
+        XCTAssertTrue(now.isPaused)
+        XCTAssertEqual(try pull(), .zero)
+        XCTAssertEqual(now.currentTime, pausedAt)
+        now.play()
+        XCTAssertGreaterThan(try pull().x, 0)
+        XCTAssertEqual(now.currentTime, pausedAt + 0.01, accuracy: 1 / 48_000)
     }
 }

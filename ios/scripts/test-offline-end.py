@@ -17,7 +17,7 @@ o = Path(scratch.name)
 s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
 q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
 q='enum OfflineQueue {'+q
-names=['    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+names=['    func release(_ deck: any BlendDeckControl)', '    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
@@ -113,10 +113,21 @@ struct AVURLAsset {let url:URL}
  }
  var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
 @MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+protocol BlendDeckControl: AnyObject {}
+@MainActor final class BlendPlayerDeck: BlendDeckControl {
+ let item:Item, player:Deck
+ let hls=false
+ var stops=0
+ init(_ item:Item,_ player:Deck){self.item=item;self.player=player}
+ func stop(cancelPendingPositioning:Bool){stops+=1}
+}
+extension Deck {func remove(_ item:Item){if currentItem === item {currentItem=nil}}}
+enum ReleasePhase {case retiring}
 @MainActor final class Blend {
+ let traceActive=false
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
-    func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
+    func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:BlendPlayerDeck)->Bool {false}
     func pause(){};func abort(){isActive=false;phase = .idle}
 }
 @MainActor struct Pre {var ref="B";var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
@@ -198,7 +209,14 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var startPushPending=false,autoplayLoading=false,waveMoreLoading=false
  var pendingStart:PlaybackLegacyOwnership.PendingSeek?,itemStatus:Int?
  var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
- var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
+ var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
+ let standby=Deck()
+ var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,traceDeckA=0,traceReleased=[false,false]
+ func now()->Double {0}
+ func releaseRender(_ deck:any BlendDeckControl)->Bool {false}
+ func recordFlight(_ trace:Trace,_ phase:ReleasePhase,item:Item,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
+ func blendEvent(_ name:String,_ data:String){}
+ func outputSnapshot(_ event:String){}
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
  var lastPlayingGeneration:Int?, interruptionOwner:Int?
  var privateBeforeInterruption=false
@@ -508,6 +526,50 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
        }
      }
      test("30 ordered late event pairs leave B and its pending seek alone",passed==30)
+   }
+   do {
+     let e=Engine(),first=e.currentItem!
+     e.requestSeek(0.91)
+     let retired=BlendPlayerDeck(first,e.standby)
+     e.blendDecks[ObjectIdentifier(first)]=retired
+     e.standby.currentItem=first
+     e.next()
+     let b=e.currentItem!
+     e.requestSeek(0.78)
+     e.pos=0
+     e.load(autoplay:true,userSelection:true)
+     let again=e.currentItem!
+     e.requestSeek(0.63)
+     e.loopMode = .one
+     e.load(autoplay:true)
+     let active=e.currentItem!
+     e.requestSeek(0.12)
+     e.standby.currentItem=again
+     let armed=BlendPlayerDeck(again,e.standby)
+     e.blendDecks[ObjectIdentifier(again)]=armed
+     e.preloaded=Pre(item:again)
+     e.release(retired)
+     e.release(BlendPlayerDeck(again,e.standby))
+     test("legacy A-B-A and repeat: late release cannot retire another item or its current owner",
+        e.preloaded?.item===again && e.standby.currentItem===again && e.standby.pauses==0 &&
+        e.blendDecks[ObjectIdentifier(again)]===armed && retired.stops==0 && armed.stops==0)
+     e.beginInterruption()
+     e.pause()
+     AVAudioSession.ports=[.builtInSpeaker]
+     e.route(.oldDeviceUnavailable)
+     for prior in [again,b,first] { prior.callbacks[0](true); await Task.yield() }
+     e.endInterruption(allow:true)
+     test("legacy A-B-A and repeat: old seeks and route change preserve user pause and current seek",
+        e.currentItem===active && e.outputSeekPending==4 && e.position==0.12 && !e.loadIntent.autoplay && e.player.starts==0)
+     active.seconds=0.13
+     active.callbacks[0](true)
+     for _ in 0..<50 where e.outputSeekPending != nil {await Task.yield()}
+     test("legacy A-B-A current seek can still complete while paused",
+        e.outputSeekPending==nil && e.position==0.13 && e.player.starts==0)
+     e.release(armed)
+     e.release(armed)
+     test("legacy release of the actual standby owner clears it exactly once",
+        e.standby.currentItem==nil && e.preloaded==nil && e.standby.pauses==1 && armed.stops==1)
    }
    REMOTE_TESTS
    do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
