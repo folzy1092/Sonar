@@ -1,5 +1,6 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Очереди хранятся на этом устройстве и открываются на паузе.': 'Las colas se guardan en este dispositivo y se abren en pausa.',
   'Последняя фраза': 'Última frase',
   'Пауза и удар': 'Pausa y golpe',
   'Не удалось сохранить профиль на этом устройстве': 'No se pudo guardar el perfil en este dispositivo',

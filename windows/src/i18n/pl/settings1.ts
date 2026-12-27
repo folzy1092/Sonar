@@ -1,5 +1,6 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Очереди хранятся на этом устройстве и открываются на паузе.': 'Kolejki są przechowywane na tym urządzeniu i otwierają się w trybie pauzy.',
   'Последняя фраза': 'Ostatnia fraza',
   'Пауза и удар': 'Pauza i uderzenie',
   'Не удалось сохранить профиль на этом устройстве': 'Nie udało się zapisać profilu na tym urządzeniu',

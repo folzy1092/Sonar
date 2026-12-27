@@ -1,5 +1,6 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Очереди хранятся на этом устройстве и открываются на паузе.': 'Queues are stored on this device and open paused.',
   'Последняя фраза': 'Last phrase',
   'Пауза и удар': 'Pause and hit',
   'Не удалось сохранить профиль на этом устройстве': 'Couldn’t save the profile on this device',

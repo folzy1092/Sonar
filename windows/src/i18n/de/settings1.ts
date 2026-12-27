@@ -1,5 +1,6 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Очереди хранятся на этом устройстве и открываются на паузе.': 'Warteschlangen werden auf diesem Gerät gespeichert und pausiert geöffnet.',
   'Последняя фраза': 'Letzte Phrase',
   'Пауза и удар': 'Pause und Schlag',
   'Не удалось сохранить профиль на этом устройстве': 'Profil konnte auf diesem Gerät nicht gespeichert werden',
