@@ -4,6 +4,8 @@ import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.community.CommunityStore
 import com.folzy.sonar.core.community.GroupsCache
 import com.folzy.sonar.core.community.GroupsStore
+import com.folzy.sonar.core.dm.LiveConnector
+import com.folzy.sonar.core.dm.OkHttpLiveConnector
 import com.folzy.sonar.core.dm.DMLive
 import com.folzy.sonar.core.dm.LiveWiring
 import com.folzy.sonar.core.model.Track
@@ -56,13 +58,18 @@ class SocialGraph(
     /** Плеер-«ведомый» комнаты (`RoomPlayback` поверх сервиса) — ставит `SonarApp`; в тестах нет. */
     private val roomFollower: (RoomLive) -> RoomFollower? = { null },
     private val ownerGeneration: () -> Long = { 0L },
+    private val connector: LiveConnector = OkHttpLiveConnector,
+    private val offline: StateFlow<Boolean> = OfflineFlag.state,
 ) {
     @Volatile
     private var appInForeground = false
 
     /** Друзья и заявки (A9): запросы — общий клиент; без входа и в офлайне тихо пусто. */
     val friends: FriendsStore by lazy {
-        FriendsStore(ApiFriends(api()), isOffline = { OfflineFlag.isOn }, hasSession = hasSession, ownerGeneration = ownerGeneration)
+        FriendsStore(
+            ApiFriends(api()), isOffline = { offline.value }, hasSession = hasSession, ownerGeneration = ownerGeneration,
+            onContactChanged = { contactChanged(it, fromSocket = false) },
+        )
     }
 
     /**
@@ -73,7 +80,7 @@ class SocialGraph(
     val inbox: InboxStore by lazy {
         InboxStore(
             ApiInbox(api()),
-            isOffline = { OfflineFlag.isOn },
+            isOffline = { offline.value },
             hasSession = hasSession,
             myUsername = {
                 val server = baseUrl().orEmpty()
@@ -92,7 +99,7 @@ class SocialGraph(
      * Сброс при выходе — [resetCommunity].
      */
     val community: CommunityStore by lazy {
-        CommunityStore(api(), isOffline = { OfflineFlag.isOn }, hasSession = hasSession, myUsername = { username().orEmpty() })
+        CommunityStore(api(), isOffline = { offline.value }, hasSession = hasSession, myUsername = { username().orEmpty() })
     }
 
     /** Групповые чаты «Общий», «Deep» (A9): список с кэшем на диске, ленты, отправка. Живые `group.*` — через [dm]. */
@@ -100,7 +107,7 @@ class SocialGraph(
         GroupsStore(
             api(),
             GroupsCache(File(filesDir, GroupsCache.FILE_NAME)),
-            isOffline = { OfflineFlag.isOn },
+            isOffline = { offline.value },
             hasSession = hasSession,
             myUsername = { username().orEmpty() },
         )
@@ -121,14 +128,24 @@ class SocialGraph(
             token = sessionToken,
             baseUrl = baseUrl,
             startsInForeground = startsInForeground(),
+            connector = connector,
+            offline = offline,
             log = log,
+            ownerGeneration = ownerGeneration,
+            onContactChanged = { contactChanged(it, fromSocket = true) },
         ).also {
             it.hooks = LiveWiring(
                 onGroup = groups::receive,
                 onInbox = inbox::receive,
                 pollOpenChat = groups::pollOpenChat,
-                onRoom = { frame -> mainScope.launch { rooms.receive(frame) } },
-                onOpened = { mainScope.launch { rooms.onConnected() } },
+                onRoom = { frame ->
+                    val owner = ownerGeneration()
+                    mainScope.launch { if (owner == ownerGeneration()) rooms.receive(frame) }
+                },
+                onOpened = {
+                    val owner = ownerGeneration()
+                    mainScope.launch { if (owner == ownerGeneration()) rooms.onConnected() }
+                },
                 roomsCreated = { roomsDelegate.isInitialized() },
             )
         }
@@ -140,6 +157,7 @@ class SocialGraph(
             api = api,
             sessionToken = sessionToken,
             sessionGeneration = ownerGeneration,
+            offline = { offline.value },
             dm = { dm },
             scope = mainScope,
             username = username,
@@ -159,7 +177,7 @@ class SocialGraph(
         RoomLive(roomDeps, mainScope).also { live ->
             live.follower = roomFollower(live)
             live.openHook = { roomOpenHook?.invoke() }
-            mainScope.launch { OfflineFlag.state.collect { live.syncUsable() } }
+            mainScope.launch { offline.collect { live.syncUsable() } }
             // созданы, когда сокет уже открыт (первый экран комнат, приглашение), — `onLiveOpen` мы пропустили: часы и список сейчас
             mainScope.launch { if (dm.connected.value) live.onConnected() }
         }
@@ -185,6 +203,25 @@ class SocialGraph(
     val roomToasts: StateFlow<RoomToast?> get() = roomDeps.toasts
 
     fun dismissRoomToast(id: Long) = roomDeps.dismissToast(id)
+
+    /** Сокет и локальное подтверждение могут прийти в любом порядке. Изменившееся хранилище
+     * уже очистило свой кеш. Не ждём завершения одного запроса, чтобы снять остальные действия. */
+    private fun contactChanged(peer: String, fromSocket: Boolean) {
+        val owner = ownerGeneration()
+        if (fromSocket) friends.contactChanged(peer)
+        else if (dmDelegate.isInitialized()) dm.contactChanged(peer)
+        inbox.contactChanged(peer)
+        fun current() = owner == ownerGeneration() && hasSession() && !offline.value
+        mainScope.launch {
+            if (current() && roomsCreated) {
+                roomDeps.toasts.value?.takeIf { it.actions.isNotEmpty() }?.let { roomDeps.dismissToast(it.id) }
+                rooms.contactChanged(peer)
+            }
+        }
+        scope.launch { if (current()) friends.refresh() }
+        scope.launch { if (current()) friends.loadNow() }
+        scope.launch { if (current()) inbox.load() }
+    }
 
     /** Вышли из аккаунта: друзья и входящие прошлого пользователя уходят. */
     fun resetSocial() {
@@ -218,6 +255,6 @@ class SocialGraph(
      */
     @Synchronized
     fun syncInboxPolling() {
-        if (appInForeground && !OfflineFlag.isOn) inbox.startPolling(scope) else inbox.stopPolling()
+        if (appInForeground && !offline.value) inbox.startPolling(scope) else inbox.stopPolling()
     }
 }

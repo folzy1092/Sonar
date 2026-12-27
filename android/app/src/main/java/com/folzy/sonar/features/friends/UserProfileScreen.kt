@@ -84,7 +84,8 @@ fun UserProfileScreen(
     val owner by SonarApp.account.ownerGeneration.collectAsState()
     val privacy by SonarApp.privacy.values.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
-    key(username, owner, privacy, offline) {
+    val revision by SonarApp.friends.revision.collectAsState()
+    key(username, owner, privacy, offline, revision) {
         if (offline) {
             Text(t("Нет доступа к сети: включён офлайн-режим"), modifier.padding(env.padding), color = Theme.textSecondary)
         } else {
@@ -153,8 +154,9 @@ private fun ProfileContent(
         busy = true
         scope.launch {
             try {
+                val revision = store.revision.value
                 action()
-                load()
+                if (revision == store.revision.value) load()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -275,7 +277,8 @@ private fun ProfileContent(
     if (confirmBlock) {
         ConfirmDialog(
             title = t("Заблокировать"),
-            message = t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", mapOf("name" to username)),
+            message = t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", mapOf("name" to username)) +
+                " " + t("Если вы в одной комнате, ты выйдешь из неё. Если комнату создал ты, выйдет этот человек."),
             confirmLabel = t("Заблокировать"),
             destructive = true,
             onConfirm = { confirmBlock = false; run { store.block(username) } },

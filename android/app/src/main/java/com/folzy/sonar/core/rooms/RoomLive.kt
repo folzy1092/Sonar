@@ -152,6 +152,7 @@ class RoomLive(
     private data class Visit(val account: Owner, val generation: Long)
     private var roomGeneration = 0L
     private var lastLoad = 0L
+    private var contactRevision = 0L
     private var roomId: String? = null
         set(value) {
             // Даже выход до получения первого ответа и повторный вход в ту же комнату отменяют старое чтение.
@@ -331,6 +332,23 @@ class RoomLive(
     /** Нет входа в аккаунт или включён офлайн — комнаты у нас нет, плеер отпускаем. */
     fun syncUsable() {
         if (!usable) clear() else resetIfOtherAccount()
+    }
+
+    /** Изменение контакта может отозвать и приглашение третьего лица в общую комнату.
+     * Участие и ведущего сверяем по списку с сервера, даже когда room.state потерялся. */
+    fun contactChanged(peer: String) {
+        if (!usable) return
+        resetIfOtherAccount()
+        contactRevision++
+        lastLoad++
+        _invites.value = emptyList()
+        _suggestions.value = _suggestions.value.filterNot { it.by == peer }
+        _entryId.value = null
+        joiningInvite = null
+        // Вход ещё не подтверждён. Снимок от старого join не должен обогнать актуальный список.
+        if (roomId != null && confirmed == null) clear()
+        if (retrySeed?.invite?.contains(peer) == true) retrySeed = null
+        launchCurrent { load() }
     }
 
     /** Сокет открылся (в том числе после обрыва): часы, повторный вход и выход, свежее состояние. */
@@ -544,6 +562,7 @@ class RoomLive(
 
     private fun onInvite(id: String, from: String) {
         val invited = visit()
+        val revision = contactRevision
         dismissed = dismissed - id
         if (_invites.value.none { it.roomId == id }) _invites.value = _invites.value + RoomInvite(id, from)
         say(
@@ -551,7 +570,7 @@ class RoomLive(
             listOf(
                 RoomToastAction(t("Войти")) {
                     scope.launch {
-                        if (!current(invited) || _invites.value.none { it.roomId == id }) return@launch
+                        if (!current(invited) || revision != contactRevision || _invites.value.none { it.roomId == id }) return@launch
                         accept(id)
                         if (!screenIsOpen && invited.account == account() && (roomId == id || _entryId.value == id)) openHook?.invoke()
                     }
@@ -629,11 +648,12 @@ class RoomLive(
         resetIfOtherAccount()
         if (_busy.value || roomId != null) return false
         val source = visit()
+        val contacts = contactRevision
         _busy.value = true
         try {
             val room = deps.create(invite)
             currentCoroutineContext().ensureActive()
-            if (!current(source) || room.host != me) return false
+            if (!current(source) || contacts != contactRevision || room.host != me) return false
             if (room.closed) {
                 say(roomErrorText("closed"))
                 return false
@@ -643,11 +663,17 @@ class RoomLive(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            if (current(source)) say(failText(error))
+            if (current(source) && contacts == contactRevision) say(failText(error))
             return false
         } finally {
-            if (owner == source.account) _busy.value = false
+            finishCreation(source, contacts)
         }
+    }
+
+    private fun finishCreation(source: Visit, contacts: Long) {
+        if (owner != source.account) return
+        _busy.value = false
+        if (current(source) && contacts != contactRevision) launchCurrent { load() }
     }
 
     /** После поворота экрана показываем ту же позицию, что уйдёт при повторе. */
@@ -665,7 +691,8 @@ class RoomLive(
         resetIfOtherAccount()
         if (_busy.value || roomId != null || _room.value?.closed == false) return false
         val source = visit()
-        fun valid() = current(source) && proposed.origin == origin()
+        val contacts = contactRevision
+        fun valid() = current(source) && contacts == contactRevision && proposed.origin == origin()
         if (!valid()) return false
         val seed = retrySeed?.takeIf { it.sameSelection(proposed) } ?: proposed
         retrySeed = seed
@@ -688,7 +715,7 @@ class RoomLive(
             if (valid()) say(failText(error))
             return false
         } finally {
-            if (owner == source.account) _busy.value = false
+            finishCreation(source, contacts)
         }
     }
 
@@ -697,13 +724,17 @@ class RoomLive(
         val id = roomId ?: return
         if (!usable) return
         val shown = name ?: username
+        val revision = contactRevision
+        val source = visit()
+        fun valid() = current(source) && revision == contactRevision
         try {
             val sent = deps.invite(id, username)
+            if (!valid()) return
             say(if (sent) t("{name} позван в комнату", mapOf("name" to shown)) else t("{name} уже в комнате", mapOf("name" to shown)))
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            say(failText(error))
+            if (valid()) say(failText(error))
         }
     }
 
@@ -1016,14 +1047,15 @@ class RoomLive(
         launchCurrent { create() }
     }
 
-    /** «Позвать»: приглашение уходит, даже если карточка успела исчезнуть. */
     fun inviteFriend(username: String, name: String? = null) {
-        launchCurrent { invite(username, name) }
+        val revision = contactRevision
+        launchCurrent { if (revision == contactRevision) invite(username, name) }
     }
 
     /** «Войти» в комнату, куда позвали. */
     fun acceptInvite(id: String) {
-        launchCurrent { accept(id) }
+        val revision = contactRevision
+        launchCurrent { if (revision == contactRevision) accept(id) }
     }
 
     /** Кнопка из предыдущего кадра не должна удалять соседний дубль по старому индексу. */

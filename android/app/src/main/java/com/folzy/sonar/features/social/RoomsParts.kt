@@ -182,7 +182,7 @@ internal fun InviteCard(invite: RoomInvite, live: RoomLive) {
             horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
             RoomChip(t("Не сейчас"), on = false, onClick = { live.decline(invite.roomId) })
-            RoomChip(t("Войти"), on = true, onClick = { live.acceptInvite(invite.roomId) })
+            RoomChip(t("Войти"), on = true, onClick = { if (invite in live.invites.value) live.acceptInvite(invite.roomId) })
         }
     }
 }
@@ -456,7 +456,11 @@ internal fun InviteFriendsCard(state: RoomsLogic.InviteState, live: RoomLive, on
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        RoomChip(t("Позвать"), on = false, onClick = { live.inviteFriend(friend.username, name) })
+                        RoomChip(t("Позвать"), on = false, onClick = {
+                            if (SonarApp.friends.list.value?.any { it.username == friend.username } == true) {
+                                live.inviteFriend(friend.username, name)
+                            }
+                        })
                     }
                 }
             }

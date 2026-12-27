@@ -80,6 +80,12 @@ class DMLiveTest {
     private var threadsGate: CountDownLatch? = null
 
     @Volatile
+    private var messagesGate: CountDownLatch? = null
+
+    @Volatile
+    private var messagesCode = 200
+
+    @Volatile
     private var sendReply: MockResponse = MockResponse.Builder().code(201).body(messageJson("m_fixed", "t_1", "me", 7, "привет")).build()
 
     private val requests = CopyOnWriteArrayList<String>()
@@ -106,7 +112,10 @@ class DMLiveTest {
                         if (threadsReply.isEmpty()) MockResponse.Builder().code(500).body("{}").build()
                         else MockResponse.Builder().code(200).body(threadsReply).build()
                     path == "/api/dm/threads" -> MockResponse.Builder().code(200).body("""{"id":"t_9"}""").build()
-                    path.endsWith("/messages") && request.method == "GET" -> MockResponse.Builder().code(200).body(messagesReply).build()
+                    path.endsWith("/messages") && request.method == "GET" -> {
+                        messagesGate?.await(GATE_TIMEOUT_S, TimeUnit.SECONDS)
+                        MockResponse.Builder().code(messagesCode).body(messagesReply).build()
+                    }
                     path.endsWith("/messages") -> sendReply
                     path.endsWith("/read") -> MockResponse.Builder().code(200).body(body).build()
                     else -> MockResponse.Builder().code(404).body("{}").build()
@@ -119,6 +128,7 @@ class DMLiveTest {
     @After
     fun stop() {
         threadsGate?.countDown()
+        messagesGate?.countDown()
         scope.cancel()
         server.close()
     }
@@ -163,6 +173,53 @@ class DMLiveTest {
     }
 
     // --- сокет и события
+
+    @Test
+    fun contactChangeDropsOpenThreadDespiteLateHistoryAndLiveMessages() = runBlocking<Unit> {
+        val live = startedLive()
+        await("тред") { live.state.value.threads.isNotEmpty() }
+        val sink = connector.opened.single().sink
+        live.setOpenThread("t_1")
+        messagesGate = CountDownLatch(1)
+        messagesReply = """{"messages":[${messageJson("lost", "t_1", "mira", 20, "old")}]}"""
+        val page = scope.launch { live.loadThread("t_1") }
+        await("история") { requests.contains("GET /api/dm/threads/t_1/messages") }
+        threadsReply = """{"threads":[]}"""
+        sink.onText("""{"type":"social.changed","peer":"mira"}""")
+        assertTrue(live.state.value.threads.isEmpty())
+        assertTrue(live.state.value.names.isEmpty())
+        messagesGate?.countDown()
+        page.join()
+        sink.onText("""{"type":"dm.message","message":${messageJson("later", "t_1", "mira", 21, "new")}}""")
+        await("повтор списка") { threadListRequests() >= 2 }
+        assertTrue(live.state.value.messages.isEmpty())
+        assertTrue(live.state.value.history.isEmpty())
+        assertEquals(0, live.state.value.totalUnread)
+        assertFalse(live.send("t_1", "draft", emptyList()))
+        assertFalse(requests.contains("POST /api/dm/threads/t_1/messages"))
+        threadsReply = threadsJson()
+        messagesReply = """{"messages":[]}"""
+        sink.onText("""{"type":"social.changed","peer":"mira"}""")
+        await("восстановление с сервера") { live.state.value.threads.singleOrNull()?.peer == "mira" }
+        assertTrue(live.state.value.hiddenThreads.isEmpty())
+    }
+
+    @Test
+    fun deniedPageOrDisappearanceOnReconnectClearsLocalThread() = runBlocking<Unit> {
+        val live = live()
+        live.load()
+        assertTrue(live.state.value.messages.isNotEmpty())
+        messagesCode = 403
+        live.loadThread("t_1")
+        assertTrue(live.state.value.messages.isEmpty())
+        assertTrue("t_1" in live.state.value.hiddenThreads)
+        live.load()
+        assertTrue(live.state.value.messages.isNotEmpty())
+        threadsReply = """{"threads":[]}"""
+        live.load()
+        assertTrue(live.state.value.messages.isEmpty())
+        assertTrue("t_1" in live.state.value.hiddenThreads)
+    }
 
     @Test
     fun loadsThreadsThenOpensSocketOnBearerUrl() {

@@ -1032,6 +1032,69 @@ class RoomLiveTest {
     }
 
     @Test
+    fun socialChangeWithoutStateLeavesRoomAndDropsLateInvites() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "guest"
+        rig.rooms = listOf(room(members = listOf("guest"), playing = true))
+        rig.live.load()
+        rig.live.receive("""{"type":"room.invite","room_id":"r7","from":"third"}""")
+        val old = rig.saidActions.last().single()
+        val before = rig.follower.stops
+        val delayed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        rig.onList = { delayed.await() }
+        rig.invites = listOf(RoomInvite("r7", "third"))
+        backgroundScope.launch { rig.live.load() }
+        settle()
+        rig.onList = {}
+        rig.rooms = emptyList()
+        rig.invites = emptyList()
+        rig.live.contactChanged("host")
+        assertTrue(rig.live.invites.value.isEmpty())
+        old.run()
+        settle()
+        delayed.complete(Unit)
+        settle()
+        assertNull(rig.live.room.value)
+        assertTrue(rig.live.invites.value.isEmpty())
+        assertTrue(rig.follower.stops > before)
+        assertFalse(rig.sent.any { it.contains("r7") })
+    }
+
+    @Test
+    fun contactChangeDropsJoinInFlightAndLateCreationSnapshot() = runTest {
+        val guest = Rig(backgroundScope).apply { me = "guest" }
+        guest.live.accept("r1")
+        guest.live.contactChanged("host")
+        guest.live.onState(room(members = listOf("guest")))
+        settle()
+        assertNull(guest.live.room.value)
+
+        val host = Rig(backgroundScope)
+        host.created = room(members = listOf("guest"))
+        host.createDelayMs = 100
+        host.live.createRoom()
+        settle()
+        host.live.contactChanged("guest")
+        settle()
+        host.rooms = listOf(room(rev = 2))
+        advanceTimeBy(101)
+        settle()
+        assertEquals(listOf("host"), host.live.room.value?.members?.map { it.username })
+        assertEquals(2, host.live.room.value?.rev)
+        assertFalse(host.live.busy.value)
+    }
+
+    @Test
+    fun socialChangeWithoutStateKeepsHostAndReloadsMembers() = runTest {
+        val rig = joined(room(members = listOf("guest", "other")))
+        rig.rooms = listOf(room(members = listOf("other"), rev = 2))
+        rig.live.contactChanged("guest")
+        settle()
+        assertEquals(listOf("host", "other"), rig.live.room.value?.members?.map { it.username })
+        assertEquals(2, rig.live.room.value?.rev)
+    }
+
+    @Test
     fun inviteEventAddsCardAndDeclineHidesIt() = runTest {
         val rig = Rig(backgroundScope)
         rig.me = "ann"

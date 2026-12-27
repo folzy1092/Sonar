@@ -54,18 +54,23 @@ fun ThreadScreen(
 ) {
     val dm = SonarApp.dm
     val state by dm.state.collectAsState()
+    val generation by SonarApp.account.ownerGeneration.collectAsState()
+    if (threadId in state.hiddenThreads) {
+        LaunchedEffect(threadId, generation) { forgetMessageDraft("dm:" + threadId) }
+        Text(t("Объект больше недоступен"), modifier.padding(env.padding).padding(Sp.s4), color = Theme.textSecondary)
+        return
+    }
     val error by dm.lastError.collectAsState()
     val playback by player.state.collectAsState()
     val feed = remember(state.messages, threadId) { state.timeline(threadId) }
-    val generation by SonarApp.account.ownerGeneration.collectAsState()
     val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, "dm:" + threadId)
 
     // открытый тред: его лента обновляется вместе со списком, чужие сообщения в нём не считаются непрочитанными
-    DisposableEffect(threadId) {
+    DisposableEffect(threadId, generation) {
         dm.setOpenThread(threadId)
         onDispose { dm.clearOpenThread(threadId) }
     }
-    LaunchedEffect(threadId) { dm.loadThread(threadId) }
+    LaunchedEffect(threadId, generation) { dm.loadThread(threadId) }
     val historyScope = rememberCoroutineScope()
     var loadingOlder by remember(threadId) { mutableStateOf(false) }
 

@@ -82,6 +82,8 @@ internal class ConversationDrafts {
     private var session: Pair<String?, Long>? = null
     private val entries = mutableMapOf<String, MessageDraft>()
 
+    fun forget(thread: String) { entries.remove(thread) }
+
     fun open(owner: String?, generation: Long, thread: String, restored: MessageDraft = MessageDraft()): MessageDraft {
         val current = owner to generation
         if (session != current) {
@@ -93,6 +95,8 @@ internal class ConversationDrafts {
 }
 
 private val activeDrafts = ConversationDrafts()
+
+internal fun forgetMessageDraft(thread: String) = activeDrafts.forget(thread)
 
 @Composable
 internal fun rememberMessageDraft(owner: String?, generation: Long, thread: String): MessageDraft {

@@ -51,6 +51,7 @@ internal fun ProfilePreview() {
     val username = (session as? AccountState.SignedIn)?.user?.username
     val owner by SonarApp.account.ownerGeneration.collectAsState()
     val offline by SonarApp.offline.state.collectAsState()
+    val revision by SonarApp.friends.revision.collectAsState()
     val privacy by SonarApp.privacy.values.collectAsState()
     var viewer by remember(owner) { mutableStateOf(ProfileViewer.Guest) }
     var retry by remember { mutableIntStateOf(0) }
@@ -60,7 +61,7 @@ internal fun ProfilePreview() {
             username == null -> InfoRow(R.drawable.ic_shield, t("Войди в аккаунт Sonar, чтобы открыть профиль"), null)
             username.isBlank() -> InfoRow(R.drawable.ic_shield, t("Сначала задай @username"), null)
             offline -> InfoRow(R.drawable.ic_shield, t("Для предпросмотра нужен интернет"), null)
-            else -> key(owner, username, privacy, viewer, retry) {
+            else -> key(owner, username, privacy, viewer, retry, revision) {
                 var profile by remember { mutableStateOf<FriendProfile?>(null) }
                 var loading by remember { mutableStateOf(true) }
                 var failed by remember { mutableStateOf(true) }

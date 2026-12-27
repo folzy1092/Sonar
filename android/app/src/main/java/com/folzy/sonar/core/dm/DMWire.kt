@@ -218,6 +218,9 @@ data class DMState(
     /** Загрузка списка завершилась ошибкой; причины (HTTP или сеть) в этом флаге нет. */
     val loadFailed: Boolean = false,
     val history: Map<String, DMHistory> = emptyMap(),
+    /** Временно недоступные личные треды. Вернуть их может только свежий список сервера. */
+    val hiddenThreads: Set<String> = emptySet(),
+    val contactRevision: Long = 0,
 ) {
     fun unread(thread: DMThread): Int = DMCore.unread(thread, messages, me, serverUnread)
 
@@ -234,16 +237,45 @@ data class DMReduced(val state: DMState, val reloadThreads: Boolean = false)
 
 /** Чистые переходы `DMState` (то, что на iPhone делают методы `DMStore`). */
 object DMReducer {
+    /** Убираем только личную переписку. Серверную историю и чаты общих комнат не трогаем. */
+    fun forgetPeer(state: DMState, peer: String): DMState {
+        val ids = state.threads.filter { it.peer == peer && it.roomId == null }.mapTo(mutableSetOf()) { it.id }
+        // Первое сообщение могло опередить список. Не оставляем его в кеше без известного треда.
+        val known = state.threads.mapTo(mutableSetOf()) { it.id }
+        state.messages.filter { it.from == peer && it.threadId !in known }.mapTo(ids) { it.threadId }
+        return forgetThreads(state, ids).let {
+            it.copy(names = it.names - peer, contactRevision = state.contactRevision + 1)
+        }
+    }
+
+    fun forgetThreads(state: DMState, ids: Set<String>): DMState {
+        if (ids.isEmpty()) return state
+        val names = state.threads.filter { it.id in ids }.mapNotNull { it.peer }.toSet()
+        return state.copy(
+            threads = state.threads.filterNot { it.id in ids },
+            names = state.names - names,
+            messages = state.messages.filterNot { it.threadId in ids },
+            history = state.history - ids,
+            serverUnread = state.serverUnread - ids,
+            hiddenThreads = state.hiddenThreads + ids,
+            contactRevision = state.contactRevision + 1,
+        )
+    }
+
     /** Список тредов с сервера: имена, треды, непрочитанные; последнее сообщение каждого — в ленту. Лента остальных — как была. */
     fun threadsLoaded(state: DMState, threads: List<DMWireThread>): DMState {
-        val names = state.names.toMutableMap()
+        val current = threads.mapTo(mutableSetOf()) { it.id }
+        val disappeared = state.threads.filter { it.roomId == null && it.id !in current }.mapTo(mutableSetOf()) { it.id }
+        val visible = forgetThreads(state, disappeared)
+        val names = visible.names.toMutableMap()
         for (th in threads) {
             val peer = th.peer ?: continue
             names[peer.username] = peer.displayName.ifEmpty { peer.username }
         }
-        var messages = state.messages
+        var messages = visible.messages
         for (th in threads) th.last?.let { messages = DMWire.upsert(messages, it.toModel()) }
-        return state.copy(
+        return visible.copy(
+            hiddenThreads = visible.hiddenThreads - current,
             threads = threads.map { DMThread(it.id, it.peer?.username, it.roomId, it.peerReadAt, it.myReadAt) },
             names = names,
             serverUnread = threads.associate { it.id to (it.unread ?: 0) },
@@ -270,7 +302,12 @@ object DMReducer {
      * списке, — просьба перечитать список (`reloadThreads`). Прочтение собеседником двигает его курсор вперёд, свои `dm.read`
      * (с другого устройства) не трогают.
      */
-    fun applyLive(state: DMState, event: LiveEvent, openThread: String?): DMReduced = when (event) {
+    fun applyLive(state: DMState, event: LiveEvent, openThread: String?): DMReduced {
+        if (event is LiveEvent.Message && event.message.threadId in state.hiddenThreads) return DMReduced(state)
+        return reduce(state, event, openThread)
+    }
+
+    private fun reduce(state: DMState, event: LiveEvent, openThread: String?): DMReduced = when (event) {
         is LiveEvent.Message -> {
             val m = event.message
             val known = state.threads.any { it.id == m.threadId }
