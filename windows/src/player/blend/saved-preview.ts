@@ -40,6 +40,7 @@ export async function edition(binding: PreviewBinding, choice: LaneChoice, signa
     const bytes = await read(ref,signal).catch(() => { throw new Error('missing') })
     if (!bytes?.byteLength) throw new Error('missing')
     signal.throwIfAborted()
+    if (!binding.current()) throw new Error('stale')
     return digest(bytes)
   }
   const [a, b] = address.refs
