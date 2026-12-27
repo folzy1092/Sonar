@@ -552,6 +552,56 @@ def seed_startup(page, db):
     return expected
 
 
+def installed_icon(exe):
+    """Содержимое ресурса установленного EXE сверяем с ICO этой сборки."""
+    source = Path(__file__).resolve().parents[1] / "src-tauri" / "icons" / "icon.ico"
+    raw = subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+      $ErrorActionPreference="Stop"
+      Add-Type -AssemblyName System.Drawing
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SonarWindow {
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+}
+'@
+      $p = @(Get-Process -Name sonar | Where-Object { $_.Path -eq $env:SONAR_CHECK_EXE })
+      if ($p.Count -ne 1 -or $p[0].MainWindowHandle -eq 0) {throw "Missing test window"}
+      $hwnd = $p[0].MainWindowHandle
+      $exe = [Drawing.Icon]::ExtractAssociatedIcon($env:SONAR_CHECK_EXE)
+      $ico = [Drawing.Icon]::new($env:SONAR_CHECK_ICO, $exe.Size)
+      function Pixels([Drawing.Icon]$icon) {
+          $img = $icon.ToBitmap()
+          $stream = [IO.MemoryStream]::new()
+          $img.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
+          $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
+          $img.Dispose()
+          $stream.Dispose()
+          return $key
+      }
+      if ((Pixels $exe) -ne (Pixels $ico)) {throw "Different installed icon"}
+      $icons = @(0,1 | ForEach-Object {
+          $h = [SonarWindow]::SendMessageW($hwnd,0x7f,[IntPtr]$_,[IntPtr]::Zero)
+          if ($h -eq [IntPtr]::Zero) {throw "Missing window icon"}
+          Pixels ([Drawing.Icon]::FromHandle($h))
+      })
+      @{size=$exe.Width; icons=$icons; dpi=[SonarWindow]::GetDpiForWindow($hwnd)} | ConvertTo-Json -Compress
+    """], env=dict(os.environ, SONAR_CHECK_EXE=str(exe), SONAR_CHECK_ICO=str(source)), timeout=30, text=True)
+    return json.loads(raw)
+
+
+def legacy_icon(page, exe):
+    initial = installed_icon(exe)
+    assert initial["dpi"] > 0 and len(initial["icons"]) == 2
+    try:
+        invoke(page, "set_setting", key="appearance.app_icon", value="echo")
+        assert installed_icon(exe) == initial
+    finally:
+        invoke(page, "set_setting", key="appearance.app_icon", value="puff")
+    return {"os_dpi": initial["dpi"], "exe_size": initial["size"], "window_icons_unchanged": True}
+
+
 def installed_process(exe, state):
     # Не записываем путь, содержимое или заголовки окон. Время ОС и
     # performance.timeOrigin отсчитываются от одной эпохи в миллисекундах.
@@ -656,6 +706,8 @@ def run():
                 with driven_webview(pw, driver, exe, profile) as browser:
                     page = connect(browser)
                     inspect_window(page, root)
+                    with check(page, "WIN-A04"):
+                        report["checks"]["WIN-A04"] = legacy_icon(page, exe)
                     expected = seed_startup(page, db)
                     invoke(page, "set_tray_mode", on=False)
                     with page.expect_event("close", timeout=12000):

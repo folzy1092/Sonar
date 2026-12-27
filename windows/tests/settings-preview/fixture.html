@@ -2,6 +2,7 @@
 <script type="module">
 import { mount } from 'svelte'
 import { mockIPC } from '@tauri-apps/api/mocks'
+import { api } from '/src/lib/api.ts'
 import { settings } from '/src/lib/settings.svelte.ts'
 import { onProfileV2Overlay } from '/src/lib/settings-profile-v2-live.ts'
 import { invalidateImportScope } from '/src/lib/import-scope.ts'
@@ -12,6 +13,11 @@ import Look from '/src/pages/settings/Look.svelte'
 import '/src/theme/fonts.css'
 import '/src/app.css'
 const base = {'general.language':'ru','appearance.mode':'dark','appearance.surface':'classic','appearance.style':'classic','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true,'appearance.cover_theme':false,'appearance.preset':'neutral','appearance.app_icon':'echo'}
+const legacy=new URLSearchParams(location.search).get('legacy')
+if(legacy==='full'||legacy==='round') Object.assign(base,{
+  'tabs.style':legacy,'appearance.window_buttons':'auto','appearance.font_weight':'400',
+  'mini.position':'bottom_inset','mini.progress':'line','appearance.cover_strength':'weak','appearance.tint':'calm'
+})
 const calls=[]
 const pending=[]
 let scope=0, values=new Map()
@@ -36,6 +42,9 @@ mockIPC((cmd,args)=>{
  if(cmd==='set_setting'){calls.push([args.key,args.value]);base[args.key]=args.value}
  return null
 },{shouldMockEvents:true})
+// В браузере isTauri вычисляется при импорте до mockIPC. На проверке миграции
+// передаём старую базу в настоящий settings.load() через границу API.
+if(legacy==='full'||legacy==='round') api.allSettings=async()=>({...base})
 await settings.load()
 settings.set('general.language','ru')
 settings.set('appearance.cover_theme',false)

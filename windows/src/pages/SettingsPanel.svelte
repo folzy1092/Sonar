@@ -203,6 +203,7 @@
   inert={!settingsPanel.open}
   data-fx-skip={settingsPanel.open ? undefined : ''}
   data-fx-panel
+  data-local-menu="settings"
   aria-label={t('Настройки')}
 >
   <div class="layout">

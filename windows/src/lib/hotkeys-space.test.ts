@@ -57,7 +57,7 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
-  it.each(['lyrics', 'blend', 'eq', 'speed', 'sleep', 'wave'])('пробел внутри локальной панели %s обрабатывает сама кнопка', (kind) => {
+  it.each(['lyrics', 'blend', 'eq', 'speed', 'sleep', 'wave', 'settings'])('пробел внутри локальной панели %s обрабатывает сама кнопка', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
     const menu = new FakeElement('DIV', { role: 'dialog', 'data-local-menu': kind })
     const button = new FakeElement('BUTTON', {}, menu)
