@@ -13,4 +13,8 @@ export default {
   "Удалить все привязки?": "Usunąć wszystkie powiązania?",
   "Отвязать все выходы ({n})": "Odłącz wszystkie wyjścia ({n})",
   "Сохранить в профиль «{name}»": "Zapisz w profilu „{name}”",
+  "Сравнить пресеты": "Porównaj presety",
+  "Баланс A/B": "Balans A/B",
+  "Сохранить смесь": "Zapisz połączenie",
+  "Выбери A или B, затем пресет": "Wybierz A lub B, a potem preset",
 }

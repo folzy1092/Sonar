@@ -13,4 +13,8 @@ export default {
   "Удалить все привязки?": "Remove all links?",
   "Отвязать все выходы ({n})": "Unlink all outputs ({n})",
   "Сохранить в профиль «{name}»": "Save to “{name}”",
+  "Сравнить пресеты": "Compare presets",
+  "Баланс A/B": "A/B balance",
+  "Сохранить смесь": "Save blend",
+  "Выбери A или B, затем пресет": "Choose A or B, then a preset",
 }

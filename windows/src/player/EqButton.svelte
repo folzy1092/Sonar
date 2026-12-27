@@ -8,6 +8,8 @@
   import { player } from './player.svelte'
   import { onMount, tick } from 'svelte'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
+  import Slider from '../components/settings/Slider.svelte'
+  import { mixGains, startMix, type EqMix, type MixSide } from './eq-mix'
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
   import { indicator } from '../lib/indicator'
@@ -29,6 +31,7 @@
   const writeError = () => toast.show(t('Не удалось сохранить профиль на этом ПК'))
   function toggleProfiles() {
     unpeek()
+    cancelMix()
     profiles = !profiles
     profile = devices.active ?? devices.bound ?? 'phones'
     replacing = forget = false
@@ -96,14 +99,52 @@
   const fmt = (v: number) => (v > 0 ? `+${v}` : String(v))
 
   /** Удержание пресета: пока держишь — звучит он, отпустил — вернулась прежняя кривая (не сохраняя). */
-  let before: number[] | null = null
+  let before: { gains: number[]; revision: number } | null = null
   function peek(gains: number[]) {
-    before = $state.snapshot(eq.gains)
+    before = { gains: $state.snapshot(eq.gains), revision: eq.revision }
     eq.set(gains)
   }
   function unpeek() {
-    if (before) eq.set(before)
+    if (before?.revision === eq.revision) eq.set(before.gains)
     before = null
+  }
+
+  const mixSides = ['A', 'B'] as const
+  const entry = $derived(player.entryIds[player.order[player.pos]] ?? player.current?.ref)
+  let mix = $state<EqMix | null>(null)
+  let mixButton = $state<HTMLButtonElement>()
+  function toggleMix() {
+    unpeek()
+    if (mix) return cancelMix()
+    profiles = naming = justSaved = false
+    const preset = eq.presets.find(p => p.name === eq.activePreset)
+    mix = startMix(eq.gains, preset ? (preset.builtin ? t(preset.name) : preset.name) : t('Текущая кривая'), eq.revision, entry)
+  }
+  function cancelMix() {
+    if (!mix) return
+    before = null
+    if (mix.revision === eq.revision) eq.set(mix.original)
+    mix = null
+    mixButton?.focus({ preventScroll: true })
+  }
+  $effect(() => {
+    if (mix && (mix.revision !== eq.revision || mix.entry !== entry)) cancelMix()
+  })
+  function balance(value: number, changed = false) {
+    if (!mix || mix.revision !== eq.revision || mix.entry !== entry || (!changed && mix.amount === value)) return
+    before = null
+    mix.amount = value
+    eq.set(mixGains(mix, value))
+  }
+  function listen(which: MixSide) {
+    if (!mix) return
+    mix.side = which
+    balance(which === 'A' ? 0 : 100)
+  }
+  function pick(name: string, gains: number[]) {
+    if (!mix) return eq.set(gains)
+    mix[mix.side] = { name, gains: gains.slice() }
+    balance(mix.side === 'A' ? 0 : 100, true)
   }
 
   let bounds = $state({ down: false, room: 0, width: 340, inset: -8, gap: 10 })
@@ -123,6 +164,7 @@
 
   function close() {
     unpeek()
+    cancelMix()
     open = false
     naming = profiles = false
     eq.discard()
@@ -153,12 +195,18 @@
   function onKey(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !open || catalogAway) return
     e.stopPropagation()
+    if (mix) return cancelMix()
     close()
     opener?.focus({ preventScroll: true })
   }
 
   function save() {
+    if (mix && (mix.revision !== eq.revision || mix.entry !== entry)) return cancelMix()
     if (!eq.save()) return writeError()
+    if (mix) {
+      mix = null
+      mixButton?.focus({ preventScroll: true })
+    }
     justSaved = true
     clearTimeout(savedTimer)
     savedTimer = setTimeout(() => (justSaved = false), 1600)
@@ -200,7 +248,7 @@
       panel?.removeEventListener('keydown', onKey)
       window.removeEventListener('mousedown', outside, true)
       clearTimeout(savedTimer)
-      if (catalogAway) eq.discard()
+      if (catalogAway || open) close()
     }
   })
 </script>
@@ -218,6 +266,8 @@
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
       </button>
 
+        <button class="chip" aria-expanded={!!mix} class:on={!!mix} onclick={toggleMix} bind:this={mixButton}
+          aria-label={t('Сравнить пресеты')} title={t('Сравнить пресеты')}>A/B</button>
         <button class="chip shortcut" aria-expanded={profiles} class:on={profiles} onclick={toggleProfiles}>{t('Профили звука')}</button>
       </div>
 
@@ -266,10 +316,10 @@
         {#if group === 'mine'}
           <div class="community-line">
             <h4>{t('Из сообщества')}</h4>
-            <button type="button" class="chip community-add" bind:this={catalogButton} onclick={browseCommunity}
+            {#if !mix}<button type="button" class="chip community-add" bind:this={catalogButton} onclick={browseCommunity}
               aria-label={t('Открыть пресеты сообщества')} title={t('Открыть пресеты сообщества')}>
               <Icon name="plus" size={16} />
-            </button>
+            </button>{/if}
           </div>
           {#if shared.length}
             <div class="grid shared" use:cascadeAll>
@@ -277,7 +327,7 @@
                 <span class="chip" class:on={p.gains.every((g, i) => Math.abs(g - eq.gains[i]) < 0.05)}>
                   <button class="pick" title={p.author_display_name ? `${p.name} · ${p.author_display_name}` : p.name}
                     use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
-                    onclick={() => eq.set(p.gains)}>{p.name}</button>
+                    onclick={() => pick(p.name, p.gains)}>{p.name}</button>
                   <button class="del" type="button" aria-label={t('Удалить копию «{name}»', { name: p.name })}
                     title={t('Удалить')} onclick={() => removeCommunity(p.id)}><Icon name="x" size={11} /></button>
                 </span>
@@ -296,7 +346,7 @@
                   aria-pressed={eq.activePreset === p.name}
                   title={t('Удерживай, чтобы послушать, не применяя')}
                   use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
-                  onclick={() => eq.set(p.gains)}>{p.builtin ? t(p.name) : p.name}</button>
+                  onclick={() => pick(p.builtin ? t(p.name) : p.name, p.gains)}>{p.builtin ? t(p.name) : p.name}</button>
                 {#if group === 'mine'}
                   <button class="del" aria-label={t('Удалить пресет «{name}»', { name: p.name })} title={t('Удалить')} onclick={() => eq.removePreset(p.name)}><Icon name="x" size={11} /></button>
                 {/if}
@@ -320,6 +370,22 @@
         {/key}
         {/if}
 
+        {#if mix}
+          <div class="response">
+            <small>{t('Выбери A или B, затем пресет')}</small>
+            <div class="actions">
+              {#each mixSides as which}
+                <button class="chip" aria-pressed={mix.side === which} class:on={mix.side === which}
+                  onclick={() => listen(which)}>{which} · {mix[which].name}</button>
+              {/each}
+            </div>
+            <Slider title={t('Баланс A/B')} value={mix.amount} min={0} max={100} unit="%" oninput={balance} onchange={balance} />
+            <div class="actions">
+              <button class="chip" onclick={cancelMix}>{t('Отмена')}</button>
+              <button class="chip on" onclick={save}>{t('Сохранить смесь')}</button>
+            </div>
+          </div>
+        {:else}
         <div class="bands">
           {#each EQ_FREQS as f, i (f)}
             {@const g = eq.gains[i]}
@@ -361,6 +427,8 @@
           {/each}
         </div>
 
+        {/if}
+
         {#if eq.enabled && response}
           <div class="response">
             <svg viewBox="0 0 300 48" role="img" aria-label={t('Суммарная кривая эквалайзера')}>
@@ -386,11 +454,13 @@
           </div>
         {/if}
 
+        {#if !mix}
         <button class="save" class:on={justSaved && !eq.dirty} disabled={!eq.dirty && !justSaved} onclick={save}>
           {#key justSaved && !eq.dirty}
             <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : devices.active ? t('Сохранить в профиль «{name}»', {name: deviceName(devices.active)}) : t('Сохранить для всех треков')}{/if}</span>
           {/key}
         </button>
+        {/if}
       </div>
     </div>
   {/if}

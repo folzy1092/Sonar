@@ -1,4 +1,4 @@
-"""Y04. Настоящие окно EQ и фильтры Web Audio, синтетические выходы и короткий тон вне устройства."""
+"""Y04–05. Настоящие окно EQ и фильтры Web Audio, синтетические выходы и короткий тон вне устройства."""
 import os
 import sys
 from pathlib import Path
@@ -108,4 +108,47 @@ with sync_playwright() as pw:
     assert run("JSON.stringify(before)===JSON.stringify(snapshot()) && writes.length===0")
     assert not external and not errors, (external, errors)
     print('Y04 · Web Audio RMS', neutral, bass, '· profiles, consent, reconnect, no volume, mute, playback or network changes')
+    button('Профили звука').click()
+    button('Акценты').click()
+    button('Басы').click()
+    run("eq.setBand(3, 4.7); window.initial=eq.gains.slice()")
+    button('Сравнить пресеты').click()
+    button('Нейтральный').click()
+    balance = panel.get_by_role('slider', name='Баланс A/B')
+    expect(balance).to_have_value('100')
+    balance.press('Home')
+    assert run('eq.gains.every((g,i)=>g===initial[i])')
+    balance.press('End')
+    assert run('eq.gains.every(g=>g===0)')
+    assert abs(run('signal()') / neutral - 1) < .002
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(1)
+    assert run('eq.gains.every((g,i)=>g===initial[i]) && eq.dirty')
+    button('Басы').click()
+    button('Сравнить пресеты').click()
+    button('Нейтральный').click()
+    button('A · Басы').click()
+    button('Вокал').click()
+    assert run('eq.gains[1]===-2')
+    button('Отмена').click()
+    assert abs(run('signal()') / bass - 1) < .002
+    button('Сравнить пресеты').click()
+    button('Нейтральный').click()
+    for _ in range(5):
+        balance.press('PageDown')
+    expect(balance).to_have_value('50')
+    half = run('signal()')
+    assert neutral < half < bass
+    assert run('eq.gains.every((g,i)=>g===eq.devices.gains[i]/2)')
+    page.screenshot(path=out/'compare.png', animations='disabled')
+    button('Сохранить смесь').click()
+    assert run('!eq.dirty && eq.devices.gains[1]===3 && eq.saved[1]===0')
+    button('Сравнить пресеты').click()
+    button('Басы').click()
+    assert run("output.choose('test_speaker')")
+    expect(balance).to_have_count(0)
+    assert abs(run('signal()') / neutral - 1) < .002
+    assert run("JSON.stringify(before)===JSON.stringify(snapshot()) && writes.length===0")
+    assert not external and not errors, (external, errors)
+    print('Y05 · Web Audio RMS 50%', half, '· exact cancel, save, output change')
     browser.close()
