@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -110,9 +111,9 @@ fun TrackListScreen(
     titleInHeader: Boolean = false,
     onQueueShown: ((List<Track>) -> Unit)? = null,
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
-    val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
     // свечение сверху страницы едет вместе со списком: дальше первого элемента его на экране уже нет
     val headerSlot = LocalHeaderSlot.current
@@ -153,7 +154,7 @@ fun TrackListScreen(
         if (choice != rows) {
             val index = listState.firstVisibleItemIndex
             val key = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
-            val anchor = libraryAnchor(keys, key, listState.firstVisibleItemScrollOffset, minHeightPx)
+            val anchor = libraryAnchor(keys, key, listState.firstVisibleItemScrollOffset, minHeightPx, showDownloads)
             if (anchor != null) listState.requestScrollToItem(anchor.index, anchor.offset)
             rows = choice
         }

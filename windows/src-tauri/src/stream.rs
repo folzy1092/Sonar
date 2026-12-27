@@ -249,19 +249,25 @@ async fn proxy(core: &Core, url: &str, range: Option<&HeaderValue>) -> Result<Re
   Ok(cors(res.body(Body::from_stream(cut_offline(up.bytes_stream()))).unwrap_or_else(|_| Response::new(Body::empty()))))
 }
 
-/// Офлайн включили посреди загрузки (`docs/OFFLINE.md` §5.2): соединение уже открыто, ворота `net.rs` его не видят,
-/// поэтому тело само смотрит на флаг перед каждым куском и обрывается ошибкой. Перед `tee` — недописанный файл
-/// в кэш не попадёт (его удалит `Drop` у `Writer`).
+/// Будим даже зависшее чтение. Для tee отмена обязана быть ошибкой, иначе неполный
+/// поток без Content-Length будет ошибочно завершён как целая запись.
 fn cut_offline<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
   body: impl futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
 ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send + 'static {
   use futures_util::StreamExt;
-  body.map(|chunk| {
-    if crate::offline::is_on() {
-      return Err(std::io::Error::other(crate::offline::MESSAGE));
+  let state = (crate::offline::NetworkLease::new(), Box::pin(body));
+  futures_util::stream::unfold(Some(state), |state| async move {
+    let (mut lease, mut body) = state?;
+    match lease.run(body.next()).await {
+      None => Some((Err(std::io::Error::other(crate::offline::MESSAGE)), None)),
+      Some(chunk) => chunk.map(|c| (c.map_err(std::io::Error::other), Some((lease, body)))),
     }
-    chunk.map_err(std::io::Error::other)
   })
+}
+
+async fn online_response(op: impl std::future::Future<Output = Response<Body>>) -> Response<Body> {
+  crate::offline::NetworkLease::new().run(op).await
+    .unwrap_or_else(|| plain(StatusCode::SERVICE_UNAVAILABLE, crate::offline::MESSAGE))
 }
 
 /// Трек из кэша на диске: без Range — целиком, с Range — кусками до 8 МБ (206).
@@ -522,6 +528,18 @@ pub async fn fetch_into(
   cap: Option<u64>,
   stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), FetchErr> {
+  crate::offline::NetworkLease::new()
+    .run(fetch_online(core, track_ref, to, cap, stop))
+    .await.unwrap_or(Err(FetchErr::Stopped))
+}
+
+async fn fetch_online(
+  core: &Core,
+  track_ref: &str,
+  to: Target,
+  cap: Option<u64>,
+  stop: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<(), FetchErr> {
   match core.resolve_for_download(track_ref).await.map_err(failed)? {
     Source::Hls { url, .. } => {
       let up = core.http().get(&url).header("User-Agent", UA).send().await.map_err(failed)?;
@@ -556,7 +574,8 @@ async fn cache_hls(core: Arc<Core>, track_ref: String, playlist: String, base: u
   // короткая память: трек пролистали дальше кольца — докачивать незачем
   let recent = matches!(to, Target::Recent);
   let stop = || crate::offline::is_on() || (recent && !crate::recent_cache::wanted(&track_ref));
-  if let Err(e) = write_hls(&core, &track_ref, (to, None), &playlist, &base, &stop).await {
+  let work = write_hls(&core, &track_ref, (to, None), &playlist, &base, &stop);
+  if let Some(Err(e)) = crate::offline::NetworkLease::new().run(work).await {
     log::info!("кэш: HLS {track_ref} не склеился — {e}");
   }
   track_cache::release(&track_ref);
@@ -638,6 +657,10 @@ async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers:
   if !q.continuation && let Some((path, mime, total)) = track_cache::lookup(&q.ref_) {
     return serve_cached(&path, &mime, total, range);
   }
+  online_response(file_online(core, q, range)).await
+}
+
+async fn file_online(core: Arc<Core>, q: RefQuery, range: Option<&HeaderValue>) -> Response<Body> {
   let from_start = range.is_none_or(|r| r.as_bytes() == b"bytes=0-");
   for fresh in [false, true] {
     let url = match core.resolve(&q.ref_, fresh).await {
@@ -715,6 +738,10 @@ fn retry_status(s: StatusCode) -> bool {
 }
 
 async fn hls(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>) -> Response<Body> {
+  online_response(hls_online(core, q)).await
+}
+
+async fn hls_online(core: Arc<Core>, q: RefQuery) -> Response<Body> {
   for fresh in [false, true] {
     let url = match core.resolve(&q.ref_, fresh).await {
       Ok(Source::Hls { url, .. }) => url,
@@ -758,10 +785,12 @@ async fn seg(State(core): State<Arc<Core>>, Query(q): Query<SegQuery>, headers: 
   if !seg_host_allowed(&q.u) {
     return plain(StatusCode::FORBIDDEN, "чужой адрес");
   }
-  match proxy(&core, &q.u, headers.get(header::RANGE)).await {
-    Ok(r) => r,
-    Err(e) => plain(StatusCode::BAD_GATEWAY, e.to_string()),
-  }
+  online_response(async {
+    match proxy(&core, &q.u, headers.get(header::RANGE)).await {
+      Ok(r) => r,
+      Err(e) => plain(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+  }).await
 }
 
 /// Хосты картинок, которые можно отдавать через `/cover` (не открытый прокси).
@@ -886,6 +915,29 @@ pub fn rewrite_m3u8(text: &str, base: &url::Url) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn offline_interrupts_stalled_headers_and_body_even_after_reconnect() {
+    use crate::offline::{set_on, tests::FLAG};
+    use futures_util::{stream, StreamExt};
+    let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    set_on(false);
+    let pending = stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+    let mut body = Box::pin(cut_offline(pending));
+    let mut headers = Box::pin(online_response(std::future::pending()));
+    assert!(futures_util::poll!(headers.as_mut()).is_pending());
+    assert!(futures_util::poll!(body.next()).is_pending());
+    set_on(true);
+    let mut during = crate::offline::NetworkLease::new();
+    set_on(false);
+    let deadline = std::time::Duration::from_millis(500);
+    assert_eq!(tokio::time::timeout(deadline, headers).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    let err = tokio::time::timeout(deadline, body.next()).await.unwrap().unwrap().unwrap_err();
+    assert_eq!(err.to_string(), crate::offline::MESSAGE);
+    assert!(body.next().await.is_none());
+    assert!(during.run(async { panic!("отложенное обращение из офлайна") }).await.is_none());
+    assert_eq!(crate::offline::NetworkLease::new().run(async { 42 }).await, Some(42));
+  }
 
   /// Сквозная проверка сервера: `SC_CLIENT_ID=… cargo test live_server -- --ignored --nocapture`.
   #[tokio::test]

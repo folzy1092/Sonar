@@ -625,6 +625,39 @@ final class BlendRateReturnTests: XCTestCase {
     }
 
     /// Ручная скорость во время возврата: возврат забыт, звучит выбор человека.
+    func testReturnMatrixDuringSeekInterruptionAndManualChange() {
+        enum Change: CaseIterable { case seek, interruption, manual }
+        for heard: Float in [0.962, 1.035, 1.083, 1] {
+            for wait in [0.05, BlendRateReturn.delaySec + 0.05] {
+                for change in Change.allCases {
+                    let s = Bench(heard: heard)
+                    // Здесь считаем ход часов. Остановка декодера при записи задана в тестах измерения отдельно.
+                    s.deck.writeStallSec = 0
+                    s.ended()
+                    s.advance(wait)
+                    switch change {
+                    case .seek:
+                        s.back.settle()
+                        s.deck.currentTime = 42
+                    case .interruption:
+                        s.deck.pause()
+                        s.back.settle()
+                    case .manual:
+                        s.back.cancel()
+                        s.deck.playerWrite(1.25)
+                    }
+                    s.advance(3)
+                    XCTAssertEqual(s.deck.isPaused, change == .interruption)
+                    XCTAssertEqual(s.deck.playingRate, change == .manual ? 1.25 : 1)
+                    XCTAssertNil(s.back.temporary)
+                    XCTAssertEqual(s.back.phase, .idle)
+                    XCTAssertLessThanOrEqual(s.deck.returnWrites.count, heard == 1 ? 0 : 1)
+                    if change == .seek { XCTAssertEqual(s.deck.currentTime, 45, accuracy: 0.01) }
+                }
+            }
+        }
+    }
+
     func testManualRateDuringReturnCancelsIt() {
         for wait in [1.0, BlendRateReturn.delaySec + 0.05] {
             let s = Bench()

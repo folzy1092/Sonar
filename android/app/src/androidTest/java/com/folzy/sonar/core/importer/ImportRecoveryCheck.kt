@@ -45,6 +45,9 @@ import com.folzy.sonar.features.library.ImportUndoDialog
 import com.folzy.sonar.features.player.LyricsMenuSheet
 import com.folzy.sonar.features.settings.PlaylistPack
 import com.folzy.sonar.features.stats.ListeningCalendar
+import com.folzy.sonar.ui.theme.LibraryDensity
+import com.folzy.sonar.ui.theme.LibraryDensitySetting
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeGridShelf
@@ -106,6 +109,8 @@ class ImportRecoveryCheck : Instrumentation() {
                         "storage" -> storage()
                         "sync" -> syncRows()
                         "grid" -> typeGrid()
+                        "density" -> densityCheck()
+                        "queue-recovery" -> checkQueueRecovery(directory)
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -184,7 +189,60 @@ class ImportRecoveryCheck : Instrumentation() {
         return "four corrected and reset"
     }
 
-    /** Календарь на изолированной истории. Смена зоны, возврат к исходному дню и личный список. */
+    /** Повтор песни в длинном списке. Сводка загрузок добавляет один элемент перед треками. */
+    private suspend fun densityCheck(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val tracks = List(300) { i ->
+            Track("sc:${i % 7}", if (i % 2 == 0) "Цвет холодного неба" else "Zwischen den Häusern und den Gärten",
+                "Северный берег · Nachthafen", durationMs = 234000)
+        }
+        val results = mutableListOf<String>()
+        for (downloads in listOf(false, true)) {
+            val setting = LibraryDensitySetting()
+            val index = 143 + if (downloads) 3 else 2
+            val state = androidx.compose.foundation.lazy.LazyListState(index, 6)
+            val scale = if (downloads) 2f else 1f
+            val px = activity.resources.displayMetrics.density
+            runOnMainSync {
+                activity.setContent {
+                    SonarTheme {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalLibraryDensity provides setting,
+                            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(px, scale),
+                        ) {
+                            com.folzy.sonar.features.library.TrackListScreen(
+                                tracks, "Проверка", "", {}, null, null,
+                                com.folzy.sonar.app.nav.PageEnv(androidx.compose.foundation.layout.PaddingValues(0.dp),
+                                    Modifier.background(Theme.background), false, 0, {}),
+                                { _, _ -> }, { _, _ -> null }, {}, removable = false, showDownloads = downloads,
+                                listState = state,
+                            )
+                        }
+                    }
+                }
+            }
+            withTimeout(10000) { while (state.layoutInfo.visibleItemsInfo.isEmpty()) delay(50) }
+            delay(500)
+            val key = state.layoutInfo.visibleItemsInfo.first().key
+            val sizes = mutableListOf<Int>()
+            for (choice in listOf(LibraryDensity.Normal, LibraryDensity.Roomy, LibraryDensity.Compact, LibraryDensity.Normal)) {
+                runOnMainSync { setting.select(choice) }
+                delay(650)
+                val first = state.layoutInfo.visibleItemsInfo.first()
+                check(first.index == index && first.key == key && state.firstVisibleItemScrollOffset == 6) {
+                    "$choice expected $index/$key/6, got ${first.index}/${first.key}/${state.firstVisibleItemScrollOffset}"
+                }
+                check(first.size >= (48 * px).toInt())
+                sizes.add(first.size)
+                if (scale == 2f && choice == LibraryDensity.Compact) delay(5000)
+            }
+            if (!downloads) check(sizes[1] > sizes[0] && sizes[0] > sizes[2])
+            results.add("$scale / $key / $sizes")
+        }
+        return results.joinToString()
+    }
+
     private suspend fun typeGrid(): String {
         val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity

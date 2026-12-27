@@ -322,6 +322,33 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertThrowsError(try ClipComparison(a, [.zero]))
     }
 
+    @MainActor
+    func testRapidComparisonThroughSourceNode() throws {
+        let clip = try ClipComparison(Array(repeating: SIMD2(0.2, 0), count: 24_000),
+                                      Array(repeating: SIMD2(0, 0.7), count: 24_000))
+        let engine = try TransitionClipSession.makeEngine(clip)
+        XCTAssertEqual(engine.attachedNodes.filter { $0 is AVAudioSourceNode }.count, 1)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(TransitionClip.rate), channels: 2))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 240)
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240))
+        try engine.start()
+        defer { engine.stop() }
+        for i in 0..<100 {
+            clip.selected.store((i / 2) % 2, ordering: .releasing)
+            let status = try engine.renderOffline(240, to: pcm)
+            XCTAssertEqual(status, .success)
+            XCTAssertEqual(pcm.frameLength, 240)
+            let channels = try XCTUnwrap(pcm.floatChannelData)
+            if i < 99 {
+                for j in 0..<240 {
+                    XCTAssertEqual(channels[0][j] + channels[1][j], 0.2, accuracy: 1e-5)
+                }
+                if !i.isMultiple(of: 2) { XCTAssertEqual(channels[(i / 2) % 2][239], 0.2, accuracy: 1e-5) }
+            }
+            XCTAssertEqual(clip.finished.load(ordering: .acquiring), i == 99)
+        }
+    }
+
     func testIndependentTransitionClip() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

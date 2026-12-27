@@ -244,7 +244,7 @@ final class TransitionClipSession {
         comparison?.selected.store(index, ordering: .releasing)
     }
 
-    private func play(_ audio: ClipComparison) throws {
+    static func makeEngine(_ audio: ClipComparison) throws -> AVAudioEngine {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(TransitionClip.rate), channels: 2)
         else { throw TransitionClip.Failure.missing }
         let engine = AVAudioEngine()
@@ -254,10 +254,15 @@ final class TransitionClipSession {
             audio.read(left.assumingMemoryBound(to: Float.self), right.assumingMemoryBound(to: Float.self), count: Int(n))
             return noErr
         }
-        audio.selected.store(selected, ordering: .releasing)
-        comparison = audio
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
+        return engine
+    }
+
+    private func play(_ audio: ClipComparison) throws {
+        let engine = try Self.makeEngine(audio)
+        audio.selected.store(selected, ordering: .releasing)
+        comparison = audio
         output = engine
         try engine.start()
         loading = false

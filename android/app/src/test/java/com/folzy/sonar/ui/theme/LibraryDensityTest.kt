@@ -69,6 +69,8 @@ class LibraryDensityTest {
         assertEquals(LibraryAnchor(4, 47), libraryAnchor(keys, "ym:1#2", 69, 48))
         assertEquals(LibraryAnchor(4, 30), libraryAnchor(keys, "ym:1#2", 30, 72))
         assertEquals(LibraryAnchor(3, 4), libraryAnchor(keys.drop(1), "ym:1#2", 4, 96))
+        assertEquals(LibraryAnchor(5, 47), libraryAnchor(keys, "ym:1#2", 69, 48, showDownloads = true))
+        assertNull(libraryAnchor(keys, "download-summary", 140, 48, showDownloads = true))
         assertNull(libraryAnchor(keys, "header", 140, 48))
         assertNull(libraryAnchor(keys, "gap", 1, 48))
         assertNull(libraryAnchor(keys, "ym:3", 5, 48))

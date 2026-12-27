@@ -67,6 +67,62 @@ def test_repeat_op_not_applied_twice(client, devices):
     assert client.get("/api/sync/pull", headers=h(pc)).json()["changes"][0]["value"] is not None
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reconnect_after_lost_push_ack_and_truncated_pull_preserves_item_ids(client, devices, monkeypatch, reverse):
+    """SVC-01. Обрыв ответа между страницами, перемещение уже прочитанного дубля с другого устройства."""
+    first, second = devices[::-1] if reverse else devices
+    monkeypatch.setattr(sync, "PULL_BUDGET", 300)
+
+    def row(name, position, ts=1):
+        value = {"playlist_id": "p", "ref": "sc:1", "position": position, "added_at": 1}
+        return op(f"{ts}-{name}", "playlist_item", name, value, ts)
+
+    def send(token, batch):
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": batch})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [entry["op_id"] for entry in batch]
+        return response.json()["rev"]
+
+    def read(token, cursor):
+        response = client.get("/api/sync/pull", params={"since": cursor}, headers=h(token))
+        assert response.status_code == 200
+        return response.content
+
+    def accept(rows, payload):
+        page = json.loads(payload)
+        for change in page["changes"]:
+            if change["type"] == "playlist_item":
+                if change["value"] is None:
+                    rows.pop(change["key"], None)
+                else:
+                    rows[change["key"]] = change["value"]["position"]
+        return page["rev"], page["more"]
+
+    batch = [op("list", "playlist", "p", {"name": "List"})] + [row(str(i), i) for i in range(12)]
+    send(first, batch)  # отправитель не успел зафиксировать подтверждение
+    partial, cursor = {}, 0
+    while "1" not in partial:
+        cursor, more = accept(partial, read(second, cursor))
+        assert more and cursor > 0
+    wire = read(second, cursor)
+    saved = partial.copy()
+    with pytest.raises(json.JSONDecodeError):
+        accept(partial, wire[:len(wire) // 2])
+    assert partial == saved
+    revision = send(second, [row("1", 20, 2), op("remove", "playlist_item", "0", None, 2), row("new", -1, 2)])
+    assert send(first, batch) == revision
+    for token, rows, since in [(first, {}, 0), (second, partial, cursor)]:
+        for _ in range(20):
+            prev = since
+            since, more = accept(rows, read(token, since))
+            assert since > prev
+            if not more:
+                break
+        assert not more and since == revision
+        assert sorted(rows, key=rows.get) == ["new", *map(str, range(2, 12)), "1"]
+        assert json.loads(read(token, since))["changes"] == []
+
+
 def test_later_setting_wins_and_loser_gets_winner(client, devices):
     pc, phone = devices
     client.post("/api/sync/push", headers=h(pc), json={"ops": [op("p1", "setting", "theme", "dark", 200)]})

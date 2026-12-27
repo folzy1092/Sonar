@@ -38,12 +38,13 @@ class TrackListBackend(
 
 internal data class LibraryAnchor(val index: Int, val offset: Int)
 
-/** Два элемента перед треками — шапка и промежуток. Ключ отличает повтор от первого появления трека. */
-internal fun libraryAnchor(keys: List<String>, firstKey: Any?, offset: Int, minHeightPx: Int): LibraryAnchor? {
+/** Перед треками шапка, необязательная сводка скачивания и промежуток. Ключ отличает повтор от первого появления трека. */
+internal fun libraryAnchor(keys: List<String>, firstKey: Any?, offset: Int, minHeightPx: Int, showDownloads: Boolean = false): LibraryAnchor? {
     if (firstKey !is String) return null
     val row = keys.indexOf(firstKey)
     if (row < 0) return null
-    return LibraryAnchor(row + 2, offset.coerceIn(0, (minHeightPx - 1).coerceAtLeast(0)))
+    val firstTrack = if (showDownloads) 3 else 2
+    return LibraryAnchor(row + firstTrack, offset.coerceIn(0, (minHeightPx - 1).coerceAtLeast(0)))
 }
 
 object TrackListLogic {
