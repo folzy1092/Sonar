@@ -188,15 +188,30 @@ private fun LocalFullPlayerScreen(
                 val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
                 val artwork: @Composable (Modifier) -> Unit = { size ->
                     if (lyricsOpen) lyricsContent(size) else {
+                        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
                         val coverEpoch = state.timelineEpoch
+                        val left = com.folzy.sonar.features.settings.coverSwipeAction(true)
+                        val right = com.folzy.sonar.features.settings.coverSwipeAction(false)
+                        fun action(d: SwipeDirection) = if (d == SwipeDirection.Left) left else right
                         PlayerCover(
                             ref = track.ref,
                             coverUrl = track.coverUrl,
-                            canGo = { CoverSwipe.hasNeighbor(it, state) },
+                            canGo = { when (action(it)) {
+                                "next" -> CoverSwipe.hasNeighbor(SwipeDirection.Left, state)
+                                "previous" -> CoverSwipe.hasNeighbor(SwipeDirection.Right, state)
+                                "like" -> room == null && !state.isRecap
+                                else -> false
+                            } },
                             onSwipe = { direction ->
-                                when (direction) {
-                                    SwipeDirection.Left -> player.next()
-                                    SwipeDirection.Right -> player.jumpTo(state.pos - 1)
+                                val live = player.state.value
+                                if (live.timelineEpoch == coverEpoch && live.current?.ref == track.ref) {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    when (action(direction)) {
+                                        "next" -> player.next()
+                                        "previous" -> player.jumpTo(live.pos - 1)
+                                        "like" -> player.toggleLike()
+                                        else -> Unit
+                                    }
                                 }
                             },
                             playbackEpoch = coverEpoch,
@@ -223,6 +238,7 @@ private fun LocalFullPlayerScreen(
                         }
                     }
                     Column(Modifier.padding(horizontal = SideInset)) {
+                        if (!lyricsOpen) CurrentWaveReason(player, state)
                         PlayerSlider(
                             position = position,
                             source = PlayerTimelineSource(
@@ -232,7 +248,7 @@ private fun LocalFullPlayerScreen(
                             waveform = rememberPlayerWaveform(state),
                             timelineCenter = if (room?.pauseNote != null) ({
                                 Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
-                            }) else if (upNext == null) null else ({
+                            }) else if (upNext == null || !com.folzy.sonar.features.settings.ChromeOption.Preview.observe()) null else ({
                                 val blend by player.blend.collectAsState()
                                 val plan = blend.next
                                 val cue by remember(plan, blend.phase, blend.on, blend.failed, blendOff, track.ref,
@@ -343,4 +359,17 @@ private fun LocalFullPlayerScreen(
             onDismiss = { quickPanel = PlayerQuickPanel.Closed },
         )
     }
+}
+
+@Composable
+private fun CurrentWaveReason(player: PlayerController, state: com.folzy.sonar.playback.PlaybackState) {
+    if (!com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.WHY, false)) return
+    val privacy = com.folzy.sonar.playback.privateListening
+    if (privacy.state.collectAsState().value.active || !privacy.publicSince(state.visibilityMark) || state.isRecap) return
+    val wave by player.waveState.collectAsState()
+    if (!wave.active || wave.loading || state.pos !in state.queueOrigins.automatic || state.pos in state.queueOrigins.manual) return
+    val ref = state.current?.ref ?: return
+    val reason = wave.reasons[ref] ?: return
+    Text(t(reason.text), style = TypeScale.small.style(), color = Theme.textSecondary, maxLines = 2,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }

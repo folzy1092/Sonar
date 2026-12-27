@@ -12,7 +12,8 @@ import com.folzy.sonar.core.model.ServiceError
 // туда же.
 
 /** Подключить Spotify по `sp_dc`: проверка профилем → защищённое хранилище. Статус обновляется сам. */
-suspend fun MusicCore.connectSpotify(spDc: String): ServiceAccount = spotify.connect(spDc)
+suspend fun MusicCore.connectSpotify(spDc: String, commit: CredentialCommit = CredentialCommit.Direct): ServiceAccount =
+    spotify.connect(spDc, commit)
 
 /** Отключить Spotify: ключ и токен забыты, запись в хранилище удалена. */
 fun MusicCore.disconnectSpotify() {

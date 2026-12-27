@@ -16,7 +16,7 @@ import kotlinx.serialization.json.Json
 // Словари — `assets/i18n/<язык>.json`, их делает `android/scripts/gen-i18n.mjs` из `windows/src/i18n/<язык>/*.ts`
 // и `android/i18n/extra.<язык>.json` (строки, которых нет на ПК; главнее). Руками JSON не править.
 // Язык — первый из списка языков системы, который у нас есть, иначе русский; пересчитывается при создании активити.
-// Грузятся только нужный язык и английский для отката (es / de / pl). Выбор языка в настройках — позже (как `general.language`).
+// Грузятся только нужный язык и английский для отката (es / de / pl). Явный general.language действует в окне, сервисе, уведомлениях и виджете.
 
 enum class Lang(val code: String) {
     Ru("ru"),
@@ -121,8 +121,15 @@ class I18n(private val dictionaries: Map<Lang, Map<String, String>>) {
          * Язык и словари стоят и совпадают с языком системы — ничего не делать. Для тех, у кого нет окна (виджет): окно ставит
          * язык при создании, а виджет мог обновиться раньше или после смены языка системы.
          */
-        fun ensureInstalled(assets: AssetManager) {
-            if (current.lang != Lang.fromTags(systemTags())) install(assets)
+        const val LANGUAGE_KEY = "general.language"
+        private fun preferredFor(context: android.content.Context): List<String> {
+            val chosen = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).getString(LANGUAGE_KEY, null)
+            return if (Lang.entries.any { it.code == chosen }) listOfNotNull(chosen) else systemTags()
+        }
+        fun install(context: android.content.Context) = install(context.assets, preferredFor(context))
+        fun ensureInstalled(context: android.content.Context) {
+            val preferred = preferredFor(context)
+            if (current.lang != Lang.fromTags(preferred)) install(context.assets, preferred)
         }
 
         fun translate(ru: String, params: Map<String, String> = emptyMap()): String {

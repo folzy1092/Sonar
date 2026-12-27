@@ -122,5 +122,5 @@ internal fun rememberPlayerMotionAllowed(): Boolean {
         enabled = allowed()
         onDispose { if (registered) resolver.unregisterContentObserver(observer) }
     }
-    return enabled
+    return enabled && com.folzy.sonar.ui.theme.LocalMobileLook.current.flag(com.folzy.sonar.ui.theme.MobileLook.MOTION)
 }

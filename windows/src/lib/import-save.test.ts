@@ -5,6 +5,7 @@ import { offline } from './offline.svelte'
 import { library } from './library.svelte'
 import { playlistMenu, withOwn, withPlayableOwn, withFav } from './playlist-menu.svelte'
 import { saveQueue, saveToMine } from './save-mine.svelte'
+import { player } from '../player/player.svelte'
 
 const io = vi.hoisted(() => ({ stamp: 'first', quota: false, invoke: vi.fn(), toast: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
@@ -292,4 +293,21 @@ it('создание из Медиатеки со старым или непод
   expect(io.invoke).toHaveBeenCalledWith('create_playlist', {name:'Пустой',tracks:[],scopeToken:'first'})
   expect(library.playlists).toEqual([old])
   expect(io.toast.mock.calls.at(-1)?.[0]).toContain('Не удалось обновить остальные плейлисты.')
+})
+
+it('сохраняет выбранные вхождения в порядке очереди, даже соседние с одинаковым ref', async () => {
+  const prior = { tracks: player.tracks, order: player.order, entryIds: player.entryIds }
+  try {
+    Object.assign(player, {
+      tracks: [{ref:'sc:1', title:'a'}, {ref:'ym:2'}, {ref:'sc:1',title:'b'}],
+      order: [2,0,1], entryIds: [17,18,19],
+    })
+    io.invoke.mockResolvedValueOnce(fresh).mockResolvedValueOnce([fresh])
+    expect(await saveQueue(new Set([17,19]))).toEqual(fresh)
+    expect(io.invoke.mock.calls[0][1].tracks.map((t:Track) => t.title)).toEqual(['b','a'])
+    expect(player.order).toEqual([2,0,1])
+    io.invoke.mockClear()
+    expect(await saveQueue(new Set([19,999]))).toBeNull()
+    expect(io.invoke).not.toHaveBeenCalled()
+  } finally { Object.assign(player, prior) }
 })

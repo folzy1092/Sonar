@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.share
 
+import com.folzy.sonar.ui.theme.MobileLook
 import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.player.EqualizerUserPresets
@@ -9,20 +10,26 @@ import kotlinx.serialization.json.*
 /** Плоские, проверенные значения. Передача по ссылке остаётся на v1. */
 internal object SettingsFileV2 {
     const val LIMIT = 65536
-    private val choices = mapOf(
+    private val choices = MobileLook.choices + mapOf(
+        "audio.quality" to "lossless high medium low", "audio.yt_quality" to "high normal",
+        "appearance.glass_type" to "ultra balance no_blur",
         "player.surface_material" to "matte glass", "look.library_density" to "normal compact roomy",
+        "gestures.player.left" to "next previous like off", "gestures.player.right" to "previous next like off",
+        "queue.view" to "extended normal",
         "general.restore" to "queue none track",
         "wave.mode" to "own fun calm sad hard night sleep popular focus fresh",
         "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
         "audio.blend_type" to "auto bass filter echo smooth drop",
         "audio.blend_timing" to "auto cutLimit startBefore",
     )
-    private val ranges = mapOf(
+    private val ranges = MobileLook.ranges + mapOf(
         "player.surface_opacity" to 5..100, "audio.crossfade" to 0..12,
         "audio.blend_length" to 6..16, "audio.blend_start_before" to 1..45, "audio.blend_cut" to 0..45,
         "audio.blend_tempo" to 0..12,
     )
-    val defaults: Map<String, Any> = choices.mapValues { it.value.substringBefore(' ') } + mapOf(
+    val defaults: Map<String, Any> = MobileLook.numbers + MobileLook.bools + choices.mapValues { it.value.substringBefore(' ') } + mapOf(
+        "queue.add_following" to true, "player.wave_why" to false, "general.haptics" to true,
+        "queue.preview" to true, "tabs.collapse" to true, "android.mini.line" to true, "android.gestures.cover_tap" to true,
         "audio.eq_presets" to "", "audio.eq_enabled" to true, "audio.eq" to EqMath.encode(EqMath.flat), "player.pitch" to 0.0,
         "look.type_grid" to false, "player.waveform" to false, "audio.eq_headroom" to false,
         "home.sections" to HomeLayout().encode(),

@@ -97,7 +97,10 @@ with sync_playwright() as pw:
     assert page.evaluate('ordered().slice(0,5)')==[100,104,101,102,103]
     button('Выбрать треки').click()
     button('Выбрать все').click()
-    button('Убрать из очереди').click()
+    # Select-all includes history/current. Destructive edits require an entirely editable selection.
+    expect(button('Убрать из очереди')).to_be_disabled()
+    expect(button('Сохранить выбранные как плейлист')).to_be_enabled()
+    button('Очистить очередь').click()
     assert len(page.evaluate('ordered()'))==len(first)
     button('Очистить очередь?').click()
     assert page.evaluate('ordered()')==[100,104]

@@ -2,6 +2,13 @@ package com.folzy.sonar.features.settings
 
 import com.folzy.sonar.core.share.LocalSettings
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
+import com.folzy.sonar.features.library.LibrarySearchField
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +20,6 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Text
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 import androidx.compose.runtime.Composable
@@ -40,6 +46,7 @@ import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
 import com.folzy.sonar.features.player.WaveformSetting
+import com.folzy.sonar.features.player.GlassFinish
 import com.folzy.sonar.features.player.PlayerMaterial
 import com.folzy.sonar.features.player.PlayerSurfacePreferences
 import com.folzy.sonar.features.player.PlayerSurfaceSpec
@@ -52,163 +59,229 @@ import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
-import com.folzy.sonar.ui.theme.TypeScale
 
-// Корень вкладки «Профиль» → настройки (iOS — `ProfileView.swift`: шапка, поиск по настройкам, разделы). Пока здесь аккаунт
-// (вход / выход, безопасность, устройства) и «Статистика» (раздел «Аккаунт» iPhone), «Сервисы», «Звук» (строка
-// «Эквалайзер» со сводкой, как в «Аудио» iPhone — `AudioSettingsView.swift`), «Вкус» (раздел «Плеер» iPhone) и
-// «Отправить журнал», «Сеть» (офлайн-режим) и «Хранилище» (скачанное); остальные разделы появятся по этапам вместе
-// со своими экранами — пустых пунктов нет.
 
+/** The root is a directory, not an ever-growing form. Every row goes through the normal NavStacks. */
 @Composable
 fun SettingsScreen(
-    onOpenServices: () -> Unit,
-    onOpenStats: () -> Unit,
-    onOpenTaste: () -> Unit,
-    onOpenPrivacy: () -> Unit,
-    onOpenStorage: () -> Unit,
-    onOpenUpdates: () -> Unit,
-    contentPadding: PaddingValues,
-    onOpenSubscription: (() -> Unit)? = null,
-    onOpenAppIcon: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
+    open: (SettingsEntry) -> Unit, openIcon: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier, toTopRequests: Int = 0,
 ) {
-    val status by SonarApp.music.status.collectAsState()
     val account = SonarApp.account
-    val accountState by account.state.collectAsState()
-    var showSignIn by remember { mutableStateOf(false) }
-    var showCommunityEq by remember { mutableStateOf(false) }
-    val direction = LocalLayoutDirection.current
+    val state by account.state.collectAsState()
+    var signIn by remember { mutableStateOf(false) }
+    var showEqCatalog by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val list = rememberLazyListState()
+    var seen by rememberSaveable { mutableStateOf(toTopRequests) }
+    androidx.compose.runtime.LaunchedEffect(toTopRequests) {
+        if (toTopRequests != seen) {
+            seen = toTopRequests
+            query = ""
+            focus.clearFocus()
+            list.scrollToItem(0)
+        }
+    }
+    val go: (SettingsEntry) -> Unit = { focus.clearFocus(); open(it) }
     Box(modifier.fillMaxSize()) {
-    ProfileBackdrop(Modifier.align(Alignment.TopStart))
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = Theme.gutter + contentPadding.calculateStartPadding(direction),
-            end = Theme.gutter + contentPadding.calculateEndPadding(direction),
-            top = Sp.s2 + contentPadding.calculateTopPadding(),
-            bottom = contentPadding.calculateBottomPadding(),
-        ),
-        verticalArrangement = Arrangement.spacedBy(Sp.s5),
-    ) {
-        item {
-            Text(
-                text = t("Настройки"),
-                style = TypeScale.display.style(),
-                color = Theme.text,
-                modifier = Modifier.padding(start = Sp.s1, top = Sp.s2),
-            )
-        }
-        item { AccountCard(account, accountState, onSignIn = { showSignIn = true }, tint = profileTint()) }
-        item {
-            SettingsSection(title = t("Аккаунт")) {
-                LinkRow(icon = R.drawable.ic_stats, title = t("Статистика"), value = null, onClick = onOpenStats)
-                RowDivider()
-                LinkRow(icon = R.drawable.ic_shield, title = t("Приватность"), value = null, onClick = onOpenPrivacy)
-                if (onOpenSubscription != null) {
-                    RowDivider()
-                    LinkRow(icon = R.drawable.ic_wave_line, title = t("Подписка"), value = SonarDeep.NAME, onClick = onOpenSubscription)
+        ProfileBackdrop(Modifier.align(Alignment.TopStart))
+        SettingsList(contentPadding, state = list) {
+            item("search") {
+                LibrarySearchField(query, { query = it }, hint = t("Найти настройку"), autoFocus = false)
+            }
+            if (query.isBlank()) {
+                item("profile") { AccountCard(account, state, onSignIn = { signIn = true }, tint = profileTint()) }
+                SettingsEntry.groups.forEach { (group, panes) ->
+                    item("group:" + group) {
+                        SettingsSection(title = t(group)) {
+                            panes.forEachIndexed { index, pane ->
+                                if (index != 0) RowDivider()
+                                DirectoryRow(pane, go)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val hits = SettingsEntry.find(query) { t(it) }
+                if (hits.isEmpty()) item { HintCard(R.drawable.ic_search, t("Ничего не найдено")) }
+                items(hits.size, key = { hits[it].name }) { index ->
+                    val pane = hits[index]
+                    val label = SettingsEntry.matchTitle(pane, query) { t(it) }
+                    val trail = if (label == pane.title) t(pane.group) else t(pane.group) + " › " + t(pane.title)
+                    SettingsCard { LinkRow(pane.icon, t(label), trail, {
+                        when {
+                            pane == SettingsEntry.Look && label == "Значок приложения" -> { focus.clearFocus(); openIcon() }
+                            pane == SettingsEntry.Community && label != pane.title -> { focus.clearFocus(); showEqCatalog = true }
+                            else -> go(pane)
+                        }
+                    }) }
                 }
             }
         }
-        item {
-            SettingsCard {
-                LinkRow(
-                    icon = R.drawable.ic_layers,
-                    title = t("Сервисы"),
-                    value = servicesSummary(status),
-                    onClick = onOpenServices,
-                )
-            }
-        }
-        item { SettingsProfileSection() }
-        item { SoundSection() }
-        item {
-            SettingsSection(title = t("Сообщество")) {
-                LinkRow(
-                    icon = R.drawable.ic_sliders,
-                    title = t("Эквалайзер"),
-                    value = null,
-                    onClick = { showCommunityEq = true },
-                )
-            }
-        }
-        item { TransitionSection() }
-        item {
-            SettingsSection(title = t("Вид")) {
-                val look = LocalTypeGrid.current
-                ToggleRow(
-                    icon = R.drawable.ic_grid,
-                    title = t("Крупный шрифт и плотная сетка"),
-                    subtitle = null,
-                    checked = look.enabled,
-                    onChange = look::select,
-                )
-                RowDivider()
-                var choosingDensity by remember { mutableStateOf(false) }
-                InfoRow(
-                    icon = R.drawable.ic_list_expand,
-                    title = t("Плотность списка"),
-                    subtitle = LocalLibraryDensity.current.choice.label(),
-                    modifier = Modifier.clickable { choosingDensity = true },
-                )
-                if (choosingDensity) LibraryDensitySheet { choosingDensity = false }
-                if (onOpenAppIcon != null) {
-                    RowDivider()
-                    LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon)
-                }
-            }
-        }
-        item {
-            SettingsSection(title = t("Плеер")) {
-                LinkRow(icon = R.drawable.ic_dislike, title = t("Вкус"), value = null, onClick = onOpenTaste)
-                RowDivider()
-                val context = LocalContext.current
-                ToggleRow(
-                    icon = R.drawable.ic_moon,
-                    title = t("Таймер сна в плеере"),
-                    subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
-                    checked = SleepButtonSetting.rememberIsOn(),
-                    onChange = { SleepButtonSetting.set(context, it) },
-                )
-                RowDivider()
-                ToggleRow(
-                    icon = R.drawable.ic_wave_line,
-                    title = t("Волна на полосе перемотки"),
-                    subtitle = t("Показывать пики звука для локальных файлов. Без анализа останется обычная полоса."),
-                    checked = WaveformSetting.rememberIsOn(),
-                    onChange = { WaveformSetting.set(context, it) },
-                )
-                RowDivider()
-                RestoreModeRow()
-                RowDivider()
-                PlayerMaterialRow()
-            }
-        }
-        item { NetworkSection() }
-        item { NotificationsSection() }
-        item { SettingsCard { StorageLinkRow(onClick = onOpenStorage) } }
-        item { SettingsCard { UpdatesLinkRow(onClick = onOpenUpdates) } }
-        (accountState as? AccountState.SignedIn)?.let { signedIn ->
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
-                    SecuritySections(account, signedIn.user)
+    }
+    if (showEqCatalog) CommunityEqScreen(onDismiss = { showEqCatalog = false })
+    if (signIn) SignInDialog(account) { signIn = false }
+}
+
+@Composable
+private fun DirectoryRow(pane: SettingsEntry, go: (SettingsEntry) -> Unit) {
+    val action: () -> Unit = { go(pane) }
+    when (pane) {
+        SettingsEntry.Storage -> StorageLinkRow(action)
+        SettingsEntry.Updates -> UpdatesLinkRow(onClick = action)
+        else -> LinkRow(pane.icon, t(pane.title), when (pane) {
+            SettingsEntry.Subscription -> SonarDeep.NAME
+            SettingsEntry.Community -> t("Эквалайзер")
+            else -> null
+        }, action)
+    }
+}
+
+private val SettingsEntry.icon: Int get() = when (this) {
+    SettingsEntry.Stats -> R.drawable.ic_stats
+    SettingsEntry.Security -> R.drawable.ic_lock
+    SettingsEntry.Privacy -> R.drawable.ic_shield
+    SettingsEntry.Subscription -> R.drawable.ic_wave_line
+    SettingsEntry.Look -> R.drawable.ic_palette
+    SettingsEntry.Tabs -> R.drawable.ic_grid
+    SettingsEntry.Audio -> R.drawable.ic_sliders
+    SettingsEntry.PlayerView -> R.drawable.ic_play
+    SettingsEntry.Queue -> R.drawable.ic_queue
+    SettingsEntry.Taste -> R.drawable.ic_dislike
+    SettingsEntry.Mini -> R.drawable.ic_capsule
+    SettingsEntry.Gestures -> R.drawable.ic_finger_tap
+    SettingsEntry.SoundCloud -> R.drawable.ic_soundcloud
+    SettingsEntry.Yandex -> R.drawable.ic_yandex_music
+    SettingsEntry.Youtube -> R.drawable.ic_youtube_music
+    SettingsEntry.Spotify -> R.drawable.ic_spotify
+    SettingsEntry.ApiKey -> R.drawable.ic_key
+    SettingsEntry.Community -> R.drawable.ic_globe
+    SettingsEntry.General -> R.drawable.ic_settings
+    SettingsEntry.Updates -> R.drawable.ic_download
+    SettingsEntry.Storage -> R.drawable.ic_storage
+}
+
+@Composable
+internal fun SettingsList(padding: PaddingValues, modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+    val direction = LocalLayoutDirection.current
+    LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(
+        start = Theme.gutter + padding.calculateStartPadding(direction),
+        end = Theme.gutter + padding.calculateEndPadding(direction),
+        top = Sp.s2 + padding.calculateTopPadding(), bottom = padding.calculateBottomPadding(),
+    ), verticalArrangement = Arrangement.spacedBy(Sp.s5), content = content)
+}
+
+@Composable
+fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifier, appIcon: () -> Unit, openMini: () -> Unit) {
+    val account = SonarApp.account
+    val state by account.state.collectAsState()
+    val generation by account.ownerGeneration.collectAsState()
+    var signIn by remember { mutableStateOf(false) }
+    var communityEq by rememberSaveable { mutableStateOf(false) }
+    SettingsList(padding, modifier) {
+        when (pane) {
+            SettingsEntry.Security -> item {
+                val signed = state as? AccountState.SignedIn
+                if (signed == null) AccountCard(account, state, onSignIn = { signIn = true })
+                else key(generation) { Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
+                    SecuritySections(account, signed.user)
                     DevicesSections(account)
+                } }
+            }
+            SettingsEntry.Look -> {
+                item { LookThemeRows() }
+                item { SettingsSection(title = t("Прозрачность")) { PlayerMaterialRow() } }
+                item { SettingsSection(title = null) {
+                    LookCornerRow()
+                    RowDivider()
+                    var choosingDensity by remember { mutableStateOf(false) }
+                    InfoRow(icon = R.drawable.ic_list_expand, title = t("Плотность списка"),
+                        subtitle = LocalLibraryDensity.current.choice.label(), modifier = Modifier.clickable { choosingDensity = true })
+                    if (choosingDensity) LibraryDensitySheet { choosingDensity = false }
+                    RowDivider()
+                    LinkRow(R.drawable.ic_music, t("Мини-плеер"), null, openMini)
+                } }
+                item { SettingsSection(title = null) {
+                    val look = LocalTypeGrid.current
+                    ToggleRow(R.drawable.ic_grid, t("Крупный шрифт и плотная сетка"), null, look.enabled, onChange = look::select)
+                    RowDivider()
+                    LinkRow(R.drawable.ic_palette, t("Значок приложения"), null, appIcon)
+                    RowDivider()
+                    MotionRow()
+                } }
+            }
+            SettingsEntry.Audio -> {
+                item { QualitySettings() }
+                item { SoundSection() }
+                item { TransitionSection() }
+            }
+            SettingsEntry.PlayerView -> item {
+                SettingsSection(title = t("Вид плеера")) {
+                    val context = LocalContext.current
+                    ToggleRow(
+                        icon = R.drawable.ic_moon,
+                        title = t("Таймер сна в плеере"),
+                        subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
+                        checked = SleepButtonSetting.rememberIsOn(),
+                        onChange = { SleepButtonSetting.set(context, it) },
+                    )
+                    RowDivider()
+                    ToggleRow(
+                        icon = R.drawable.ic_wave_line,
+                        title = t("Волна на полосе перемотки"),
+                        subtitle = t("Показывать пики звука для локальных файлов. Без анализа останется обычная полоса."),
+                        checked = WaveformSetting.rememberIsOn(),
+                        onChange = { WaveformSetting.set(context, it) },
+                    )
+                    RowDivider()
+                    PlayerMaterialRow()
                 }
             }
+            SettingsEntry.Queue -> {
+                item { SettingsSection(title = null) { RestoreModeRow() } }
+                item { QueueAppearanceOptions() }
+                item { ChromeOptions(SettingsEntry.Queue) }
+                item { AddFollowingOption() }
+                item { QueueOfflineWaveSection() }
+                item { ReasonOption() }
+            }
+            SettingsEntry.Community -> item {
+                SettingsCard { LinkRow(R.drawable.ic_sliders, t("Эквалайзер сообщества"), null, { communityEq = true }) }
+            }
+            SettingsEntry.General -> {
+                item { NetworkSection() }
+                item { InterfaceLanguage() }
+                item { HapticsOption() }
+                item { NotificationsSection() }
+                item { SettingsProfileSection() }
+                if (state is AccountState.SignedIn) item { AccountSync() }
+                item { ReportLogSection() }
+            }
+            SettingsEntry.Gestures -> {
+                item { CoverSwipeOptions() }
+                item { ChromeOptions(SettingsEntry.Gestures) }
+            }
+            SettingsEntry.Tabs -> {
+                item { TabLookRows() }
+                item { ChromeOptions(SettingsEntry.Tabs) }
+            }
+            SettingsEntry.Mini -> item { MiniLookRows() }
+            SettingsEntry.ApiKey -> item {
+                if (state !is AccountState.SignedIn) AccountCard(account, state, onSignIn = { signIn = true })
+                else key(generation) { IntegrationKeySection(generation) }
+            }
+            else -> error("Settings pane routed to wrong renderer: " + pane)
         }
-        item { ReportLogSection() }
     }
-    }
-    if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
-    if (showCommunityEq) CommunityEqScreen(onDismiss = { showCommunityEq = false })
+    if (signIn) SignInDialog(account) { signIn = false }
+    if (communityEq) CommunityEqScreen(onDismiss = { communityEq = false })
 }
 
 @Composable
 private fun PlayerMaterialRow() {
     val context = LocalContext.current
     val settings = PlayerSurfacePreferences.observe()
-    InfoRow(R.drawable.ic_palette, t("Материал плеера"),
+    InfoRow(R.drawable.ic_palette, t("player-surface::Материал интерфейса и плеера"),
         when {
             !settings.showsOpacity -> null
             android.os.Build.VERSION.SDK_INT < PlayerSurfaceSpec.GLASS_MIN_SDK ->
@@ -221,6 +294,11 @@ private fun PlayerMaterialRow() {
         onSelect = { PlayerSurfacePreferences.setMaterial(context, it) },
     )
     if (settings.showsOpacity) {
+        if (android.os.Build.VERSION.SDK_INT >= PlayerSurfaceSpec.GLASS_MIN_SDK) {
+            InfoRow(R.drawable.ic_layers, t("Тип стекла"), null)
+            Segments(options = GlassFinish.entries.map { it to t(it.title) }, selected = settings.finish,
+                onSelect = { PlayerSurfacePreferences.setFinish(context, it) })
+        }
         val stops = PlayerSurfaceSpec.OPACITY_STOPS
         BlendSliderRow(t("Непрозрачность"), null, settings.opacityIndex,
             stops.indices, settings.opacity.toString() + "%",

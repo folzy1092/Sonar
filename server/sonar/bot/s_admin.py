@@ -228,6 +228,7 @@ def admin_menu(admin_url: str = "", diag_url: str = "", *, allow_reset: bool = T
            [Btn("Выпустить сборку", "download", "bld:list")],
            [Btn("Пост в канал", "sent", "post:new")]]
     if allow_reset:
+        kb.append([Btn("Розыгрыши", "users", "gv:list:0")])
         kb.append([Btn("Сбросить пароль админки", "key", "adm:pw")])
     kb.append([Btn("Обновление", "refresh", "upd:chk"), Btn("Статус", "status_ok", "status")])
     return Screen(html=f"{e('warning')} <b>Админ</b>\n"

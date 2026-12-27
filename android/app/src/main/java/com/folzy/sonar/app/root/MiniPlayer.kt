@@ -57,6 +57,12 @@ import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomPlan
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.features.player.RoomControls
+import com.folzy.sonar.features.settings.ChromeOption
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.folzy.sonar.features.player.miniCoverWash
+import com.folzy.sonar.ui.theme.MobileLook
+import com.folzy.sonar.ui.theme.LocalMobileLook
 import com.folzy.sonar.features.player.PlayerSurfaceRole
 import com.folzy.sonar.features.player.PlayerMatteSecondary
 import com.folzy.sonar.features.player.playerSurface
@@ -85,6 +91,7 @@ data class MiniPlayerState(
     val canToggle: Boolean = true,
     val roomReturn: MiniRoomReturn? = null,
     val trackRef: String? = null,
+    val nextTitle: String? = null,
 ) {
     internal fun withRoom(controls: RoomControls) = copy(
         artist = controls.pauseNote ?: artist,
@@ -155,6 +162,9 @@ fun miniPlayerState(
         progress = progress,
         coverUrl = track.coverUrl,
         trackRef = track.ref,
+        nextTitle = if (!playback.isRecap && !RoomContext.isRoom(playback.context) &&
+            com.folzy.sonar.features.settings.MobilePlaybackRules.preview(playback.positionMs, playback.durationMs))
+            playback.nextTrackPreview?.title else null,
     )
 }
 
@@ -194,12 +204,18 @@ fun MiniPlayer(
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val look = LocalMobileLook.current
+    val style = look.mini
+    val animate = look.flag(MobileLook.MOTION)
+    val hasCover = style.shape != "hidden"
+    val coverRadius = if (style.shape == "circle") CoverSide / 2 else CoverRadius
     val motion = LocalCoverMotion.current
-    val point = androidx.compose.runtime.remember(motion, state.trackRef, state.coverUrl) {
-        if (motion == null || state.trackRef == null) null else CoverPoint(state.trackRef, CoverRadius)
+    val point = androidx.compose.runtime.remember(motion, state.trackRef, state.coverUrl, hasCover, coverRadius) {
+        if (!hasCover || motion == null || state.trackRef == null) null else CoverPoint(state.trackRef, coverRadius)
     }
     BoxWithConstraints(modifier = modifier) {
-        val radius = maxHeight / 2
+        val radius = MobileLook.radius(style.corners, maxHeight.value).dp
         val shape = RoundedCornerShape(radius)
         val padStart = if (compact) PadStartCompact else PadStartExpanded
         val gap = if (compact) GapCompact else GapExpanded
@@ -207,22 +223,31 @@ fun MiniPlayer(
             Modifier
                 .fillMaxSize()
                 .shadow(ShadowElevation, shape, ambientColor = Color.Black.copy(SHADOW_ALPHA), spotColor = Color.Black.copy(SHADOW_ALPHA))
-                .playerSurface(PlayerSurfaceRole.Mini, shape)
+                .playerSurface(PlayerSurfaceRole.Mini, shape, themeFill = style.art == "theme")
+                .then(if (style.art == "cover") Modifier.miniCoverWash() else Modifier)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
                 .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     motion?.launch(point, expand = true)
                     onOpen()
                 }),
         ) {
+            val indicators = MobileLook.flags(style.progress)
+            if ("fill" in indicators) MiniFill(state.progress)
             Row(
                 Modifier
                     .fillMaxSize()
                     .padding(start = padStart, end = if (compact) PadEndCompact else PadEndExpanded),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverImage(state.coverUrl, CoverSide, CoverRadius, Modifier.coverMini(motion, point), point?.ready)
-                Spacer(Modifier.width(gap))
+                if (hasCover) {
+                    Box(Modifier.size(CoverSide)) {
+                        CoverImage(state.coverUrl, CoverSide, coverRadius, Modifier.coverMini(motion, point), point?.ready)
+                        if ("ring" in indicators) MiniRing(state.progress)
+                    }
+                    Spacer(Modifier.width(gap))
+                }
                 Column(Modifier.weight(1f)) {
                     Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (state.remoteName != null) {
@@ -237,6 +262,9 @@ fun MiniPlayer(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    } else if (state.nextTitle != null && ChromeOption.Preview.observe()) {
+                        Text(t("Далее") + ": " + state.nextTitle, style = ArtistStyle, color = PlayerMatteSecondary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     } else {
                         Text(state.artist, style = ArtistStyle, color = PlayerMatteSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }
@@ -244,8 +272,8 @@ fun MiniPlayer(
                 // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места
                 AnimatedVisibility(
                     visible = !compact && state.remoteName == null && state.roomReturn == null,
-                    enter = fadeIn() + expandHorizontally(),
-                    exit = fadeOut() + shrinkHorizontally(),
+                    enter = if (animate) fadeIn() + expandHorizontally() else androidx.compose.animation.EnterTransition.None,
+                    exit = if (animate) fadeOut() + shrinkHorizontally() else androidx.compose.animation.ExitTransition.None,
                 ) {
                     val liked = state.isLiked
                     Row {
@@ -267,13 +295,31 @@ fun MiniPlayer(
                     onClick = onTogglePlay,
                 )
             }
-            ProgressLine(
+            if ("line" in indicators) ProgressLine(
                 progress = state.progress,
-                start = padStart + CoverSide + gap,
+                start = padStart + if (hasCover) CoverSide + gap else 0.dp,
                 end = maxOf(radius, Sp.s4),
                 modifier = Modifier.align(Alignment.BottomStart),
             )
         }
+    }
+}
+
+@Composable
+private fun MiniRing(progress: () -> Float) {
+    val ink = Theme.accent
+    Canvas(Modifier.fillMaxSize().padding(1.dp)) {
+        drawArc(ink.copy(alpha = .24f), -90f, 360f, false, style = Stroke(2.dp.toPx()))
+        drawArc(ink, -90f, 360f * (progress().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f), false, style = Stroke(2.dp.toPx()))
+    }
+}
+
+@Composable
+private fun MiniFill(progress: () -> Float) {
+    val tint = Theme.accent.copy(alpha = .14f)
+    Canvas(Modifier.fillMaxSize()) {
+        val fraction = progress().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        drawRect(tint, size = size.copy(width = size.width * fraction))
     }
 }
 

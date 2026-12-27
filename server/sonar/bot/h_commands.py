@@ -4,10 +4,11 @@ from __future__ import annotations
 import time
 
 from aiogram import F
-from aiogram.filters import CommandObject, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
+from . import giveaway
 from . import screens as S
 from .h_base import allow_group_reply, Ctx, home, report_gate, router
 from .h_link import start_link
@@ -31,6 +32,8 @@ async def cmd_start(msg: Message, command: CommandObject, state: FSMContext, ctx
     if arg.startswith("ref_"):
         await state.update_data(ref=arg[4:])
     action = start_action(arg)
+    if arg.startswith("give_"):
+        return await giveaway.start(ctx, msg, arg)
     if action == "link":
         return await start_link(ctx, msg, arg)
     if action == "report":
@@ -55,3 +58,8 @@ async def start_report(ctx: Ctx, msg: Message) -> None:
         return
     if await report_gate(ctx, msg.chat.id, msg.from_user.id):
         await ctx.shower.send(msg.chat.id, S.report_kind())
+
+
+@router.message(Command("giveaway"), F.chat.type == "private")
+async def cmd_giveaway(msg: Message, command: CommandObject, ctx: Ctx):
+    return await giveaway.command(ctx, msg, command.args or "")

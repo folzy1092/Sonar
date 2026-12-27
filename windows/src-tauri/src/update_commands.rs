@@ -141,6 +141,7 @@ pub(crate) struct UpdateDetails {
   pub(crate) version: String,
   pub(crate) date: String,
   pub(crate) notes: Option<String>,
+  pub(crate) has_range_notes: bool,
   pub(crate) mandatory: bool,
   pub(crate) pinned: bool,
 }
@@ -283,7 +284,7 @@ async fn check_signed(
     return Ok(None);
   };
   let details = UpdateDetails {
-    version: update.version.clone(), date, notes: feed.notes, mandatory: policy.mandatory, pinned,
+    version: update.version.clone(), date, notes: feed.notes, has_range_notes: feed.notes_scope.as_deref() == Some("installed_range"), mandatory: policy.mandatory, pinned,
   };
   Ok(Some((update, Some(policy), details)))
 }
@@ -337,6 +338,7 @@ async fn check_legacy(
   let date = update.date.map(|date| date.format(&Rfc3339)).transpose().map_err(|_| SIGNATURE)?;
   let details = UpdateDetails {
     version: update.version.clone(), date: date.unwrap_or_default(), notes: update.body.clone(),
+    has_range_notes: update.raw_json.get("notes_scope").and_then(serde_json::Value::as_str) == Some("installed_range"),
     mandatory: !pinned && below_legacy_minimum(&app.package_info().version, &update.raw_json), pinned,
   };
   update.timeout = Some(DOWNLOAD_TIMEOUT);

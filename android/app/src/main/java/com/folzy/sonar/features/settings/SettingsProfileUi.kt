@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.features.player.PlayerSurfacePreferences
+import com.folzy.sonar.features.player.PlayerSurfaceSpec
 import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.library.label
@@ -61,8 +63,16 @@ internal fun fullSnapshot(context: Context, portable: Boolean = false): String {
     val audio = SoundPrefs.of(context)
     val sound = audio.state.value
     val options = SonarApp.waveMixOptions.choices.value
+    val material = PlayerSurfacePreferences.current(context, LocalSettings.values.value)
     val fields = SettingsFileV2.defaults.mapValues { (key, fallback) ->
         when (key) {
+            com.folzy.sonar.ui.theme.MobileLook.PROGRESS -> LocalSettings[key] ?: (LocalSettings["android.mini.line"] as? Boolean)?.let { if (it) "line" else "none" }
+                ?: prefs.getString(key, null)
+                ?: (if (prefs.contains("android.mini.line")) prefs.getBoolean("android.mini.line", true) else null)
+                    ?.let { if (it) "line" else "none" } ?: fallback
+            PlayerSurfaceSpec.MATERIAL -> material.material.raw
+            PlayerSurfaceSpec.OPACITY -> material.opacity
+            PlayerSurfaceSpec.FINISH -> material.finish.raw
             "player.pitch" -> sound.pitch
             "player.pitch_linked" -> sound.pitchLinked
             "audio.eq_presets" -> LocalSettings[key] ?: context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)

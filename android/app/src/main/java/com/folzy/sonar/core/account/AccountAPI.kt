@@ -24,8 +24,8 @@ class AccountAPI(private val client: ApiClient) {
     suspend fun login(login: String, password: String, device: JsonObject): AuthResult =
         client.send("POST", "auth/login", AuthResult.serializer(), body = credentials(login, password, device))
 
-    suspend fun logout() {
-        client.call("POST", "auth/logout")
+    internal suspend fun logout(session: String) {
+        client.callForSession("POST", "auth/logout", session)
     }
 
     // --- быстрая ссылка (BOT.md §3)
@@ -89,6 +89,15 @@ class AccountAPI(private val client: ApiClient) {
     suspend fun deleteApiKey() {
         client.call("DELETE", "integrations/api-key")
     }
+
+    /** A settings action must not read or change the next signed-in account after a switch. */
+    internal suspend fun integrationKeyForSession(method: String, session: String): ApiKeyInfo =
+        when (method) {
+            "GET" -> client.sendForSession("GET", "me/integration", ApiKeyInfo.serializer(), session)
+            "POST" -> client.sendForSession("POST", "integrations/api-key", ApiKeyInfo.serializer(), session)
+            "DELETE" -> { client.callForSession("DELETE", "integrations/api-key", session); ApiKeyInfo() }
+            else -> error("Unsupported integration key action")
+        }
 
     // --- вебхуки (API.md §7 «Вебхуки»)
 

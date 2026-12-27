@@ -5,7 +5,6 @@
   // (queueView / queueItems), текст — LyricsView в уменьшенном масштабе. Выезжает справа, закрывается
   // крайней кнопкой мини-плеера. Есть текст — сверху капсулы «Текст · Очередь», нет — только очередь.
   import { untrack } from 'svelte'
-  import TrackRow from '../components/TrackRow.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import LyricsView from '../lyrics/LyricsView.svelte'
   import { lyrics } from '../lyrics/lyrics.svelte'
@@ -23,8 +22,6 @@
   import { WAVE_CONTEXT } from '../player/my-wave.svelte'
   import { autoplay } from '../player/autoplay.svelte'
   import { knownLyrics, lyricsAvail, sidePane, type PaneMode } from './side-pane.svelte'
-  import Icon from '../components/Icon.svelte'
-  import { saveQueue } from '../lib/save-mine.svelte'
 
   // В большом плеере вид временный, выбранная панель основного окна остаётся как была.
   let { queueOnly = false }: { queueOnly?: boolean } = $props()
@@ -40,12 +37,13 @@
     hasText = untrack(() => knownLyrics(a, hasText))
   })
   const modes: PaneMode[] = ['lyrics', 'queue']
-  const editor = new QueueSelection()
   let tools = $state<QueueTools>()
   export function back() { return tools?.back() ?? false }
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
+  // «Все» относится к разделам списка целиком, не к окну DOM и не только к редактируемому хвосту.
+  const editor = new QueueSelection(() => queue, () => player.context !== WAVE_CONTEXT || isPartyContext(player.context))
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
   const viewport = $derived(queueViewport(queueOnly ? 'full' : 'side', player.context, player.entryIds, settings.verifiedProfileStamp()))
@@ -53,16 +51,6 @@
   $effect.pre(() => { limit = viewport.limit })
   const rows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
-
-  let saving = $state(false)
-  async function save() {
-    saving = true
-    try {
-      await saveQueue()
-    } finally {
-      saving = false
-    }
-  }
 
   /** Переключатель появляется и прячется по высоте; «Меньше движения» — только прозрачность. */
   function reveal(node: Element) {
@@ -93,13 +81,7 @@
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
-        <QueueTools {editor} bind:this={tools} />
-        {#if player.tracks.length}
-          <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
-          <div class="q-tools">
-            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить как плейлист')}</button>
-          </div>
-        {/if}
+        <QueueTools {editor} withSaveQueue bind:this={tools} />
         <div class="rows">
           {#each rows as row (row.key)}
             <div class="row-slot" data-queue-anchor={row.kind === 'track' ? row.entry.id : undefined}>
@@ -107,14 +89,8 @@
                 <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
               {:else if row.kind === 'track'}
                 {@const entry = row.entry}
-                <div class="dim" class:on={row.section === 'earlier'}>
-                  {#if row.section === 'now'}
-                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
-                  {:else if row.section === 'earlier'}
-                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
-                  {:else}
-                    <QueueEditRow {entry} {editor} />
-                  {/if}
+                <div class="dim" class:on={row.section === 'earlier' && !editor.enabled}>
+                  <QueueEditRow {entry} {editor} />
                 </div>
               {:else if row.kind === 'divider'}
                 <p class="auto-line">{t('Пошли похожие')}</p>
@@ -162,32 +138,6 @@
     height: 100%;
     /* текст в узкой панели — мельче, чем на весь экран */
     zoom: 0.62;
-  }
-  .q-tools {
-    display: flex;
-    justify-content: flex-end;
-    padding: 0 var(--sp-1);
-  }
-  .save {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: var(--ctl-s);
-    padding: 0 var(--sp-3);
-    border-radius: 999px;
-    color: var(--text-2);
-    font-size: calc(12px * var(--fs, 1));
-    font-weight: 600;
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
-  }
-  .save:hover:not(:disabled) {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .save:active:not(:disabled) {
-    background: var(--press);
   }
   h3 {
     margin: 14px 6px 6px;

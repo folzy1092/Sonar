@@ -7,41 +7,6 @@ import com.folzy.sonar.core.stats.Rgb
 import kotlin.math.roundToInt
 import kotlin.math.pow
 
-internal enum class PlayerMaterial(val raw: String) {
-    Matte("matte"), Glass("glass");
-    companion object {
-        fun stored(raw: String?): PlayerMaterial = entries.firstOrNull { it.raw == raw } ?: Matte
-    }
-}
-
-/** Internal renderer choices, not additional user selectable materials. */
-internal enum class PlayerBackdropKind { Unknown, Artwork, Gradient, Dynamic }
-internal enum class PlayerSurfaceRender { Solid, BlurredArtwork, Translucent }
-
-internal data class PlayerSurfaceSpec(val material: PlayerMaterial, val opacity: Int) {
-    companion object {
-        const val MATERIAL = "player.surface_material"
-        const val OPACITY = "player.surface_opacity"
-        const val DEFAULT_OPACITY = 35
-        const val MIN_OPACITY = 5
-        const val MAX_OPACITY = 100
-        const val GLASS_MIN_SDK = 31
-        val OPACITY_STOPS = (MIN_OPACITY..MAX_OPACITY step 5).toList()
-        fun read(material: String?, opacity: Int?) = PlayerSurfaceSpec(
-            PlayerMaterial.stored(material), (opacity ?: DEFAULT_OPACITY).coerceIn(MIN_OPACITY, MAX_OPACITY),
-        )
-    }
-    // Позиция ручки не меняет уже сохранённый процент до первого движения.
-    val opacityIndex: Int get() = OPACITY_STOPS.indices.minBy { kotlin.math.abs(OPACITY_STOPS[it] - opacity) }
-    val showsOpacity: Boolean get() = material == PlayerMaterial.Glass
-    fun renderer(sdk: Int, artworkReady: Boolean, backdrop: PlayerBackdropKind): PlayerSurfaceRender =
-        when {
-            !showsOpacity || backdrop == PlayerBackdropKind.Unknown -> PlayerSurfaceRender.Solid
-            backdrop == PlayerBackdropKind.Artwork && sdk >= GLASS_MIN_SDK && artworkReady -> PlayerSurfaceRender.BlurredArtwork
-            else -> PlayerSurfaceRender.Translucent
-        }
-}
-
 internal enum class PlayerSurfaceRole(val darkL: Double, val lightL: Double) {
     Context(0.39, 0.87), Controls(0.33, 0.86), Next(0.38, 0.87),
     Mini(0.35, 0.88), Queue(0.30, 0.89),

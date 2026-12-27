@@ -1,5 +1,6 @@
 <script lang="ts">
   import { focusLayer } from '../lib/focus-layer'
+  import SonarSelect from '../components/SonarSelect.svelte'
   import Flag from '../components/Flag.svelte'
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
@@ -16,6 +17,10 @@
   const picked = $derived(waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre')))
   const selection = $derived(discoveryChoices.find(item => item.id === picked.discovery) ?? discoveryChoices[1])
   const sources = IMPLEMENTED.filter(service => service.caps.search && service.id !== 'local')
+  const sourceOptions = $derived([
+    { id: 'any' as const, label: t('Любой сервис') },
+    ...sources.map(service => ({ id: service.id, label: t(service.name) })),
+  ])
   const activeFilters = $derived(!!wave.source || picked.track_language !== 'any' || picked.genre !== 'any')
 
   function close(focus = true) {
@@ -33,26 +38,54 @@
   function place(node: HTMLElement) {
     const anchor = node.parentElement
     if (!anchor) return
+    const main = anchor.closest('main')
     const update = () => {
-      const rect = anchor.getBoundingClientRect()
-      const width = node.offsetWidth
-      const bounds = anchor.closest('main')?.getBoundingClientRect()
-      const right = Math.min(window.innerWidth, bounds?.right ?? window.innerWidth) - 12
-      const bottom = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight) - 12
-      const side = rect.right + 12 + width <= right
-      const availableBelow = bottom - (side ? rect.top : rect.bottom + 10)
-      const availableAbove = rect.top - 22
-      const above = !side && availableBelow < 180 && availableAbove > availableBelow
+      const row = anchor.getBoundingClientRect()
+      const bounds = main?.getBoundingClientRect()
+      // DOMRects are viewport pixels. CSS offsets and dimensions are local pixels (including window zoom).
+      const scale = row.width / (anchor.offsetWidth || 1) || 1
+      const gap = 12 * scale
+      const left = Math.max(0, bounds?.left ?? 0) + gap
+      const right = Math.min(innerWidth, bounds?.right ?? innerWidth) - gap
+      const top = Math.max(0, bounds?.top ?? 0) + gap
+      const bottom = Math.min(innerHeight, bounds?.bottom ?? innerHeight) - gap
+      const room = Math.max(0, (right - left) / scale)
+      const sideRoom = (right - row.right - gap) / scale
+      const columnMin = 560 // enough room for both translated groups, not a viewport breakpoint
+      const twoColumns = room >= columnMin
+      const side = sideRoom >= (twoColumns ? columnMin : Math.min(364, room))
+      const width = Math.min(twoColumns ? 624 : 364, room, side ? sideRoom : room)
+      const x = side ? row.right + gap : Math.max(left, Math.min(row.left, right - width * scale))
+      const below = bottom - row.bottom - gap
+      const aboveRoom = row.top - gap - top
+      const above = !side && below < 240 * scale && aboveRoom > below
       node.classList.toggle('side', side)
       node.classList.toggle('above', above)
-      node.style.left = `${side ? anchor.clientWidth + 12 : Math.min(0, right - rect.left - width)}px`
-      node.style.maxHeight = `${Math.max(0, Math.min(610, above ? availableAbove : availableBelow))}px`
+      node.classList.toggle('columns', width >= columnMin)
+      node.style.width = `${width}px`
+      // Beside the row we can use space above it too: fit the actual content, not a guessed dialog height.
+      const contentHeight = Math.min(610, node.scrollHeight + node.offsetHeight - node.clientHeight)
+      const y = side ? Math.max(top, Math.min(row.top, bottom - contentHeight * scale)) : row.bottom + gap
+      node.style.left = `${(x - row.left) / scale}px`
+      node.style.top = above ? 'auto' : `${(y - row.top) / scale}px`
+      node.style.maxHeight = `${Math.max(0, Math.min(610, (above ? aboveRoom : bottom - y) / scale))}px`
     }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(anchor)
+    // The filter feedback can appear while open. Keep it reachable without moving during listbox animation.
+    const footer = node.querySelector('.footer')
+    if (footer) observer.observe(footer)
+    if (main) {
+      observer.observe(main)
+      main.addEventListener('scroll', update, { passive: true })
+    }
     window.addEventListener('resize', update)
-    return { destroy: () => { observer.disconnect(); window.removeEventListener('resize', update) } }
+    return { destroy: () => {
+      observer.disconnect()
+      main?.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    } }
   }
 
   function panelPop(node: Element, _params: unknown, opts: { direction?: 'in' | 'out' | 'both' }) {
@@ -73,69 +106,82 @@
 </button>
 {#if active}
   <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
-      <h3>{t('Какое настроение?')}</h3>
-      <div class="chips">
-        {#each WAVE_MODES as mode (mode.id)}
-          <button class="press" type="button" aria-pressed={wave.mode === mode.id} title={t(mode.sub)} onclick={() => void wave.setMode(mode.id, wave.active)}>
-            <Icon name={mode.id === 'own' ? 'waveform' : mode.icon} size={16} /><span>{t(mode.title)}</span>
-          </button>
-        {/each}
-      </div>
-    <h3 class="music">{t('Подбор музыки')}</h3>
-    <fieldset>
-      <legend>{t('Сколько нового?')}</legend>
-      {#each discoveryChoices as item (item.id)}
-        <button data-discovery class="choice" type="button" aria-pressed={picked.discovery === item.id}
-          onclick={() => settings.set('wave.discovery', item.id)}>
-          <span>{t(item.title)}<small>{t(item.detail)}</small></span>
-        </button>
-      {/each}
-    </fieldset>
-    <fieldset>
-      <legend>{t('Язык треков')}</legend>
-      <div class="chips">
-        {#each languageChoices as item (item.id)}
-          <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{#if item.id !== 'any'}<Flag lang={item.id === 'en' ? 'us' : item.id} size={16} />{/if}<span>{t(item.title)}</span></button>
-        {/each}
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>{t('Жанр')}</legend>
-      <div class="chips">
-        {#each genreChoices as item (item.id)}
-          <button type="button" aria-pressed={picked.genre === item.id} onclick={() => settings.set('wave.genre', item.id)}><span>{t(item.title)}</span></button>
-        {/each}
-      </div>
-    </fieldset>
-    {#if sources.length > 1}
-      <fieldset>
-        <legend>{t('Источник')}</legend>
+    <div class="layout">
+      <div class="moods">
+        <h3>{t('Какое настроение?')}</h3>
         <div class="chips">
-          <button type="button" aria-pressed={!wave.source} onclick={() => wave.setSource(null)}>{t('Любой сервис')}</button>
-          {#each sources as service (service.id)}
-            <button type="button" aria-pressed={wave.source === service.id} onclick={() => wave.setSource(service.id)}>{t(service.name)}</button>
+          {#each WAVE_MODES as mode (mode.id)}
+            <button class="press" type="button" aria-pressed={wave.mode === mode.id} title={t(mode.sub)} onclick={() => void wave.setMode(mode.id, wave.active)}>
+              <Icon name={mode.id === 'own' ? 'waveform' : mode.icon} size={16} /><span>{t(mode.title)}</span>
+            </button>
           {/each}
         </div>
-      </fieldset>
-    {/if}
-    {#if activeFilters}
-      <small>{t('Фильтры сработают при следующем подборе.')}</small>
-      <button class="reset" type="button" onclick={reset}>{t('Сбросить фильтры')}</button>
-    {/if}
+      </div>
+      <div class="preferences">
+        <h3>{t('Подбор музыки')}</h3>
+        <fieldset>
+          <legend>{t('Сколько нового?')}</legend>
+          {#each discoveryChoices as item (item.id)}
+            <button data-discovery class="choice" type="button" aria-pressed={picked.discovery === item.id}
+              onclick={() => settings.set('wave.discovery', item.id)}>
+              <span>{t(item.title)}<small>{t(item.detail)}</small></span>
+            </button>
+          {/each}
+        </fieldset>
+        <fieldset>
+          <legend>{t('Язык треков')}</legend>
+          <div class="chips">
+            {#each languageChoices as item (item.id)}
+              <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{#if item.id !== 'any'}<Flag lang={item.id === 'en' ? 'us' : item.id} size={16} />{/if}<span>{t(item.title)}</span></button>
+            {/each}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>{t('Жанр')}</legend>
+          <div class="chips">
+            {#each genreChoices as item (item.id)}
+              <button type="button" aria-pressed={picked.genre === item.id} onclick={() => settings.set('wave.genre', item.id)}><span>{t(item.title)}</span></button>
+            {/each}
+          </div>
+        </fieldset>
+      </div>
+      {#if sources.length > 1}
+        <div class="source">
+          <SonarSelect name="wave-source" label={t('Источник')} value={wave.source ?? 'any'} options={sourceOptions}
+            onchange={id => wave.setSource(id === 'any' ? null : id)} />
+        </div>
+      {/if}
+    </div>
+    <div class="footer">
+      {#if activeFilters}
+        <div class="feedback">
+          <small>{t('Фильтры сработают при следующем подборе.')}</small>
+          <button class="reset" type="button" onclick={reset}>{t('Сбросить фильтры')}</button>
+        </div>
+      {/if}
       <button class="pin-wave press" type="button" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
         <Icon name="pin" size={15} filled={pins.has('wave')} />
         {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
       </button>
+    </div>
   </div>
 {/if}
 
 <style>
   .trigger { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:50%; color:var(--text-2); background:var(--plate); border:1px solid var(--card-line) }
   .trigger:hover,.trigger.on { color:var(--text); background:var(--hover) }
-  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; width:min(350px, calc(100vw - 24px)); max-height:min(480px, 45vh); overflow:auto; overscroll-behavior:contain; transform-origin:top left; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
-  .panel:global(.side) { top:0 }
-  .panel:global(.above) { top:auto; bottom:calc(100% + 10px); transform-origin:bottom left }
-  .music { margin-top:16px }
+  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; box-sizing:border-box; width:min(364px, calc(100vw - 24px)); max-height:min(480px, 45vh); overflow:auto; overscroll-behavior:contain; transform-origin:top left; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
+  .panel:global(.above) { top:auto; bottom:calc(100% + 12px); transform-origin:bottom left }
+  .layout { display:grid; gap:var(--sp-4); align-items:start }
+  .moods,.preferences { min-width:0 }
+  .panel:global(.columns) .layout { grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr); grid-template-rows:auto 1fr }
+  .panel:global(.columns) .preferences { grid-area:1/2/3/3 }
+  .panel:global(.columns) .source { grid-area:2/1/3/2 }
+  .source { min-width:0; border-top:1px solid var(--card-line) }
+  .footer { margin-top:var(--sp-3); padding-top:var(--sp-1); border-top:1px solid var(--card-line) }
+  .panel:global(.columns) .footer { display:flex; gap:var(--sp-2); align-items:center; justify-content:space-between }
+  .feedback { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--sp-2) }
+  .preferences fieldset:last-child { margin-bottom:0 }
   .pin-wave { display:flex; align-items:center; gap:var(--sp-2); margin-top:var(--sp-2) }
   fieldset { display:grid; gap:4px; min-width:0; border:0; padding:0; margin:0 0 10px }
   legend { color:var(--text); font-weight:650; padding:0 0 5px }

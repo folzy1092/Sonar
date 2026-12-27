@@ -105,7 +105,6 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
             }
         }
     }
-    if (state is AccountState.SignedIn) AccountSync()
     if (confirmLogout) {
         ConfirmDialog(
             title = t("Выйти из аккаунта?"),
@@ -357,7 +356,7 @@ internal fun ConfirmDialog(title: String, message: String, confirm: String, onCo
 
 
 @Composable
-private fun AccountSync() {
+internal fun AccountSync() {
     val sync = SonarApp.sync
     val state by sync.status.collectAsState()
     val offline by SonarApp.offline.state.collectAsState()

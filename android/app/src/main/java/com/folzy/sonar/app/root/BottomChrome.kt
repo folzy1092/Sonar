@@ -1,7 +1,11 @@
 package com.folzy.sonar.app.root
 
+import com.folzy.sonar.features.player.PlayerSurfaceRole
+import com.folzy.sonar.features.player.playerSurface
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +37,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.folzy.sonar.features.onboarding.onboardingTip
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.folzy.sonar.ui.theme.LocalMobileLook
+import com.folzy.sonar.ui.theme.MobileLook
 import com.folzy.sonar.ui.theme.Theme
 import kotlin.math.max
 
@@ -48,7 +59,6 @@ private const val ICON_SIDE = 27f
 private const val SELECTED_ICON_SCALE = 1.04f
 private const val HIDDEN_ICON_SCALE = 0.5f
 private const val HIGHLIGHT_ALPHA = 0.09f
-private const val SURFACE_ALPHA = 0.96f
 private const val SHADOW_ALPHA = 0.28f
 private val ShadowElevation = 10.dp
 
@@ -90,11 +100,15 @@ fun BottomChrome(
     modifier: Modifier = Modifier,
     nested: Boolean = false,
 ) {
+    val look = LocalMobileLook.current
+    val style = look.text(MobileLook.TAB)
+    val morph = if (look.flag(MobileLook.MOTION)) MorphSpec else snap<Float>()
+    val adapted = look.flag(MobileLook.ADAPT)
     val tabs = Tab.entries
     val searchCircle = collapsed && selected != Tab.search
-    val collapse by animateFloatAsState(if (collapsed) 1f else 0f, MorphSpec, label = "chrome-collapse")
-    val searchGrow by animateFloatAsState(if (searchCircle) 1f else 0f, MorphSpec, label = "chrome-search")
-    val selectedPos by animateFloatAsState(tabs.indexOf(selected).toFloat(), MorphSpec, label = "chrome-selected")
+    val collapse by animateFloatAsState(if (collapsed) 1f else 0f, morph, label = "chrome-collapse")
+    val searchGrow by animateFloatAsState(if (searchCircle) 1f else 0f, morph, label = "chrome-search")
+    val selectedPos by animateFloatAsState(tabs.indexOf(selected).toFloat(), morph, label = "chrome-selected")
 
     BoxWithConstraints(modifier.fillMaxWidth().height(ChromeLayout.TOTAL_HEIGHT.dp)) {
         val w = maxWidth.value
@@ -102,15 +116,21 @@ fun BottomChrome(
         val circle = ChromeLayout.CIRCLE
         val r = circle / 2
         val barH = ChromeLayout.BAR_HEIGHT
-        val barW = max(0f, w - g * 2)
+        val barW = MobileLook.width(style, w, g, tabs.size)
+        val origin = (w - barW) / 2
         val cell = barW / tabs.size
         val leftX = g + r
         val rightX = w - g - r
         val rowY = ChromeLayout.TOTAL_HEIGHT - r
-        fun cellX(position: Float) = g + cell * (position + 0.5f)
+        fun cellX(position: Float) = origin + cell * (position + 0.5f)
 
         // панель вкладок ⇄ круг текущей вкладки (барная высота равна кругу — вертикаль не меняется)
-        BarSurface(Modifier.placed(lerp(g + barW / 2, leftX, collapse), rowY, lerp(barW, circle, collapse), barH))
+        val top = when (style) { "standard" -> 0f; else -> barH / 2 }
+        val bottom = if (style == "standard" || style == "rounded") 0f else barH / 2
+        val topRadius = lerp(top, r, collapse).dp
+        val bottomRadius = lerp(bottom, r, collapse).dp
+        BarSurface(Modifier.placed(lerp(w / 2, leftX, collapse), rowY, lerp(barW, circle, collapse), barH),
+            RoundedCornerShape(topStart = topRadius, topEnd = topRadius, bottomStart = bottomRadius, bottomEnd = bottomRadius), adapted)
 
         // подсветка выбранной вкладки — едет за выбором
         Box(
@@ -133,7 +153,7 @@ fun BottomChrome(
                     alpha = searchGrow
                     scaleX = lerp(HIDDEN_ICON_SCALE, 1f, searchGrow)
                     scaleY = scaleX
-                },
+                }, adapted = adapted,
         )
 
         tabs.forEachIndexed { index, tab ->
@@ -141,6 +161,7 @@ fun BottomChrome(
             val toRight = collapsed && tab == Tab.search && !isSelected
             TabButton(
                 tab = tab,
+                showTitle = !collapsed && (style == "standard" || style == "rounded"),
                 selected = isSelected,
                 visible = !collapsed || isSelected || toRight,
                 tipActive = !nested,
@@ -157,14 +178,14 @@ fun BottomChrome(
         }
 
         if (mini != null) {
-            val miniLeft by animateFloatAsState(if (collapsed) g + circle + ChromeLayout.GAP else g, MorphSpec, label = "mini-left")
+            val miniLeft by animateFloatAsState(if (collapsed) g + circle + ChromeLayout.GAP else g, morph, label = "mini-left")
             val miniRight by animateFloatAsState(
                 when {
                     !collapsed -> w - g
                     searchCircle -> w - g - circle - ChromeLayout.GAP
                     else -> w - g
                 },
-                MorphSpec,
+                morph,
                 label = "mini-right",
             )
             MiniPlayer(
@@ -188,14 +209,13 @@ fun BottomChrome(
     }
 }
 
-/** Стекла на Android нет: сплошная поверхность с тонкой обводкой и тенью — у таб-бара и кругов. */
+/** Both collapsed circles and expanded tab bar use the same material as the mini player. */
 @Composable
-private fun BarSurface(modifier: Modifier) {
-    val shape = RoundedCornerShape(50)
+private fun BarSurface(modifier: Modifier, shape: Shape = RoundedCornerShape(50), adapted: Boolean) {
     Box(
         modifier
             .shadow(ShadowElevation, shape, ambientColor = Color.Black.copy(SHADOW_ALPHA), spotColor = Color.Black.copy(SHADOW_ALPHA))
-            .background(Theme.surface.copy(alpha = SURFACE_ALPHA), shape)
+            .playerSurface(PlayerSurfaceRole.Mini, shape, themeFill = !adapted)
             .border(1.dp, Theme.line, shape),
     )
 }
@@ -207,15 +227,17 @@ private fun TabButton(
     selected: Boolean,
     visible: Boolean,
     tipActive: Boolean,
+    showTitle: Boolean,
     centerX: Float,
     width: Float,
     centerY: Float,
     height: Float,
     onClick: () -> Unit,
 ) {
-    val x by animateFloatAsState(centerX, MorphSpec, label = "tab-x")
-    val wide by animateFloatAsState(width, MorphSpec, label = "tab-width")
-    val shown by animateFloatAsState(if (visible) 1f else 0f, MorphSpec, label = "tab-visible")
+    val morph = if (LocalMobileLook.current.flag(MobileLook.MOTION)) MorphSpec else snap<Float>()
+    val x by animateFloatAsState(centerX, morph, label = "tab-x")
+    val wide by animateFloatAsState(width, morph, label = "tab-width")
+    val shown by animateFloatAsState(if (visible) 1f else 0f, morph, label = "tab-visible")
     val title = tab.title
     Box(
         Modifier
@@ -241,11 +263,15 @@ private fun TabButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(
             painter = painterResource(if (selected) tab.iconFill else tab.icon),
             contentDescription = null,
             tint = if (selected) Theme.text else Theme.textSecondary,
-            modifier = Modifier.size(ICON_SIDE.dp),
+            modifier = Modifier.size(if (showTitle) 21.dp else ICON_SIDE.dp),
         )
+        if (showTitle) Text(title, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (selected) Theme.text else Theme.textSecondary, modifier = Modifier.clearAndSetSemantics { })
+        }
     }
 }

@@ -19,6 +19,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -432,6 +435,7 @@ class AccountStoreTest {
         saveSession()
         store = newStore()
 
+        vault.clearIfCurrent("tok-old") // ApiClient clears the revoked session before this callback.
         store.sessionEnded(ApiError(401, "unauthorized", "x"))
 
         assertEquals(listOf("reset"), onboarding.calls)
@@ -540,6 +544,38 @@ class AccountStoreTest {
         assertNull(vault.token)
         assertNull(vault.userJson)
         assertEquals(listOf<SessionEvent>(SessionEvent.SignedOut(null)), events)
+    }
+
+    @Test
+    fun lateLogoutReplyCannotClearTheNewLogin() = runBlocking {
+        saveSession()
+        store = newStore()
+        val left = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        dispatch { req ->
+            if (req.url.encodedPath.endsWith("/logout")) {
+                left.complete(Unit)
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                reply(204)
+            } else reply(200, authResult("tok-new"))
+        }
+        val logout = async { store.logout() }
+        try {
+            withTimeout(5_000) { left.await() }
+            store.login("ann", "password")
+        } finally { release.countDown() }
+        logout.await()
+        assertIs<AccountState.SignedIn>(store.state.value)
+        assertEquals("tok-new", vault.token)
+    }
+
+    @Test
+    fun lateRevocationCallbackCannotClearNewLogin() = runBlocking {
+        dispatch { reply(200, authResult("tok-new")) }
+        store.login("ann", "password")
+        store.sessionEnded(ApiError(401, "unauthorized", "expired"))
+        assertIs<AccountState.SignedIn>(store.state.value)
+        assertEquals("tok-new", vault.token)
     }
 
     @Test

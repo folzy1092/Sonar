@@ -143,6 +143,26 @@ class MusicCoreTest {
     // Ключи: сохранение, чтение, выход
 
     @Test
+    fun staleSoundCloudSyncCannotInstallAnAlreadyValidatedAccount() = runBlocking<Unit> {
+        handler = { ok(me) }
+        val core = core()
+        val guard = CredentialCommit { throw java.util.concurrent.CancellationException("Account changed") }
+        assertFailsWith<java.util.concurrent.CancellationException> { core.connectSoundCloud(SoundCloudCreds(oldId, "tok"), guard) }
+        assertNull(secrets.get("service.soundcloud"))
+        assertNull(core.status.value.soundCloud)
+    }
+
+    @Test
+    fun staleYandexSyncCannotInstallAnAlreadyValidatedAccount() = runBlocking<Unit> {
+        handler = { ok(yandexAccount) }
+        val core = core()
+        val guard = CredentialCommit { throw java.util.concurrent.CancellationException("Account changed") }
+        assertFailsWith<java.util.concurrent.CancellationException> { core.connectYandex("y0_test", guard) }
+        assertNull(secrets.get("service.yandex"))
+        assertNull(core.status.value.yandex)
+    }
+
+    @Test
     fun connectSoundCloudSavesKeysAndSurvivesRestart() = runBlocking<Unit> {
         handler = { ok(me) }
         val first = core()

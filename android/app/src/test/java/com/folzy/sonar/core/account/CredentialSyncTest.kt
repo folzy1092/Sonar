@@ -3,6 +3,7 @@ package com.folzy.sonar.core.account
 import com.folzy.sonar.core.account.CredentialSync.Local
 import com.folzy.sonar.core.account.CredentialSync.Step
 import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.providers.CredentialCommit
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import kotlin.test.assertEquals
@@ -11,6 +12,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,14 +44,16 @@ class CredentialSyncTest {
 
         override suspend fun snapshot() = local
 
-        override suspend fun apply(service: String, fields: CredentialFields) {
+        override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
             onApply()
             if (failApply) throw IllegalStateException("протух")
-            applied += service to fields
-            local = local + (service to Local(fields, "акк"))
+            commit.run {
+                applied += service to fields
+                local = local + (service to Local(fields, "акк"))
+            }
         }
 
-        override suspend fun forget(service: String) {
+        override fun forget(service: String) {
             forgotten += service
             local = local - service
         }
@@ -125,6 +130,36 @@ class CredentialSyncTest {
         assertFalse(syncer().run())
 
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun switchingAccountWhileReadingLocalSnapshotDoesNotStartANetworkRound() = runBlocking {
+        val changingHost = object : CredentialHost by host {
+            override suspend fun snapshot(): Map<String, Local> {
+                vault.save("session-next", """{"login":"next"}""")
+                return mapOf("yandex" to Local(ym, null))
+            }
+        }
+        assertFalse(syncer(changingHost).run())
+        assertEquals(0, server.requestCount)
+        assertNull(vault.credBaseJson)
+    }
+
+    @Test
+    fun delayedRemoteReadIsDiscardedBeforePutOrApplyingAnyProvider() = runBlocking {
+        host.local = mapOf("yandex" to Local(ym, null)) // a normal round would push and apply
+        remote("soundcloud" to sc)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                vault.save("session-next", """{"login":"next"}""")
+                return MockResponse.Builder().code(200).body(remoteJson).build()
+            }
+        }
+        assertFalse(syncer().run())
+        assertEquals(1, server.requestCount)
+        assertTrue(host.applied.isEmpty())
+        assertTrue(host.forgotten.isEmpty())
+        assertNull(vault.credBaseJson)
     }
 
     @Test
@@ -266,8 +301,8 @@ class CredentialSyncTest {
         remote("soundcloud" to sc)
         host.onApply = { vault.clear() }
 
-        syncer().run()
-
+        assertFalse(syncer().run())
+        assertTrue(host.applied.isEmpty())
         assertNull(vault.credBaseJson)
     }
 
@@ -341,6 +376,53 @@ class CredentialSyncTest {
 
         assertEquals(0, server.requestCount)
         scope.cancel()
+    }
+
+    @Test
+    fun supersededProviderConnectionDoesNotStopBackgroundExchange() = runBlocking {
+        remote("soundcloud" to sc)
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val applied = CompletableDeferred<Unit>()
+        val changingHost = object : CredentialHost by host {
+            override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
+                if (attempts.incrementAndGet() == 1) throw CancellationException()
+                host.apply(service, fields, commit)
+                applied.complete(Unit)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val syncer = syncer(h = changingHost, intervalMs = 30)
+        try {
+            syncer.start(scope)
+            withTimeout(5_000) { applied.await() }
+            assertEquals(listOf("soundcloud" to sc), host.applied)
+            assertEquals("tok-1", vault.token)
+        } finally {
+            syncer.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun credentialDiagnosticsDoNotEchoErrorFieldsFromTheServer() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder()
+                .code(503).body("""{"error":{"code":"synthetic-private-value","message":"synthetic-private-detail"}}""").build()
+        }
+        val reported = CompletableDeferred<String>()
+        val journal = object : com.folzy.sonar.core.providers.Journal {
+            override fun note(text: String) = Unit
+            override fun warn(text: String) { reported.complete(text) }
+        }
+        val syncer = syncer(journal = journal)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            syncer.start(scope)
+            assertEquals("обмен входами в сервисы не прошёл: http_503", withTimeout(5_000) { reported.await() })
+        } finally {
+            syncer.stop()
+            scope.cancel()
+        }
     }
 
     @Test

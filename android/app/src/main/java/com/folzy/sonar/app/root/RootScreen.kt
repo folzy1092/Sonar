@@ -130,6 +130,10 @@ import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.AppIconScreen
 import com.folzy.sonar.features.settings.ServicesScreen
+import com.folzy.sonar.features.settings.ChromeOption
+import com.folzy.sonar.features.settings.SettingsDetail
+import com.folzy.sonar.features.settings.serviceId
+import com.folzy.sonar.features.settings.settingsRoute
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.PrivacyScreen
 import com.folzy.sonar.features.account.SonarDeepScreen
@@ -162,7 +166,6 @@ import kotlinx.coroutines.flow.map
 
 /** Сколько затемнение под панелью заходит выше неё (BottomFade на iPhone). */
 private const val FADE_REACH = 28f
-private const val FADE_ALPHA = 0.92f
 
 /** Зазор между капсулой «Офлайн» и нижней панелью (`chromeHeight + 10` iPhone). */
 private const val OFFLINE_PILL_GAP = 10f
@@ -301,7 +304,8 @@ private fun RootContent(
     val visible = nav.stacks.top(tab)
     LaunchedEffect(tab, visible.id) { Actions.note(Action.SCREEN, visible.route.action()) }
     LaunchedEffect(playerOpen) { Actions.note(if (playerOpen) Action.PLAYER_OPEN else Action.PLAYER_CLOSE) }
-    val collapsed = state.isCollapsed(hasMini)
+    val collapseAllowed = ChromeOption.Collapse.observe()
+    val collapsed = collapseAllowed && state.isCollapsed(hasMini)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val chromeHeight by animateFloatAsState(
         ChromeLayout.visibleHeight(hasMini, collapsed, state.nested), ChromeHeightSpec, label = "chrome-height",
@@ -640,17 +644,15 @@ private fun RootContent(
                         onPlay = player::playPlaylist,
                     )
                     Route.Settings -> SettingsScreen(
-                        onOpenServices = { nav.push(tab, Route.Services) },
-                        onOpenStats = { nav.push(tab, Route.Stats) },
-                        onOpenTaste = { nav.push(tab, Route.Taste) },
-                        onOpenPrivacy = { nav.push(tab, Route.Privacy) },
-                        onOpenSubscription = { nav.push(tab, Route.Subscription) },
-                        onOpenAppIcon = { nav.push(tab, Route.AppIcon) },
-                        onOpenStorage = { nav.push(tab, Route.Storage) },
-                        onOpenUpdates = { nav.push(tab, Route.Updates) },
-                        contentPadding = env.padding,
-                        modifier = env.modifier,
+                        open = { pane -> nav.push(tab, pane.settingsRoute()) }, openIcon = { nav.push(tab, Route.AppIcon) }, toTopRequests = env.toTopRequests,
+                        contentPadding = env.padding, modifier = env.modifier,
                     )
+                    is Route.SettingsPage -> {
+                        val only = route.pane.serviceId
+                        if (only != null) ServicesScreen(services, env.padding, env.modifier, only = only)
+                        else SettingsDetail(route.pane, env.padding, env.modifier, appIcon = { nav.push(tab, Route.AppIcon) },
+                            openMini = { nav.push(tab, Route.SettingsPage(com.folzy.sonar.features.settings.SettingsEntry.Mini)) })
+                    }
                     Route.Storage -> StorageScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Updates -> UpdatesSettingsScreen(
                         onOpenUpdate = { nav.push(tab, Route.Update) },
@@ -739,7 +741,7 @@ private fun RootContent(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(chromeOffset + FADE_REACH.dp)
-                        .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = FADE_ALPHA)))),
+                        .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = com.folzy.sonar.features.player.chromeFadeAlpha())))),
                 )
             }
 
@@ -774,7 +776,7 @@ private fun RootContent(
                             Tab.library -> Action.LIBRARY
                         })
                         // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
-                        if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
+                        if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini && collapseAllowed)
                     },
                     onMiniOpen = if (mini?.roomReturn != null) openRooms else ({
                         Actions.note(Action.OPEN, Action.PLAYER_OPEN)

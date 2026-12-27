@@ -155,9 +155,11 @@ private struct VersionHeader: View {
                 Spacer(minLength: 0)
             }
             if let release {
-                Text(UpdateCounts(release).text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.textSecondary)
+                if !release.hasRangeNotes {
+                    Text(UpdateCounts(release).text)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.textSecondary)
+                }
                 if release.isRequired {
                     Text("ОБЯЗАТЕЛЬНОЕ ОБНОВЛЕНИЕ")
                         .font(.system(size: 11, weight: .bold))

@@ -6,7 +6,7 @@
 from sonar.bot import handlers as H
 
 MESSAGE_ORDER = [
-    "cmd_start_group", "cmd_start", "cmd_update", "cmd_admin", "cmd_status",
+    "cmd_start_group", "cmd_start", "cmd_giveaway", "cmd_update", "cmd_admin", "cmd_status",
     "post_message", "post_button_text", "post_button_url", "rel_url", "rel_version", "rel_notes", "rel_targets",
     "login_name", "login_password", "reg_login", "reg_password", "reg_again",
     "cmd_emoji_pack", "report_first", "cmd_pack", "pack_done", "pack_add", "any_message", "group_message",

@@ -34,7 +34,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, ci_token, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
+from .. import build_access, builds, ci_token, release_notes, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms, tx
 from .deps import bearer
@@ -460,7 +460,44 @@ def _signed_response(request: Request, platform: str, channel: str, installed: s
         body["signature"] = b.signature
     if sections := b.sections_for(_lang(request), platform):
         body["sections"] = sections
-    return JSONResponse(body, headers=SIGNED_CACHE)
+    return _app_feed(request, body, platform, SIGNED_CACHE, build=b, installed=installed)
+
+
+def _app_feed(request: Request, body: dict, platform: str, headers: dict, *, build: Build | None = None,
+              installed: str | None = None) -> JSONResponse:
+    """Personalize only display text after the existing access/target decision."""
+    if installed is None:
+        installed = (request.headers.get("x-sonar-installed") if platform == "windows"
+                     else request.query_params.get("installed"))
+    if installed is None:
+        return JSONResponse(body, headers=headers)
+    if build:
+        version, target = build.display_version, build.tag
+    else:  # Older dev manifest from GitHub: no database row, never use its arbitrary body.
+        version = str(body.get("version") or "").split("+", 1)[0]
+        target = (f"windows-v{body.get('version')}" if platform == "windows"
+                  else f"{platform}-build-{body.get('build')}")
+    start = f"windows-v{installed}" if platform == "windows" else f"{platform}-build-{installed}"
+    notes = release_notes.build_range(platform, start, target, version,
+                                      public=bool(build and build.channel == "release"))
+    lang = _lang(request).lower()[:2]
+    text = notes.get(lang) or notes.get("en") or notes.get("ru", "")
+    body = {**body, "notes": text, "notes_scope": "installed_range"}
+    body.pop("sections", None)
+    if sections := builds.note_sections(text):
+        body["sections"] = sections
+    # Windows can identify its installed build via a header, not just its URL.
+    private = {**headers, "Cache-Control": "private, no-store"}
+    response = JSONResponse(body, headers=private)
+    # The iPhone accepts at most 64 KiB for the whole signed envelope. Text is
+    # optional: never make an otherwise valid update un-installable after many skips.
+    if len(response.body) > 64 * 1024:
+        body.pop("sections", None)  # Can be reconstructed from the identical notes string.
+        response = JSONResponse(body, headers=private)
+        if len(response.body) > 64 * 1024:
+            body.update(notes="", notes_omitted="too_long")
+            response = JSONResponse(body, headers=private)
+    return response
 
 
 async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:
@@ -477,7 +514,7 @@ async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:
 async def windows_update(request: Request, channel: str):
     chan = _channel(request, channel)
     if feed := await _dev_feed(request, "windows", chan):
-        return JSONResponse(feed, headers=NO_CACHE)
+        return _app_feed(request, feed, "windows", NO_CACHE)
     b = _current(request, "windows", chan)
     selected = _selected(request, b, chan)
     if not selected and (_installed_at(request, "windows", chan) or 0) >= b.published_at:
@@ -494,14 +531,14 @@ async def windows_update(request: Request, channel: str):
         body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed; ПК читает из rawJson
-    return JSONResponse(body, headers=_feed_cache(b))
+    return _app_feed(request, body, "windows", _feed_cache(b), build=b)
 
 
 @router.get("/ios/{channel}.json")
 async def ios_update(request: Request, channel: str):
     chan = _channel(request, channel)
     if feed := await _dev_feed(request, "ios", chan):
-        return JSONResponse(feed, headers=NO_CACHE)
+        return _app_feed(request, feed, "ios", NO_CACHE)
     b = _current(request, "ios", chan)
     site = request.app.state.settings.site_url
     body = {**_dates(request, b, chan), "enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
@@ -509,7 +546,7 @@ async def ios_update(request: Request, channel: str):
             "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed
-    return JSONResponse(body, headers=_feed_cache(b))
+    return _app_feed(request, body, "ios", _feed_cache(b), build=b)
 
 
 @router.get("/android/{channel}.json")
@@ -523,7 +560,7 @@ async def android_update(request: Request, channel: str):
             "size": b.size, "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections
-    return JSONResponse(body, headers=_feed_cache(b))
+    return _app_feed(request, body, "android", _feed_cache(b), build=b)
 
 
 def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:
@@ -542,7 +579,7 @@ def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:
 
 
 @router.get("/{platform}/history")
-async def history(request: Request, platform: str, since: str = "", channel: str = "release"):
+async def history(request: Request, platform: str, since: str = "", channel: str = "release", steps: str = ""):
     """История изменений для «Что нового»: сборки новее `since` и не новее текущей для канала, новые сверху, не больше 50.
     Без авторизации, как соседние ответы; бета — как в `/<платформа>/<канал>.json` (чужим отвечает релизом). Описание —
     на языке `lang` (или `X-Sonar-Lang`), `sections` — то же по разделам added / changed / fixed, если в тексте есть заголовки."""
@@ -551,12 +588,27 @@ async def history(request: Request, platform: str, since: str = "", channel: str
     chan = _channel(request, channel)
     lang = _lang(request)
     items = []
-    for b in builds.history(request.app.state.con, platform, chan, _viewer_id(request), _since(platform, since)):
-        item = {"version": b.version, "build": b.build, "published_at": b.published_at, "notes": b.notes_for(lang)}
-        if sections := b.sections_for(lang, platform):
+    visible = builds.history(request.app.state.con, platform, chan, _viewer_id(request), _since(platform, since))
+    scoped = steps == "1" or chan in ("beta", "dev")
+    for index, b in enumerate(visible):
+        if scoped:
+            prior = visible[index + 1] if index + 1 < len(visible) else None
+            if prior:
+                card = release_notes.build_range(platform, prior.tag, b.tag, b.display_version, public=b.channel == "release")
+            else:
+                card = release_notes.candidate_notes(platform, b.display_version, b.tag)
+            if not card and b.channel == "release":
+                card = release_notes.archived_public_notes(platform, b.display_version, b.tag)
+            text = card.get(lang.lower()[:2]) or card.get("en") or card.get("ru", "")
+            sections = builds.note_sections(text)
+        else:
+            text = b.notes_for(lang)
+            sections = b.sections_for(lang, platform)
+        item = {"version": b.version, "build": b.build, "published_at": b.published_at, "notes": text}
+        if sections:
             item["sections"] = sections
         items.append(item)
-    return JSONResponse({"items": items}, headers=NO_CACHE)
+    return JSONResponse({"items": items, **({"notes_scope": "steps"} if scoped else {})}, headers=NO_CACHE)
 
 
 SITE_CACHE = "public, max-age=300"

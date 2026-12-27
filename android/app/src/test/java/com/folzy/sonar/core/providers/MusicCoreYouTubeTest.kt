@@ -103,6 +103,16 @@ class MusicCoreYouTubeTest {
     // region Вход
 
     @Test
+    fun staleYouTubeSyncCannotInstallAnAlreadyValidatedAccount() = runBlocking<Unit> {
+        handler = ::routes
+        val core = core()
+        val guard = CredentialCommit { throw java.util.concurrent.CancellationException("Account changed") }
+        assertFailsWith<java.util.concurrent.CancellationException> { core.connectYouTube(cookie, guard) }
+        assertNull(secrets.get("service.youtube"))
+        assertNull(core.status.value.youtube)
+    }
+
+    @Test
     fun connectNormalizesCookieChecksAccountAndStoresEncryptedVaultEntry() = runBlocking<Unit> {
         handler = ::routes
         val core = core()

@@ -32,6 +32,7 @@ import com.folzy.sonar.ui.components.TrackMenuOpener
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.net.OfflineFlag
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -166,12 +167,14 @@ fun SearchScreen(
             })
         }
         if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
+        val following = com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.FOLLOW, true)
         LazyColumn(
             state = visibleState,
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
-            body(state, shown, selected, controller, onOpenArtist, onOpenAlbum, onOpenServices, onPlay, onNext, { focus.clearFocus() })
+            body(state, shown, selected, controller, onOpenArtist, onOpenAlbum, onOpenServices,
+                { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following, onPlay) }, onNext, { focus.clearFocus() })
         }
     }
 }
@@ -279,7 +282,7 @@ private fun SuggestionChip(query: String, suggestion: Autocomplete.Suggestion, o
 @Composable
 private fun KindChips(kind: SearchKind, onKind: (SearchKind) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter),
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = Sp.gutter),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         for (item in SearchKind.entries) {

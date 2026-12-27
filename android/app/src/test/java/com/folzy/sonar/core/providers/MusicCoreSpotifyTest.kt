@@ -156,6 +156,15 @@ class MusicCoreSpotifyTest {
     // Вход
 
     @Test
+    fun staleSpotifySyncCannotInstallAnAlreadyValidatedAccount() = runBlocking<Unit> {
+        val core = core()
+        val guard = CredentialCommit { throw java.util.concurrent.CancellationException("Account changed") }
+        assertFailsWith<java.util.concurrent.CancellationException> { core.connectSpotify(spDc, guard) }
+        assertNull(secrets.get("service.spotify"))
+        assertNull(core.status.value.spotify)
+    }
+
+    @Test
     fun connectChecksProfileAndStoresKey() = runBlocking<Unit> {
         val core = core()
         val account = core.connectSpotify("sp_dc=$spDc;")

@@ -28,7 +28,7 @@ class SpotifyCore(
     private val onChange: () -> Unit,
 ) {
     private val lock = Any()
-    private val tokens = SpotifyTokens()
+    private var tokens = SpotifyTokens() // paired with stored under lock
 
     @Volatile
     private var stored: StoredService<SpotifyCreds>? = null
@@ -56,31 +56,30 @@ class SpotifyCore(
      * Подключить по `sp_dc` из окна входа или вставленному (с `sp_dc=` или без): токен, профиль, защищённое хранилище.
      * Ключ не подошёл — токен забыт, ничего не сохранено.
      */
-    suspend fun connect(raw: String): ServiceAccount {
+    suspend fun connect(raw: String, commit: CredentialCommit = CredentialCommit.Direct): ServiceAccount {
         awaitLoaded()
         val spDc = Spotify.normalizeSpDc(raw) ?: throw ServiceError(Spotify.PASTE_SP_DC)
         val creds = SpotifyCreds(spDc)
-        // новый ключ — старый токен не годится; ключ не подошёл — тоже забыть
-        tokens.clear()
-        val account = try {
-            clients.spotify(creds, tokens).account()
-        } catch (error: Exception) {
-            tokens.clear()
-            throw error
-        }
+        // A pending login must not clear or populate the active connection's token cache.
+        val nextTokens = SpotifyTokens()
+        val account = clients.spotify(creds, nextTokens).account()
         val value = StoredService(creds, account)
+        val text = SonarJson.encodeToString(StoredService.serializer(SpotifyCreds.serializer()), value)
         try {
             withContext(ioDispatcher) {
-                secrets.put(VAULT_KEY, SonarJson.encodeToString(StoredService.serializer(SpotifyCreds.serializer()), value))
+                commit.run {
+                    synchronized(lock) {
+                        secrets.put(VAULT_KEY, text)
+                        touched = true
+                        stored = value
+                        tokens = nextTokens
+                    }
+                    onChange()
+                }
             }
         } catch (_: SecretStoreException) {
             throw ServiceError(SecretStoreException.MESSAGE)
         }
-        synchronized(lock) {
-            touched = true
-            stored = value
-        }
-        onChange()
         return account
     }
 
@@ -95,16 +94,18 @@ class SpotifyCore(
         synchronized(lock) {
             touched = true
             stored = null
+            tokens = SpotifyTokens()
+            secrets.remove(VAULT_KEY)
         }
-        tokens.clear()
-        secrets.remove(VAULT_KEY)
         onChange()
     }
 
     private suspend fun client(): Spotify {
         awaitLoaded()
-        val value = stored ?: throw ServiceError(Spotify.NOT_CONNECTED)
-        return clients.spotify(value.creds, tokens)
+        val (credentials, cache) = synchronized(lock) {
+            (stored ?: throw ServiceError(Spotify.NOT_CONNECTED)).creds to tokens
+        }
+        return clients.spotify(credentials, cache)
     }
 
     // Метаданные

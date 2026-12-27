@@ -441,7 +441,7 @@ pub(crate) async fn dev_update_check(app: AppHandle, state: State<'_, DevUpdates
   let details = UpdateDetails {
     version: update.version.clone(),
     date: found.build.published_at.clone().unwrap_or_default(),
-    notes: found.build.notes.clone(),
+    notes: found.build.notes.clone(), has_range_notes: false,
     mandatory: false,
     pinned: false,
   };

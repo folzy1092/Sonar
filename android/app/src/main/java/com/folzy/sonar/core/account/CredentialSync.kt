@@ -3,6 +3,7 @@ package com.folzy.sonar.core.account
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.providers.CredentialCommit
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.SoundCloudCreds
@@ -15,7 +16,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -158,9 +161,9 @@ interface CredentialHost {
     /** Свои подключения. Должен дождаться чтения ключей с диска: пустой снимок до него — это «отключили всё». */
     suspend fun snapshot(): Map<String, CredentialSync.Local>
 
-    suspend fun apply(service: String, fields: CredentialFields)
+    suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit = CredentialCommit.Direct)
 
-    suspend fun forget(service: String)
+    fun forget(service: String)
 }
 
 /** Ключи сервисов в приложении: SoundCloud, Яндекс, YouTube Music и Spotify — `MusicCore`. */
@@ -180,17 +183,17 @@ class MusicCoreCredentialHost(private val music: MusicCore) : CredentialHost {
         }
     }
 
-    override suspend fun apply(service: String, fields: CredentialFields) {
+    override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
         when (service) {
-            "soundcloud" -> music.connectSoundCloud(SoundCloudCreds(fields["client_id"].orEmpty(), fields["oauth_token"]))
-            "yandex" -> music.connectYandex(fields["token"].orEmpty())
-            "youtube" -> music.connectYouTube(fields["cookie"].orEmpty())
-            "spotify" -> music.connectSpotify(fields["sp_dc"].orEmpty())
+            "soundcloud" -> music.connectSoundCloud(SoundCloudCreds(fields["client_id"].orEmpty(), fields["oauth_token"]), commit)
+            "yandex" -> music.connectYandex(fields["token"].orEmpty(), commit)
+            "youtube" -> music.connectYouTube(fields["cookie"].orEmpty(), commit)
+            "spotify" -> music.connectSpotify(fields["sp_dc"].orEmpty(), commit)
             else -> throw ServiceError("Неизвестный сервис")
         }
     }
 
-    override suspend fun forget(service: String) {
+    override fun forget(service: String) {
         if (service == "spotify") music.disconnectSpotify()
         Service.entries.firstOrNull { it.raw == service }?.let(music::disconnect)
     }
@@ -264,6 +267,10 @@ class CredentialSyncer(
         if (!running.tryLock()) return false
         try {
             return exchange(token)
+        } catch (cancel: CancellationException) {
+            currentCoroutineContext().ensureActive() // отмена самого цикла не проглатывается
+            if (vault.token == token) throw cancel
+            return false // старый раунд закончился, цикл нового аккаунта продолжает работать
         } finally {
             running.unlock()
         }
@@ -271,8 +278,10 @@ class CredentialSyncer(
 
     private suspend fun exchange(token: String): Boolean {
         val localFull = host.snapshot()
+        if (vault.token != token) return false
         val local = localFull.mapValues { it.value.fields }
-        val remote = CredentialSync.known(api.send("GET", PATH, REMOTE_SERIALIZER)).filterKeys { it in host.supported }
+        val remote = CredentialSync.known(api.sendForSession("GET", PATH, REMOTE_SERIALIZER, token)).filterKeys { it in host.supported }
+        if (vault.token != token) return false
         val old = readBase()
         val failed = mutableSetOf<String>()
         val steps = CredentialSync.plan(local, remote, old).filter { step ->
@@ -283,33 +292,42 @@ class CredentialSyncer(
         }
 
         val body = CredentialSync.pushBody(steps, localFull)
-        if (body.isNotEmpty()) api.call("PUT", PATH, body)
+        if (body.isNotEmpty()) api.callForSession("PUT", PATH, token, body)
 
+        val commit = CredentialCommit { write ->
+            synchronized(vault) {
+                if (vault.token != token) throw CancellationException("Account changed")
+                write()
+            }
+        }
         var changed = false
         for (step in steps) {
+            if (vault.token != token) return false
             when (step) {
-                is CredentialSync.Step.Apply -> if (applyRemote(step.service, remote[step.service])) changed = true else failed += step.service
+                is CredentialSync.Step.Apply -> if (applyRemote(step.service, remote[step.service], token, commit)) changed = true else failed += step.service
                 is CredentialSync.Step.Forget -> {
-                    host.forget(step.service)
+                    commit.run { host.forget(step.service) }
                     changed = true
                 }
                 is CredentialSync.Step.Push, is CredentialSync.Step.Delete -> Unit
             }
         }
         // за время обмена могли выйти из аккаунта или войти в другой — тогда базу не пишем (её уже стёр выход)
-        if (vault.token == token) writeBase(CredentialSync.nextBase(local, remote, old, steps, failed))
+        if (vault.token != token) return false
+        writeBase(token, CredentialSync.nextBase(local, remote, old, steps, failed))
         if (changed) onServicesChanged()
         return changed
     }
 
-    private suspend fun applyRemote(service: String, fields: CredentialFields?): Boolean {
+    private suspend fun applyRemote(service: String, fields: CredentialFields?, token: String, commit: CredentialCommit): Boolean {
         if (fields == null) return true
         return try {
-            host.apply(service, fields)
+            host.apply(service, fields, commit)
             true
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
+            if (vault.token != token) return false
             journal.warn("вход в $service с другого устройства не прошёл")
             tried += key(service, fields)
             false
@@ -317,26 +335,32 @@ class CredentialSyncer(
     }
 
     private suspend fun runQuietly() {
+        val owner = vault.token
         try {
             run()
-        } catch (cancel: CancellationException) {
-            throw cancel
+        } catch (_: CancellationException) {
+            // SoundCloud also cancels a stale connection attempt when the user changes it.
+            // That invalidates this round, not the timer or the listener for local changes.
+            currentCoroutineContext().ensureActive()
+            return
         } catch (error: ApiError) {
             // 401 / бан уже стёрли сессию в `ApiClient` — тут только строка в журнал
-            journal.warn("обмен входами в сервисы не прошёл: ${error.code}")
+            // Do not put an arbitrary server-provided error code or message into diagnostics.
+            val safeCode = if (error.status in 400..599) "http_${error.status}" else error.kind.name.lowercase()
+            journal.warn("обмен входами в сервисы не прошёл: $safeCode")
         } catch (error: Exception) {
             journal.warn("обмен входами в сервисы не прошёл: ${error.javaClass.simpleName}")
         }
-        onRoundDone()
+        if (owner != null && vault.token == owner) onRoundDone()
     }
 
     /** Повреждённая или пустая база — как первый обмен. */
     private fun readBase(): CredentialBase =
         vault.credBaseJson?.let { runCatching { SonarJson.decodeFromString(BASE_SERIALIZER, it) }.getOrNull() } ?: emptyMap()
 
-    private fun writeBase(base: CredentialBase) {
+    private fun writeBase(token: String, base: CredentialBase) {
         try {
-            vault.credBaseJson = SonarJson.encodeToString(BASE_SERIALIZER, base)
+            vault.saveCredBaseIfCurrent(token, SonarJson.encodeToString(BASE_SERIALIZER, base))
         } catch (_: Exception) {
             // Keystore отказал — база останется прежней, следующий обмен сольёт по ней же
             journal.warn("база обмена входами не записалась")

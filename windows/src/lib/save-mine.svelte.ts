@@ -97,8 +97,12 @@ export async function removeOwnedList(list: Playlist, stamp: string): Promise<bo
 }
 
 /** «Сохранить очередь»: вся сессия в порядке игры, имя «<откуда> · 1 дек». */
-export async function saveQueue(): Promise<Playlist | null> {
-  const tracks = queueTracks(player.tracks, player.order)
+export async function saveQueue(selected?: ReadonlySet<number>): Promise<Playlist | null> {
+  // Явный выбор сохраняем без усечения и со всеми повторами, включая соседние равные ref.
+  const tracks = selected
+    ? player.order.filter(i => selected.has(player.entryIds[i])).map(i => player.tracks[i])
+    : queueTracks(player.tracks, player.order)
+  if (selected && (tracks.length !== selected.size || tracks.some(track => !track))) return null
   if (!tracks.length || !library.roomForPlaylist(tracks.length)) return null
   const epoch = importScopeEpoch()
   const scopeToken = importStamp()
@@ -115,7 +119,7 @@ export async function saveQueue(): Promise<Playlist | null> {
     library.applyPlaylistReceipt(p, current)
     const refreshed = await library.refreshPlaylists(current, false)
     if (!current()) return null
-    saved(p, receiptText(t('Очередь сохранена'), refreshed))
+    saved(p, receiptText(selected ? t('Сохранено в мои плейлисты') : t('Очередь сохранена'), refreshed))
     return p
   } catch (e) {
     if (current()) toast.show(errorText(e))

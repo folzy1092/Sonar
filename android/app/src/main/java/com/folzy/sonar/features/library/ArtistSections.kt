@@ -77,9 +77,10 @@ fun LazyListScope.repostsSection(
     }
     val shown = RepostRows.shown(reposts, open)
     items(shown.size, key = { "repost-${shown[it].ref}" }) { index ->
+        val prefContext = androidx.compose.ui.platform.LocalContext.current
         TrackRow(
             shown[index],
-            onClick = { onPlay(reposts, index, context) },
+            onClick = { com.folzy.sonar.features.settings.MobilePlaybackRules.row(reposts, index, com.folzy.sonar.features.settings.followRows(prefContext), { pick, at -> onPlay(pick, at, context) }) },
             playing = shown[index].ref == playing,
             libraryDensity = LocalLibraryDensity.current.choice,
             modifier = Modifier.padding(horizontal = PageGutter),

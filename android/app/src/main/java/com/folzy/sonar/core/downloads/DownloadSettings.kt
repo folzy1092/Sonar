@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.downloads
 
 import android.content.SharedPreferences
+import com.folzy.sonar.core.share.LocalSettings
 
 // Настройки «Скачать», которые читает ядро (`docs/SETTINGS.md`: `storage.download_wifi_only`,
 // `storage.auto_download_liked`, `storage.auto_download_limit_gb`, `audio.quality`, `audio.yt_quality`, `general.offline_suggest`).
@@ -43,7 +44,7 @@ class PrefsDownloadSettings(private val prefs: SharedPreferences) : DownloadSett
     override val wifiOnly: Boolean get() = prefs.getBoolean(DownloadSettings.WIFI_ONLY_KEY, true)
     override val autoDownloadLiked: Boolean get() = prefs.getBoolean(DownloadSettings.AUTO_LIKED_KEY, false)
     override val limitGB: Int get() = prefs.getInt(DownloadSettings.LIMIT_KEY, DownloadSettings.DEFAULT_LIMIT_GB)
-    override val quality: String get() = prefs.getString(DownloadSettings.QUALITY_KEY, null) ?: DownloadSettings.DEFAULT_QUALITY
-    override val ytQuality: String get() = prefs.getString(DownloadSettings.YT_QUALITY_KEY, null) ?: DownloadSettings.DEFAULT_YT_QUALITY
+    override val quality: String get() = LocalSettings[DownloadSettings.QUALITY_KEY] as? String ?: prefs.getString(DownloadSettings.QUALITY_KEY, null) ?: DownloadSettings.DEFAULT_QUALITY
+    override val ytQuality: String get() = LocalSettings[DownloadSettings.YT_QUALITY_KEY] as? String ?: prefs.getString(DownloadSettings.YT_QUALITY_KEY, null) ?: DownloadSettings.DEFAULT_YT_QUALITY
     override val offlineSuggest: Boolean get() = prefs.getBoolean(DownloadSettings.OFFLINE_SUGGEST_KEY, true)
 }

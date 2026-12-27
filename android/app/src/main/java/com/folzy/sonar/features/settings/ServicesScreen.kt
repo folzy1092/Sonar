@@ -78,7 +78,7 @@ fun rememberServicesController(): ServicesController {
 }
 
 @Composable
-fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues, modifier: Modifier = Modifier, only: ServiceID? = null) {
     val status by SonarApp.music.status.collectAsState()
     val state by controller.state.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
@@ -102,7 +102,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
         if (offline) {
             item { HintCard(R.drawable.ic_cloud_off, t("Сервисы подключаются только с сетью.")) }
         }
-        item {
+        if (only == null || only == ServiceID.Sc) item {
             SoundCloudSection(
                 card = serviceCard(status.soundCloud, state.soundCloudStale),
                 state = state,
@@ -112,7 +112,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 modifier = Modifier.dimmed(offline),
             )
         }
-        item {
+        if (only == null || only == ServiceID.Ym) item {
             YandexSection(
                 card = serviceCard(status.yandex),
                 state = state,
@@ -122,7 +122,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 modifier = Modifier.dimmed(offline),
             )
         }
-        item {
+        if (only == null || only == ServiceID.Yt) item {
             YouTubeSection(
                 card = serviceCard(status.youtube),
                 state = state,
@@ -132,7 +132,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 modifier = Modifier.dimmed(offline),
             )
         }
-        item {
+        if (only == null || only == ServiceID.Sp) item {
             SpotifySection(
                 card = serviceCard(status.spotify, withPremium = true),
                 state = state,

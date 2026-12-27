@@ -277,12 +277,15 @@ class AccountStore(
     }
 
     suspend fun logout() {
-        // сервер мог быть недоступен — локально выходим всё равно
+        val (generation, session) = synchronized(lock) { ownerGeneration.value to vault.token }
         try {
-            api().logout()
+            if (session != null) api().logout(session)
         } catch (_: ApiError) {
+            // При недоступном сервере локальный выход всё равно возможен.
         }
-        signedOut()
+        synchronized(lock) {
+            if (ownerGeneration.value == generation && vault.token == session) signedOut()
+        }
     }
 
     private fun signedIn(result: AuthResult) = synchronized(lock) {
@@ -306,7 +309,10 @@ class AccountStore(
      * `ApiClient` зовёт это сам через `onSessionEnded`; он уже стёр сессию в `SessionVault`.
      */
     fun sessionEnded(error: ApiError) {
-        end(ban = BanInfo.from(error))
+        synchronized(lock) {
+            // Новый вход мог завершиться между очисткой vault и доставкой события из ApiClient.
+            if (vault.token == null) end(ban = BanInfo.from(error))
+        }
     }
 
     private fun end(ban: BanInfo?) = synchronized(lock) {
@@ -436,6 +442,12 @@ class AccountStore(
     }
 
     // --- ключ API и вебхуки (Интеграции)
+
+    internal suspend fun integrationKeyForOwner(method: String, generation: Long): ApiKeyInfo {
+        val session = withCurrentOwner(generation) { if (enabled()) core.user?.id?.let { vault.tokenFor(it) } else null }
+            ?: throw kotlinx.coroutines.CancellationException("Account changed")
+        return api().integrationKeyForSession(method, session)
+    }
 
     suspend fun apiKey(): ApiKeyInfo = api().apiKey()
 

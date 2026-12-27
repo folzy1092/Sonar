@@ -92,8 +92,7 @@ with sync_playwright() as pw:
         assert p.evaluate('testUI.router.page')=='friends'
         p.get_by_role('button',name='Все сообщения').click()
         assert p.evaluate('testUI.router.key')=='social:chat'
-        p.get_by_role('button',name='Мой профиль').click()
-        assert p.evaluate('testUI.settingsPanel.tab')=='account' and p.evaluate('testUI.settingsPanel.sub')=='profile'
+        expect(p.get_by_role('button',name='Мой профиль')).to_have_count(0)  # Account editor lives in Settings.
         start('community')
         p.wait_for_function("testUI.held.some(r=>r.path.startsWith('community/playlists'))")
         p.evaluate("testUI.switchOwner('b')")
@@ -125,7 +124,8 @@ with sync_playwright() as pw:
         expect(p.get_by_text('Лайкни треки и собери',exact=False)).to_be_visible()
         start('self')
         reply('public/users/owner',{'username':'owner','display_name':'Owner'})
-        expect(button('Мой профиль')).to_be_visible()
+        button('Мой профиль').click()
+        assert p.evaluate('testUI.settingsPanel.tab')=='account' and p.evaluate('testUI.settingsPanel.sub')=='profile'
         expect(p.get_by_text('Лайкни треки и собери',exact=False)).to_be_visible()
         start('friendlist')
         reply('friends',fail=True)

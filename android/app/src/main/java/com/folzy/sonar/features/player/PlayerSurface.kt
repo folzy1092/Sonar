@@ -43,7 +43,7 @@ import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.stats.CoverAccent
 import com.folzy.sonar.core.stats.Rgb
 import com.folzy.sonar.ui.components.CoverLoader
-import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -52,10 +52,20 @@ internal object PlayerSurfacePreferences {
     private const val PREFS = "settings"
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun read(prefs: SharedPreferences) = PlayerSurfaceSpec.read(
+    /** Read only material fields; never enumerate account preferences. Old profiles are not rewritten. */
+    private fun read(prefs: SharedPreferences) = PlayerSurfaceSpec.unified(
+        if (prefs.contains(PlayerSurfaceSpec.GLASS)) runCatching { prefs.getBoolean(PlayerSurfaceSpec.GLASS, false) }.getOrNull() else null,
+        if (prefs.contains(PlayerSurfaceSpec.ALPHA)) runCatching { prefs.getInt(PlayerSurfaceSpec.ALPHA, 0) }.getOrNull() else null,
         runCatching { prefs.getString(PlayerSurfaceSpec.MATERIAL, null) }.getOrNull(),
-        runCatching { prefs.getInt(PlayerSurfaceSpec.OPACITY, PlayerSurfaceSpec.DEFAULT_OPACITY) }.getOrNull(),
+        if (prefs.contains(PlayerSurfaceSpec.OPACITY)) runCatching { prefs.getInt(PlayerSurfaceSpec.OPACITY, 0) }.getOrNull() else null,
+        runCatching { prefs.getString(PlayerSurfaceSpec.FINISH, null) }.getOrNull(),
     )
+
+    fun current(context: Context, local: Map<String, Any>): PlayerSurfaceSpec = overlay(read(prefs(context)), local)
+    private fun overlay(spec: PlayerSurfaceSpec, local: Map<String, Any>) =
+        PlayerSurfaceSpec.read(local[PlayerSurfaceSpec.MATERIAL] as? String ?: spec.material.raw,
+            local[PlayerSurfaceSpec.OPACITY] as? Int ?: spec.opacity).copy(finish =
+                (local[PlayerSurfaceSpec.FINISH] as? String)?.let { GlassFinish.read(it) } ?: spec.finish)
 
     @Composable fun observe(): PlayerSurfaceSpec {
         val context = LocalContext.current
@@ -63,35 +73,41 @@ internal object PlayerSurfacePreferences {
         var spec by remember(prefs) { mutableStateOf(read(prefs)) }
         DisposableEffect(prefs) {
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key == null || key == PlayerSurfaceSpec.MATERIAL || key == PlayerSurfaceSpec.OPACITY) spec = read(prefs)
+                if (key == null || key in setOf(PlayerSurfaceSpec.GLASS, PlayerSurfaceSpec.ALPHA, PlayerSurfaceSpec.FINISH,
+                    PlayerSurfaceSpec.MATERIAL, PlayerSurfaceSpec.OPACITY)) spec = read(prefs)
             }
             prefs.registerOnSharedPreferenceChangeListener(listener)
             spec = read(prefs)
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
         val local by LocalSettings.values.collectAsState()
-        return PlayerSurfaceSpec.read(local[PlayerSurfaceSpec.MATERIAL] as? String ?: spec.material.raw,
-            local[PlayerSurfaceSpec.OPACITY] as? Int ?: spec.opacity)
+        return overlay(spec, local)
     }
 
     fun setMaterial(context: Context, material: PlayerMaterial) {
         LocalSettings.drop(PlayerSurfaceSpec.MATERIAL)
-        prefs(context).edit().putString(PlayerSurfaceSpec.MATERIAL, material.raw).apply()
+        prefs(context).edit().putBoolean(PlayerSurfaceSpec.GLASS, material == PlayerMaterial.Glass).apply()
     }
 
     fun setOpacity(context: Context, opacity: Int) {
         LocalSettings.drop(PlayerSurfaceSpec.OPACITY)
-        prefs(context).edit().putInt(PlayerSurfaceSpec.OPACITY, opacity.coerceIn(PlayerSurfaceSpec.MIN_OPACITY, PlayerSurfaceSpec.MAX_OPACITY)).apply()
+        prefs(context).edit().putInt(PlayerSurfaceSpec.ALPHA, opacity.coerceIn(PlayerSurfaceSpec.MIN_OPACITY, PlayerSurfaceSpec.MAX_OPACITY)).apply()
     }
+    fun setFinish(context: Context, finish: GlassFinish) {
+        LocalSettings.drop(PlayerSurfaceSpec.FINISH)
+        prefs(context).edit().putString(PlayerSurfaceSpec.FINISH, finish.raw).apply()
+    }
+
 }
 
-private data class ArtworkLayer(val accent: Rgb?, val image: ImageBitmap?)
+private data class ArtworkLayer(val accent: Rgb?, val image: ImageBitmap?, val thumbnail: ImageBitmap, val field: Rgb?)
 private data class SurfaceScope(
     val spec: PlayerSurfaceSpec,
     val palette: PlayerCoverPalette,
     val light: Boolean,
     val image: ImageBitmap? = null,
     val imageAlpha: Float = 1f,
+    val thumbnail: ImageBitmap? = null,
 ) {
     fun tint(role: PlayerSurfaceRole) = Color(palette[role].argb)
 }
@@ -153,12 +169,13 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
                 val small = Bitmap.createScaledBitmap(bitmap, side, side, true)
                 val pixels = IntArray(side * side)
                 small.getPixels(pixels, 0, side, 0, 0, side, side)
-                val accent = CoverAccent.forPlayer(pixels)
+                val roles = CoverAccent.roles(pixels)
+                val accent = roles.accent ?: roles.base
                 val image = if (Build.VERSION.SDK_INT >= PlayerSurfaceSpec.GLASS_MIN_SDK) {
                     Bitmap.createBitmap(PlayerSurfacePolicy.blurredArtwork(pixels, accent, light), side, side, Bitmap.Config.ARGB_8888)
                         .asImageBitmap()
                 } else null
-                ArtworkLayer(accent, image)
+                ArtworkLayer(accent, image, small.asImageBitmap(), roles.base)
             }
         }
     }
@@ -170,8 +187,25 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
         LaunchedEffect(fade) { fade.animateTo(1f, tween(PlayerBackdropSpec.FADE_MS)) }
         fade.value
     } else 1f
-    CompositionLocalProvider(LocalPlayerSurface provides SurfaceScope(spec, palette, light, layer?.image, alpha), content = content)
+    val look = LocalMobileLook.current
+    val followTrack = look.flag(MobileLook.TRACK_COLOR)
+    val style = look.text(MobileLook.STYLE)
+    val tint = look.text(MobileLook.TINT)
+    val strength = look.text(MobileLook.STRENGTH)
+    val artworkTokens = remember(light, followTrack, style, tint, strength, layer?.accent, layer?.field) {
+        if (followTrack) layer?.accent?.let { mobileTokens(light, "neutral", style, tint, strength, it, layer?.field) } else null
+    }
+    CompositionLocalProvider(LocalPlayerSurface provides SurfaceScope(spec, palette, light, layer?.image, alpha, layer?.thumbnail)) {
+        // Keep the content call at one stable composition position across artwork availability.
+        SonarPalette(artworkTokens ?: Theme.tokens, content)
+    }
 }
+
+@Composable
+internal fun miniArtwork() = LocalPlayerSurface.current.thumbnail
+
+@Composable
+internal fun chromeFadeAlpha(): Float = LocalPlayerSurface.current.spec.chromeFadeAlpha
 
 @Composable
 internal fun playerSurfaceTint(role: PlayerSurfaceRole): Color = LocalPlayerSurface.current.tint(role)
@@ -183,16 +217,16 @@ internal fun playerSurfaceTint(role: PlayerSurfaceRole): Color = LocalPlayerSurf
  * guard. If the backdrop is unavailable (queue modal), or Matte is selected, use a solid tint.
  */
 @Composable
-internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape): Modifier {
+internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape, themeFill: Boolean = false): Modifier {
     val scope = LocalPlayerSurface.current
-    val tint = scope.tint(role)
-    val image = scope.image
+    val tint = if (themeFill) Theme.raised else scope.tint(role)
+    val image = scope.image.takeUnless { themeFill }
     val backdrop = if (role == PlayerSurfaceRole.Mini) PlayerBackdropKind.Dynamic else LocalPlayerBackdrop.current
     val renderer = scope.spec.renderer(Build.VERSION.SDK_INT, image != null, backdrop)
     if (renderer == PlayerSurfaceRender.Solid) {
         return clip(shape).drawWithCache { onDrawBehind { drawRect(tint) } }
     }
-    val overlay = tint.copy(alpha = scope.spec.opacity / 100f)
+    val overlay = tint.copy(alpha = scope.spec.tintAlpha)
     if (renderer != PlayerSurfaceRender.BlurredArtwork || image == null) {
         val page = Theme.background
         val top = Theme.tint
@@ -226,6 +260,21 @@ internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape): Modi
             drawImage(image, dstOffset = IntOffset((width - side) / 2 - position.x, (height - side) / 2 - position.y),
                 dstSize = IntSize(side, side), alpha = scope.imageAlpha)
             drawRect(overlay)
+        }
+    }
+}
+
+/** Use the same offline-aware 48px artwork as the shared palette; no extra loader for the mini-player. */
+@Composable
+internal fun Modifier.miniCoverWash(): Modifier {
+    val scope = LocalPlayerSurface.current
+    val thumb = scope.thumbnail ?: return this
+    val opacity = .20f * if (scope.spec.showsOpacity) scope.spec.tintAlpha else 1f
+    return drawWithCache {
+        val slice = (thumb.height * size.height / size.width.coerceAtLeast(1f)).roundToInt().coerceIn(1, thumb.height)
+        onDrawBehind {
+            drawImage(thumb, srcOffset = IntOffset(0, (thumb.height - slice) / 2), srcSize = IntSize(thumb.width, slice),
+                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)), alpha = opacity)
         }
     }
 }

@@ -25,9 +25,9 @@
   const p = $derived(updater.phase)
   const status = $derived.by(() => {
     if (p === 'checking') return t('Поиск обновлений…')
-    if (p === 'available') return t('Доступна версия {version}', { version: updater.version })
+    if (p === 'available') return t('Доступна версия {version}', { version: updater.releaseVersion })
     if (p === 'downloading') return t('Загрузка… {size}', { size: sizeText(updater.got, updater.total) })
-    if (p === 'ready') return t('Версия {version} скачана', { version: updater.version })
+    if (p === 'ready') return t('Версия {version} скачана', { version: updater.releaseVersion })
     if (p === 'installing') return t('Устанавливаю и перезапускаю…')
     if (p === 'error') return updater.error || t('Не удалось проверить обновления')
     if (p === 'none') return t('Вы используете актуальную версию · проверено {ago}', { ago: agoText(updater.checkedAt ?? now, now) })
@@ -58,7 +58,7 @@
   </div>
   <div class="info">
     <b>
-      {#if fresh || (p === 'error' && updater.version)}{t('Доступно обновление')}{:else if p === 'none'}{t('Обновлений нет')}{:else}Sonar {updater.current}{/if}
+      {#if fresh || (p === 'error' && updater.releaseVersion)}{t('Доступно обновление')}{:else if p === 'none'}{t('Обновлений нет')}{:else}Sonar {updater.current}{/if}
     </b>
     <!-- ключ — фаза, а не текст: на каждом тике скачивания меняются только цифры, строка не пересоздаётся -->
     {#key p}
@@ -85,8 +85,8 @@
 </div>
 
 {#if fresh && updater.notes.length}
-  <Group title={t('Что нового в {version}', { version: updater.version })}>
-    <ul class="notes" use:cascade={updater.version}>
+  <Group title={t('Что нового в {version}', { version: updater.releaseVersion })}>
+    <ul class="notes" use:cascade={updater.releaseVersion}>
       {#each updater.notes as n, i (i)}
         <li>{n}</li>
       {/each}

@@ -156,6 +156,18 @@ class PortableProfileTest {
         assertEquals(full + parsed.applied, layer("first").values.value)
     }
 
+    @Test fun customWallpaperStaysLocalAndIsAbsentFromInterPlatformFiles() {
+        val current = mapOf("appearance.background" to "custom", "appearance.bg_dim" to 30, "audio.eq_enabled" to true)
+        val profile = layer()
+        profile.replace(current)
+        assertEquals(current, SettingsFileV2.decode(SettingsFileV2.encode(current)))
+        val portable = assertNotNull(SettingsFileV3.decode(profile.exportPortable(current)))
+        assertEquals(mapOf("audio.eq_enabled" to true), portable.applied)
+        assertFalse("appearance.background" in portable.preserved)
+        assertEquals(current, profile.values.value)
+        assertEquals(current, layer().values.value)
+    }
+
     @Test fun nativeLayoutRejectsUnknownSectionsAndUnexpectedTypes() {
         val raw = SettingsFileV2.encode(mapOf("home.sections" to "recent|liked", "look.library_density" to "normal"))
         for (invalid in listOf("unknown|", "recent,recent|", "recent|liked,path", "recent||liked", "recent|liked,liked"))

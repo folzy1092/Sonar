@@ -10,4 +10,8 @@ export default {
   "Закрепить перед перемешиванием": "Vor dem Mischen anheften",
   "Снять закрепление треков": "Titel lösen",
   "Закреплённые треки": "Angeheftete Titel",
+  "Сохранить выбранные как плейлист": "Auswahl als Playlist speichern",
+  "Ранее, сейчас и далее, включая треки ниже по списку": "Vorherige, aktuelle und kommende Titel, einschließlich weiter unten stehender Titel",
+  "Переставлять, закреплять и удалять можно только следующие треки вне перехода.": "Nur kommende Titel außerhalb eines Übergangs lassen sich verschieben, anheften oder entfernen.",
+  "Убрать все следующие треки. Текущий трек и история останутся.": "Alle bearbeitbaren kommenden Titel entfernen. Der aktuelle Titel und der Verlauf bleiben erhalten.",
 }

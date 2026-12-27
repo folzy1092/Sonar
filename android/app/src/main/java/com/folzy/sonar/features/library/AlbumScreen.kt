@@ -44,6 +44,7 @@ fun AlbumScreen(
     val album = loaded?.album
     val shownTitle = album?.title ?: title
     val tracks = loaded?.tracks.orEmpty()
+    val following = com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.FOLLOW, true)
     fun play(index: Int, rows: List<Int> = tracks.indices.toList()) {
         val source = album ?: return
         onPlay(rows.map(tracks::get), index, shownTitle, AlbumOrigin.origins(source.ref, tracks, rows))
@@ -79,7 +80,7 @@ fun AlbumScreen(
                 items(tracks.size, key = { "track-${tracks[it].ref}-$it" }) { index ->
                     TrackRow(
                         tracks[index],
-                        onClick = { play(index) },
+                        onClick = { if (following) play(index) else play(0, listOf(index)) },
                         downloadError = downloadProblem(tracks[index].ref),
                         libraryDensity = LocalLibraryDensity.current.choice,
                         modifier = Modifier.padding(horizontal = PageGutter),

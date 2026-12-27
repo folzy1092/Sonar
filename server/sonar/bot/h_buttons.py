@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery
 
 from .. import payments
 from ..accounts import AccountError, User
-from . import deep
+from . import deep, giveaway
 from . import screens as S
 from .emoji import e
 from .h_admin import admin_button, status_screen, update_button
@@ -26,6 +26,8 @@ GUEST_OK = {"login", "register", "cancel", "quick", "noop", "status"}
 async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
     data = q.data or "noop"
     msg = q.message
+    if data.startswith("gv:"):
+        return await giveaway.callback(ctx, q)
     if data.startswith("t:"):
         return await staff_button(q, ctx)
     if data.startswith("lk:"):

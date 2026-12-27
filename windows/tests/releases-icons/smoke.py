@@ -22,7 +22,7 @@ with sync_playwright() as pw:
                 opener=page.get_by_role('button',name='Новинки',exact=True)
                 opener.click()
                 panel=page.get_by_role('dialog',name='Новинки')
-                rows=panel.get_by_role('button')
+                rows=panel.locator('.entry > button.row')
                 expect(rows).to_have_count(2)
                 # No nested controls; the entire row is a single keyboard/mouse target.
                 for i,icon in enumerate(('play','disc')):

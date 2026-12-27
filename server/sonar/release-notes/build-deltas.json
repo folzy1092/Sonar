@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "platforms": {
+    "ios": {
+      "ios-build-3059": {
+        "from": "ios-build-3050",
+        "notes": {
+          "ru": {
+            "changed": [
+              "В любимых артистах профиля вместо обложки трека теперь показывается фото исполнителя, если оно доступно.",
+              "Если нажать «Нет звука», в отчет попадет больше сведений о моменте перехода."
+            ]
+          },
+          "en": {
+            "changed": [
+              "Favorite artists on a listener’s profile now show an artist photo instead of track artwork when one is available.",
+              "Tapping “No sound” now includes more information about the track transition in your report."
+            ]
+          }
+        },
+        "version": "1.2.0"
+      }
+    },
+    "android": {
+      "android-build-3059": {
+        "from": "android-build-3050",
+        "notes": {
+          "ru": {
+            "changed": [
+              "В любимых артистах профиля вместо обложки трека теперь показывается фото исполнителя, если оно доступно."
+            ]
+          },
+          "en": {
+            "changed": [
+              "Favorite artists on a listener’s profile now show an artist photo instead of track artwork when one is available."
+            ]
+          }
+        },
+        "version": "1.2.0"
+      }
+    },
+    "windows": {
+      "windows-v1.2.0+615": {
+        "from": "windows-v1.2.0+612",
+        "notes": {
+          "ru": {
+            "changed": [
+              "Если открыть текст песни и вернуться в очередь, список останется на том же месте."
+            ],
+            "fixed": [
+              "Когда закрываешь меню нажатием снаружи, кнопка «Слушать» за ним больше не срабатывает.",
+              "Текст поиска сохраняется при переходе из одного поля поиска в другое."
+            ]
+          },
+          "en": {
+            "changed": [
+              "Open the lyrics and return to the queue without losing your place in the list."
+            ],
+            "fixed": [
+              "Clicking outside a menu no longer activates the Listen button behind it.",
+              "Your search text stays in place when you switch between search fields."
+            ]
+          }
+        },
+        "version": "1.2.0"
+      }
+    }
+  }
+}

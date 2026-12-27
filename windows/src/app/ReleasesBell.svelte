@@ -51,7 +51,7 @@
       {:else if !rows.length}
         <p class="empty" role="status">{t('Нет совпадений с фильтрами')}</p>
       {:else}
-        <div class="rows app-scroll" use:cascade>
+        <div class="rows app-scroll popover-feed" use:cascade>
           {#each rows as r (r.key)}
             <div class="entry">
             <button class="row" title={r.kind === 'album' ? t('Открыть') : t('Слушать')} onclick={() => ((open = false), newReleases.open(r))}>

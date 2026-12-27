@@ -410,13 +410,14 @@ class UpdateChecker(
                     minimumBuild = 0, size = verified.size, sections = null,
                     publishedAt = verified.publishedAt, pinned = verified.pinned, signed = verified,
                     origin = bound.takeIf { channel != UpdateChannels.RELEASE },
+                    hasRangeNotes = metadata["notes_scope"]?.jsonPrimitive?.content == "installed_range",
                 )
             } catch (_: IllegalArgumentException) {
                 return UpdateStatus.Failed(SIGNATURE_FAILED)
             }
         }
         val release = UpdateRules.release(manifest, installedBuild) ?: return UpdateStatus.UpToDate(manifest.takeIf { it.enabled })
-        if (!withHistory || closed) return UpdateStatus.Available(release)
+        if (manifest.hasRangeNotes || !withHistory || closed) return UpdateStatus.Available(release)
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         val entries = loadHistory(channel, since = installedBuild) ?: return UpdateStatus.Available(release)
         return UpdateStatus.Available(release.withChanges(UpdateHistoryEntry.between(installedBuild, release.build, entries)))
@@ -452,7 +453,7 @@ class UpdateChecker(
         // истории в этом ответе нет: у той же сборки оставляем уже загруженную, чтобы «Что нового» не опустело
         val known = (statusFlow.value as? UpdateStatus.Available)?.release
         val result = if (fetched is UpdateStatus.Available && known != null && known.build == fetched.release.build &&
-            known.manifest.origin == fetched.release.manifest.origin) {
+            !fetched.release.manifest.hasRangeNotes && known.manifest.origin == fetched.release.manifest.origin) {
             UpdateStatus.Available(fetched.release.withChanges(known.changes))
         } else {
             fetched
@@ -485,7 +486,7 @@ class UpdateChecker(
     private suspend fun loadHistory(channel: String, since: Int): List<UpdateHistoryEntry>? {
         val reply = source.get(
             "updates/android/history",
-            listOf("since" to "$since", "channel" to channel, "lang" to lang()),
+            listOf("since" to "$since", "channel" to channel, "lang" to lang(), "steps" to "1"),
         ) ?: return null
         if (reply.code !in OK_RANGE) return null
         return UpdateHistoryEntry.parseHistory(reply.body)

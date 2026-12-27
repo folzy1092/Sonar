@@ -6,15 +6,16 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,14 +35,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folzy.sonar.R
@@ -57,17 +60,19 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Настроения Sonar Mix — порт `WaveModeSheet` iPhone (`ios/Sonar/Features/Home/WaveModeSheet.swift`). Режимы те же, что на
 // ПК (`wave.rs` MODES) и в `WaveMode`. Плитки в две колонки, у каждой свой цвет: подсветка справа и значок; выбранная —
-// белая. «Готово» закрывает; настроение меняет только будущие предложения (`PlayerController.setWaveMode`).
+// контрастная. «Готово» закрывает; настроение меняет только будущие предложения (`PlayerController.setWaveMode`).
 // Менять в обоих местах: iOS, Android (значки и цвета — `WaveModeStyle`).
 
 private val TileHeight = 58.dp
 private val TileRadius = 20.dp
 private val TileGap = Sp.s3
-private val TilePadding = 18.dp
+private val TilePadding = Sp.s3
+private val TileIcon = 20.dp
+private val TileIconGap = Sp.s2
+private val WidthSlack = 6.dp
 private val DoneHeight = 56.dp
 private const val HUE_GLOW_ALPHA = 0.28f
 private const val HUE_START = 0.4f
-private const val COLUMNS = 2
 
 /** Значок и цвет настроения: цвета свои у каждого, от обложки не зависят — плитки различаются. */
 object WaveModeStyle {
@@ -118,44 +123,64 @@ object WaveModeStyle {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WaveModeSheet(player: PlayerController, onDismiss: () -> Unit) {
-    var picked by remember { mutableStateOf(player.waveMode) }
+    val owner = remember(player) { SonarApp.account.ownerGeneration.value }
+    var touched by remember(player) { mutableStateOf<WaveMode?>(null) }
+    val picked = touched ?: player.waveMode
+    fun finish() {
+        // Закрытие кнопкой, жестом или Back применяет только явный выбор в текущем профиле.
+        if (owner == SonarApp.account.ownerGeneration.value) touched?.let { mode ->
+            if (mode != player.waveMode) player.setWaveMode(mode)
+        }
+        onDismiss()
+    }
+    val style = TypeScale.body.style(FontWeight.Medium)
+    val titles = WaveMode.entries.associateWith { t(it.titleKey) }
+    val measurer = rememberTextMeasurer(cacheSize = WaveMode.entries.size)
+    val density = LocalDensity.current
+    val widest = with(density) {
+        titles.values.maxOf { measurer.measure(it, style = style, softWrap = false, maxLines = 1).size.width }.toDp()
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Theme.background) {
+    ModalBottomSheet(onDismissRequest = ::finish, sheetState = sheetState, containerColor = Theme.background) {
         Column(
             Modifier
                 .navigationBarsPadding()
                 .padding(horizontal = Sp.gutter)
-                .padding(top = Sp.s2, bottom = Sp.s3)
-                .verticalScroll(rememberScrollState()),
+                .padding(top = Sp.s2, bottom = Sp.s3),
         ) {
-            Text(
-                text = t("Настроения"),
-                style = TypeScale.body.style(FontWeight.Medium).copy(fontSize = 17.sp),
-                color = Theme.textSecondary,
-                modifier = Modifier.padding(start = Sp.s1),
-            )
-            Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(TileGap)) {
-                WaveMode.entries.chunked(COLUMNS).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(TileGap)) {
-                        row.forEach { mode -> ModeTile(mode, selected = picked == mode, onClick = { picked = mode }, Modifier.weight(1f)) }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(
+                    text = t("Настроения"),
+                    style = TypeScale.body.style(FontWeight.Medium).copy(fontSize = 17.sp),
+                    color = Theme.textSecondary,
+                    modifier = Modifier.padding(start = Sp.s1),
+                )
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                    // На узком экране или с крупным шрифтом оставляем название целиком.
+                    // Считаем от доступного контейнера и реального размера шрифта в dp, а не от ориентации.
+                    val columns = waveTileColumns(maxWidth.value, TileGap.value,
+                        (TilePadding * 2 + TileIcon + TileIconGap + WidthSlack).value, widest.value)
+                    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(TileGap)) {
+                        WaveMode.entries.chunked(columns).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TileGap)) {
+                                row.forEach { mode ->
+                                    ModeTile(mode, titles.getValue(mode), style, selected = picked == mode,
+                                        onClick = { touched = mode }, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
+                Text(
+                    text = t(picked.subtitleKey),
+                    style = TypeScale.body.style().copy(fontSize = 15.sp),
+                    color = Theme.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                )
+                MixOptionsRows()
             }
-            Text(
-                text = t(picked.subtitleKey),
-                style = TypeScale.body.style().copy(fontSize = 15.sp),
-                color = Theme.textSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
-            )
-            MixOptionsRows()
-            DoneButton(
-                onClick = {
-                    if (picked != player.waveMode) player.setWaveMode(picked)
-                    onDismiss()
-                },
-                modifier = Modifier.padding(top = Sp.s5),
-            )
+            DoneButton(onClick = ::finish, modifier = Modifier.padding(top = Sp.s2))
         }
     }
 }
@@ -222,14 +247,14 @@ private fun MixChoices(title: String, current: String, choices: List<Pair<String
 }
 
 @Composable
-private fun ModeTile(mode: WaveMode, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ModeTile(mode: WaveMode, title: String, style: TextStyle, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val hue = WaveModeStyle.hue(mode)
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(TileRadius)
-    val ink = if (selected) Color.Black else Theme.text
-    // подсветка цветом настроения справа, как свет из-за края; выбранная — сплошная белая
+    val ink = if (selected) Theme.background else Theme.text
+    // подсветка цветом настроения справа, как свет из-за края; выбранная — контрастная заливка темы
     val fill = if (selected) {
-        Modifier.background(Color.White, shape)
+        Modifier.background(Theme.text, shape)
     } else {
         Modifier
             .background(Theme.raised, shape)
@@ -244,10 +269,10 @@ private fun ModeTile(mode: WaveMode, selected: Boolean, onClick: () -> Unit, mod
     }
     Row(
         modifier
-            .height(TileHeight)
+            .heightIn(min = TileHeight)
             .pressable(
                 scale = 0.96f,
-                role = Role.Tab,
+                role = Role.RadioButton,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
@@ -255,22 +280,21 @@ private fun ModeTile(mode: WaveMode, selected: Boolean, onClick: () -> Unit, mod
             )
             .semantics { this.selected = selected }
             .then(fill)
-            .padding(horizontal = TilePadding),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = TilePadding, vertical = Sp.s2),
+        horizontalArrangement = Arrangement.spacedBy(TileIconGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             painterResource(WaveModeStyle.icon(mode, filled = selected)),
             contentDescription = null,
-            tint = if (selected) Color.Black else hue,
-            modifier = Modifier.size(24.dp),
+            tint = if (selected) ink else hue,
+            modifier = Modifier.size(TileIcon),
         )
         Text(
-            text = t(mode.titleKey),
-            style = TypeScale.body.style(FontWeight.Medium).copy(fontSize = 18.sp),
+            text = title,
+            style = style,
             color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -280,7 +304,7 @@ private fun DoneButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .height(DoneHeight)
+            .heightIn(min = DoneHeight)
             .pressable(scale = 0.97f, onClick = onClick)
             .background(Theme.text, CircleShape),
         contentAlignment = Alignment.Center,

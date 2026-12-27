@@ -181,9 +181,10 @@ private fun LazyListScope.loadedItems(
         item(key = "popular-title") { SectionTitle(t("Популярное"), Modifier.padding(horizontal = PageGutter)) }
         val shown = tracks.take(POPULAR_ROWS)
         items(shown.size, key = { "popular-${shown[it].ref}" }) { index ->
+            val prefContext = androidx.compose.ui.platform.LocalContext.current
             TrackRow(
                 shown[index],
-                onClick = { onPlay(tracks, index, sections.title) },
+                onClick = { com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, com.folzy.sonar.features.settings.followRows(prefContext), { pick, at -> onPlay(pick, at, sections.title) }) },
                 playing = shown[index].ref == sections.playing,
                 libraryDensity = LocalLibraryDensity.current.choice,
                 modifier = Modifier.padding(horizontal = PageGutter),

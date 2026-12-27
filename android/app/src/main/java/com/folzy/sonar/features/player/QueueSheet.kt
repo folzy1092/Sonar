@@ -118,6 +118,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val current = state.current
     val realMenu = LocalTrackMenu.current
     val dense = LocalTypeGrid.current.enabled
+    val selectionMotion = rememberPlayerMotionAllowed()
     val colors = queueRowColors(Theme.tokens.light, history = false)
     val historyColors = queueRowColors(Theme.tokens.light, history = true)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = QueueLogic.currentSectionIndex(history.size))
@@ -135,6 +136,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
             isAppearanceLightNavigationBars = Theme.tokens.light,
         ),
     ) {
+        QueueRowAppearance {
         Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -160,7 +162,8 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     item(key = "header-history") { SectionTitle(title(t("Ранее"), 0)) }
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
                         if (index > 0 && origins.startsGroup(index)) SectionTitle(t(origins.labelAt(index)))
-                        TrackRow(track, dense = dense, colors = historyColors,
+                        if (edit.choosing) SelectableQueueRow(track, index, edit, dense, historyColors, selectionMotion)
+                        else TrackRow(track, dense = dense, colors = historyColors,
                             actionSemantics = Modifier.semantics { stateDescription = queuePositionLabel(index, state.queue.size) },
                             onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) })
                     }
@@ -168,7 +171,8 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 if (current != null) {
                     item(key = "header-current") { SectionTitle(title(t("Сейчас играет"), state.pos)) }
                     item(key = "current") {
-                        TrackRow(current, onClick = {}, playing = true, dense = dense, colors = colors,
+                        if (edit.choosing) SelectableQueueRow(current, state.pos, edit, dense, colors, selectionMotion, playing = true)
+                        else TrackRow(current, onClick = {}, playing = true, dense = dense, colors = colors,
                             actionSemantics = Modifier.semantics { stateDescription = queuePositionLabel(state.pos, state.queue.size) })
                     }
                 }
@@ -177,7 +181,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
                         val position = state.pos + 1 + index
                         if (index > 0 && origins.startsGroup(position)) SectionTitle(t(origins.labelAt(position)))
-                        if (edit.choosing && position >= edit.start) {
+                        if (edit.choosing) {
                             Box(Modifier.drawWithContent {
                                 drawContent()
                                 val y = when (edit.target) {
@@ -187,7 +191,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                                 }
                                 drawLine(marker, Offset(0f, y), Offset(size.width, y), 4.dp.toPx())
                             }) {
-                                SelectableQueueRow(track, position, edit, dense, colors)
+                                SelectableQueueRow(track, position, edit, dense, colors, selectionMotion)
                             }
                         } else key(state.queueLayoutEpoch, state.pos, state.keepPartyHead && index == 0) {
                             UpcomingRow(
@@ -207,7 +211,16 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 }
             }
         }
+        }
     }
+}
+
+@Composable
+private fun QueueRowAppearance(content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        com.folzy.sonar.ui.components.LocalRowCovers provides com.folzy.sonar.features.settings.queueCovers(),
+        content = content,
+    )
 }
 
 internal fun queuePositionLabel(position: Int, total: Int): String =

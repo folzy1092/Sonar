@@ -110,7 +110,8 @@ fun TrackRow(
     val rowAlpha = rememberRowAlpha(track.ref, track.available)
     val secondary = colors?.secondary ?: Theme.textSecondary
     val durationColor = colors?.duration ?: if (grid) Theme.textSecondary else Theme.textTertiary
-    val motion = LocalCoverMotion.current
+    val showCover = LocalRowCovers.current
+    val motion = if (showCover) LocalCoverMotion.current else null
     val start = androidx.compose.runtime.remember(motion, track.ref, track.coverUrl) {
         if (motion == null) null else CoverPoint(track.ref, TrackRowStyle.coverRadius)
     }
@@ -153,7 +154,7 @@ fun TrackRow(
             horizontalArrangement = Arrangement.spacedBy(metrics.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverImage(
+            if (showCover) CoverImage(
                 track.coverUrl, metrics.cover, TrackRowStyle.coverRadius,
                 modifier = Modifier.coverStart(start).alpha(if (locked) 0.30f else colors?.coverAlpha ?: 1f),
                 onCover = start?.ready,
@@ -255,3 +256,6 @@ internal fun ExplicitBadge(tint: Color = Theme.textSecondary) {
         )
     }
 }
+
+/** Queue-scoped preference; other library rows retain their existing covers. */
+internal val LocalRowCovers = androidx.compose.runtime.compositionLocalOf { true }

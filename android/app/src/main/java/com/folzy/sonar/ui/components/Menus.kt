@@ -20,6 +20,7 @@ data class MenuItem(
     val onClick: () -> Unit,
     val selected: Boolean = false,
     val destructive: Boolean = false,
+    val enabled: Boolean = true,
 )
 
 @Composable
@@ -32,11 +33,12 @@ fun PopupMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<MenuItem>, m
     ) {
         for (item in items) {
             DropdownMenuItem(
+                enabled = item.enabled,
                 text = {
                     Text(
                         text = item.label,
                         style = TypeScale.body.style(),
-                        color = if (item.destructive) Theme.danger else Theme.text,
+                        color = if (!item.enabled) Theme.textSecondary.copy(alpha = 0.6f) else if (item.destructive) Theme.danger else Theme.text,
                     )
                 },
                 trailingIcon = if (item.selected) {

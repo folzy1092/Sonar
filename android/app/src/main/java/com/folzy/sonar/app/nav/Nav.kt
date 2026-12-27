@@ -57,6 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.features.player.PlayerSurfaceRole
+import com.folzy.sonar.features.player.playerSurface
+import com.folzy.sonar.features.player.rememberPlayerMotionAllowed
+import com.folzy.sonar.features.settings.SettingsEntry
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.root.Tab
@@ -97,6 +101,9 @@ sealed interface Route {
 
     @Serializable
     data object Settings : Route
+
+    @Serializable
+    data class SettingsPage(val pane: SettingsEntry) : Route
 
     @Serializable
     data object Services : Route
@@ -379,6 +386,7 @@ fun NavHost(
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val top = Page(tab, stacks.top(tab))
     val seek = remember { SeekableTransitionState(top) }
+    val motionAllowed = rememberPlayerMotionAllowed()
     val pages = rememberTransition(seek, label = "nav")
     val currentTop by rememberUpdatedState(top)
     val scope = rememberCoroutineScope()
@@ -399,7 +407,7 @@ fun NavHost(
     }
     pages.AnimatedContent(
         modifier = modifier.fillMaxSize(),
-        transitionSpec = { pageTransition(initialState, targetState) },
+        transitionSpec = { if (motionAllowed) pageTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None },
         contentKey = { it.key },
     ) { page ->
         holder.SaveableStateProvider(page.key) {
@@ -414,6 +422,7 @@ fun NavHost(
                     .then(if (page != top) Modifier.clearAndSetSemantics { } else Modifier)
                     .then(if (animating || page != top) Modifier.swallowTouches() else Modifier),
             ) {
+                com.folzy.sonar.ui.theme.MobilePageBackdrop()
                 val header = nested && !page.entry.route.isFullScreen
                 val glow = listGlowFor(page.entry.route)
                 if (glow != null) ListGlow(glow, Modifier.align(Alignment.TopStart), scroll = { slot.scroll })
@@ -429,6 +438,7 @@ fun NavHost(
                 }
                 if (header) {
                     NavHeader(
+                        settingsHeader = page.tab == Tab.profile && page.entry.route.hasSettingsHeader,
                         title = headerTitle(page.entry.route),
                         capsule = capsuleTitle(page.entry.route),
                         glow = glow,
@@ -450,9 +460,16 @@ private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
     }
 }
 
+private val Route.hasSettingsHeader get() = when (this) {
+    is Route.SettingsPage, Route.Services, Route.Stats, Route.Privacy, Route.Taste, Route.Subscription,
+    Route.Storage, Route.Updates, Route.Update, Route.AppIcon -> true
+    else -> false
+}
+
 /** Заголовок в шапке вложенного экрана; у страниц исполнителя и альбома своё крупное имя — шапка только с ‹. */
 @Composable
 private fun headerTitle(route: Route): String? = when (route) {
+    is Route.SettingsPage -> t(route.pane.title)
     Route.Services -> t("Сервисы")
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
@@ -479,19 +496,19 @@ private fun threadTitle(id: String): String? {
 }
 
 @Composable
-private fun NavHeader(title: String?, capsule: String?, glow: ListGlowSpec?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp) {
+private fun NavHeader(settingsHeader: Boolean, title: String?, capsule: String?, glow: ListGlowSpec?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp) {
     // шапка закрашена фоном, чтобы строки под ней не просвечивали; у страниц с цветом сверху поверх фона — тот же цвет,
     // он стоит наверху страницы, швов под строкой состояния нет (как `ListGlowStrip` на iPhone)
-    Box(Modifier.fillMaxWidth().background(Theme.background)) {
+    Box(Modifier.fillMaxWidth().then(if (settingsHeader) Modifier else Modifier.background(Theme.background))) {
         if (glow != null) {
             Box(Modifier.matchParentSize().clipToBounds()) { ListGlow(glow, Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true), scroll = { slot.scroll }) }
         }
-        NavHeaderRow(title, capsule, slot, onBack, statusBar)
+        NavHeaderRow(title, if (settingsHeader) title else capsule, slot, onBack, statusBar, settingsHeader)
     }
 }
 
 @Composable
-private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp) {
+private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp, settingsHeader: Boolean) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -500,7 +517,7 @@ private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onB
             .padding(horizontal = Sp.gutter),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleButton(R.drawable.ic_back, t("навигация::Назад"), onBack, size = Ctl.m, iconSize = 20.dp)
+        CircleButton(R.drawable.ic_back, t("навигация::Назад"), onBack, size = if (settingsHeader) 48.dp else Ctl.m, iconSize = 20.dp, chromeMaterial = settingsHeader)
         if (capsule != null) {
             // название страницы в капсуле, как у `HeaderTitleCapsule` iPhone
             Box(
@@ -508,7 +525,7 @@ private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onB
                     .padding(start = Sp.s3)
                     .weight(1f)
                     .height(Ctl.m)
-                    .background(Theme.raised, CircleShape)
+                    .then(if (settingsHeader) Modifier.playerSurface(PlayerSurfaceRole.Mini, CircleShape) else Modifier.background(Theme.raised, CircleShape))
                     .padding(horizontal = Sp.s4),
                 contentAlignment = Alignment.Center,
             ) {
@@ -559,7 +576,7 @@ internal fun Route.action(): Action = when (this) {
     Route.Home -> Action.HOME
     Route.Search -> Action.SEARCH
     Route.Library -> Action.LIBRARY
-    Route.Settings -> Action.SETTINGS
+    Route.Settings, is Route.SettingsPage -> Action.SETTINGS
     Route.Services -> Action.SERVICES
     Route.Stats -> Action.STATS
     Route.Storage -> Action.STORAGE
