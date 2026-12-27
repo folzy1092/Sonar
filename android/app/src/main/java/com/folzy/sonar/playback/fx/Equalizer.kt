@@ -34,6 +34,13 @@ class Equalizer : BaseAudioProcessor() {
     private var sampleRate = 0
     private var compensate = false
     private var monitor: EqMonitor? = null
+    private var profile: HeadphoneProfile? = null
+    private var space = 0
+    private var reverb = 0.0
+    private var processor: EffectProcessor? = null
+    @Volatile private var effects: SoundEffects? = null
+    @Volatile var supportedChannels: Int = 0
+        private set
     @Volatile private var audition: EqAudition? = null
 
     internal fun audition(value: EqAudition?) {
@@ -43,6 +50,14 @@ class Equalizer : BaseAudioProcessor() {
 
     internal fun configureCurve(state: com.folzy.sonar.playback.SoundState) {
         synchronized(lock) {
+            val correction = state.headphones.takeIf { state.headphoneOn }
+            if (space != state.space || reverb != state.reverb || profile != correction) {
+                audition(null)
+                profile = correction
+                space = state.space
+                reverb = state.reverb
+                rebuildEffects()
+            }
             if (gains == state.eqGains && enabled == state.eqEnabled && compensate == state.compensateEq) return
             audition(null)
             gains = EqMath.normalize(state.eqGains)
@@ -89,7 +104,9 @@ class Equalizer : BaseAudioProcessor() {
     override fun isActive(): Boolean = super.isActive()
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        supportedChannels = 0
         val encoding = inputAudioFormat.encoding
+        if (inputAudioFormat.channelCount !in 1..32 || inputAudioFormat.sampleRate <= 0) return AudioFormat.NOT_SET
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) return AudioFormat.NOT_SET
         isFloat = encoding == C.ENCODING_PCM_FLOAT
         channels = inputAudioFormat.channelCount
@@ -99,6 +116,11 @@ class Equalizer : BaseAudioProcessor() {
         fadeFrames = maxOf(1, (inputAudioFormat.sampleRate * .012).toInt())
         synchronized(lock) {
             sampleRate = inputAudioFormat.sampleRate
+            processor = if (channels in 1..2 && sampleRate in 8000..192000) {
+                supportedChannels = channels
+                EffectProcessor(sampleRate, channels)
+            } else null
+            rebuildEffects()
             rebuild()
         }
         return inputAudioFormat
@@ -110,6 +132,7 @@ class Equalizer : BaseAudioProcessor() {
         fading = null
         remaining = 0
         monitor?.reset()
+        processor?.reset()
     }
 
     override fun onReset() {
@@ -123,6 +146,9 @@ class Equalizer : BaseAudioProcessor() {
         audition(null)
         synchronized(lock) {
             sampleRate = 0
+            supportedChannels = 0
+            processor = null
+            effects = null
             plan = Plan.OFF
         }
     }
@@ -145,13 +171,41 @@ class Equalizer : BaseAudioProcessor() {
         }
         val current = applied ?: requested
         monitor?.begin(current.preamp, audition)
+        val fx = processor
+        val scene = effects
+        if (fx != null && scene != null) fx.begin(scene)
         when {
+            fx != null && fx.active -> processEffects(inputBuffer, output, current, fx)
             !current.isProcessing && fading == null && monitor?.settled != false -> output.put(inputBuffer)
             isFloat -> processFloat(inputBuffer, output, current)
             else -> processPcm16(inputBuffer, output, current)
         }
         monitor?.end()
         output.flip()
+    }
+
+    private fun rebuildEffects() {
+        effects = if (supportedChannels > 0) SoundEffects.plan(sampleRate, channels, space, reverb, profile) else null
+    }
+
+    private fun processEffects(input: ByteBuffer, output: ByteBuffer, plan: Plan, fx: EffectProcessor) {
+        val frame = channels * (if (isFloat) BYTES_FLOAT else BYTES_PCM16)
+        while (input.remaining() >= frame) {
+            val left = filter(fx.correct(read(input), 0), 0, plan)
+            val right = if (channels == 2) filter(fx.correct(read(input), 1), 1, plan) else 0f
+            fx.process(left, right)
+            write(output, fx.left)
+            if (channels == 2) write(output, fx.right)
+        }
+        // Не застревать на последнем неполном кадре повреждённой записи.
+        if (input.hasRemaining()) output.put(input)
+    }
+
+    private fun read(input: ByteBuffer) = if (isFloat) input.getFloat() else input.getShort() * PCM16_SCALE
+
+    private fun write(output: ByteBuffer, value: Float) {
+        if (isFloat) output.putFloat(value)
+        else output.putShort((value * PCM16_FULL).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
     }
 
     private fun processPcm16(input: ByteBuffer, output: ByteBuffer, plan: Plan) {

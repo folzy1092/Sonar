@@ -40,6 +40,7 @@ data class AudioSignal(
     val pitch: Boolean = false,
     val blend: Boolean = false,
     val original: Boolean = true,
+    val effectChannels: Int? = null,
 ) {
     fun decoded(hz: Int, mime: String?, speed: Float, pitched: Boolean, equalized: Boolean, mixing: Boolean) =
         copy(sampleRate = hz.takeIf { it > 0 }, rate = speed.takeIf { it.isFinite() && it > 0 },

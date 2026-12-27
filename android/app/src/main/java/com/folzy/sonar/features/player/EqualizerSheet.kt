@@ -199,6 +199,7 @@ internal fun EqualizerContent() {
             onSave = { naming = true },
             onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
         )
+        HeadphoneControls(prefs, sound)
         Column(
             Modifier
                 .padding(horizontal = Sp.gutter)

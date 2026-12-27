@@ -1,10 +1,11 @@
 package com.folzy.sonar.playback
 
-import com.folzy.sonar.core.share.LocalSettings
-
 import android.content.Context
 import android.content.SharedPreferences
+import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.playback.fx.HeadphoneProfile
+import com.folzy.sonar.playback.fx.SpaceParams
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,7 +38,14 @@ data class SoundState(
     val deckRate: Double? = null,
     val eqHeadroom: Boolean = false,
     val normalized: Boolean = false,
+    val reverb: Double = 0.0,
+    val space: Int = 0,
+    val headphones: HeadphoneProfile? = null,
+    val headphoneOn: Boolean = true,
 ) {
+    internal fun gated(locked: Boolean): SoundState =
+        if (locked && (reverb != 0.0 || space >= 3)) copy(reverb = 0.0, space = if (space >= 3) 0 else space) else this
+
     val compensateEq: Boolean get() = eqHeadroom && eqEnabled && !normalized
     /** Скорость, с которой дек играет на самом деле. */
     val exactRate: Double get() = deckRate ?: rate
@@ -130,6 +138,32 @@ class SoundPrefs(private val store: SoundStore) {
         store.putBoolean(EqMath.ENABLED_KEY, on)
     }
 
+    fun setSpace(value: Int) {
+        val space = value.coerceIn(0, SpaceParams.MAX)
+        LocalSettings.drop(SPACE_KEY)
+        store.putString(SPACE_KEY, space.toString())
+        mutableState.update { it.copy(space = space) }
+    }
+
+    fun setReverb(value: Double) {
+        if (!value.isFinite()) return
+        val amount = kotlin.math.round(value.coerceIn(0.0, 1.0) * 100) / 100
+        LocalSettings.drop(REVERB_KEY)
+        store.putString(REVERB_KEY, amount.toString())
+        mutableState.update { it.copy(reverb = amount) }
+    }
+
+    internal fun setHeadphones(value: HeadphoneProfile) {
+        store.putString(HeadphoneProfile.KEY, value.encode())
+        store.putBoolean(HeadphoneProfile.ON, true)
+        mutableState.update { it.copy(headphones = value, headphoneOn = true) }
+    }
+
+    internal fun setHeadphoneOn(value: Boolean) {
+        store.putBoolean(HeadphoneProfile.ON, value)
+        mutableState.update { it.copy(headphoneOn = value) }
+    }
+
     internal fun reloadProfile() {
         val next = load()
         profiles.reload(next.eqGains)
@@ -138,7 +172,13 @@ class SoundPrefs(private val store: SoundStore) {
 
     private fun load(): SoundState {
         val pitch = LocalSettings[PITCH_KEY] as? Double ?: store.getString(PITCH_KEY)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(SoundMath::clampPitch) ?: 0.0
+        fun number(key: String) = ((LocalSettings[key] as? Number)?.toDouble() ?: store.getString(key)?.toDoubleOrNull())
+            ?.takeIf { it.isFinite() } ?: 0.0
         return SoundState(
+            reverb = number(REVERB_KEY).coerceIn(0.0, 1.0),
+            space = number(SPACE_KEY).toInt().coerceIn(0, SpaceParams.MAX),
+            headphones = HeadphoneProfile.stored(store.getString(HeadphoneProfile.KEY)),
+            headphoneOn = store.getBoolean(HeadphoneProfile.ON, true),
             pitch = pitch,
             pitchLinked = LocalSettings[PITCH_LINKED_KEY] as? Boolean ?: store.getBoolean(PITCH_LINKED_KEY, false),
             eqGains = EqMath.parse(LocalSettings[EqMath.GAINS_KEY] as? String ?: store.getString(EqMath.GAINS_KEY).orEmpty()),
@@ -150,6 +190,8 @@ class SoundPrefs(private val store: SoundStore) {
 
     companion object {
         const val PREFS_NAME = "player"
+        const val SPACE_KEY = "audio.space"
+        const val REVERB_KEY = "player.reverb"
         const val HEADROOM_KEY = "audio.eq_headroom"
         const val PITCH_KEY = "player.pitch"
         const val PITCH_LINKED_KEY = "player.pitch_linked"

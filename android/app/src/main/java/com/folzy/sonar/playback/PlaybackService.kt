@@ -341,8 +341,8 @@ class PlaybackService : MediaLibraryService() {
         // Действует и при погашенном экране, без открытой страницы плейлиста.
         scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
         scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
-        scope.launch { com.folzy.sonar.core.account.FreeTestMode.owner.collect { refreshPlaylist() } }
-        scope.launch { SonarApp.account.state.collect { refreshPlaylist() } }
+        scope.launch { com.folzy.sonar.core.account.FreeTestMode.owner.collect { refreshPlaylist(); applySound() } }
+        scope.launch { SonarApp.account.state.collect { refreshPlaylist(); applySound() } }
         ContextCompat.registerReceiver(
             this, noisyRoute, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -421,7 +421,10 @@ class PlaybackService : MediaLibraryService() {
         eqProfiles.route(output)
     }
 
-    private fun soundFor(player: ExoPlayer, sound: SoundState): SoundState {
+    private fun soundFor(player: ExoPlayer, requested: SoundState): SoundState {
+        val sound = if (requested.space < 3 && requested.reverb == 0.0) requested else requested.gated(
+            com.folzy.sonar.core.account.DeepAccess.locked(com.folzy.sonar.core.account.SonarDeep.mine(SonarApp.account.user)),
+        )
         val ref = player.currentMediaItem?.mediaId ?: return sound
         val gains = eqProfiles.forDeck(ref)
         return if (sound.eqGains == gains) sound else sound.copy(eqGains = gains)
@@ -2084,6 +2087,7 @@ class PlaybackService : MediaLibraryService() {
         val sound = heardSound()
         return initial.decoded(format.sampleRate, format.containerMimeType, exo.playbackParameters.speed,
             exo.playbackParameters.pitch != 1f, sound.eqEnabled && sound.eqGains.any { it != 0.0 }, decks.blend.isActive)
+            .copy(effectChannels = fxByPlayer[exo]?.equalizer?.supportedChannels)
     }
 
     private fun actualAudioQuality(track: Track?): String? {

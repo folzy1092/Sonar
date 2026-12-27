@@ -1,6 +1,8 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.playback.fx.HeadphoneFilter
+import com.folzy.sonar.playback.fx.HeadphoneProfile
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -287,5 +289,30 @@ class EqProfilesTest {
         profiles.owner("server", "a")
         assertEquals(null, shown.session)
         assertEquals(EqMath.flat, shown.gains)
+    }
+
+    @Test fun sceneAndHeadphonesSurviveRestartAndFreeModeNeverErasesTheSelection() {
+        val storage = MemoryStore()
+        val profile = HeadphoneProfile("123456789abc", "Test", "Local", preamp = -4.5,
+            filters = listOf(HeadphoneFilter("PK", 500.0, .8, 2.0)))
+        val prefs = SoundPrefs(storage)
+        prefs.setSpace(24)
+        prefs.setReverb(.32)
+        prefs.setReverb(Double.NaN)
+        prefs.setHeadphones(profile)
+        val restored = SoundPrefs(storage)
+        val saved = restored.state.value
+        assertEquals(16, saved.space)
+        assertEquals(.32, saved.reverb)
+        assertTrue(saved.headphoneOn)
+        assertEquals(profile, saved.headphones)
+        assertEquals(saved, saved.gated(false))
+        assertEquals(saved.copy(space = 0, reverb = 0.0), saved.gated(true))
+        assertEquals(2, saved.copy(space = 2).gated(true).space)
+        assertEquals(saved, SoundPrefs(storage).state.value)
+        restored.setHeadphoneOn(false)
+        assertEquals(saved.copy(headphoneOn = false), SoundPrefs(storage).state.value)
+        restored.setHeadphones(profile)
+        assertEquals(saved, SoundPrefs(storage).state.value)
     }
 }

@@ -35,7 +35,7 @@ internal class SoundFx {
                 .build()
     }
 
-    /** Только эквалайзер, без изменения скорости и тона. */
+    /** AutoEq, эквалайзер, реверберация и пространство. Скорость и тон каждого дека сохраняются. */
     fun applyEqualizer(state: SoundState) {
         equalizer.configureCurve(state)
     }
