@@ -346,6 +346,8 @@ describe('BlendController', () => {
     expect(listenedMs).toBeGreaterThan(1000)
     // доведённый переход просят оценить
     expect(s.ctl.done?.kind).toBe(plan.kind)
+    expect(s.ctl.done?.choice.plan).toBe(plan)
+    expect(s.ctl.done?.stat).not.toHaveProperty('choice')
     expect(s.ctl.done?.to).toBe(s.ctl.current?.to)
     // сведения для суточной сводки: вид, длина, «бит в бит», темп и тон A/B, сдвиг тона — без названий и ref
     const stat = s.ctl.done!.stat

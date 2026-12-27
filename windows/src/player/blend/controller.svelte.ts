@@ -11,6 +11,7 @@ import type { TransitionStat } from '../../lib/telemetry'
 import { protectedPauseEnd, type VocalTiming } from './tail'
 import { fixedTempoRate, pitchAtUserRate, type FixedTempoTarget } from './fixed-tempo'
 import { barMs, type BlendKind, type BlendTiming, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
+import type { PreviewChoice } from './preview'
 import { newTraceId } from './trace'
 import { preferForPair, type PairBinding, type PairFeedback } from './pair-feedback'
 
@@ -261,7 +262,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Последняя ошибка фазы, мс (отладка). */
   phaseErrMs = $state(0)
   /** Последний доведённый переход (B стал текущим) — его просят оценить 👍/👎. Новый объект на каждый переход. */
-  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
+  done = $state.raw<{ from: T; to: T; kind: BlendKind; choice: PreviewChoice; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
   /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (lib/telemetry.ts). */
   onFallback: ((stat: TransitionStat) => void) | null = null
 
@@ -981,7 +982,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.promoted = true
     live.promotedRate = live.deckB!.el.playbackRate
     this.phase = 'promoting'
-    this.done = { feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
+    this.done = { choice:{ plan:p.plan, bpmA:p.anA.bpm, bpmB:p.anB.bpm }, feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     // B уже звучит: снимок до передачи показывает, в каком виде дек уходит плееру
     this.emit(live, 'PROMOTE_NEW_DECK_ACTIVATED', '', { active: ['A', 'A'] })
     const t0 = performance.now()

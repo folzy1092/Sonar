@@ -1,4 +1,4 @@
-import { api } from '../../lib/api'
+import { api, type Track } from '../../lib/api'
 import { onImportScopeChange } from '../../lib/import-scope'
 import { offline } from '../../lib/offline.svelte'
 import { player } from '../player.svelte'
@@ -31,12 +31,16 @@ export class ListeningSession {
     if (owner === this) owner = null
   }
 
-  async select(index: number, choices: PreviewChoice[]) {
+  async select(index: number, choices: PreviewChoice[], replay?: {from:Track; to:Track; current:() => boolean}) {
     if (index === this.index) return this.stop()
-    const next = player.blend.next
-    const bus = player.previewBus
+    const next = replay ?? player.blend.next
+    const bus = replay ? player.setPreviewBus : player.previewBus
+    const current = () => replay
+      ? replay.current() && bus === player.setPreviewBus && player.canRepeatPair([replay.from,replay.to])
+      : next === player.blend.next && bus === player.previewBus && player.blend.phase === 'planned' &&
+        player.blend.next?.plan === choices[0]?.plan
     const media = player.media
-    if (!bus || !media || !next || player.blend.phase !== 'planned' || next.plan !== choices[0]?.plan ||
+    if (!bus || !media || !next || !current() ||
       !choices[index] || ![next.from, next.to].every(t => t.available &&
         t.duration_ms > 0 && t.duration_ms <= 600_000 && offline.allows(t))) return this.stop()
     if (owner !== this) owner?.stop()
@@ -87,7 +91,7 @@ export class ListeningSession {
           signal.throwIfAborted()
         }
       }
-      if (next !== player.blend.next || player.previewBus !== bus || player.media !== media) return this.stop()
+      if (!current() || player.media !== media) return this.stop()
       this.output = new PreviewOutput(bus, versions, this.stop)
       this.loading = false
       this.output.switchTo(this.index, volume)

@@ -12,6 +12,7 @@ import { offline } from '../../lib/offline.svelte'
 import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
+import { BUILT_SET } from './set-map.svelte'
 import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
 import { fileReport, hiddenFiles, matches, replacement, type Replacement, type SetReport } from './set-builder-offline'
 import type { SetEnergy } from './set-builder-energy'
@@ -608,7 +609,7 @@ class SetBuilderStore {
       }
       settings.set('audio.blend', true)
       this.close()
-      await player.playList(list, 0, null, t('Сет · {name}', { name: open.name }))
+      await player.playList(list, 0, BUILT_SET, t('Сет · {name}', { name: open.name }))
     } finally {
       if (seq === this.#seq) this.validating = false
     }
