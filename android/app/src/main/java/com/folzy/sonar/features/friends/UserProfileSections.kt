@@ -88,7 +88,7 @@ internal fun NowListening(now: FriendProfile.Now, onPlay: () -> Unit) {
     }
 }
 
-/** «Схожесть»: процент и до восьми общих исполнителей. */
+/** Только данные, разрешённые в обе стороны. Никаких счётчиков отсутствующих разделов. */
 @Composable
 internal fun TasteCard(taste: ServerTaste) {
     Column(
@@ -98,11 +98,18 @@ internal fun TasteCard(taste: ServerTaste) {
         Text(t("Схожесть"), style = TypeScale.sub.style(), color = Theme.text)
         Text("${taste.percent}%", style = TypeScale.display.style(), color = Theme.text)
         if (taste.artists.isNotEmpty()) {
+            Text(t("Общие исполнители"), style = TypeScale.body.style(), color = Theme.text)
             Text(
                 taste.artists.take(FriendsLogic.TASTE_ARTISTS_SHOWN).joinToString(" · ") { it.name },
                 style = TypeScale.small.style(),
                 color = Theme.textSecondary,
             )
+        }
+        if (taste.tracks.isNotEmpty()) {
+            Text(t("Общие треки"), style = TypeScale.body.style(), color = Theme.text)
+            taste.tracks.forEach { track ->
+                Text("${track.title} · ${track.artist}", style = TypeScale.small.style(), color = Theme.textSecondary)
+            }
         }
     }
 }

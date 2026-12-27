@@ -2,6 +2,9 @@ package com.folzy.sonar.features.friends
 
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.account.Audience
+import com.folzy.sonar.core.social.ServerTaste
+import kotlinx.serialization.json.JsonElement
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.social.FriendMember
@@ -21,6 +24,20 @@ import kotlinx.coroutines.delay
 enum class FoundState { Friend, Requested, Add }
 
 object FriendsLogic {
+    /** Дополнительное ограничение, пока локальная правка приватности ещё не дошла до сервера.
+     * Если ответ содержит закрытый источник, его процент тоже использовать нельзя. */
+    fun allowedTaste(
+        result: ServerTaste?,
+        profile: FriendProfile?,
+        privacy: Map<String, JsonElement>,
+    ): ServerTaste? {
+        if (result == null || profile == null || result.percent !in 0..100) return null
+        val artists = profile.stats != null && Audience.of(privacy["privacy.stats"]).visibleToFriend(true)
+        val likes = profile.likes != null && Audience.of(privacy["privacy.likes"]).visibleToFriend(true)
+        if ((!artists && result.artists.isNotEmpty()) || (!likes && result.tracks.isNotEmpty())) return null
+        return result.takeIf { artists || likes }
+    }
+
     /** Поиск начинается с двух знаков ника (iPhone `cleanNick(query).count >= 2`). */
     const val SEARCH_MIN = 2
 

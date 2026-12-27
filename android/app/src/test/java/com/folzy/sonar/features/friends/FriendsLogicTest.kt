@@ -1,6 +1,8 @@
 package com.folzy.sonar.features.friends
 
 import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.social.ServerTaste
+import kotlinx.serialization.json.JsonPrimitive
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.social.FriendMember
 import com.folzy.sonar.core.social.FriendNow
@@ -15,6 +17,25 @@ import kotlin.test.assertTrue
 
 /** Чистая логика экранов друзей — те же правила, что в `FriendsScreens.swift` iPhone. */
 class FriendsLogicTest {
+    @Test
+    fun tasteFollowsPrivacyOfBothFriendsWithoutRecomputingFromLocalLikes() {
+        val both = FriendProfile("ann", stats = FriendProfile.Stats(2, 400, 1, 1, 1), likes = FriendProfile.Likes(2))
+        val artists = ServerTaste(42, "some", artists = listOf(ServerTaste.Artist("Duo")))
+        val likes = ServerTaste(50, "some", tracks = listOf(ServerTaste.TrackRow("sc:1", "Song", "Duo")))
+        val hideArtists = mapOf("privacy.stats" to JsonPrimitive("nobody"))
+        val hideLikes = mapOf("privacy.likes" to JsonPrimitive(false))
+        assertEquals(artists, FriendsLogic.allowedTaste(artists, both.copy(likes = null), hideLikes))
+        assertEquals(likes, FriendsLogic.allowedTaste(likes, both.copy(stats = null), hideArtists))
+        assertNull(FriendsLogic.allowedTaste(artists, both, hideArtists))
+        assertNull(FriendsLogic.allowedTaste(likes, both, hideLikes))
+        assertNull(FriendsLogic.allowedTaste(likes.copy(artists = artists.artists), both, hideLikes))
+        assertNull(FriendsLogic.allowedTaste(artists, both.copy(stats = null), emptyMap()))
+        assertNull(FriendsLogic.allowedTaste(likes, both.copy(likes = null), emptyMap()))
+        assertNull(FriendsLogic.allowedTaste(null, both, emptyMap()))
+        assertNull(FriendsLogic.allowedTaste(likes, null, emptyMap()))
+        assertNull(FriendsLogic.allowedTaste(likes.copy(tracks = emptyList()), both, hideLikes + hideArtists))
+    }
+
     private fun member(name: String, display: String = "") = FriendMember(name, display)
 
     private fun track(ref: String) = Track(ref = ref, title = ref, artist = "a")
