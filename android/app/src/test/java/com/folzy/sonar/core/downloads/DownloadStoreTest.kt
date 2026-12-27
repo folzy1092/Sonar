@@ -338,6 +338,80 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun manualPauseSurvivesNetworkAndPlaybackRecoveryUntilExplicitResume() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.schedule(true, "sc:3")
+        store.download((1..3).map { track("sc:$it") })
+        poll { fetcher.running.get() == 1 }
+        assertEquals(listOf("sc:3"), fetcher.requested.toList())
+        store.pauseByUser(true)
+        poll { fetcher.aborted.get() == 1 && store.states.value.values.all { it == DownloadState.Queued } }
+        store.audioWaiting(true)
+        store.resume()
+        store.schedule(true, "sc:2")
+        store.audioWaiting(false)
+        store.resume()
+        settle()
+        assertTrue(store.paused.value)
+        assertEquals(1, fetcher.entered.get())
+        store.pauseByUser(false)
+        poll { fetcher.entered.get() == 2 }
+        assertEquals("sc:2", fetcher.requested.last())
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(1, fetcher.peak.get())
+        assertFalse(store.paused.value)
+    }
+
+    @Test
+    fun constrainedWaveAndManualStoresShareOneSlotEvenWhenCancelledBeforeAcquisition() {
+        val fetcher = FakeFetcher(gated = true)
+        val slot = DownloadSlots()
+        fun limited(dir: File) = DownloadStore(fetcher, dir, scope, isOffline = { false }, limitedSlot = slot)
+            .apply { load(); schedule(true, null) }
+        val store = limited(directory)
+        val wave = limited(File(directory.parentFile, "wave"))
+        store.download(track("sc:manual"))
+        poll { fetcher.running.get() == 1 }
+        wave.download(track("sc:next"))
+        settle()
+        assertEquals(1, fetcher.entered.get())
+        assertEquals(DownloadState.Queued, wave.state("sc:next"))
+        wave.audioWaiting(true)
+        store.pauseByUser(true)
+        poll { fetcher.running.get() == 0 }
+        wave.audioWaiting(false)
+        poll { fetcher.running.get() == 1 }
+        assertEquals("sc:next", fetcher.requested.last())
+        store.pauseByUser(false)
+        fetcher.open = true
+        poll { wave.isDownloaded("sc:next") && store.isDownloaded("sc:manual") }
+        assertEquals(1, fetcher.peak.get())
+        assertEquals(1, fetcher.requested.count { it == "sc:next" })
+    }
+
+    @Test
+    fun pendingPauseDoesNotMoveToAnotherUser() {
+        val fetcher = FakeFetcher(gated = true)
+        val user = AtomicInteger(1)
+        val store = DownloadStore(fetcher, directory, scope, isOffline = { false }, owner = { user.get().toLong() })
+        store.load()
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        store.pauseByUser(true)
+        poll { fetcher.running.get() == 0 }
+        user.incrementAndGet()
+        store.accountChanged()
+        assertFalse(store.paused.value)
+        assertTrue(store.states.value.isEmpty())
+        fetcher.open = true
+        store.download(track("sc:2"))
+        poll { store.isDownloaded("sc:2") }
+        assertFalse(store.isDownloaded("sc:1"))
+    }
+
+    @Test
     fun constrainedQueueSelectsOnlyRequestedNextAndRestoresSlots() {
         val fetcher = FakeFetcher(gated = true)
         val allowed = java.util.concurrent.atomic.AtomicBoolean(false)

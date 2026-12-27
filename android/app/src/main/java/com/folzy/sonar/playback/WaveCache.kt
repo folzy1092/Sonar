@@ -46,10 +46,14 @@ class WaveCache(
     private var lastNetwork = network.value
 
     init {
+        store.schedule(network.value.limited, null)
         scope.launch {
             network.collect { state ->
                 val changed = synchronized(lock) { (state != lastNetwork).also { lastNetwork = state } }
-                if (changed) reapply()
+                if (changed) {
+                    store.schedule(state.limited, synchronized(lock) { lastUpcoming.firstOrNull()?.ref })
+                    reapply()
+                }
             }
         }
     }

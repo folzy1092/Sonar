@@ -75,10 +75,11 @@ sealed interface DownloadAllPlan {
 internal data class DownloadSummary(
     val total: Int, val ready: Int, val active: Int, val queued: Int, val failed: List<Track>,
 ) {
-    fun text(wifi: Boolean, offline: Boolean): String = buildList {
+    fun text(wifi: Boolean, offline: Boolean, paused: Boolean = false): String = buildList {
         add(t("Скачано {ready} из {total}", mapOf("ready" to ready.toString(), "total" to total.toString())))
         if (active > 0) add(t("Скачивается…") + " " + active)
         if (queued > 0) add(when {
+            paused -> t("Пауза")
             offline -> t("В очереди на скачивание")
             wifi -> t("Ждёт Wi-Fi")
             else -> t("В очереди")

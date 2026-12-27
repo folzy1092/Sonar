@@ -86,7 +86,8 @@ internal fun DownloadReport(tracks: List<Track>, modifier: Modifier = Modifier, 
     } }
     val summary = remember(tracks, ready, kinds) { DownloadAllLogic.summary(tracks, ready, kinds) }
     if (summary.ready + summary.active + summary.queued + summary.failed.size == 0) return
-    val text = summary.text(!network.isUnmetered && store.waitingForWifi, offline)
+    val paused by store.paused.collectAsState()
+    val text = summary.text(!network.isUnmetered && store.waitingForWifi, offline, paused)
     if (summary.failed.isEmpty() || offline) {
         HintCard(R.drawable.ic_download, text, modifier)
     } else {

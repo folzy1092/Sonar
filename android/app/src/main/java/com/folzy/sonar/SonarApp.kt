@@ -394,6 +394,7 @@ class SonarApp : Application() {
             fetcher = CoreDownloadFetcher(musicCore),
             directory = downloadsDir,
             scope = downloadScope,
+            limitedSlot = limitedDownloadSlot,
             mayStart = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
             owner = { accountStore.ownerGeneration.value },
         ).also { store ->
@@ -411,6 +412,7 @@ class SonarApp : Application() {
             fetcher = CoreDownloadFetcher(musicCore),
             directory = File(filesDir, WAVE_CACHE_DIR),
             scope = downloadScope,
+            limitedSlot = limitedDownloadSlot,
             mayStart = { networkStatus.isUnmetered },
         ).also { downloadScope.launch(Dispatchers.IO) { it.load() } }
         WaveCache(
@@ -776,6 +778,7 @@ class SonarApp : Application() {
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val limitedDownloadSlot = com.folzy.sonar.core.downloads.DownloadSlots()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1011,12 +1014,17 @@ class SonarApp : Application() {
                 launch {
                     network.state.map { it.isOnline }.distinctUntilChanged().collect { offline.networkChanged(it) }
                 }
+                val heldForAudio = kotlinx.coroutines.flow.MutableStateFlow(false)
                 launch {
                     PlaybackService.state.map { it.isLoading || it.waitingForAudio }.distinctUntilChanged().collectLatest { waiting ->
                         if (waiting) delay(750)
                         store.audioWaiting(waiting)
-                        waveCache.audioWaiting(waiting)
+                        heldForAudio.value = waiting
                     }
+                }
+                launch {
+                    combine(heldForAudio, store.paused) { audio, paused -> audio || paused }
+                        .distinctUntilChanged().collect { waveCache.audioWaiting(it) }
                 }
                 launch {
                     val playback = PlaybackService.state.map {

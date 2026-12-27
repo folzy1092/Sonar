@@ -25,7 +25,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -97,6 +101,25 @@ sealed interface DownloadState {
     data class Failed(val reason: String) : DownloadState
 }
 
+/** Смена сети не обрывает начатый файл. На медленном канале ждём и те передачи,
+ * которые стартовали ещё на быстром. Слот один на скачанное и подкачку волны. */
+class DownloadSlots {
+    private val serial = Mutex()
+    private val inFlight = MutableStateFlow(0)
+
+    internal suspend fun run(limited: Boolean, transfer: suspend () -> Unit) {
+        if (limited) serial.withLock {
+            inFlight.first { it == 0 }
+            transferCounted(transfer)
+        } else transferCounted(transfer)
+    }
+
+    private suspend fun transferCounted(transfer: suspend () -> Unit) {
+        inFlight.update { it + 1 }
+        try { transfer() } finally { inFlight.update { it - 1 } }
+    }
+}
+
 class DownloadStore(
     private val fetcher: DownloadFetcher,
     val directory: File,
@@ -108,6 +131,8 @@ class DownloadStore(
     /** Качать ли обложку рядом с треком (у короткой памяти последних треков — нет). */
     private val fetchesCovers: Boolean = true,
     private val owner: () -> Long = { 0L },
+    /** В слабой сети один и тот же слот делят заказанные файлы и кэш волны. */
+    private val limitedSlot: DownloadSlots = DownloadSlots(),
 ) {
     @Serializable
     data class Entry(
@@ -161,6 +186,20 @@ class DownloadStore(
     private var limited = false
     private var buffering = false
     private var nextRef: String? = null
+    private val userPause = MutableStateFlow(false)
+    internal val paused = userPause.asStateFlow()
+
+    /** Пауза относится к этой очереди. Возврат сети и конец буферизации её не снимают. */
+    internal fun pauseByUser(pause: Boolean) {
+        val jobs = synchronized(lock) {
+            accountChanged()
+            if (userPause.value == pause || pause && progress.isEmpty()) return
+            userPause.value = pause
+            if (pause) tasks.values.toList() else emptyList()
+        }
+        jobs.forEach { it.cancel() }
+        if (!pause) pump()
+    }
 
     /** Меняем только порядок уже заказанных файлов. Активную загрузку не начинаем заново. */
     internal fun schedule(constrained: Boolean, next: String?) {
@@ -184,6 +223,7 @@ class DownloadStore(
 
     /** Качаются сейчас. */
     private val active = HashSet<String>()
+    private val running = HashSet<String>()
 
     /** Задачи, что качают сейчас: «Удалить» рвёт загрузку сразу, а не ждёт её конца. */
     private val tasks = HashMap<String, Job>()
@@ -329,6 +369,11 @@ class DownloadStore(
     fun download(track: Track, silent: Boolean = false) {
         val user = owner()
         if (afterLoad { if (owner() == user) download(track, silent) }) return
+        enqueue(track, user, silent)
+        pump()
+    }
+
+    private fun enqueue(track: Track, user: Long, silent: Boolean) {
         val ref = track.ref
         synchronized(lock) {
             accountChanged()
@@ -354,7 +399,6 @@ class DownloadStore(
             if (!resurrected) pending.add(track)
             publish()
         }
-        pump()
     }
 
     /** Проверенный набор добавляем одной публикацией. Вызывать на IO после load(), затем resume(). */
@@ -388,10 +432,12 @@ class DownloadStore(
     fun download(tracks: List<Track>, silent: Boolean = false) {
         val user = owner()
         if (afterLoad { if (owner() == user) download(tracks, silent) }) return
+        // До первого pump виден весь заказ, в том числе следующий трек в конце списка.
         for (track in tracks.distinctBy { it.ref }) {
             if (owner() != user) break
-            download(track, silent)
+            enqueue(track, user, silent)
         }
+        pump()
     }
 
     /** Сеть вернулась / офлайн выключили / сняли «только Wi-Fi» — продолжить очередь. */
@@ -411,20 +457,29 @@ class DownloadStore(
             val job = synchronized(lock) {
                 accountChanged()
                 val slots = if (limited) 1 else DownloadPlan.PARALLEL
-                if (buffering || !scope.isActive || active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
+                if (userPause.value || buffering || !scope.isActive || active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
                 val priority = nextRef?.let { ref -> pending.indexOfFirst { it.ref == ref } } ?: -1
                 val track = pending.removeAt(priority.coerceAtLeast(0))
                 active.add(track.ref)
                 var started = false
+                val shared = limited
                 scope.launch(io, start = CoroutineStart.LAZY) {
-                    started = true
-                    run(track)
+                    limitedSlot.run(shared) {
+                        currentCoroutineContext().ensureActive()
+                        synchronized(lock) {
+                            started = true
+                            running.add(track.ref)
+                            publish()
+                        }
+                        run(track)
+                    }
                 }.also { next ->
                     tasks[track.ref] = next
                     // Отменить можно и между выбором трека и job.start(). Тогда finally внутри задачи не вызовется.
                     next.invokeOnCompletion {
                         synchronized(lock) {
                             if (!started && !cancelled.remove(track.ref) && progress.containsKey(track.ref)) requeueFirst(track)
+                            running.remove(track.ref)
                             active.remove(track.ref)
                             tasks.remove(track.ref)
                             lastPublished.remove(track.ref)
@@ -749,10 +804,11 @@ class DownloadStore(
 
     /** Выложить снимки наружу. Зовётся под `lock`. */
     private fun publish() {
+        if (progress.isEmpty()) userPause.value = false
         downloadedFlow.value = downloadedList
         val next = HashMap<String, DownloadState>()
         for ((ref, value) in progress) {
-            next[ref] = if (ref in active) DownloadState.Downloading(value) else DownloadState.Queued
+            next[ref] = if (ref in running) DownloadState.Downloading(value) else DownloadState.Queued
         }
         for ((ref, reason) in failed) next.putIfAbsent(ref, DownloadState.Failed(reason))
         statesFlow.value = next
