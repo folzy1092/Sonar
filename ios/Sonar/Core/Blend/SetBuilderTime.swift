@@ -79,6 +79,14 @@ enum SetBuilderTime {
         let skipped: Double
     }
 
+    /// Так же, как BlendController.prepare: повтор с лимитом среза остаётся частью
+    /// автоматического выбора. Ручной режим и запись короче minTrackMs сюда не попадают.
+    private static func pauseEnd(_ left: SetTimeTrack, _ right: SetTimeTrack, _ settings: BlendSettings) -> Double? {
+        guard settings.type == .auto, settings.timing == .auto, right.analysis != nil,
+              let a = left.analysis, a.durationMs >= BlendController.minTrackMs else { return nil }
+        return BlendTailAnalysis.protectedPauseEnd(a)
+    }
+
     private static func transition(_ left: SetTimeTrack, _ right: SetTimeTrack, cursor: Double,
                                    settings: BlendSettings) -> Transition? {
         guard let a = left.analysis, let b = right.analysis, a.durationMs >= BlendController.minTrackMs else { return nil }
@@ -88,9 +96,10 @@ enum SetBuilderTime {
                             ratings: settings.ratings, timing: settings.timing,
                             vocalsA: settings.timing == .cutLimit ? nil : left.vocals,
                             vocalsB: settings.timing == .auto ? right.vocals : nil, heldTempo: true)
+        let pause = pauseEnd(left, right, settings)
         func firstPlan(_ options: PlanOpts) -> TransitionPlan? {
             BlendPlanner.plan(a, b, opts: options).first {
-                BlendController.ahead($0, a, b, posMs: cursor, rateA: left.rate)
+                $0.outMs >= (pause ?? 0) && BlendController.ahead($0, a, b, posMs: cursor, rateA: left.rate)
             }
         }
         var chosen = firstPlan(opts)
@@ -111,7 +120,10 @@ enum SetBuilderTime {
         return Transition(plan: plan, next: next, delta: delta, overlap: overlap, skipped: skipped)
     }
 
-    private static func fallback(_ a: SetTimeTrack, _ b: SetTimeTrack, cursor: Double, crossfadeMs: Double) -> Double {
+    private static func fallback(_ a: SetTimeTrack, _ b: SetTimeTrack, cursor: Double,
+                                 settings: BlendSettings, crossfadeMs: Double) -> Double {
+        // Контроллер резервирует до 12 реальных секунд на запасной кроссфейд.
+        if let pause = pauseEnd(a, b, settings), a.durationMs - pause <= 12_000 * a.rate { return 0 }
         let span = Fades.overlapSpan(seconds: crossfadeMs / 1000, outgoing: a.durationMs / 1000,
                                      incoming: b.durationMs / 1000)
         return min(span * 1000, (a.durationMs - cursor) / a.rate)
@@ -142,7 +154,7 @@ enum SetBuilderTime {
                 continue
             }
             let blend = transition(a, b, cursor: cursor, settings: settings)
-            let span = blend == nil ? fallback(a, b, cursor: cursor, crossfadeMs: crossfadeMs) : 0
+            let span = blend == nil ? fallback(a, b, cursor: cursor, settings: settings, crossfadeMs: crossfadeMs) : 0
             result.append(point(from, to, a, blend, span))
             cursor = blend?.next ?? span * b.rate
         }
@@ -228,7 +240,7 @@ enum SetBuilderTime {
             let blend = previous.flatMap { transition($0, track, cursor: cursor, settings: settings) }
             var fallback = 0.0
             if blend == nil, let previous {
-                fallback = Self.fallback(previous, track, cursor: cursor, crossfadeMs: crossfadeMs)
+                fallback = Self.fallback(previous, track, cursor: cursor, settings: settings, crossfadeMs: crossfadeMs)
             }
             let delta = blend?.delta ?? own - fallback
             guard delta.isFinite, delta > 0 else { continue }
