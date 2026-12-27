@@ -167,20 +167,21 @@ struct TrackSheet: View {
                         }
                         if engine.fixedTempoActive {
                             SheetMenuRow(icon: .wave, title: t("Выйти из режима темпа"),
-                                         subtitle: engine.fixedTempoBpm.map { t("В темпе трека · {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("В темпе трека")) {
+                                         subtitle: engine.fixedTempoBpm.map { t("От {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("Подбор по звучанию")) {
                                 engine.endFixedTempo()
                                 done(nil)
                             }
-                        } else {
+                        }
+                        if !engine.fixedTempoActive || !isCurrent || tempoSearching {
                             SheetMenuRow(icon: .wave, title: t(tempoSearching ? "Отменить подбор по темпу" : "В темпе трека"),
-                                         subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подборка похожего")) {
+                                         subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подбор по звучанию")) {
                                 if tempoSearching {
                                     // отмена кнопкой этого листа: итога не будет, закрывать по нему лист не нужно
                                     tempoCancelledHere = true
                                     engine.cancelFixedTempo()
                                 } else {
                                     guard permitted() else { return }
-                                    engine.startFixedTempo(from: track)
+                                    engine.startFixedTempo(from: track, occurrence: item.occurrence)
                                 }
                             }
                         }

@@ -51,7 +51,7 @@ struct BlendSheet: View {
     private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
 
     /// Сведение — функция Sonar Deep (`SonarDeep.mine`, с режимом тестирования Free); волна в фиксированном темпе — нет.
-    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) && engine.fixedTempoBpm == nil }
+    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) }
 
     @ViewBuilder
     private var details: some View {

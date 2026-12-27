@@ -20,7 +20,7 @@ enum RoomContext {
 struct RoomQueueReturn {
     /// Только в памяти. В комнату и в синхронизацию эти значения не попадают.
     struct Tempo {
-        let fixed: BlendFixedTempoTarget?
+        let fixed: FixedTempoSelection?
         let manual: Float?
 
         /// Сохранённый звук берём из библиотеки заново. Разовая скорость остаётся у того же вхождения.

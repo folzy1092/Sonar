@@ -536,9 +536,9 @@ final class RoomPlaybackTests: XCTestCase {
     }
 
     func testPersonalTempoIsScopedToRestoredRowAndSoundChipOmitsInactiveSettings() throws {
-        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 0.9))
+        let target = try XCTUnwrap(FixedTempoSelection(seed: BlendFixtures.track("sc:1", bpm: 120), expectedRef: "sc:1"))
         let tempo = RoomQueueReturn.Tempo(fixed: target, manual: 0.9)
-        XCTAssertEqual(tempo.fixed?.bpm, 108)
+        XCTAssertEqual(tempo.fixed?.bpm, 120)
         XCTAssertEqual(tempo.rate(moved: false, hasTrackSound: false), 0.9)
         XCTAssertNil(tempo.rate(moved: true, hasTrackSound: false))
         XCTAssertNil(tempo.rate(moved: false, hasTrackSound: true))
@@ -551,11 +551,11 @@ final class RoomPlaybackTests: XCTestCase {
     func testRoomReturnIsBoundToAccountAndContextAndPreservesDuplicate() {
         let saved = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A"), makeTrack("sc:1", "B"), makeTrack("sc:3", "C")],
             order: [2, 1, 0], pos: 1, position: 31, context: "Личное", shuffle: true, repeatMode: .off, autoRefs: [])
-        let fixed = BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 1.25)
+        let fixed = FixedTempoSelection(seed: BlendFixtures.track("sc:1", bpm: 120), expectedRef: "sc:1")
         let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved, tempo: .init(fixed: fixed, manual: 0.9))
         let playback = before.personalPlayback(account: "me", roomID: "r1", context: "room:r1")
         XCTAssertEqual(playback?.snapshot.current?.artist, "B")
-        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 150)
+        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 120)
         XCTAssertEqual(playback?.tempo?.manual, 0.9)
         XCTAssertNil(before.personalPlayback(account: "other", roomID: "r1", context: "room:r1"))
         XCTAssertNil(before.personalPlayback(account: "me", roomID: "r2", context: "room:r2"))
