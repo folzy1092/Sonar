@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.player.blend
 
 import com.folzy.sonar.playback.blend.SetPair
+import com.folzy.sonar.playback.blend.PlainReason
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -187,6 +188,7 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
     val next = playback.upcoming.firstOrNull()
     val a = current?.ref
     val b = next?.ref
+    val plain = blend.plainReason(a, b)
     val card = remember(blend, playback.repeat, a, b, sound.rate, tick) {
         BlendView.card(
             BlendView.CardInput(
@@ -196,7 +198,7 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
                 b = b,
                 stateA = a?.let(hub::state) ?: BlendAnalysisState.NONE,
                 stateB = b?.let(hub::state) ?: BlendAnalysisState.NONE,
-                failed = a != null && b != null && blend.failed,
+                failed = a != null && b != null && (blend.failed || plain != null),
                 next = blend.next,
                 anA = a?.let(hub::peek),
                 anB = b?.let(hub::peek),
@@ -210,7 +212,12 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
         if (card is BlendView.Card.Plan) {
             PlanLines(BlendScreensLogic.planLines(card.card, current?.title.orEmpty(), next?.title.orEmpty()))
         } else {
-            BlendScreensLogic.stateLine(card)?.let { Text(it, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text) }
+            val line = when (plain.takeIf { card == BlendView.Card.NoPlan }) {
+                PlainReason.Pause -> t("Сохраняем паузу в конце трека. Переход без наложения.")
+                PlainReason.Output -> t("Следующий трек не удалось подготовить для сведения. Переход без наложения.")
+                null -> BlendScreensLogic.stateLine(card)
+            }
+            line?.let { Text(it, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text) }
             if (buttons.retry) FailureLines(listOfNotNull(a, b), showDev)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {

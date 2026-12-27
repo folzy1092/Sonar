@@ -159,6 +159,10 @@ internal interface DecksHost {
 }
 
 /** Что экран сведения читает с плеера (то, что на iPhone — `engine.blend`). */
+enum class PlainReason { Pause, Output }
+
+data class PlainTransition(val from: String, val to: String, val reason: PlainReason)
+
 data class BlendUiState(
     val on: Boolean = false,
     val phase: BlendPhase = BlendPhase.IDLE,
@@ -170,7 +174,11 @@ data class BlendUiState(
     /** Для текущей пары планировщик не нашел подходящего момента. Ошибка загрузки или вывода B — другая причина. */
     val failed: Boolean = false,
     val alternate: com.folzy.sonar.core.blend.TransitionPlan? = null,
-)
+    val plain: PlainTransition? = null,
+) {
+    fun plainReason(a: String?, b: String?): PlainReason? =
+        plain?.takeIf { it.from == a && it.to == b }?.reason
+}
 
 internal class ServiceDecks(
     private val host: DecksHost,
@@ -633,6 +641,14 @@ internal class ServiceDecks(
             done = blend.done,
             phaseErrMs = blend.phaseErrMs,
             failed = track != null && upcoming != null && blend.noMomentFor(track.ref, upcoming.ref),
+            plain = when {
+                track == null || upcoming == null -> null
+                blend.preservesPauseFor(track.ref, upcoming.ref) ->
+                    PlainTransition(track.ref, upcoming.ref, PlainReason.Pause)
+                blend.failedOutputFor(track.ref, upcoming.ref) || failedFade == (track.ref to upcoming.ref) ->
+                    PlainTransition(track.ref, upcoming.ref, PlainReason.Output)
+                else -> null
+            },
         )
     }
 

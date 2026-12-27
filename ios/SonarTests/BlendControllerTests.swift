@@ -930,6 +930,17 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(s.deckA.isPaused)
     }
 
+    func testDirectHLSDoesNotAdvertiseAnOverlappingTransition() throws {
+        let s = Rig(.init(loadDelaySec: 12))
+        try s.toPreroll()
+        s.ctl.invalidateHandoff("нет_PCM_HLS")
+        XCTAssertEqual(s.ctl.plainTransitionHint("a", "b"), "Следующий трек идёт потоком HLS и начнётся без наложения")
+        XCTAssertNil(s.ctl.plainTransitionHint("a", "c"))
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertTrue(s.promoted.isEmpty)
+    }
+
     func testClockMovesWithoutOutputKeepsAAndFallsBackOnce() throws {
         let s = Rig()
         try s.toPreroll()
@@ -946,6 +957,7 @@ final class BlendControllerTests: XCTestCase {
 
         try s.until(maxSec: 2) { !s.plainNext.isEmpty }
         XCTAssertEqual(s.ctl.phase, .fallback)
+        XCTAssertEqual(s.ctl.plainTransitionHint("a", "b"), "Следующий трек не удалось подготовить для сведения. Переход без наложения.")
         XCTAssertEqual(s.plainNext.count, 1)
         XCTAssertTrue(s.plainNext.first === b)
         XCTAssertTrue(b.isPaused)

@@ -352,7 +352,8 @@ final class BlendController {
     @ObservationIgnored private(set) var traceStartedAt = 0.0
     /// События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`.
     @ObservationIgnored private(set) var traceActive = false
-    @ObservationIgnored private var failed: String?
+    private var failed: String?
+    private var directHLSFailure = false
     @ObservationIgnored private weak var failedDeckA: (any BlendDeckControl)?
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
@@ -612,7 +613,19 @@ final class BlendController {
         (failedDeckA != nil && failed == "\(a)>\(b)") || noPlan?.pair == "\(a)>\(b)"
     }
 
-    private func rememberFailure(_ pair: Pair) {
+    func plainTransitionHint(_ a: String, _ b: String) -> String? {
+        let key = "\(a)>\(b)"
+        if failedDeckA != nil && failed == key {
+            return directHLSFailure ? "Следующий трек идёт потоком HLS и начнётся без наложения" : "Следующий трек не удалось подготовить для сведения. Переход без наложения."
+        }
+        if let noPlan, noPlan.pair == key, noPlan.preservePause {
+            return "Сохраняем паузу в конце трека. Переход без наложения."
+        }
+        return nil
+    }
+
+    private func rememberFailure(_ pair: Pair, directHLS: Bool = false) {
+        directHLSFailure = directHLS
         failed = pair.pairKey
         failedDeckA = pair.deckA
     }
@@ -1238,7 +1251,7 @@ final class BlendController {
 
     private func fallBackToPlainNext(_ reason: String) {
         guard let pair, let l = live, !l.promoted else { return }
-        rememberFailure(pair)
+        rememberFailure(pair, directHLS: reason == "нет_PCM_HLS")
         flushStalls(l)
         fail(reason)
         restoreOutgoing(pair, l)

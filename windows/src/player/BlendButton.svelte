@@ -99,6 +99,7 @@
     })
   })
 
+  const straight = $derived(a && b ? player.blend.straightReason(a.ref, b.ref) : null)
   const STATE_TEXT: Record<string, string> = {
     idle: 'Ничего не играет',
     repeat: 'Повтор трека: сведение не работает',
@@ -437,7 +438,9 @@
                   </div>
                 {/if}
               {:else}
-                <span class="state">{t(STATE_TEXT[card.state])}</span>
+                <span class="state">{card.state === 'no-plan' && straight
+                  ? straight === 'pause' ? t('Сохраняем паузу в конце трека. Переход без наложения.') : t('Следующий трек не удалось подготовить для сведения. Переход без наложения.')
+                  : t(STATE_TEXT[card.state])}</span>
               {/if}
             </div>
           {/key}

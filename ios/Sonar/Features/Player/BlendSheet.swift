@@ -138,13 +138,17 @@ struct BlendSheet: View {
     }
 
     private var nextCard: some View {
-        let card = BlendView.card(cardInput)
+        let input = cardInput
+        let card = BlendView.card(input)
+        let plainHint: String? = if card == .noPlan, let a = input.a, let b = input.b {
+            engine.blend.plainTransitionHint(a, b)
+        } else { nil }
         let previewMs = engine.blend.previewAtMs()
         return VStack(alignment: .leading, spacing: 10) {
             label(t("Следующий переход"))
             if case .plan(let plan) = card {
                 planLines(plan)
-            } else if let state = card.stateText {
+            } else if let state = plainHint ?? card.stateText {
                 Text(t(state))
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.text)

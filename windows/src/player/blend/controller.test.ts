@@ -1043,6 +1043,8 @@ describe('Windows handoff waits for the incoming media clock after the final see
     await s.advance(0.6)
     expect(s.ctl.phase).toBe('fallback')
     expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.ctl.straightReason('a', 'b')).toBe('output')
+    expect(s.ctl.straightReason('a', 'c')).toBeNull()
     expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
     expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
     expect(fallback).toHaveBeenCalledTimes(1)
@@ -1286,6 +1288,7 @@ it('не заменяет защищённую паузу выбором CutLimi
   s.deckA.el.currentTime = 60
   await s.advance(STEP)
   expect(s.ctl.next).toBeNull()
+  expect(s.ctl.straightReason('a', 'b')).toBe('pause')
   expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
   expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
   s.setEnabled(false)

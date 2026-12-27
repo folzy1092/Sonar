@@ -575,9 +575,13 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** A plays out; player takes the existing ordinary `ended` → `next` path. */
   needsStraightHandoff(a: string, b: string): boolean {
+    return this.straightReason(a, b) !== null
+  }
+
+  straightReason(a: string, b: string): 'pause' | 'output' | null {
     const key = a + '>' + b
-    if (this.noPlan?.pair === key && this.noPlan.preservePause) return true
-    return this.straightFallback === `${a}>${b}`
+    if (this.noPlan?.pair === key && this.noPlan.preservePause) return 'pause'
+    return this.straightFallback === key ? 'output' : null
   }
 
   private prerollDue(posMs: number): boolean {
