@@ -51,7 +51,7 @@ class Remote {
     })
     onRemoteCommand((raw) => {
       const cmd = parseCommand(raw)
-      if (!cmd || privateSession.active) return
+      if (!cmd || player.privatePlayback) return
       const entries = this.sentEntries
       const current = captureCommand()
       this.chain = this.chain
@@ -133,7 +133,7 @@ class Remote {
   }
 
   private snapshot(): RemoteState {
-    if (privateSession.active) return buildState({
+    if (player.privatePlayback) return buildState({
       current: null, positionMs: 0, durationMs: 0, playing: false, volume: 0, repeat: 'off',
       shuffle: false, liked: false, upNext: [], contextTitle: null,
     }, Date.now())
@@ -171,7 +171,7 @@ class Remote {
   }
 
   async run(cmd: RemoteCommand, entries = this.sentEntries) {
-    if (this.buildBlocked || privateSession.active) return
+    if (this.buildBlocked || player.privatePlayback) return
     const current = captureCommand()
     switch (cmd.type) {
       case 'toggle':

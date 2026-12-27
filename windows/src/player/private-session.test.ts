@@ -87,3 +87,44 @@ it('уже запрошенная песня пульта не запустит�
   await pending
   expect(play).not.toHaveBeenCalled()
 })
+
+it('R02 · выключение режима само не публикует прежнюю очередь и текущий трек', () => {
+  const notify = vi.spyOn(api,'mediaUpdate').mockResolvedValue(undefined)
+  privateSession.set(true)
+  privateSession.set(false)
+  player['updateMedia']()
+  expect(notify.mock.calls.at(-1)?.[1]).toBe(true)
+  expect(remote['snapshot']()).toMatchObject({track:null,queue:[],context_title:null})
+})
+
+it('T07 · потеря выхода отменяет ожидающий разрешения переход при уже остановленных деках', async () => {
+  const graph = Object.assign(new EventTarget(), { sinkId:'phones' })
+  player.output.attach(graph)
+  const position = player.pos
+  const load = vi.spyOn(player as any,'load').mockResolvedValue(undefined)
+  Object.assign(player, {playing:false, loading:false, accessPending:Promise.resolve(true)})
+  try {
+    const pending = player.next(false)
+    graph.sinkId = ''
+    graph.dispatchEvent(new Event('sinkchange'))
+    await pending
+    expect(player.pos).toBe(position)
+    expect(load).not.toHaveBeenCalled()
+  } finally {
+    player.output.detach()
+    Object.assign(player, {accessPending:null})
+  }
+})
+
+it('R02 · поздняя загрузка и повторный запрос той же строки не снимают приватность, следующая строка публична', () => {
+  privateSession.set(true)
+  const pending = privateSession.mark()
+  privateSession.set(false)
+  player['bindPrivacy'](pending)
+  expect(player.privatePlayback).toBe(true)
+  player['bindPrivacy'](privateSession.mark())
+  expect(player.privatePlayback).toBe(true)
+  player.pos = 1
+  player['bindPrivacy'](privateSession.mark())
+  expect(player.privatePlayback).toBe(false)
+})

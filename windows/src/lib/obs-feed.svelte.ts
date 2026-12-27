@@ -8,7 +8,6 @@ import { player } from '../player/player.svelte'
 import { api } from './api'
 import { obsFeed, obsFeedKey } from './obs-feed'
 import { settings } from './settings.svelte'
-import { privateSession } from './private-session.svelte'
 
 let started = false
 
@@ -19,7 +18,7 @@ export function startObsFeed() {
   let cover = $state<{ url: string; rgb: RGB | null } | null>(null)
   $effect.root(() => {
     $effect(() => {
-      const url = privateSession.active ? '' : player.current?.cover_url ?? ''
+      const url = player.privatePlayback ? '' : player.current?.cover_url ?? ''
       if (!url) {
         cover = null
         return
@@ -38,10 +37,10 @@ export function startObsFeed() {
       }
     })
     $effect(() => {
-      const url = privateSession.active ? '' : player.current?.cover_url ?? ''
+      const url = player.privatePlayback ? '' : player.current?.cover_url ?? ''
       const feed = obsFeed({
-        enabled: !privateSession.active && settings.get('obs.lyrics'),
-        currentRef: privateSession.active ? null : player.current?.ref ?? null,
+        enabled: !player.privatePlayback && settings.get('obs.lyrics'),
+        currentRef: player.privatePlayback ? null : player.current?.ref ?? null,
         lyricsRef: lyrics.ref,
         synced: !!lyrics.data?.isSynced,
         lines: lyrics.data?.lines ?? [],

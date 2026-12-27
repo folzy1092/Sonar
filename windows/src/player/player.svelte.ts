@@ -408,6 +408,17 @@ class Player {
   private listenedMs = 0
   private startedAt = 0
   private playPrivacy = $state<number | null>(privateSession.mark())
+  private privacyEntry: number | undefined
+
+  get privatePlayback() {
+    return privateSession.active || (!!this.current && !privateSession.publicSince(this.playPrivacy))
+  }
+
+  private bindPrivacy(mark: number | null) {
+    const entry = this.entryIds[this.order[this.pos]]
+    if (entry == null || this.privacyEntry !== entry || !privateSession.publicSince(mark)) this.playPrivacy = mark
+    this.privacyEntry = entry
+  }
 
   /** Главная продолжает тот же слот деки без повторной сборки очереди. */
   get canContinueAtHome() {
@@ -767,7 +778,7 @@ class Player {
       // управление и локальное воспроизведение приватность не влияет.
       let hiddenFor: string | undefined
       $effect(() => {
-        const hide = privateSession.active
+        const hide = this.privatePlayback
         untrack(() => {
           this.updateMedia()
           if (!hide && hiddenFor && hiddenFor === this.snapScope && hiddenFor === settings.verifiedProfileStamp()) this.saveState()
@@ -877,6 +888,7 @@ class Player {
   async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0, prepared?: { ref: string; stream: StreamUrl }) {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const request = ++this.playlistRequest
+    const privacy = privateSession.mark()
     const rows = context?.startsWith('album:') ? all.map((row, i) => albumRow(row, context, i + 1))
       : playlistRows(all, ownList(context))
     const limited = rows.some(sourceOf) && myQuotasOn()
@@ -923,7 +935,7 @@ class Player {
     if (limited && tracks.some(row => !this.permits(row, true))) this.projectPlaylist()
     void api.cacheTracks(tracks).catch(() => {})
     // Даже на мгновение не запускаем общую паузу или ещё не наступивший якорь.
-    await this.load(!inRoom, startMs, false, 0, prepared)
+    await this.load(!inRoom, startMs, false, 0, prepared, privacy)
   }
 
   private beforeRoom: {
@@ -976,7 +988,7 @@ class Player {
   }
 
   get transferAvailable() {
-    return !privateSession.active && !this.inCall && !offline.on && !this.sharedSessionProtected && !this.loading &&
+    return !this.privatePlayback && !this.inCall && !offline.on && !this.sharedSessionProtected && !this.loading &&
       !this.transitioning && !this.provisionalRef && !this.explicitPreview && !this.via && !this.lyricLoop &&
       (this.blend.phase === 'idle' || this.blend.phase === 'fallback') && !this.installedBuildBlocked
   }
@@ -1331,6 +1343,7 @@ class Player {
 
   async next(manual = true) {
     if (manual && this.routeRoomCommand('next')) return
+    const privacy = privateSession.mark()
     if (this.accessPending) {
       const generation = this.intentGeneration, id = this.entryIds[this.order[this.pos]]
       if (!await this.accessPending || generation !== this.intentGeneration || id !== this.entryIds[this.order[this.pos]]) return
@@ -1355,7 +1368,7 @@ class Player {
       return
     }
     this.pos = p
-    await this.load(true)
+    await this.load(true, 0, false, 0, undefined, privacy)
   }
 
   async prev() {
@@ -1576,6 +1589,10 @@ class Player {
   }
 
   readonly output = new OutputDevice(() => {
+    // Даже при остановленных деках могут ждать ответа запуск плейлиста и Next.
+    this.intentGeneration++
+    this.recommendationIntentGeneration++
+    this.playlistRequest++
     if (!this.playing && !this.loading && !this.pendingLoad?.autoplay && this.decks.every(d => d.paused)) return
     this.commandHook?.('pause')
     this.pause()
@@ -1740,7 +1757,7 @@ class Player {
   /** Короткая память последних треков (docs/COMMUNITY.md Э8, `recent_cache.rs`): сообщить Rust очередь, позицию и
    *  сыгранные — он держит на диске текущий, 2 сыгранных до него и 2 следующих, остальное удаляет. */
   private keepRecent(ref: string) {
-    if (privateSession.active) return
+    if (this.privatePlayback) return
     if (this.played[this.played.length - 1] !== ref) this.played = [...this.played, ref].slice(-RECENT_HISTORY)
     // окно вокруг текущего, а не вся очередь: правилу кольца больше не нужно (`recent-window.ts`)
     const win = recentWindow(this.order.map((i) => this.tracks[i]?.ref ?? ''), this.pos, this.played)
@@ -1749,7 +1766,7 @@ class Player {
 
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
-  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }) {
+  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }, privacy = privateSession.mark()) {
     this.stopLyricLoop()
     if (this.installedBuildBlocked || !this.permits(this.current)) return
     if (this.finishingEntry !== null) this.projectPlaylist()
@@ -1766,6 +1783,7 @@ class Player {
     const a = this.audio
     const track = this.current
     if (!a || !track) return
+    this.bindPrivacy(privacy)
     // до запроса потока: файл трека должен лечь уже в кольцо, а не мимо него
     this.keepRecent(track.ref)
     const token = ++this.loadToken
@@ -1848,7 +1866,6 @@ class Player {
       this.place(intent.startMs)
     }
     this.listenedMs = 0
-    this.playPrivacy = privateSession.mark()
     this.startedAt = Date.now()
     this.lastTick = 0
     if (intent.startMs !== startMs) a.currentTime = intent.startMs / 1000
@@ -2090,6 +2107,7 @@ class Player {
     this.hls = hls
     this.pos = this.posOf(track)
     this.heardEntry = this.entryIds[this.order[this.pos]] ?? null
+    this.bindPrivacy(privacy)
     this.keepRecent(track.ref)
     ++this.loadToken
     this.forgetPendingLoad()
@@ -2103,7 +2121,6 @@ class Player {
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
-    this.playPrivacy = privacy
     this.startedAt = Date.now() - listenedMs
     this.lastTick = el.currentTime * 1000
     this.place(this.lastTick)
@@ -2331,7 +2348,7 @@ class Player {
               rate: this.audio?.playbackRate ?? 1,
             }
           : { active: false, playing: false },
-        privateSession.active,
+        this.privatePlayback,
       )
       .catch(() => {})
   }
@@ -2573,7 +2590,7 @@ class Player {
     this.entryIds = this.freshIds(this.tracks.length)
     this.order = only ? [0] : q.order
     this.pos = only ? 0 : q.pos
-    this.playPrivacy = privateSession.mark()
+    this.bindPrivacy(privateSession.mark())
     this.context = body.context
     this.contextTitle = body.context_title
     this.repeat = body.repeat
@@ -2628,7 +2645,7 @@ class Player {
     const found = tracks.findIndex((t) => t.ref === state.ref)
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
-    this.playPrivacy = privateSession.mark()
+    this.bindPrivacy(privateSession.mark())
     this.context = state.context
     this.repeat = state.repeat
     this.shuffle = state.shuffle
