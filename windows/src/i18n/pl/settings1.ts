@@ -1,5 +1,15 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Otrzymano tylko część odpowiedzi. Gotowe wiersze zapisano. Ponów wyszukiwanie pozostałych.',
+  'Переместить в папку': 'Przenieś do folderu',
+  'Новая папка': 'Nowy folder',
+  'Название папки': 'Nazwa folderu',
+  'Переместить сюда': 'Przenieś tutaj',
+  'Удалить папку?': 'Usunąć folder?',
+  'Содержимое вернётся в «Все плейлисты».': 'Zawartość wróci do „Wszystkich playlist”.',
+  'Папки изменились на другом устройстве. Повтори действие.': 'Foldery zmieniły się na innym urządzeniu. Spróbuj ponownie.',
+  'Не удалось открыть папки': 'Nie udało się otworzyć folderów',
+  'Не удалось сохранить изменения папок': 'Nie udało się zapisać zmian folderów',
   'Выбрать до этого трека': 'Zaznacz do tego utworu',
   'Длинный переход': 'Długie przejście',
   'Сыграет после текущего': 'Zagra po bieżącym utworze',

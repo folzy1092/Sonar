@@ -1,5 +1,15 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Only part of the response arrived. We kept the completed rows. Retry the remaining ones.',
+  'Переместить в папку': 'Move to folder',
+  'Новая папка': 'New folder',
+  'Название папки': 'Folder name',
+  'Переместить сюда': 'Move here',
+  'Удалить папку?': 'Delete folder?',
+  'Содержимое вернётся в «Все плейлисты».': 'The contents will return to “All playlists”.',
+  'Папки изменились на другом устройстве. Повтори действие.': 'Folders changed on another device. Try again.',
+  'Не удалось открыть папки': 'Could not open folders',
+  'Не удалось сохранить изменения папок': 'Could not save folder changes',
   'Выбрать до этого трека': 'Select through this track',
   'Длинный переход': 'Long transition',
   'Сыграет после текущего': 'Will play after the current track',

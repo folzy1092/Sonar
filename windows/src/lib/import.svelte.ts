@@ -4,6 +4,7 @@
 import { api, errorText, onImportProgress, type Playlist, type Track, type ImportPreview } from './api'
 import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
+import { offline } from './offline.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
 import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importSelection, newJobId, type ImportState } from './import'
@@ -198,6 +199,12 @@ class ImportJob {
   private async run(link: string, resume: boolean, missing = false) {
     this.review = null
     this.retryError = null
+    if (offline.on) {
+      const reason = t('Выйди из офлайна, чтобы продолжить поиск.')
+      if (resume || this.state.head) this.retryError = reason
+      else this.error = reason
+      return
+    }
     const { checked, matched } = importSummary(this.state)
     this.checked = checked
     this.matched = matched
@@ -233,6 +240,7 @@ class ImportJob {
     try {
       await sub.ready
       if (this.job !== job || !this.running) return
+      if (offline.on) throw new Error(t('Выйди из офлайна, чтобы продолжить поиск.'))
       this.dispatched = true
       if (!resume) {
         const result = await api.importLink(link, job, this.owner)
@@ -248,11 +256,12 @@ class ImportJob {
         const found = await api.importRetry(job, this.owner, rows)
         if (this.job !== job) return
         const merged = Array.from(this.state.steps)
-        for (const step of found) if (requested.has(step.index)) {
+        for (const step of found) if (pending.delete(step.index)) {
           merged[step.index] = step
-          if (this.draftId && pending.has(step.index)) this.dirty.add(step.index)
+          if (this.draftId) this.dirty.add(step.index)
         }
         this.state = { ...this.state, steps: merged }
+        if (pending.size) this.retryError = t('Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.')
       }
     } catch (e) {
       if (this.job === job) {

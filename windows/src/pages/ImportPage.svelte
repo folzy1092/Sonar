@@ -136,7 +136,7 @@
   </section>
 {:else if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
-  <div class="retry"><button class="btn playlist-btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
+  <div class="retry"><button class="btn playlist-btn press" disabled={offline.on} onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
   <div class="card skel-card" aria-label={t('Читаю список треков…')}>
     <div class="skel cov"></div>

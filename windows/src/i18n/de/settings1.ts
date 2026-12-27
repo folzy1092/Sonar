@@ -1,5 +1,15 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Nur ein Teil der Antwort kam an. Fertige Einträge sind gespeichert. Suche erneut nach den übrigen.',
+  'Переместить в папку': 'In Ordner verschieben',
+  'Новая папка': 'Neuer Ordner',
+  'Название папки': 'Ordnername',
+  'Переместить сюда': 'Hierher verschieben',
+  'Удалить папку?': 'Ordner löschen?',
+  'Содержимое вернётся в «Все плейлисты».': 'Der Inhalt wird wieder unter „Alle Playlists“ angezeigt.',
+  'Папки изменились на другом устройстве. Повтори действие.': 'Die Ordner wurden auf einem anderen Gerät geändert. Versuche es erneut.',
+  'Не удалось открыть папки': 'Ordner konnten nicht geöffnet werden',
+  'Не удалось сохранить изменения папок': 'Ordneränderungen konnten nicht gespeichert werden',
   'Выбрать до этого трека': 'Bis zu diesem Titel auswählen',
   'Длинный переход': 'Langer Übergang',
   'Сыграет после текущего': 'Wird nach dem aktuellen Titel abgespielt',

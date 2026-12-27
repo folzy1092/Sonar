@@ -212,6 +212,33 @@ describe('точечный повтор на исходном снимке', () 
     importJob.choose(0, t('ym:1'), importJob.revision)
   }
 
+  it('Z06 · offline, 429 и неполный ответ не теряют выбор и не запускают запись без запроса', async () => {
+    const { offline } = await import('./offline.svelte')
+    await prepare()
+    try {
+      offline.on = true
+      await importJob.retryMissing()
+      expect(io.retry).not.toHaveBeenCalled()
+      expect(importJob.retryError).toContain('офлайна')
+      offline.on = false
+      io.retry.mockRejectedValueOnce(new Error('HTTP 429'))
+      await importJob.retryMissing()
+      expect(importJob.retryError).toContain('429')
+      expect(io.retry).toHaveBeenCalledOnce()
+      io.retry.mockResolvedValueOnce([])
+      await importJob.retryMissing()
+      expect(importJob.retryError).toContain('часть ответа')
+      expect(importJob.summary.missing).toEqual([1])
+      io.retry.mockResolvedValueOnce([{index:1,status:'found',track:t('sc:10')}, {index:1,status:'missing',track:null}])
+      await importJob.retryMissing()
+      expect(io.retry).toHaveBeenCalledTimes(3)
+      expect(importJob.retryError).toBeNull()
+      expect(importJob.state.steps[1]?.track?.ref).toBe('sc:10')
+      expect(importJob.state.manual?.[0]?.ref).toBe('ym:1')
+      expect(io.save).not.toHaveBeenCalled()
+    } finally { offline.on = false }
+  })
+
   it('пропускает ручные, готовые и ещё не проверенные строки даже при равных ref', async () => {
     await prepare()
     expect(importJob.summary).toMatchObject({ checked: 3, matched: 2, missing: [1] })
