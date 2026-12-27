@@ -84,16 +84,21 @@ class PlayLog(
     private val owner: () -> String? = { null },
 ) {
     @Serializable
-    private data class Profile(val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap())
+    private data class Profile(
+        val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap(),
+        val edits: String? = null,
+    )
 
     // Старые записи без владельца остаются в локальном журнале устройства.
     @Serializable
     private data class Snapshot(
         val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap(),
-        val profiles: Map<String, Profile> = emptyMap(),
+        val profiles: Map<String, Profile> = emptyMap(), val edits: String? = null,
     )
 
     private var activeOwner: String? = null
+    private val edits = MutableStateFlow<String?>(null)
+    internal val editVersion = edits.asStateFlow()
     private var local = Profile()
     private val profiles = mutableMapOf<String, Profile>()
 
@@ -126,10 +131,17 @@ class PlayLog(
             rowList.addAll(it.rows)
             trackMap.putAll(it.tracks)
             profiles.putAll(it.profiles)
+            edits.value = it.edits
         }
     }
 
     internal fun profile(): String? = owner()
+
+    internal data class Source(val profile: String?, val edits: String?, val generation: Long)
+    internal fun source(generation: Long): Source = synchronized(lock) {
+        selectOwner()
+        Source(activeOwner, edits.value, generation)
+    }
 
     private fun selectOwner() {
         val next = owner()
@@ -140,13 +152,14 @@ class PlayLog(
         val selected = if (next == null) local else profiles[next] ?: Profile()
         rowList.clear()
         rowList.addAll(selected.rows)
+        edits.value = selected.edits
         trackMap.clear()
         trackMap.putAll(selected.tracks)
     }
 
     private fun storeProfile() {
         val id = activeOwner
-        val data = Profile(rowList.toList(), trackMap.toMap())
+        val data = Profile(rowList.toList(), trackMap.toMap(), edits.value)
         if (id == null) local = data else profiles[id] = data
     }
 
@@ -185,6 +198,7 @@ class PlayLog(
             val next = row.copy(correctionMs = duration.takeUnless { it == row.ms }, excluded = exclude)
             if (row != next) {
                 rowList[index] = next
+                edits.value = java.util.UUID.randomUUID().toString()
                 changedLocked()
             }
             true
@@ -201,6 +215,7 @@ class PlayLog(
             if (activeOwner != expectedProfile) return
             rowList.clear()
             trackMap.clear()
+            edits.value = java.util.UUID.randomUUID().toString()
             changedLocked()
         }
     }
@@ -215,7 +230,7 @@ class PlayLog(
         excludedRows = null
         revisionFlow.value += 1
         storeProfile()
-        storage.write(Snapshot(local.rows, local.tracks, profiles.toMap()))
+        storage.write(Snapshot(local.rows, local.tracks, profiles.toMap(), local.edits))
     }
 
     companion object {

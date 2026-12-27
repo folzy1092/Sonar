@@ -142,7 +142,8 @@ class DailyCapsuleTest {
         val file = File(dir, "capsule.json")
         private val writer = inline
 
-        fun store() = CapsuleStore(
+        fun store(version: String? = null, valid: () -> Boolean = { true }) = CapsuleStore(
+            edits = version, current = valid,
             file = file,
             sources = CapsuleSources(
                 liked = { liked },
@@ -158,6 +159,21 @@ class DailyCapsuleTest {
             zone = { ZoneOffset.UTC },
             writer = writer,
         )
+    }
+
+    @Test fun cachedCapsuleRequiresSameEditAndOwner() {
+        val rig = rig()
+        var active = true
+        val store = rig.store("v1") { active }
+        store.refresh()
+        assertTrue(store.tracks.value.isNotEmpty())
+        assertEquals(store.tracks.value, rig.store("v1").tracks.value)
+        assertTrue(rig.store("v2").tracks.value.isEmpty())
+        active = false
+        store.invalidate()
+        store.refresh()
+        assertTrue(store.tracks.value.isEmpty())
+        assertTrue(rig.store("v1") { false }.tracks.value.isEmpty())
     }
 
     private fun rig() = Rig(dir, inline = inline).apply {

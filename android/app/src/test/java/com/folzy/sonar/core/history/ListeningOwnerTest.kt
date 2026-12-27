@@ -61,6 +61,27 @@ class ListeningOwnerTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun recommendationVersionTracksCorrectionsAndClearAcrossRestartButNotNormalPlays() {
+        val dir = tempDir()
+        try {
+            val history = open(dir)
+            val log = history.log!!
+            val initial = log.source(epoch)
+            history.record(one)
+            assertEquals(initial, log.source(epoch))
+            assertTrue(log.adjust(0, 1, log.rows.single(), 30000, true, 80000))
+            val edited = log.source(epoch)
+            assertNotEquals(initial, edited)
+            assertEquals(edited, open(dir).log!!.source(epoch))
+            user = "B"
+            assertNotEquals(edited, log.source(epoch))
+            user = "A"
+            assertEquals(edited, log.source(epoch))
+            history.clear()
+            assertNotEquals(edited, open(dir).log!!.source(epoch))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun delayedWriteAndLateMeterCannotCrossAtoBtoAOrServerBoundary() {
         val dir = tempDir()
         try {

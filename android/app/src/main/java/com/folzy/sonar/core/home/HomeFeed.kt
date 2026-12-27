@@ -22,11 +22,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
@@ -84,6 +82,8 @@ class HomeFeed(
     private val now: () -> Long = System::currentTimeMillis,
     private val random: () -> Double = Math::random,
     writer: Executor = SnapshotFile.defaultWriter,
+    private val edits: String? = null,
+    private val current: () -> Boolean = { true },
 ) {
     @Serializable
     private data class Snapshot(
@@ -96,26 +96,35 @@ class HomeFeed(
         val at: Long? = null,
         /** Под какие правила собран ([HomeMath.RULES_VERSION]): старый снимок освежается сразу. */
         val version: Int? = null,
+        val edits: String? = null,
     ) {
         val isEmpty: Boolean get() = forYou.isEmpty() && discoveries.isEmpty() && releases.isEmpty()
     }
 
     private val storage = SnapshotFile(file, Snapshot.serializer(), writer)
-    private val snapshot = MutableStateFlow(storage.read() ?: Snapshot())
+    private val snapshot = MutableStateFlow(storage.read()?.takeIf { it.edits == edits && current() } ?: Snapshot())
     private val running = AtomicBoolean(false)
     private val loadingFlow = MutableStateFlow(false)
     private val sourceFailedFlow = MutableStateFlow(false)
     val sourceFailed: StateFlow<Boolean> = sourceFailedFlow.asStateFlow()
 
-    /** «Для вас». */
-    val forYou: StateFlow<List<Track>> = snapshot.derived(scope) { it.forYou }
+    private val forYouFlow = MutableStateFlow<List<Track>>(emptyList())
+    private val discoveriesFlow = MutableStateFlow<List<Track>>(emptyList())
+    val forYou = forYouFlow.asStateFlow()
+    val discoveries = discoveriesFlow.asStateFlow()
 
-    /** «Открытия». */
-    val discoveries: StateFlow<List<Track>> = snapshot.derived(scope) { it.discoveries }
+    /** Сбрасываем видимые ряды синхронно, даже если прежний scope будет отменён сразу при смене профиля. */
+    @Synchronized
+    private fun refreshVisible() {
+        val bad = disliked.value
+        val data = snapshot.value
+        forYouFlow.value = data.forYou.filter { it.ref !in bad }
+        discoveriesFlow.value = data.discoveries.filter { it.ref !in bad }
+    }
 
-    private fun MutableStateFlow<Snapshot>.derived(scope: CoroutineScope, rows: (Snapshot) -> List<Track>): StateFlow<List<Track>> {
-        fun clean(shot: Snapshot, bad: Set<String>) = rows(shot).filter { it.ref !in bad }
-        return combine(this, disliked, ::clean).stateIn(scope, SharingStarted.Eagerly, clean(value, disliked.value))
+    init {
+        refreshVisible()
+        scope.launch { disliked.collect { refreshVisible() } }
     }
 
     private val releasesFlow = MutableStateFlow(snapshot.value.releases)
@@ -131,6 +140,7 @@ class HomeFeed(
 
     /** Почему трек в «Открытиях»: «Похоже на <исполнители затравок>»; нет причины — пусто. */
     fun reason(ref: String): String {
+        if (!current()) return ""
         val seeds = snapshot.value.reasons[ref]
         if (seeds.isNullOrEmpty()) return ""
         return t("Похоже на {list}", mapOf("list" to seeds.take(REASON_ARTISTS).joinToString(", ")))
@@ -144,7 +154,7 @@ class HomeFeed(
      * (не ошибка). Сеть не ответила совсем — остаётся старое.
      */
     suspend fun refresh(force: Boolean = false) {
-        if (!running.compareAndSet(false, true)) return
+        if (!current() || !running.compareAndSet(false, true)) return
         try {
             update(force)
         } finally {
@@ -153,13 +163,21 @@ class HomeFeed(
         }
     }
 
+    @Synchronized
+    internal fun invalidate() {
+        snapshot.value = Snapshot()
+        refreshVisible()
+        releasesFlow.value = emptyList()
+        updatedAtFlow.value = null
+    }
+
     private suspend fun update(force: Boolean) {
         // снимок по старым правилам не держим 6 часов — освежаем при первом открытии; недобор по новым правилам —
         // честный (медиатека маленькая), его не перезапрашиваем чаще обычного
-        val current = snapshot.value
-        val outdated = (current.version ?: 0) < HomeMath.RULES_VERSION
-        val at = current.at
-        if (!force && !outdated && at != null && now() - at < HomeMath.TTL_MS && !current.isEmpty) return
+        val previous = snapshot.value
+        val outdated = (previous.version ?: 0) < HomeMath.RULES_VERSION
+        val at = previous.at
+        if (!force && !outdated && at != null && now() - at < HomeMath.TTL_MS && !previous.isEmpty) return
         val liked = liked()
         val recent = recent()
         sourceFailedFlow.value = false
@@ -173,11 +191,12 @@ class HomeFeed(
         val artists = WaveMath.favoriteArtistRefs(liked, recent, HomeMath.TOP_ARTISTS)
         val releaseArtists = WaveMath.favoriteArtistRefs(liked, recent, HomeMath.RELEASE_ARTISTS)
         val fetched = coroutineScope {
-            val similarLists = async { mapParallel(seeds, HomeMath.PARALLEL) { source.similar(it, HomeMath.SIMILAR_PER_SEED) } }
-            val topLists = async { mapParallel(artists, HomeMath.PARALLEL) { source.artistTop(it, HomeMath.TOP_PER_ARTIST) } }
-            val albumLists = async { mapParallel(releaseArtists, HomeMath.PARALLEL) { source.artistAlbums(it) } }
+            val similarLists = async { mapParallel(seeds, HomeMath.PARALLEL) { if (current()) source.similar(it, HomeMath.SIMILAR_PER_SEED) else null } }
+            val topLists = async { mapParallel(artists, HomeMath.PARALLEL) { if (current()) source.artistTop(it, HomeMath.TOP_PER_ARTIST) else null } }
+            val albumLists = async { mapParallel(releaseArtists, HomeMath.PARALLEL) { if (current()) source.artistAlbums(it) else null } }
             Triple(similarLists.await(), topLists.await(), albumLists.await())
         }
+        if (!current()) return
         val (rawSimilar, tops, albums) = fetched
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
         val similar = rawSimilar.map { list -> list?.let(HomeMath::cleanPool) }
@@ -204,6 +223,7 @@ class HomeFeed(
         )
         var fresh = HomeMath.freshReleases(albums.filterNotNull().flatMap { it.take(RELEASES_PER_ARTIST) }, now())
         if (fresh.size < MIN_OWN_RELEASES) {
+            if (!current()) return
             val more = try {
                 source.newReleases(NEW_RELEASES_LIMIT)
             } catch (e: CancellationException) {
@@ -214,13 +234,17 @@ class HomeFeed(
             if (more != null) fresh = HomeMath.mergeReleases(fresh, more)
         }
         // Если ответили только альбомы, не затираем подборки пустыми и разрешаем повтор без 6-часового ожидания.
-        val next = if (tracksFailed) current.copy(releases = fresh, at = null)
+        val next = if (tracksFailed) previous.copy(releases = fresh, at = null)
             else Snapshot(split.forYou, split.discoveries, fresh, split.reasons, now(), HomeMath.RULES_VERSION)
         publish(next)
     }
 
-    private fun publish(next: Snapshot) {
+    @Synchronized
+    private fun publish(data: Snapshot) {
+        if (!current()) return
+        val next = data.copy(edits = edits)
         snapshot.value = next
+        refreshVisible()
         releasesFlow.value = next.releases
         updatedAtFlow.value = next.at
         storage.write(next)
@@ -235,7 +259,7 @@ class HomeFeed(
 }
 
 /** Запросы по списку, не больше [limit] разом; упавший запрос — `null`, порядок результатов — как у [items]. */
-private suspend fun <T, R : Any> mapParallel(items: List<T>, limit: Int, call: suspend (T) -> R): List<R?> = coroutineScope {
+private suspend fun <T, R : Any> mapParallel(items: List<T>, limit: Int, call: suspend (T) -> R?): List<R?> = coroutineScope {
     val gate = Semaphore(max(1, limit))
     items.map { item ->
         async {

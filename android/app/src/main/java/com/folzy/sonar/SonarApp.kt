@@ -161,6 +161,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.folzy.sonar.core.update.BuildAccessState
 import com.folzy.sonar.core.update.InstalledBuildGate
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
@@ -604,7 +605,15 @@ class SonarApp : Application() {
     }
     val playHistory: PlayHistory by lazy {
         PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog, generation = { accountStore.ownerGeneration.value })
-            .also { history -> syncScope.launch { accountStore.state.collect { history.refreshOwner() } } }
+            .also { history ->
+                syncScope.launch {
+                    combine(accountStore.state, playLog.editVersion) { _, _ -> suggestionSource() }
+                        .distinctUntilChanged().collect {
+                            history.refreshOwner()
+                            invalidateSuggestions()
+                        }
+                }
+            }
     }
 
     /** Уровни артистов «Чаще / Реже / Никогда» (`wave.artist_prefs`); синка настроек на Android пока нет — только локально. */
@@ -616,23 +625,49 @@ class SonarApp : Application() {
     /** Серверные блоки Главной: чарты Sonar и «Продолжить с другого устройства». */
     val homeServer: HomeServer by lazy { HomeServer(apiClient, signedIn = { sessionVault.token != null }) }
 
-    /** Подборки Главной «Для вас», «Открытия», «Релизы» — кэш `home.json`, сеть не чаще раза в 6 ч. */
-    val homeFeed: HomeFeed by lazy {
-        HomeFeed(
+    /** Один активный профиль и отдельные файлы его подборок. Старые общие кэши не имеют владельца. */
+    private class Suggestions(
+        val source: PlayLog.Source, val scope: CoroutineScope, val feed: HomeFeed, val capsule: CapsuleStore,
+    )
+
+    private val suggestionsLock = Any()
+    private var suggestions: Suggestions? = null
+
+    private fun suggestionSource() = playLog.source(accountStore.ownerGeneration.value)
+
+    private fun invalidateSuggestions() = synchronized(suggestionsLock) {
+        val old = suggestions ?: return@synchronized
+        if (old.source == suggestionSource()) return@synchronized
+        old.feed.invalidate()
+        old.capsule.invalidate()
+        old.scope.cancel()
+        suggestions = null
+    }
+
+    private fun activeSuggestions(): Suggestions = synchronized(suggestionsLock) {
+        invalidateSuggestions()
+        suggestions?.let { return it }
+        val source = suggestionSource()
+        val current = { source == suggestionSource() }
+        val key = com.folzy.sonar.playback.eqLocalId(requireNotNull(source.profile))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val feed = HomeFeed(
             source = musicCore.homeSource(),
             liked = { library.liked.value },
             recent = { playHistory.recommendationRecent() },
             disliked = library.disliked,
             taste = { playHistory.taste(it) },
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            file = File(filesDir, "home.json"),
+            scope = scope,
+            file = File(filesDir, "home.$key.json"), edits = source.edits, current = current,
         )
+        val capsule = capsuleStore(
+            File(filesDir, "capsule.$key.json"), library, feed, playHistory, playLog, artistPrefs, source.edits, current,
+        )
+        Suggestions(source, scope, feed, capsule).also { suggestions = it }
     }
 
-    /** Капсула дня на Главной. */
-    val capsule: CapsuleStore by lazy {
-        capsuleStore(File(filesDir, "capsule.json"), library, homeFeed, playHistory, playLog, artistPrefs)
-    }
+    val homeFeed: HomeFeed get() = activeSuggestions().feed
+    val capsule: CapsuleStore get() = activeSuggestions().capsule
 
     /**
      * Обновления (A8): настройки `update.*`, проверка ленты сервера и установка APK. Проверку запускает `connectAccount`:
