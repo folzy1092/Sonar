@@ -50,6 +50,11 @@ class InboxStoreTest {
             calls += "suggest:$to"
         }
 
+        override suspend fun markRead(id: String): InboxItem {
+            val item = inbox.first { it.id == id }
+            return item.copy(readAt = item.createdAt + 100, updatedAt = item.updatedAt + 100)
+        }
+
         override suspend fun answer(id: String, action: InboxAnswer): InboxAnswered {
             calls += "answer:$id:${action.raw}"
             gate?.await()
@@ -65,6 +70,19 @@ class InboxStoreTest {
     private var notify = true
     private var time = now
     private val store = InboxStore(api, isOffline = { offline }, hasSession = { session }, myUsername = { me }, notifyReactions = { notify }, clock = { time })
+
+    @Test
+    fun readingKeepsPendingAndDoesNotToastMissingTrack() = runBlocking<Unit> {
+        val s = item("s")
+        val r = item("r", "reaction").copy(track = null)
+        api.inbox = listOf(s, r)
+        store.load()
+        store.markRead(s)
+        assertEquals(listOf(r), store.events("reaction"))
+        assertEquals(s.createdAt + 100, store.waiting().single().readAt)
+        assertEquals(null, store.waiting().single().answer)
+        assertEquals(emptyList(), InboxCore.newReactions(emptyList(), listOf(r.copy(readAt = now))))
+    }
 
     @Test
     fun firstLoadFillsWithoutToastThenNewReactionToasts() = runBlocking<Unit> {

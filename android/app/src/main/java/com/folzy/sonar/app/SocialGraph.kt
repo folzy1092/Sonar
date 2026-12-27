@@ -75,7 +75,7 @@ class SocialGraph(
             ApiInbox(api()),
             isOffline = { OfflineFlag.isOn },
             hasSession = hasSession,
-            myUsername = { username().orEmpty() },
+            myUsername = { listOf(baseUrl(), username(), ownerGeneration()).toString() },
         )
     }
 

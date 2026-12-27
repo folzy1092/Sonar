@@ -59,6 +59,7 @@ data class InboxItem(
     val answer: String? = null,
     @SerialName("created_at") val createdAt: Long,
     @SerialName("updated_at") val updatedAt: Long,
+    @SerialName("read_at") val readAt: Long? = null,
 ) {
     @Serializable
     data class From(val username: String, @SerialName("display_name") val displayName: String = "")
@@ -104,7 +105,7 @@ object InboxCore {
     /** Реакции из свежей пачки, которых ещё не было, — для тоста после опроса (как ПК `newReactions`). */
     fun newReactions(old: List<InboxItem>, fresh: List<InboxItem>): List<InboxItem> {
         val known = old.mapTo(HashSet()) { it.id }
-        return fresh.filter { it.kind == "reaction" && it.id !in known }
+        return fresh.filter { it.kind == "reaction" && it.readAt == null && it.id !in known }
     }
 
     fun canReact(lastSent: Long?, now: Long): Boolean = lastSent == null || now - lastSent >= REACT_GAP_MS
@@ -120,6 +121,8 @@ interface InboxApi {
     suspend fun react(to: String, track: Track, emoji: String)
 
     suspend fun suggest(to: String, track: Track)
+
+    suspend fun markRead(id: String): InboxItem
 
     suspend fun answer(id: String, action: InboxAnswer): InboxAnswered
 }
@@ -153,6 +156,9 @@ class ApiInbox(private val client: ApiClient) : InboxApi {
         client.call("POST", "suggestions", body)
     }
 
+    override suspend fun markRead(id: String): InboxItem =
+        client.send("POST", "inbox/$id/read", InboxItem.serializer(), body = ApiClient.obj())
+
     override suspend fun answer(id: String, action: InboxAnswer): InboxAnswered {
         // id — из сервера (`i_` + base64url), `ApiClient` кодирует путь сам
         val json: JsonElement = client.send(
@@ -179,7 +185,7 @@ class InboxStore(
     private val api: InboxApi,
     private val isOffline: () -> Boolean,
     private val hasSession: () -> Boolean,
-    /** Ник вошедшего (`""` — никого): сменился — старые входящие не показываем. */
+    /** Область входящих учитывает сервер, владельца и текущий вход. */
     private val myUsername: () -> String,
     /** `notify.reactions` (по умолчанию включено): показывать ли тост о реакции. */
     private val notifyReactions: () -> Boolean = { true },
@@ -212,10 +218,27 @@ class InboxStore(
     val available: Boolean get() = !isOffline() && hasSession()
 
     /** Предложения без ответа — карточки по одной, старые первыми. */
-    fun waiting(): List<InboxItem> = InboxCore.pending(itemsFlow.value, clock())
+    fun waiting(): List<InboxItem> = if (owner == myUsername()) InboxCore.pending(itemsFlow.value, clock()) else emptyList()
 
     /** Что предлагали мне за неделю (экран «Друзья»). */
-    fun suggested(): List<InboxItem> = InboxCore.recent(itemsFlow.value, clock()).filter { it.kind == "suggestion" }
+    fun suggested(): List<InboxItem> = events("suggestion")
+
+    fun events(kind: String): List<InboxItem> {
+        if (owner != myUsername()) return emptyList()
+        val now = clock()
+        return itemsFlow.value.filter { it.kind == kind && now - it.createdAt < InboxCore.KEEP_MS }
+    }
+
+    suspend fun markRead(item: InboxItem) {
+        if (item.readAt != null || itemsFlow.value.none { it.id == item.id }) return
+        requireClient()
+        val who = myUsername()
+        val saved = api.markRead(item.id)
+        synchronized(lock) {
+            if (owner != who || myUsername() != who || saved.id != item.id || !hasSession()) return
+            itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved))
+        }
+    }
 
     fun canReact(username: String): Boolean = InboxCore.canReact(sentFlow.value[username], clock())
 
@@ -298,7 +321,7 @@ class InboxStore(
         synchronized(lock) {
             val known = itemsFlow.value.any { it.id == item.id }
             itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(item))
-            if (!known && item.kind == "reaction" && notifyReactions()) toastFlow.value = item
+            if (!known && item.kind == "reaction" && item.readAt == null && notifyReactions()) toastFlow.value = item
         }
     }
 
@@ -324,6 +347,7 @@ class InboxStore(
         val card = item.track ?: return
         if (item.answer != null || item.id in answeringFlow.value) return
         requireClient()
+        val who = myUsername()
         answeringFlow.update { it + item.id }
         try {
             val saved = try {
@@ -333,6 +357,7 @@ class InboxStore(
                 load()
                 return
             }
+            if (who != myUsername() || !hasSession()) return
             synchronized(lock) { itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved.item)) }
             if (action != InboxAnswer.No && !saved.repeated) enqueue(card.toTrack(), action == InboxAnswer.Next)
         } finally {
