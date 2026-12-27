@@ -27,6 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,9 +101,17 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val tagged = origins.manual.isNotEmpty() || origins.automatic.isNotEmpty()
     fun title(label: String, position: Int): String =
         if (tagged) label + " · " + t(origins.labelAt(position)) else label
-    val edit = remember(state.queueLayoutEpoch, state.accountGeneration, state.pos, state.keepPartyHead) {
-        QueueSelection(state, player)
-    }
+    val edit = rememberSaveable(
+        state.queueLayoutEpoch, state.accountGeneration, state.pos, state.keepPartyHead,
+        saver = Saver<QueueSelection, LongArray>(
+            save = { if (it.choosing) QueueSelectionDraft.save(state, it.rows) else null },
+            restore = { data ->
+                QueueSelectionDraft.restore(state, data)?.let { restored ->
+                    QueueSelection(state, player).apply { choosing = true; rows = restored }
+                }
+            },
+        ),
+    ) { QueueSelection(state, player) }
     val history = state.queue.take(state.pos.coerceAtLeast(0))
     val upcoming = state.upcoming
     val current = state.current
@@ -146,6 +157,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
                         if (index > 0 && origins.startsGroup(index)) SectionTitle(t(origins.labelAt(index)))
                         TrackRow(track, dense = dense, colors = historyColors,
+                            modifier = Modifier.semantics { stateDescription = queuePositionLabel(index, state.queue.size) },
                             onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) })
                     }
                 }
@@ -189,6 +201,9 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
         }
     }
 }
+
+internal fun queuePositionLabel(position: Int, total: Int): String =
+    t("Трек {n} из {total}", mapOf("n" to (position + 1).toString(), "total" to total.toString()))
 
 // Вспомогательные заголовки входят в тот же элемент списка. Индексы перехода и свайпа не смещаются.
 internal fun QueueOrigins.labelAt(position: Int): String = when (position) {
@@ -257,6 +272,7 @@ private fun UpcomingRow(
                     dense = LocalTypeGrid.current.enabled,
                     onClick = { player.jumpToQueueRow(target.position, target.epoch) },
                     modifier = Modifier.semantics {
+                        stateDescription = queuePositionLabel(target.position, pos + 1 + count)
                         customActions = actions.map { item ->
                             CustomAccessibilityAction(item.label) {
                                 val live = player.state.value

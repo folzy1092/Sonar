@@ -7,7 +7,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,9 +73,43 @@ private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
 internal fun shouldRequestNotifications(sdkInt: Int, granted: Boolean, alreadyAsked: Boolean): Boolean =
     sdkInt >= Build.VERSION_CODES.TIRAMISU && !granted && !alreadyAsked
 
+/**
+ * Восстановленная пауза держится только на привязке к сервису. Разрыв при повороте
+ * сбрасывал очередь на мгновение и закрывал плеер. Храним лишь связь, без Activity и её launcher.
+ */
+internal class PlayerBinding : ViewModel() {
+    private var connection: ListenableFuture<MediaController>? = null
+
+    fun connect(context: Context) {
+        if (connection != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        connection = future
+        future.addListener(
+            {
+                // плеер управляется нашими командами, контроллер нужен, чтобы сервис поднялся и жил; не подключился —
+                // в лог и забыть подключение: следующий `play` переподключится
+                runCatching { future.get() }.onFailure {
+                    Log.w("SonarPlayer", "MediaController не подключился", it)
+                    if (connection === future) connection = null
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
+    }
+
+    fun disconnect() {
+        connection?.let(MediaController::releaseFuture)
+        connection = null
+    }
+
+    override fun onCleared() = disconnect()
+}
+
 @Stable
 class PlayerController internal constructor(
     private val context: Context,
+    private val binding: PlayerBinding,
     private val requestNotifications: () -> Unit,
 ) {
     /** Состояние плеера (то же, что `PlaybackService.state`). */
@@ -79,8 +117,6 @@ class PlayerController internal constructor(
 
     /** Ссылки треков в Любимых — для ♥ в мини-плеере. */
     val liked: StateFlow<Set<String>> get() = SonarApp.library.likedRefs
-
-    private var connection: ListenableFuture<MediaController>? = null
 
     init {
         WaveStore.loadMode(context)
@@ -341,9 +377,8 @@ class PlayerController internal constructor(
     }
 
     /** Отпустить `MediaController`; сервис сам решает, жить ли дальше (играет — живёт). */
-    fun release() {
-        connection?.let(MediaController::releaseFuture)
-        connection = null
+    internal fun release(rotating: Boolean) {
+        if (!rotating) binding.disconnect()
         if (active === this) active = null
     }
 
@@ -356,8 +391,8 @@ class PlayerController internal constructor(
 
     /**
      * Запуск процесса: есть снимок очереди и режим не «Ничего» — поднять сервис, он восстановит очередь на паузе (до первых
-     * команд). Привязка (`MediaController`), а не foreground-сервис: без воспроизведения тот с Android 12 не стартует. Проверка
-     * файлов — на фоне; один раз на окно: пересозданное окно отпустило прежнее подключение (`release`), сервис мог умереть — снимок проверяется заново.
+     * команд). Привязка (`MediaController`), а не foreground-сервис: без воспроизведения тот с Android 12 не стартует. Проверка файлов идёт на фоне
+     * один раз на окно. При повороте действующая привязка остаётся у Activity в ViewModel.
      */
     suspend fun restoreAtLaunch() {
         val need = withContext(Dispatchers.IO) {
@@ -373,23 +408,7 @@ class PlayerController internal constructor(
     /** Проверка «поднять сервис ради снимка» сделана этим окном: новое окно (поворот, тема, язык) проверяет заново. */
     private val launchChecked = AtomicBoolean(false)
 
-    private fun connect() {
-        if (connection != null) return
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener(
-            {
-                // плеер управляется нашими командами, контроллер нужен, чтобы сервис поднялся и жил; не подключился —
-                // в лог и забыть подключение: следующий `play` переподключится
-                runCatching { future.get() }.onFailure {
-                    Log.w(TAG, "MediaController не подключился", it)
-                    if (connection === future) connection = null
-                }
-            },
-            ContextCompat.getMainExecutor(context),
-        )
-        connection = future
-    }
+    private fun connect() = binding.connect(context)
 
     private fun askNotificationsOnce() {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -401,8 +420,6 @@ class PlayerController internal constructor(
     }
 
     companion object {
-        private const val TAG = "SonarPlayer"
-
         /** Последний открытый плеер окна: через него комната поднимает сервис (`ServiceRoomPlayer.ensureService`). */
         private var active: PlayerController? = null
 
@@ -433,10 +450,15 @@ class PlayerController internal constructor(
 fun rememberPlayer(): PlayerController {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val controller = remember {
-        PlayerController(context.applicationContext) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    val activity = LocalActivity.current
+    val owner = activity as? ViewModelStoreOwner
+    val controller = remember(owner) {
+        val binding = owner?.let { ViewModelProvider(it)[PlayerBinding::class.java] } ?: PlayerBinding()
+        PlayerController(context.applicationContext, binding) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
-    DisposableEffect(controller) { onDispose { controller.release() } }
+    DisposableEffect(controller) {
+        onDispose { controller.release(rotating = owner != null && activity?.isChangingConfigurations == true) }
+    }
     LaunchedEffect(controller) { controller.restoreAtLaunch() }
     val playback by controller.state.collectAsState()
     val error = playback.error

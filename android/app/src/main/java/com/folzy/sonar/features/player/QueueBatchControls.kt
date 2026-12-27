@@ -118,7 +118,8 @@ internal fun SelectableQueueRow(track: Track, position: Int, edit: QueueSelectio
     val toggle = { edit.toggle(position) }
     Row(Modifier.fillMaxWidth().background(if (picked) Theme.accentSoft else Theme.surface0)
         .semantics { selected = picked }, verticalAlignment = Alignment.CenterVertically) {
-        CircleButton(if (picked) R.drawable.ic_check else R.drawable.ic_circle, track.title, toggle, size = 44.dp, iconSize = 18.dp)
+        CircleButton(if (picked) R.drawable.ic_check else R.drawable.ic_circle,
+            "${track.title} · ${queuePositionLabel(position, edit.end)}", toggle, size = 44.dp, iconSize = 18.dp)
         CompositionLocalProvider(LocalTrackMenu provides null) {
             TrackRow(track, onClick = toggle, dense = dense, colors = colors, modifier = Modifier.weight(1f))
         }
