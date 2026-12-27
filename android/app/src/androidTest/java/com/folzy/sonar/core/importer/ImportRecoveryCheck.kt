@@ -149,6 +149,8 @@ class ImportRecoveryCheck : Instrumentation() {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkTransport(targetContext, restoreOnly = mode == "restored", fallback = mode == "system-fallback")
                         }
+                        "clip-editor" -> checkClipEditor(startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity)
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

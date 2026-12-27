@@ -174,12 +174,21 @@ object BlendMix {
         return 0.0
     }
 
-    fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves {
+    fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves =
+        buildCurves(plan, nyquist, plan.bars.toDouble())
+
+    /** Точная длина только у несохранённой пробы. План целых тактов в очереди не меняется. */
+    internal fun previewCurves(plan: TransitionPlan, nyquist: Double, length: Double): BlendCurves {
+        require(plan.kind in setOf(BlendKind.BASS, BlendKind.FILTER, BlendKind.SMOOTH) && length in 1.0..36.0)
+        return buildCurves(plan, nyquist, length)
+    }
+
+    private fun buildCurves(plan: TransitionPlan, nyquist: Double, length: Double): BlendCurves {
         val (left, right) = when (plan.kind) {
-            BlendKind.BASS -> bass(plan)
-            BlendKind.FILTER -> filter(plan, nyquist)
+            BlendKind.BASS -> bass(plan, length)
+            BlendKind.FILTER -> filter(plan, nyquist, length)
             BlendKind.ECHO -> echo(plan)
-            BlendKind.SMOOTH -> smooth(plan)
+            BlendKind.SMOOTH -> smooth(plan, length)
             BlendKind.DROP -> drop(plan)
         }
         fun protect(deck: BlendDeckCurves, mask: List<Double>?): BlendDeckCurves {
@@ -199,8 +208,8 @@ object BlendMix {
             a = a,
             b = b,
             // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
-            promoteBar = if (plan.kind == BlendKind.ECHO) plan.inAtBar.toDouble() + BlendPlanner.ECHO_DRY_FADE_BARS else plan.bars.toDouble(),
-            endBar = max(plan.bars.toDouble(), lastKey),
+            promoteBar = if (plan.kind == BlendKind.ECHO) plan.inAtBar.toDouble() + BlendPlanner.ECHO_DRY_FADE_BARS else length,
+            endBar = max(length, lastKey),
             echoDelaySec = if (plan.kind == BlendKind.ECHO) echoInterval(plan.tempoA, plan.inAtBar) else (0.75 * 60) / plan.tempoA,
             rest = restValues(nyquist),
         )

@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 internal class TransitionClip(
     plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis,
     private val curves: com.folzy.sonar.core.blend.BlendCurves = BlendMix.curvesFor(plan, RATE / 2.0),
+    private val length: Double = plan.bars.toDouble(),
 ) {
     companion object {
         const val RATE = 24_000
@@ -32,7 +33,8 @@ internal class TransitionClip(
     init {
         require(a.bpm > 0 && b.bpm > 0 && plan.inMs >= 0 && plan.inAtBar >= 0 &&
             plan.inAtBar <= curves.endBar && curves.endBar in 0.0..128.0)
-        fun tempo(bar: Double) = BlendMix.tempoAt(plan, bar) ?: plan.tempoA
+        require(length.isFinite() && length > 0)
+        fun tempo(bar: Double) = BlendMix.tempoAt(plan, if (length == plan.bars.toDouble()) bar else bar * plan.bars / length) ?: plan.tempoA
         fun rateB(bar: Double) = (if (plan.sync) tempo(bar) * plan.beatRatio else plan.tempoB) / b.bpm
         var bar = 0.0
         var seconds = BEFORE.toDouble()
@@ -62,6 +64,7 @@ internal class TransitionClip(
     inner class Deck(private val isFirst: Boolean, private val output: FloatArray) {
         private val program = if (isFirst) first else second
         val startMs = if (isFirst) points.first().firstMs else points.first().secondMs
+        val decodeFromUs = ((startMs - 500.0).coerceAtLeast(0.0) * 1000).toLong()
         private val stop = if (isFirst) points[points.lastIndex - 1].frame else frames
         private var frame = if (isFirst) 0 else cue
         private var index = if (isFirst) 0 else points.indexOfFirst { it.frame == cue }

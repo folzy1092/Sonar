@@ -20,9 +20,9 @@ data class BlendBarMap(val bar0: Double, val ms0: Double, val msPerBar: Double) 
         /** A: такт 0 — точка выхода. */
         fun a(plan: TransitionPlan, anA: BlendAnalysis): BlendBarMap = BlendBarMap(0.0, plan.outMs, BlendPlanner.barMs(anA))
 
-        /** B: на такте `inAtBar` играет `inMs`, такт B длиннее или короче в `beatRatio` раз (как `expectedB`). */
+        /** B: на такте `inAtBar` играет `inMs`, длина такта учитывает реальную скорость B, как в expectedB. */
         fun b(plan: TransitionPlan, anB: BlendAnalysis): BlendBarMap =
-            BlendBarMap(plan.inAtBar.toDouble(), plan.inMs, plan.beatRatio * BlendPlanner.barMs(anB))
+            BlendBarMap(plan.inAtBar.toDouble(), plan.inMs, BlendTimeline.barsOfBPerBarOfA(plan) * BlendPlanner.barMs(anB))
     }
 }
 

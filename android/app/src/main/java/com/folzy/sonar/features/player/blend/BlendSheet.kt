@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,9 @@ import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.blend.ClipPermit
+import com.folzy.sonar.playback.blend.ClipEdit
+import com.folzy.sonar.playback.blend.ClipRecipe
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.ui.components.pressable
@@ -262,36 +266,58 @@ internal fun ClipControls(
     }
     fun permitted() = permit.allows(PlaybackService.state.value, SonarApp.account.ownerGeneration.value,
         PlaybackCommands.forwarder?.isActive == true)
-    var available by remember(next, owner) { mutableStateOf<Boolean?>(null) }
-    var selected by remember(next, alternate, permit) { mutableStateOf(-1) }
-    val requested = selected >= 0
-    var output by remember(next, alternate, owner) { mutableStateOf<ClipComparison?>(null) }
-    var alternativeFailed by remember(next, alternate, owner) { mutableStateOf(false) }
-    var loading by remember(next, owner) { mutableStateOf(false) }
-    var failed by remember(next, owner) { mutableStateOf(false) }
     val a = replay?.from?.analysis ?: SonarApp.blend.peek(next.from)
     val b = replay?.to?.analysis ?: SonarApp.blend.peek(next.to)
-    LaunchedEffect(next, owner, a, b, requested) {
+    val app = context as SonarApp
+    val user = SonarApp.account.user?.id
+    val server = app.apiClient.currentBase()
+    val privacy by privateListening.state.collectAsState()
+    val privacyStamp = privacy
+    fun current() = permitted() && allowed() && app.apiClient.currentBase() == server &&
+        SonarApp.account.user?.id == user && privateListening.state.value == privacyStamp
+    val source = remember(next, alternate, permit, user, server, privacyStamp, a, b, replay) { Any() }
+    var available by remember(next, owner, user, server, a, b) { mutableStateOf<Boolean?>(null) }
+    val draft = remember(source, available) {
+        if (replay == null && a != null && b != null && available == true && current() &&
+            next.from == a.ref && next.to == b.ref && snapshot.queue.getOrNull(snapshot.pos + 1)?.ref == b.ref)
+            ClipEdit.create(next.plan, a, b)?.let(::ClipDraft) else null
+    }
+    val editing = draft?.expanded == true
+    val binding = draft?.binding
+    val marks = draft?.marks
+    val edited = binding != null && marks != null && marks != binding.edit.original
+    val other = if (editing) null else alternate
+    val request = remember(source, draft, editing, binding, marks) { Any() }
+    var selected by remember(request) { mutableStateOf(-1) }
+    val requested = selected >= 0
+    var output by remember(request) { mutableStateOf<ClipComparison?>(null) }
+    var alternativeFailed by remember(request) { mutableStateOf(false) }
+    var loading by remember(request) { mutableStateOf(false) }
+    var failed by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(next, owner, user, server, a, b, requested) {
         if (requested) return@LaunchedEffect
         available = a != null && b != null && a.durationMs in 1.0..600000.0 && b.durationMs in 1.0..600000.0 &&
             withContext(Dispatchers.IO) { ClipOutput.file(context, next.from) != null && ClipOutput.file(context, next.to) != null }
     }
-    DisposableEffect(lifecycle, requested) {
+    DisposableEffect(lifecycle, request, requested) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) selected = -1 }
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    LaunchedEffect(requested, next, alternate, permit) {
+    LaunchedEffect(requested, request) {
         if (!requested || playing || a == null || b == null) return@LaunchedEffect
         failed = false
         loading = true
         try {
-            if (!permitted() || !allowed()) return@LaunchedEffect
+            if (!current() || (editing && binding == null)) return@LaunchedEffect
+            binding?.verify(::current)
             val clip = if (replay == null) TransitionClip(next.plan, a, b)
                 else TransitionClip(next.plan, a, b, replay.curves)
             val data = ClipOutput.render(clip, next.from, next.to, context)
-            if (!permitted() || !allowed()) return@LaunchedEffect
-            val second = alternate?.takeUnless { alternativeFailed }?.let {
+            if (!current()) return@LaunchedEffect
+            val second = if (edited) {
+                ClipOutput.render(checkNotNull(binding).edit.renderPlan(checkNotNull(marks)), next.from, next.to, context)
+            } else other?.takeUnless { alternativeFailed }?.let {
                 try {
                     ClipOutput.render(TransitionClip(it, a, b), next.from, next.to, context)
                 } catch (e: CancellationException) {
@@ -302,12 +328,15 @@ internal fun ClipControls(
                     null
                 }
             }
+            binding?.verify(::current)
             val comparison = withContext(Dispatchers.Default) { ClipComparison(data, second) }
             output = comparison
             comparison.selected.set(selected)
             loading = false
-            if (!permitted() || !allowed()) return@LaunchedEffect
-            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, comparison) { permitted() }
+            if (!current()) return@LaunchedEffect
+            if (selected >= 0 && lifecycle?.currentState == Lifecycle.State.RESUMED) {
+                ClipOutput.play(context, comparison) { selected >= 0 && current() }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -324,24 +353,38 @@ internal fun ClipControls(
         available == null || loading -> t("Загрузка…")
         available != true && replay != null -> t("Для повтора нужны два доступных файла до 10 минут каждый.")
         available != true -> t("Для сравнения нужны два локальных файла до 10 минут каждый.")
-        failed || alternativeFailed -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
+        failed || (!editing && alternativeFailed) -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
         else -> t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
     }
-    Text(hint, style = TypeScale.small.style(), color = Theme.textSecondary)
+    Box(Modifier.fillMaxWidth()) {
+        if (loading) {
+            // Резервируем высоту того же пояснения даже при длинном переводе и крупном шрифте.
+            Text(t("12 с до перехода и 15 с после. Без коррекции высоты тона."),
+                style = TypeScale.small.style(), modifier = Modifier.alpha(0f).clearAndSetSemantics {})
+        }
+        Text(hint, style = TypeScale.small.style(), color = Theme.textSecondary)
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-        val plans = listOfNotNull(next.plan, alternate?.takeUnless { alternativeFailed })
-        plans.forEachIndexed { i, _ ->
+        val count = if (edited || (other != null && !alternativeFailed)) 2 else 1
+        repeat(count) { i ->
             val title = when {
                 selected == i -> t("Остановить")
                 replay != null -> t("Повторить переход")
                 else -> t("Слушать")
             }
-            val text = if (plans.size == 1) title else (if (i == 0) "A" else "B") + " · " + title
-            BlendPill(text, selected = selected == i, enabled = !playing && available == true,
+            val text = if (count == 1) title else (if (i == 0) "A" else "B") + " · " + title
+            BlendPill(text, selected = selected == i, enabled = !playing && available == true && (!editing || binding != null),
                 modifier = Modifier.weight(1f)) {
                 selected = if (selected == i) -1 else i
                 if (selected >= 0) output?.selected?.set(selected)
             }
+        }
+    }
+    if (draft != null) {
+        val address = remember(draft) { ClipRecipe.key(server, user, snapshot, next.from, next.to) }
+        ClipEditor(draft, app, address, !privacy.active, ::current) {
+            selected = -1
+            failed = false
         }
     }
 }

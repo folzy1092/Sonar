@@ -26,12 +26,11 @@ internal fun BlendMix.step(plan: TransitionPlan, bar: Double, from: Double, to: 
     return listOf(key(bar - half, from), key(bar + half, to))
 }
 
-internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.bass(plan: TransitionPlan, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
     val swap = plan.bassSwapBar ?: n / 2
     val lead = if (plan.bassSwapBar == null) 0.0 else barsOf(plan, SWAP_SEC) / 2
     // «такт» перехода: на длинных — один такт, на коротких — меньше
-    val d = minOf(1.0, n / 8, swap / 2, (n - swap) / 2)
+    val d = minOf(1.0, n / 8, swap / 4, (n - swap) / 4)
     val fadeFrom = swap + (n - swap) / 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(swap, 1.0), key(swap + d, BASS_HOLD), key(fadeFrom, BASS_HOLD), key(n, 0.0, Shape.EQ)),
@@ -49,8 +48,7 @@ internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
     return a to b
 }
 
-internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
     if (plan.inAtBar > 0) {
         // Два несовместимых плотных ритма: A освобождает бас до начала B.
         val cue = plan.inAtBar.toDouble()
@@ -106,8 +104,7 @@ internal fun BlendMix.echo(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
     return a to b
 }
 
-internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.smooth(plan: TransitionPlan, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
     val end = plan.phraseEndBar
     val trim = plan.ambientTrim
     if (!plan.sync && end == null && trim != null && trim.size in 3..65 &&

@@ -47,7 +47,11 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
-            if (deck != null) extractor.seekTo((deck.startMs * 1000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            // После seek кодек может снова вычесть encoder-delay. Берём запас для декодера
+            // и фильтров. Точный первый кадр выбирает Deck по времени исходной записи.
+            if (deck != null && deck.decodeFromUs > 0) {
+                extractor.seekTo(deck.decodeFromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             return pump(extractor, codec, format, deck)
         } catch (e: BlendAnalysisException) {
             throw e

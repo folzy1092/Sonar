@@ -14,6 +14,22 @@ class TransitionClipTest {
     private val b = BlendFixtures.track("b")
     private val rate = TransitionClip.RATE
 
+    @Test fun aacFrameAfterSeekCanStartPastTheRequestedSample() {
+        val clip = TransitionClip(BlendFixtures.planOf(BlendKind.BASS), a, b)
+        val result = FloatArray(2 * clip.frames)
+        val left = clip.Deck(true, result)
+        val rate = 48000
+        // На API 34 первый блок 1024 кадров AAC был пропущен кодеком после seek.
+        val late = left.startMs - 16 + 1024 * 1000.0 / rate
+        assertFails { left.append(FloatArray(2048), rate, late) }
+        val actual = clip.Deck(true, result)
+        val early = actual.decodeFromUs / 1000.0 - 16 + 1024 * 1000.0 / rate
+        assertTrue(early >= 0 && early < actual.startMs)
+        actual.append(FloatArray(2048) { 0.3f }, rate, early)
+        assertEquals(0f, result.first())
+        assertEquals(0L, clip.Deck(false, result).decodeFromUs)
+    }
+
     @Test fun independentStereoBeforeAndAfterTheHandoff() {
         val plan = BlendFixtures.planOf(BlendKind.BASS)
         val clip = TransitionClip(plan, a, b)
