@@ -2979,6 +2979,8 @@ extension I18n {
         "Точное время начала": "Genaue Startzeiten",
         "Транслитерация": "Transliteration",
         "Трек": "Titel",
+        "Трек {n}": "Titel {n}",
+        "Трек {n} из {total}": "Titel {n} von {total}",
         "Трек залил не автор. В плеере настоящий артист, а залившего мелко": "Titel von jemand anderem hochgeladen. Der Player zeigt den echten Künstler und klein den Uploader",
         "Трек начался": "Track gestartet",
         "Трек не играет в своём сервисе: тот же трек из другого": "Wenn ein Titel im eigenen Dienst nicht läuft, derselbe Titel aus einem anderen",

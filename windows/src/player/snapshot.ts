@@ -1,6 +1,7 @@
 // Локальный снимок очереди для восстановления после аварии (docs/RELIABILITY_7.md п.7): чистая логика без плеера и Tauri.
 // Хранилище — Rust (`player_snapshot_*`, две ячейки cur / prev с контрольной суммой, счётчик попыток восстановления).
 // Менять во всех местах: Windows (этот файл), iOS (`Playback/PlaybackSnapshot.swift`), Android (`playback/PlaybackService.kt`).
+import { albumRow, albumNumber } from './continue-context'
 import { saveOrigins, validOrigins, type SavedOrigin } from './playlist-queue'
 import type { Repeat, Track } from '../lib/api'
 
@@ -32,6 +33,7 @@ export interface SnapshotBody {
   auto_indices?: number[]
   manual_indices?: number[]
   playlist_entries?: SavedOrigin[]
+  album_rows?: number[]
 }
 
 /** Ответ `player_snapshot_load`: ячейки с битой контрольной суммой Rust уже отдал как null, `attempts` — до увеличения. */
@@ -150,6 +152,10 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
   }
   const origins = saveOrigins([...remap.keys()].map(i => tracks[i]))
   if (origins.length) body.playlist_entries = origins
+  if (input.context?.startsWith('album:')) {
+    const numbers = [...remap.keys()].map(i => albumNumber(tracks[i], input.context))
+    if (numbers.some(Boolean)) body.album_rows = numbers
+  }
   if (!isIdentity(newOrder)) body.shuffle_order = newOrder
   if (auto.length) body.auto = auto
   const project = (indices: ReadonlySet<number>) => {
@@ -252,6 +258,12 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
     repeat: data.repeat,
     context: data.context as string | null,
     context_title: data.context_title as string | null,
+  }
+  const numbers = data.album_rows
+  if (body.context?.startsWith('album:') && Array.isArray(numbers) && numbers.length === tracks.length &&
+      numbers.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000)) {
+    body.album_rows = numbers
+    tracks.forEach((row,i) => { if (numbers[i]) tracks[i] = albumRow(row, body.context!, numbers[i]) })
   }
   if (data.playlist_entries !== undefined) {
     if (!validOrigins(data.playlist_entries, tracks)) return null

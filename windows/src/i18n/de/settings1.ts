@@ -1,5 +1,7 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Трек {n}': 'Titel {n}',
+  'Трек {n} из {total}': 'Titel {n} von {total}',
   'Проверка стереоканалов': 'Stereokanäle testen',
   'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Zwei leise Töne in 2 Sekunden. Erst links, dann rechts.',
   'Левый канал': 'Linker Kanal',

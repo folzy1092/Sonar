@@ -50,6 +50,9 @@ it('после выключения прежние секунды не стан�
   try {
     privateSession.set(true)
     privateSession.set(false)
+    player['saveState']()
+    expect(api.savePlayerState).not.toHaveBeenCalled()
+    expect(player['snapshotBody']('a',7)).toBeNull()
     player['finishPlay']()
     expect(observer).not.toHaveBeenCalled()
     expect(api.recordPlay).not.toHaveBeenCalled()

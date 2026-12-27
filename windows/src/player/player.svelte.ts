@@ -26,6 +26,7 @@ import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
+import { albumRow } from './continue-context'
 import { bindLegacySegment, ownList, playlistRows, PlaylistProjection, PlaylistRank, restoreOrigins, sourceOf, validOrigins, type QueueSlice, type SavedOrigin } from './playlist-queue'
 import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
 import { deepLocked, gatedReverb, gatedSpace } from '../lib/subscription'
@@ -405,7 +406,18 @@ class Player {
   private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
-  private playPrivacy = privateSession.mark()
+  private playPrivacy = $state<number | null>(privateSession.mark())
+
+  /** Главная продолжает тот же слот деки без повторной сборки очереди. */
+  get canContinueAtHome() {
+    if (this.playing || this.loading || this.ended || this.error || this.installedBuildBlocked ||
+        this.sharedSessionProtected || !privateSession.publicSince(this.playPrivacy) || !this.current ||
+        !this.current.available || !this.permits(this.current) || !offline.allows(this.current) ||
+        removedTracks.refs.has(this.current.ref) || !this.context || !/^(album:|playlist:pl_)/.test(this.context)) return false
+    const index = this.order[this.pos]
+    return !!this.entryIds[index] && !this.manualIndices.has(index) && !this.autoIndices.has(index) &&
+      this.positionMs > 0 && (!this.durationMs || this.positionMs < this.durationMs)
+  }
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
   /** Снимок очереди для восстановления после аварии (`snapshot.ts`): запись по таймеру, на смене состояния и в фон. */
@@ -862,7 +874,8 @@ class Player {
   async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0, prepared?: { ref: string; stream: StreamUrl }) {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const request = ++this.playlistRequest
-    const rows = playlistRows(all, ownList(context))
+    const rows = context?.startsWith('album:') ? all.map((row, i) => albumRow(row, context, i + 1))
+      : playlistRows(all, ownList(context))
     const limited = rows.some(sourceOf) && myQuotasOn()
     if (limited) {
       const generation = this.intentGeneration
@@ -2250,7 +2263,8 @@ class Player {
   }
 
   private saveState() {
-    if (privateSession.active) return
+    // Выключение режима не превращает предыдущий трек в публичное продолжение.
+    if (!privateSession.publicSince(this.playPrivacy)) return
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
@@ -2331,7 +2345,7 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (privateSession.active) return null
+    if (!privateSession.publicSince(this.playPrivacy)) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     if (isRoomContext(this.context)) {
       // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
@@ -2559,6 +2573,7 @@ class Player {
     this.entryIds = this.freshIds(this.tracks.length)
     this.order = only ? [0] : q.order
     this.pos = only ? 0 : q.pos
+    this.playPrivacy = privateSession.mark()
     this.context = body.context
     this.contextTitle = body.context_title
     this.repeat = body.repeat
@@ -2613,6 +2628,7 @@ class Player {
     const found = tracks.findIndex((t) => t.ref === state.ref)
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
+    this.playPrivacy = privateSession.mark()
     this.context = state.context
     this.repeat = state.repeat
     this.shuffle = state.shuffle

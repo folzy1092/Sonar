@@ -3375,6 +3375,8 @@
  "Точное время начала": "Exact start times",
  "Транслитерация": "Transliteration",
  "Трек": "Track",
+ "Трек {n}": "Track {n}",
+ "Трек {n} из {total}": "Track {n} of {total}",
  "Трек залил не автор. В плеере настоящий артист, а залившего мелко": "Track uploaded by someone else. The player shows the real artist and the uploader in small print",
  "Трек начался": "Track started",
  "Трек не играет в своём сервисе: тот же трек из другого": "A track won’t play on its own service: the same track from another one",

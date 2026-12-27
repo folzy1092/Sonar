@@ -2979,6 +2979,8 @@ extension I18n {
         "Точное время начала": "Dokładne godziny rozpoczęcia",
         "Транслитерация": "Transliteracja",
         "Трек": "Utwór",
+        "Трек {n}": "Utwór {n}",
+        "Трек {n} из {total}": "Utwór {n} z {total}",
         "Трек залил не автор. В плеере настоящий артист, а залившего мелко": "Utwór wrzucił ktoś inny. Odtwarzacz pokazuje prawdziwego wykonawcę, a wrzucającego drobnym drukiem",
         "Трек начался": "Utwór się zaczął",
         "Трек не играет в своём сервисе: тот же трек из другого": "Utwór nie gra w swoim serwisie: ten sam utwór z innego",

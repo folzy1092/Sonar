@@ -1,5 +1,7 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Трек {n}': 'Track {n}',
+  'Трек {n} из {total}': 'Track {n} of {total}',
   'Проверка стереоканалов': 'Stereo channel test',
   'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Two soft tones in 2 seconds. Left first, then right.',
   'Левый канал': 'Left channel',

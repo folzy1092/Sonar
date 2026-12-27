@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Track } from '../lib/api'
+import { albumNumber, albumRow, continueDetails } from './continue-context'
 import {
   accountChange,
   accountKeyOf,
@@ -53,6 +54,16 @@ const roundTrip = (i: SnapshotInput) => {
 }
 
 describe('buildSnapshot / parseSnapshot', () => {
+  it('K02 · офлайн и shuffle сохраняют реальное место второго повтора в альбоме', () => {
+    const context = 'album:ymalb:17'
+    const rows = [albumRow(track('ym:1'), context, 1), albumRow(track('ym:1'), context, 3)]
+    const back = roundTrip(input(rows, { order:[1,0], context, positionMs:42000, shuffle:true }))!
+    expect(back.index).toBe(1)
+    expect(continueDetails(back.tracks[back.index], context, 'Album', null, false)).toEqual({title:'Album', number:3})
+    expect(albumNumber(back.tracks[1], 'album:ymalb:11')).toBe(0)
+    const malformed = parseSnapshot(JSON.stringify({...back, album_rows:[1,-2]}), 'u1')!
+    expect(albumNumber(malformed.tracks[1], context)).toBe(0)
+  })
   it('сохраняет повторы треков и порядок', () => {
     const tracks = [track('a'), track('b'), track('a'), track('a')]
     const back = roundTrip(input(tracks, { pos: 2 }))!

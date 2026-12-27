@@ -32,6 +32,7 @@
   import { t } from '../lib/i18n.svelte'
   import SonarField from '../components/SonarField.svelte'
   import { watchLocalHour } from '../lib/home-clock'
+  import ContinueListening from './ContinueListening.svelte'
   import HomeRecent from './HomeRecent.svelte'
   import { offline } from '../lib/offline.svelte'
   import IconButton from '../components/IconButton.svelte'
@@ -236,6 +237,7 @@
 {/snippet}
 
 {#if offline.on}
+  {#if visibleSections.includes('recent')}<ContinueListening />{/if}
   <OfflineHome />
 {:else}
 <section class="hero" class:standalone={wavePage} data-sonar-home class:on={wave.active}>
@@ -291,6 +293,7 @@
 {#if wavePage}
   <WaveOverview />
 {:else}
+  {#if visibleSections.includes('recent')}<ContinueListening />{/if}
   {#each visibleSections as id (id)}
     {@render section[id]()}
   {/each}

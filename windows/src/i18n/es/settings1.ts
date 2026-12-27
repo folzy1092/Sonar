@@ -1,5 +1,7 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Трек {n}': 'Pista {n}',
+  'Трек {n} из {total}': 'Pista {n} de {total}',
   'Проверка стереоканалов': 'Prueba de canales estéreo',
   'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Dos tonos suaves en 2 segundos. Primero a la izquierda y luego a la derecha.',
   'Левый канал': 'Canal izquierdo',

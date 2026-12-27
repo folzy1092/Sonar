@@ -1,5 +1,7 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Трек {n}': 'Utwór {n}',
+  'Трек {n} из {total}': 'Utwór {n} z {total}',
   'Проверка стереоканалов': 'Test kanałów stereo',
   'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Dwa ciche sygnały w 2 sekundy. Najpierw po lewej, potem po prawej.',
   'Левый канал': 'Lewy kanał',
