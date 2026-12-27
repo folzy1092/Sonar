@@ -123,6 +123,16 @@ extension RestoreMode {
         XCTAssertEqual(deck.data?.position, 37.5)
         XCTAssertEqual(deck.data?.context, "Личный список")
         XCTAssertEqual(deck.data?.marks, QueueMarks(manual: [1], pinned: [2]))
+        let restored = try XCTUnwrap(deck.data)
+        XCTAssertTrue(deck.open(makeTrack("sc:7", "R"), inRoom: "r2"))
+        deck.endRoom("r1")
+        XCTAssertEqual(deck.data?.context, "room:r2")
+        XCTAssertEqual(deck.installs, 1)
+        deck.endRoom("r2")
+        deck.endRoom("r2")
+        XCTAssertEqual(deck.installs, 2)
+        XCTAssertEqual(deck.opens, 1)
+        XCTAssertEqual(deck.data, restored)
     }
 }
 ''')

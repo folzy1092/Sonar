@@ -34,8 +34,10 @@ class ServiceSnapshotTest {
         override fun snapshotPositionMs() = offset
 
         var previousExit: PlaybackExit? = null
+        var restored: RestoredQueue? = null
         override fun applyRestored(queue: RestoredQueue, exit: PlaybackExit) {
             previousExit = exit
+            restored = queue
             tracks = queue.tracks
             order = queue.order
             origins = queue.origins
@@ -123,6 +125,14 @@ class ServiceSnapshotTest {
         assertEquals(2, host.pos)
         assertEquals(22_501L, host.offset)
         assertEquals(listOf("restored", "attach"), host.events)
+        // Сразу после перезапуска вошли в другую комнату. Повторный выход не возвращает очередь дважды.
+        val restored = checkNotNull(host.restored)
+        assertEquals("Personal", restored.context)
+        val room = ServiceRoom()
+        room.remember("u1", 2, restored)
+        room.end()
+        assertEquals(restored, room.takePersonal("u1", 2))
+        assertEquals(null, room.takePersonal("u1", 2))
     }
 
     @Test
