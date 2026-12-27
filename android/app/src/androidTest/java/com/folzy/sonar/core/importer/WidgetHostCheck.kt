@@ -10,13 +10,25 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.glance.action.actionParametersOf
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.updateAll
+import com.folzy.sonar.core.account.AccountAPI
+import com.folzy.sonar.core.account.AccountStore
+import com.folzy.sonar.core.account.AccountUser
+import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.account.SessionVault
+import com.folzy.sonar.core.storage.InMemorySecretStore
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.widget.SonarWidget
 import com.folzy.sonar.features.widget.SonarWidgetReceiver
 import com.folzy.sonar.features.widget.WidgetLaunch
 import com.folzy.sonar.features.widget.WidgetView
+import com.folzy.sonar.features.widget.ToggleAction
+import com.folzy.sonar.features.widget.widgetActionKey
+import com.folzy.sonar.features.widget.widgetGenerationKey
+import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import kotlinx.coroutines.Dispatchers
@@ -73,14 +85,34 @@ internal suspend fun checkWidgetHost(activity: Activity): String = withContext(D
         }
         click(t("Продолжить"))
         until { state.value.isPlaying && find(root, t("Пауза")) != null }
+        delay(900)
+        val route = SoundPrefs.of(activity).profiles.state.value.output != null
         click(t("Пауза"))
         until { !state.value.isPlaying && find(root, t("Продолжить")) != null }
+        // Синтетическая сессия с реальным событием выхода. Не трогаем аккаунт приложения.
+        // Очередь специально оставляем старой: команда должна перестать действовать ещё до её очистки.
         val old = WidgetLaunch.generation(activity).value
-        WidgetLaunch.invalidate(activity)
+        val action = WidgetView.from(state.value).actionKey
+        val stale = actionParametersOf(widgetGenerationKey to old, widgetActionKey to action)
+        val glanceId = GlanceAppWidgetManager(activity).getGlanceIdBy(id)
+        val vault = SessionVault(InMemorySecretStore())
+        val user = AccountUser("studio", "studio", "studio", "Studio")
+        vault.save("studio-fixture", user, AccountUser.serializer())
+        val account = AccountStore(vault, AccountAPI(ApiClient(vault, baseUrl = { null })),
+            device = { error("сеть отключена") }, enabled = { false },
+            onSessionBoundary = { WidgetLaunch.invalidate(activity) })
+        check(account.user?.id == user.id)
+        val epoch = account.ownerGeneration.value
+        account.signedOut()
+        check(account.user == null && account.ownerGeneration.value != epoch)
         check(old != WidgetLaunch.generation(activity).value)
+        check(WidgetView.from(state.value).actionKey == action)
+        ToggleAction().onAction(activity, glanceId, stale)
+        delay(700)
+        check(!state.value.isPlaying && state.value.current == before.current)
         until { find(root, title) == null && find(root, "Sonar") != null }
         check(find(root, t("Продолжить")) == null && state.value.current == before.current)
-        "widget bound three-actions local-play pause generation-changed cleared"
+        "widget bound three-actions local-play pause synthetic-sign-out stale-ignored cleared route=$route"
     } finally {
         if (state.value.isPlaying) PlaybackCommands.toggle()
         host.stopListening()
