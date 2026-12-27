@@ -1,5 +1,11 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Последняя фраза': 'Last phrase',
+  'Пауза и удар': 'Pause and hit',
+  'Не удалось сохранить профиль на этом устройстве': 'Couldn’t save the profile on this device',
+  'При выборе этого выхода профиль включится автоматически. Привязка хранится на этом устройстве.': 'This profile activates when you select this output. The link stays on this device.',
+  'Измеряем громкость…': 'Measuring loudness…',
+  'Для всех треков': 'For all tracks',
   'Непросмотренные': 'Not viewed',
   'Только треки': 'Tracks only',
   'Отметить все просмотренными': 'Mark all as seen',

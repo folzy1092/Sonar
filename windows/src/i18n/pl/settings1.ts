@@ -1,5 +1,11 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Последняя фраза': 'Ostatnia fraza',
+  'Пауза и удар': 'Pauza i uderzenie',
+  'Не удалось сохранить профиль на этом устройстве': 'Nie udało się zapisać profilu na tym urządzeniu',
+  'При выборе этого выхода профиль включится автоматически. Привязка хранится на этом устройстве.': 'Profil włączy się po wybraniu tego wyjścia. Powiązanie jest zapisane na tym urządzeniu.',
+  'Измеряем громкость…': 'Pomiar głośności…',
+  'Для всех треков': 'Dla wszystkich utworów',
   'Непросмотренные': 'Nieprzejrzane',
   'Только треки': 'Tylko utwory',
   'Отметить все просмотренными': 'Oznacz wszystkie jako obejrzane',

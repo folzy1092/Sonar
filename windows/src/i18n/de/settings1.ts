@@ -1,5 +1,11 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Последняя фраза': 'Letzte Phrase',
+  'Пауза и удар': 'Pause und Schlag',
+  'Не удалось сохранить профиль на этом устройстве': 'Profil konnte auf diesem Gerät nicht gespeichert werden',
+  'При выборе этого выхода профиль включится автоматически. Привязка хранится на этом устройстве.': 'Dieses Profil wird bei Auswahl dieses Ausgangs automatisch aktiviert. Die Verknüpfung bleibt auf diesem Gerät.',
+  'Измеряем громкость…': 'Lautheit wird gemessen…',
+  'Для всех треков': 'Für alle Titel',
   'Непросмотренные': 'Ungesehen',
   'Только треки': 'Nur Titel',
   'Отметить все просмотренными': 'Alle als gesehen markieren',

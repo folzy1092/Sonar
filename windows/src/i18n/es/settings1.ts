@@ -1,5 +1,11 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Последняя фраза': 'Última frase',
+  'Пауза и удар': 'Pausa y golpe',
+  'Не удалось сохранить профиль на этом устройстве': 'No se pudo guardar el perfil en este dispositivo',
+  'При выборе этого выхода профиль включится автоматически. Привязка хранится на этом устройстве.': 'El perfil se activa al elegir esta salida. La vinculación se guarda en este dispositivo.',
+  'Измеряем громкость…': 'Midiendo sonoridad…',
+  'Для всех треков': 'Para todas las pistas',
   'Непросмотренные': 'Sin ver',
   'Только треки': 'Solo canciones',
   'Отметить все просмотренными': 'Marcar todo como visto',
