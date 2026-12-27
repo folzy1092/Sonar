@@ -1,4 +1,4 @@
-"""I01. Крупная обложка, пауза и восстановление вида на локальных данных."""
+"""I01. Обычный плеер сохраняет управление во всех раскладках без отдельного режима обложки."""
 import os
 import sys
 from pathlib import Path
@@ -21,8 +21,7 @@ with sync_playwright() as pw:
     page.locator('.player-slot').get_by_role('button', name='Полноэкранный плеер').click()
     fs = page.locator('.fs')
     fs.locator('.art img.loaded').wait_for()
-    enter = fs.locator('.large-cover')
-    assert enter.is_visible(), 'I01: нет входа в режим крупной обложки'
+    removed = fs.locator('.large-cover, .quiet-player, .restore-controls')
     state = '() => [fixture.lyrics.view, fixture.player.pos, fixture.player.positionMs, fixture.player.order]'
     sizes = [(1280,720), (1340,1240), (1240,800), (1920,1080), (800,650), (360,740)]
     for i, (width, height) in enumerate(sizes):
@@ -39,36 +38,19 @@ with sync_playwright() as pw:
           fixture.player.playing = true
         }""", [i, lang, view])
         before = run(state)
-        enter.focus()
-        page.keyboard.press('Enter')
-        pause = fs.locator('.quiet-player button.play')
+        pause = fs.locator('footer button.play')
         pause.wait_for(timeout=4000)
-        if i == 0:
-            page.mouse.move(100,170)
-            page.wait_for_timeout(2900)
-            assert pause.get_attribute('aria-label') == 'Пауза'
+        assert removed.count() == 0
+        assert fs.locator('header .show-queue').is_visible()
+        if view == 'cover':
+            fs.locator('.col > .art').wait_for(timeout=4000)
+        pause.focus()
         assert pause.evaluate("node => !node.closest('[inert]') && node === document.activeElement")
-        assert fs.locator('footer:visible').count() == 0
-        art = fs.locator('.quiet-player .art')
-        box = art.bounding_box()
-        assert abs(box['width']-box['height']) < 1 and box['width'] >= min(width-34, 320), box
-        assert box['y'] >= 0 and box['x'] >= 0
-        b = pause.bounding_box()
-        assert b['y'] + b['height'] <= height and b['x'] + b['width'] <= width, b
-        assert enter.count() == 0
         page.screenshot(path=out/f'{width}-{lang}.png', animations='disabled')
         page.keyboard.press('Enter')
         page.wait_for_function('!fixture.player.playing', timeout=4000)
-        if i%3 == 0:
-            page.keyboard.press('Escape')
-        elif i%3 == 1:
-            art.click()
-        else:
-            fs.locator('.restore-controls').click()
-        enter.wait_for(timeout=4000)
-        assert enter.evaluate('node => node === document.activeElement')
         assert before == run(state)
         assert fs.locator('footer').is_visible()
-        print(lang, view, width, height, round(box['width']))
+        print(lang, view, width, height)
     assert not errors, errors
     browser.close()

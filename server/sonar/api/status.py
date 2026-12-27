@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from .. import accounts, diag, profile_look, sessions
+from .. import accounts, diag, sessions
 from ..db import now_ms
 from ..status import DEVICE_CHECKED, DOWN, OK, PARTIAL, Item, Status
 from .deps import session
@@ -79,20 +79,6 @@ def _public_sample(status: Status, con, now: int) -> tuple[dict[str, Item], int 
     return ({r["item"]: status.smooth_at(Item(r["item"], r["state"], r["ms"]), at) for r in rows}, at)
 
 
-def avatars(con, limit: int = 5) -> list[str]:
-    """Адреса аватарок последних пользователей (с ником и своей картинкой) для стопки в герое сайта."""
-    out: list[str] = []
-    rows = con.execute("SELECT id, username FROM users WHERE banned = 0 AND username IS NOT NULL AND username != ''"
-                       " ORDER BY created_at DESC LIMIT 60").fetchall()
-    for r in rows:
-        url = profile_look.image_url(r["username"], "avatar", profile_look.image(con, r["id"], "avatar"))
-        if url:
-            out.append(url)
-            if len(out) >= limit:
-                break
-    return out
-
-
 def summary(status: Status, con) -> dict:
     now = now_ms()
     items, checked_at = _public_sample(status, con, now)
@@ -123,7 +109,6 @@ def summary(status: Status, con) -> dict:
         "listening_now": accounts.listening_now(con),
         "listeners_24h": accounts.listeners_24h(con),
         "users": accounts.users_count(con),
-        "avatars": avatars(con),
         "checked_at": checked_at,
         "infra": infra,
         "platforms": platforms,

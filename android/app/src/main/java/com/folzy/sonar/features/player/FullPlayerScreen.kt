@@ -139,13 +139,7 @@ private fun LocalFullPlayerScreen(
     if (track == null) return
 
     val togglePlayback = remember(player) { player::toggle }
-    var focusArtwork by rememberSaveable { mutableStateOf(false) }
     val transportScroll = rememberScrollState()
-    // Только один обработчик Back. Из крупной обложки возвращаемся к управлению этого же плеера.
-    if (focusArtwork) {
-        PlayerArtworkFocus(track, state.isPlaying, room, togglePlayback, onReturn = { focusArtwork = false }, modifier = modifier)
-        return
-    }
 
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
@@ -314,7 +308,6 @@ private fun LocalFullPlayerScreen(
                             hasTrack = true,
                             onClose = onClose,
                             onQueue = { showQueue = true },
-                            onExpandCover = { focusArtwork = true },
                             onMenu = openMenu,
                             modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
                         )

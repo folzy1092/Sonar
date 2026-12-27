@@ -72,9 +72,9 @@ const list = t('Ночные маршруты')
   {art === 'lyrics' && (
     <div class="lyric-player">
       <div class="record">
-        <span><b>Red lipstick</b><small>Овсянкин</small></span><small>0:09 / 2:24</small>
+        <img src="/shots/lyrics.webp" width="46" height="46" loading="lazy" alt=""/><span><b>Red lipstick</b><small>Овсянкин</small></span><small>0:09 / 2:24</small>
       </div>
-      <blockquote>Тяжко это выкурить, как красная Армада</blockquote>
+      <blockquote>{'Тяжко это выкурить, как красная Армада'.split(' ').map((word,i) => <span style={`--word:${i}`}>{word} </span>)}</blockquote>
       <div class="lyric-foot" aria-hidden="true"><div class="track-rule"><i></i></div><div class="transport-pill"><Icon name="mc:skip-previous-fill" size={16}/><Icon name="mc:pause-fill" size={18}/><Icon name="mc:skip-forward-fill" size={16}/></div></div>
     </div>
   )}
@@ -226,7 +226,14 @@ const list = t('Ночные маршруты')
   .lyric-player{display:grid;gap:8px;min-width:0;background:linear-gradient(120deg,#26322d 0%,#131917 52%,#0d191b 100%);color:#f4f4ef;border-radius:14px;padding:14px 18px;overflow:hidden}
   .record,.lyric-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}
   .record b{font-size:15px}.record small{color:#c6d1ca;font-size:12px}
-  .lyric-player blockquote{margin:0;padding:.65em 0;max-height:5.7em;overflow:hidden;font:650 clamp(20px,5.5cqi,29px)/1.16 var(--font);letter-spacing:-.03em;color:#fafaf7;text-shadow:0 -1.75em 4px #f4f4ef22,0 1.75em 4px #f4f4ef22}
+  .lyric-player blockquote{margin:0;padding:.65em 0;font:650 clamp(20px,5.5cqi,29px)/1.16 var(--font);letter-spacing:-.03em;color:#fafaf7}
+  .record img{border-radius:6px}.record span{flex:1}.record small{display:block}
+  @media(prefers-reduced-motion:no-preference){
+    .lyric-player blockquote{animation:phrase 5s infinite}
+    @keyframes phrase{0%,100%{opacity:0}6%,92%{opacity:1}}
+    .lyric-player blockquote span{animation:sing 5s infinite both;animation-timing-function:linear(0 0%,0 calc(var(--word)*11%),1 calc(var(--word)*11% + 6%),1 100%)}
+    @keyframes sing{0%{opacity:0}100%{opacity:1}}
+  }
   .track-rule{background:#626b65;height:3px;flex:1;border-radius:2px}.track-rule i{display:block;width:6.25%;height:100%;background:#fafcf9}
   .transport-pill{display:flex;align-items:center;gap:14px;border:1px solid #47524a;border-radius:20px;padding:6px 12px;color:#e5ebe8}
   .style-pair{display:grid;gap:5px}.style-frame{padding:10px 12px;background:#252328;color:#f5ece7;border-radius:12px}.style-frame>small{color:inherit;opacity:.82}

@@ -240,8 +240,6 @@ export default {
   'Размер {s}': 'Rozmiar {s}',
   'Вид': 'Widok',
   'Обложка и текст': 'Okładka i tekst',
-  'Крупная обложка': 'Duża okładka',
-  'Показать управление': 'Pokaż sterowanie',
   'Плотность списка': 'Gęstość listy',
   'Компактно': 'Kompaktowa',
   'Обычно': 'Standardowa',

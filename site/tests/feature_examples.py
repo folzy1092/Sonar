@@ -78,12 +78,13 @@ def check(browser, lang, width):
     expect(imp.locator('.missed')).to_be_visible()
     click(imp.locator('summary'))
     expect(imp.locator('.missed')).to_be_hidden()
-    selector = page.locator('.shots__selector')
-    click(selector.locator('[data-show=playlist]'))
-    expect(page.locator('[data-shot=playlist]')).to_be_visible()
-    expect(page.locator('[data-shot=home]')).to_be_hidden()
-    click(selector.locator('[data-show=home]'))
-    expect(page.locator('[data-shot=home]')).to_be_visible()
+    shots = page.locator('#shots')
+    expect(shots.locator('button,canvas')).to_have_count(0)
+    expect(shots.locator('img')).to_have_count(2)
+    for file in ('desktop','player'):
+        img = shots.locator(f'img[src="/shots/{file}.webp"]')
+        expect(img).to_be_visible()
+        img.evaluate('async el=>{el.loading="eager";await el.decode()}')
     assert sum(map(int,sample('stats').locator('.week span').all_text_contents()))==252
     assert not sample('lyrics').evaluate('e=>e.getAnimations({subtree:true}).length')
     assert not errors,errors

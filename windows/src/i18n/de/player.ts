@@ -240,8 +240,6 @@ export default {
   'Размер {s}': 'Größe {s}',
   'Вид': 'Ansicht',
   'Обложка и текст': 'Cover und Songtext',
-  'Крупная обложка': 'Großes Cover',
-  'Показать управление': 'Steuerung einblenden',
   'Плотность списка': 'Listendichte',
   'Компактно': 'Kompakt',
   'Обычно': 'Standard',

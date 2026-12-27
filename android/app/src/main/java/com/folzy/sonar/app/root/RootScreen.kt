@@ -852,9 +852,11 @@ private fun RootContent(
                 enter = when {
                     !motionAllowed -> androidx.compose.animation.EnterTransition.None
                     expandingCover -> fadeIn(androidx.compose.animation.core.tween(175))
-                    else -> slideInVertically { it }
+                    else -> slideInVertically(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.LinearOutSlowInEasing)) { it }
                 },
-                exit = if (motionAllowed) slideOutVertically { it } else androidx.compose.animation.ExitTransition.None,
+                exit = if (motionAllowed) {
+                    slideOutVertically(androidx.compose.animation.core.tween(210, easing = androidx.compose.animation.core.FastOutLinearInEasing)) { it }
+                } else androidx.compose.animation.ExitTransition.None,
             ) {
                 key(playerPresentation) {
                     FullPlayerScreen(

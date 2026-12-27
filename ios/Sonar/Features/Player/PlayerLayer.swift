@@ -3,15 +3,30 @@ import SwiftUI
 extension View {
     /// Отдельный слой над настоящим стеком вкладки: сдвиг плеера открывает ту же страницу
     /// с той же прокруткой. Предыдущий экран не получает нажатия и фокус VoiceOver.
-    func playerLayer<Player: View>(isPresented: Bool, animations: Bool,
+    func playerLayer<Player: View>(isPresented: Bool, animations: Bool, artworkTransition: Bool = false,
                                    @ViewBuilder player: @escaping () -> Player) -> some View {
-        modifier(PlayerLayer(isPresented: isPresented, animations: animations, player: player))
+        modifier(PlayerLayer(isPresented: isPresented, animations: animations, artworkTransition: artworkTransition, player: player))
     }
 }
 
 private struct PlayerLayer<Player: View>: ViewModifier {
     let isPresented: Bool
     let animations: Bool
+    let artworkTransition: Bool
+    // Обложка уже движется из мини-плеера. Оставляем точку назначения неподвижной.
+    private var transition: AnyTransition {
+        guard animations else { return .identity }
+        if reduceMotion { return .opacity }
+        if artworkTransition { return .asymmetric(insertion: .opacity, removal: .move(edge: .bottom)) }
+        return .move(edge: .bottom)
+    }
+
+    private var transitionAnimation: Animation? {
+        guard animations else { return nil }
+        if reduceMotion { return Motion.quick }
+        if artworkTransition { return .easeOut(duration: isPresented ? 0.2 : 0.24) }
+        return Motion.spring
+    }
     let player: () -> Player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -26,10 +41,10 @@ private struct PlayerLayer<Player: View>: ViewModifier {
                     if isPresented {
                         player()
                             .accessibilityAddTraits(.isModal)
-                            .transition(reduceMotion || !animations ? .opacity : .move(edge: .bottom))
+                            .transition(transition)
                     }
                 }
-                .animation(reduceMotion || !animations ? Motion.quick : Motion.spring, value: isPresented)
+                .animation(transitionAnimation, value: isPresented)
             }
     }
 }

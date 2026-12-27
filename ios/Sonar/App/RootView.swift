@@ -351,7 +351,7 @@ struct RootView: View {
         .onChange(of: chrome.tab) { _, _ in
             if let id = playlistMenu.entry?.id { playlistMenu.close(id: id) }
         }
-        .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations)) {
+        .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations), artworkTransition: true) {
             FullPlayerView()
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)

@@ -249,8 +249,6 @@ export default {
   'Размер {s}': 'Size {s}',
   'Вид': 'Look',
   'Обложка и текст': 'Cover and lyrics',
-  'Крупная обложка': 'Large artwork',
-  'Показать управление': 'Show controls',
   'Плотность списка': 'List density',
   'Компактно': 'Compact',
   'Обычно': 'Default',

@@ -25,8 +25,6 @@ struct FullPlayerView: View {
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
-    /// Только на время открытого плеера. Профиль и раскладка пользователя сохраняются.
-    @State private var coverOnly = false
     @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
     @Environment(\.coverTransit) private var transit
@@ -56,7 +54,7 @@ struct FullPlayerView: View {
     @State private var queuePanel = QueueSheet.Panel()
 
     private var sidebarWidth: CGFloat {
-        guard !coverOnly, dialogs.source != .queue, dialogs.source != .footer else { return 0 }
+        guard dialogs.source != .queue, dialogs.source != .footer else { return 0 }
         return PlayerColumnWidth.queue(window: columnsWidth, regular: sizeClass == .regular,
                                        largeText: largeType || dynamicType.isAccessibilitySize)
     }
@@ -95,7 +93,7 @@ struct FullPlayerView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnsWidth = $0 }
                 .onChange(of: sidebarWidth) { old, width in
                     // Продолжить незавершённое действие в обычной шторке при сужении Split View.
-                    if old > 0, width == 0, !coverOnly, !dialogs.busy, queuePanel.engaged {
+                    if old > 0, width == 0, !dialogs.busy, queuePanel.engaged {
                         queuePanel.requestedFocus = queuePanel.lastFocus
                         present(.queue, from: showLyrics ? .footer : .queue)
                     }
@@ -105,7 +103,7 @@ struct FullPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
         .onAppear { Haptics.preparePlayer() }
-        .accessibilityAction(.escape, leavePlayerLayer)
+        .accessibilityAction(.escape, close)
         .sheet(item: $dialogs.route, onDismiss: dialogDismissed, content: playerDialog)
         .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
             dialogs.route = nil
@@ -121,7 +119,7 @@ struct FullPlayerView: View {
 
     private var pendingSet: UUID? {
         guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
-              !coverOnly, !RemoteControl.shared.isActive, scenePhase == .active,
+              !RemoteControl.shared.isActive, scenePhase == .active,
               !LyricPick.shared.on, !readingTools else { return nil }
         return engine.finishedSet
     }
@@ -146,7 +144,7 @@ struct FullPlayerView: View {
             queuePanel.editingName = false
             queuePanel.savedQueue = nil
         }
-        guard router.playerOpen, !RemoteControl.shared.isActive, !coverOnly else { return }
+        guard router.playerOpen, !RemoteControl.shared.isActive else { return }
         touched()
         guard voiceOver, !LyricPick.shared.on else { return }
         switch origin {
@@ -216,10 +214,7 @@ struct FullPlayerView: View {
 
     private var localPlayer: some View {
         ZStack {
-            if coverOnly {
-                lyricsBackground
-                    .accessibilityHidden(true)
-            } else if showLyrics {
+            if showLyrics {
                 lyricsBackground
                     .transition(.opacity)
                 lyricsLayer
@@ -233,23 +228,13 @@ struct FullPlayerView: View {
                 backdrop
                     .transition(.opacity)
             }
-            if coverOnly {
-                coverArea
-                    .overlay(alignment: .topTrailing) {
-                        CircleButton(icon: .close, size: 44, label: t("Показать управление"), action: toggleCoverMode)
-                            .keyboardShortcut(.cancelAction)
-                            .accessibilityIdentifier("player.showControls")
-                            .padding(Sp.s3)
-                    }
-            } else {
-                playerControls
-            }
+            playerControls
         }
         .coordinateSpace(.named(Self.contentSpace))
         // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
         .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
-        .offset(y: coverOnly ? 0 : max(0, dragDown))
+        .offset(y: max(0, dragDown))
         .gesture(
             // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
             DragGesture(coordinateSpace: .named(Self.viewportSpace))
@@ -272,15 +257,15 @@ struct FullPlayerView: View {
                     defer { swipeIntent = .undecided }
                     if swipeIntent == .carousel, onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) * 1.4 {
                         coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
-                        withAnimation(Motion.spring) { dragDown = 0 }
+                        settlePlayer()
                         return
                     }
                     if swipeIntent == .sheet, dy > 140, dy > abs(dx) * 1.2 {
-                        leavePlayerLayer()
+                        close()
                         return
                     }
                     // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
-                    withAnimation(Motion.spring) { dragDown = 0 }
+                    settlePlayer()
                 },
             // в тексте вертикальный жест — прокрутка строк, закрывать плеер нельзя
             including: showLyrics ? .subviews : .all
@@ -298,7 +283,7 @@ struct FullPlayerView: View {
             // жест прервали без onEnded (смена трека, системный жест) — плеер на место
             Task {
                 guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }
-                withAnimation(Motion.spring) { dragDown = 0 }
+                settlePlayer()
             }
         }
         .animation(.easeInOut(duration: 0.45), value: showLyrics)
@@ -315,7 +300,6 @@ struct FullPlayerView: View {
             }
         }
         .onChange(of: showLyrics) { _, open in
-            coverOnly = false
             cancelCoverTaps()
             if !open {
                 chromeHidden = false
@@ -325,16 +309,14 @@ struct FullPlayerView: View {
             lastTouch = Date()
         }
         // другой трек — выбранные строки уже не его
-        .onChange(of: engine.current?.ref) { _, ref in
+        .onChange(of: engine.current?.ref) { _, _ in
             readingTools = false
-            if ref == nil { coverOnly = false }
             LyricPick.shared.cancel()
         }
         .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
         .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
         .onChange(of: style) { _, _ in cancelCoverTaps() }
         .onDisappear {
-            coverOnly = false
             cancelCoverTaps()
             LyricPick.shared.cancel()
         }
@@ -346,8 +328,8 @@ struct FullPlayerView: View {
             guard !Task.isCancelled, idleDeadline == deadline else { return }
             chromeHidden = true
         }
-        .statusBarHidden(coverOnly || (showLyrics && chromeHidden))
-        .persistentSystemOverlays(coverOnly || (showLyrics && chromeHidden) ? .hidden : .automatic)
+        .statusBarHidden(showLyrics && chromeHidden)
+        .persistentSystemOverlays(showLyrics && chromeHidden ? .hidden : .automatic)
         .onChange(of: voiceOver) { _, _ in touched() }
         .playerToast()
         .animation(.easeInOut(duration: 0.45), value: style)
@@ -391,13 +373,6 @@ struct FullPlayerView: View {
                     Spacer(minLength: 20)
                 } else {
                     coverArea
-                        .overlay(alignment: .topTrailing) {
-                            if engine.current?.coverURL?.isEmpty == false {
-                                CircleButton(icon: .fullscreen, size: 44, label: t("Крупная обложка"), action: toggleCoverMode)
-                                    .accessibilityIdentifier("player.coverOnly")
-                                    .padding(.top, Sp.s2)
-                            }
-                        }
                         .padding(.horizontal, Self.playerEdge)
                 }
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
@@ -439,16 +414,6 @@ struct FullPlayerView: View {
             }
             .zIndex(2)
         }
-    }
-
-    private func toggleCoverMode() {
-        cancelCoverTaps()
-        dragDown = 0
-        coverOnly.toggle()
-    }
-
-    private func leavePlayerLayer() {
-        if coverOnly { toggleCoverMode() } else { close() }
     }
 
     // MARK: - Обложка: стили, жесты
@@ -547,17 +512,7 @@ struct FullPlayerView: View {
     /// Между шапкой и названием: у «Большого» — прозрачная область поверх обложки-фона, у «Обычного» —
     /// квадрат, у «Пластинки» — круглая вращающаяся обложка. Тапы — из настроек жестов.
     private var coverArea: some View {
-        Group {
-            if coverOnly {
-                coverPage { url in
-                    CoverImage(url: url, cornerRadius: 0)
-                        .aspectRatio(1, contentMode: .fit)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                styledCover
-            }
-        }
+        styledCover
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .contentShape(Rectangle())
         .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
@@ -565,7 +520,7 @@ struct FullPlayerView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(coverPlaybackKey == nil)
         .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
-        .accessibilityValue(coverOnly ? (engine.current?.title ?? "") : "")
+        .accessibilityValue(engine.current?.title ?? "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             guard coverPlaybackKey != nil else { return }
@@ -1026,7 +981,7 @@ struct FullPlayerView: View {
                     close()
                     return
                 }
-                withAnimation(Motion.spring) { dragDown = 0 }
+                settlePlayer()
                 touched()
             }
     }
@@ -1309,6 +1264,12 @@ struct FullPlayerView: View {
             .animation(Motion.spring, value: SliderStyle.current(settings))
             .onChange(of: timelinePlayback?.key) { _, _ in scrubbing = nil }
             .onDisappear { scrubbing = nil }
+    }
+
+    private func settlePlayer() {
+        guard dragDown != 0 else { return }
+        let motion: Animation? = reduceMotion || !settings.bool(LookKey.animations) ? nil : .easeOut(duration: 0.2)
+        withAnimation(motion) { dragDown = 0 }
     }
 
     private func close() {

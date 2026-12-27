@@ -240,8 +240,6 @@ export default {
   'Размер {s}': 'Tamaño {s}',
   'Вид': 'Aspecto',
   'Обложка и текст': 'Portada y letra',
-  'Крупная обложка': 'Portada grande',
-  'Показать управление': 'Mostrar controles',
   'Плотность списка': 'Densidad de la lista',
   'Компактно': 'Compacta',
   'Обычно': 'Normal',

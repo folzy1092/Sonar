@@ -22,7 +22,7 @@ import XCTest
     let engine = SetPresentationDeck()
     var swipeIntent = SwipeIntent.undecided
     var dialogs = Dialogs(), scenePhase = Phase.active
-    var dragging = false, headerDragging = false, coverOnly = false, readingTools = false
+    var dragging = false, headerDragging = false, readingTools = false
     // VIEW_DECISIONS
     var offer: UUID? { pendingSet }
 }

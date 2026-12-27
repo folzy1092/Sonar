@@ -85,9 +85,8 @@ def run(pw,scene,trial,kind,base=base,variant='current'):
                 page.evaluate('probe.reopen()'); page.wait_for_timeout(400)
                 same(place)
             if key=='full':
-                page.locator('.large-cover').click()
+                page.locator('.show-queue').click()
                 assert box.count()==0
-                page.locator('.quiet-player .art').click()
                 for _ in range(3):
                     page.locator('.show-queue').click()
                     box.wait_for(); page.wait_for_timeout(100)

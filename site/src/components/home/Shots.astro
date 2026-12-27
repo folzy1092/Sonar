@@ -1,133 +1,28 @@
 ---
-// Макет экранов `#shots` (RELEASE_1.0 §С1; SITE.md §3.2): вместо картинок — живая HTML/CSS-копия ПК и двух iPhone.
-// Компоновка та же: ПК крупно, два iPhone внахлёст справа внизу поверх него; на узком экране ПК сверху, телефоны под ним.
-// Обложки — настоящие (`.mk-cv--N` → `public/shots/cv-N.jpg`), треки и исполнители тоже настоящие. Весь макет декоративный: одна подпись для скринридера.
 import { useT, type Lang } from '../../i18n'
-import MockPc from './mock/MockPc.astro'
-import MockPhoneHome from './mock/MockPhoneHome.astro'
-import MockPhonePlayer from './mock/MockPhonePlayer.astro'
-
-interface Props {
-  lang: Lang
-}
-
-const { lang } = Astro.props
-const { t } = useT(lang)
+interface Props { lang: Lang }
+const { t } = useT(Astro.props.lang)
 ---
-
 <section id="shots" class="section shots" aria-labelledby="shots-title">
   <div class="wrap">
     <div class="shots__head" data-reveal>
       <p class="eyebrow">{t('Интерфейс')}</p>
       <h2 id="shots-title" class="h2">{t('Так выглядит Sonar')}</h2>
     </div>
-
-    <div class="shots__selector" role="group" aria-label={t('Интерфейс')} hidden>
-      <button type="button" aria-pressed="true" data-show="home">{t('Главная')}</button>
-      <button type="button" aria-pressed="false" data-show="playlist">{t('Твой вечер')}</button>
-    </div>
-    <div
-      class="shots__stage"
-      data-reveal
-      style="--i: 1"
-      role="img"
-      aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')} data-alt-playlist={t('Экраны Sonar: подборка на компьютере, главная и плеер на iPhone')}
-    >
-      <div class="shots__pc" aria-hidden="true"><div data-shot="home"><MockPc {lang} /></div><div data-shot="playlist" hidden><MockPc {lang} view="playlist"/></div></div>
-      <div class="shots__phones" aria-hidden="true">
-        <div class="shots__phone shots__phone--1"><MockPhoneHome lang={lang} /></div>
-        <div class="shots__phone shots__phone--2"><MockPhonePlayer lang={lang} /></div>
-      </div>
+    <div class="shots__stage" data-reveal>
+      <img src="/shots/desktop.webp" width="1919" height="1012" alt={t('Главная') + ' · Windows'} loading="lazy" decoding="async" />
+      <img src="/shots/player.webp" width="709" height="1220" alt={t('Плеер') + ' · iPhone'} loading="lazy" decoding="async" />
     </div>
   </div>
 </section>
-
-<script>
-  import { mountField } from '../../scripts/sonar-field'
-
-  // Статичные рамки сохраняют пропорции, пока обложки и холсты далеко за экраном.
-  const stage = document.querySelector<HTMLElement>('.shots__stage')
-  if (stage) {
-    const selector=document.querySelector<HTMLElement>('.shots__selector')!
-    const home=stage.getAttribute('aria-label')!
-    selector.hidden=false
-    for(const button of selector.querySelectorAll<HTMLButtonElement>('button')) button.addEventListener('click',()=>{
-      for(const other of selector.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===button))
-      for(const shot of stage.querySelectorAll<HTMLElement>('[data-shot]'))shot.hidden=shot.dataset.shot!==button.dataset.show
-      stage.setAttribute('aria-label',button.dataset.show==='home'?home:stage.dataset.altPlaylist!)
-    })
-    const reveal = () => {
-      stage.classList.add('is-ready')
-      stage.querySelectorAll<HTMLCanvasElement>('canvas[data-mock-field]').forEach(mountField)
-    }
-    if ('IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting) return
-        observer.disconnect()
-        reveal()
-      }, { rootMargin: '240px 0px' })
-      observer.observe(stage)
-    } else reveal()
-  }
-</script>
-
 <style>
   .shots__head { margin-bottom: clamp(24px, 4vw, 40px); }
   .shots__head .eyebrow { margin-bottom: 10px; }
-
-  .shots__selector{display:inline-flex;gap:2px;margin-bottom:12px;padding:3px;background:var(--surface-1);border:1px solid var(--border);border-radius:99px}
-  .shots__selector button{min-height:44px;background:transparent;color:var(--text-2);border:0;border-radius:99px;font:inherit;padding:5px 16px;cursor:pointer}
-  .shots__selector [aria-pressed=true]{background:var(--surface-3);color:var(--text)}
-  .shots__selector button:focus-visible{outline:2px solid var(--deep)}
-  @media(prefers-reduced-motion:no-preference){[data-shot]:not([hidden]){animation:show .23s var(--ease)}@keyframes show{from{opacity:.5}to{opacity:1}}}
-  .shots__stage { position: relative; }
-  :global(.js) .shots__stage:not(.is-ready) :global(.pc > *),
-  :global(.js) .shots__stage:not(.is-ready) .shots__phone > :global(*) { display: none; }
-  .shots__pc { display: block; }
-  .shots__phones { display: flex; gap: 12px; }
-  .shots__phone {
-    aspect-ratio: 590 / 1207;
-    overflow: hidden;
-    border-radius: 13% / 6.4%;
-    background: var(--surface-0);
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.85), 0 0 0 3px var(--surface-2);
-  }
-
-  /* Обложки макета: настоящие обложки треков SoundCloud (public/shots/cv-N.jpg, 360 px). */
-  :global(.mk-cv) { background-color: var(--surface-2); background-size: cover; background-position: center; }
-  :global(.mk-cv--1) { background-image: url('/shots/cv-1.jpg'); }
-  :global(.mk-cv--2) { background-image: url('/shots/cv-2.jpg'); }
-  :global(.mk-cv--3) { background-image: url('/shots/cv-3.jpg'); }
-  :global(.mk-cv--4) { background-image: url('/shots/cv-4.jpg'); }
-  :global(.mk-cv--5) { background-image: url('/shots/cv-5.jpg'); }
-  :global(.mk-cv--6) { background-image: url('/shots/cv-6.jpg'); }
-  :global(.mk-cv--7) { background-image: url('/shots/cv-7.jpg'); }
-  :global(.mk-cv--8) { background-image: url('/shots/cv-8.jpg'); }
-  :global(.mk-cv--9) { background-image: url('/shots/cv-9.jpg'); }
-  :global(.mk-cv--10) { background-image: url('/shots/cv-10.jpg'); }
-  :global(.mk-cv--fav) { background: linear-gradient(135deg, #6a6a76, #2a2a31); }
-
-  /* Широкий экран: телефоны поверх ПК, справа внизу, второй чуть правее и ниже. */
-  @media (min-width: 720px) {
-    .shots__stage { padding-right: 18%; }
-    .shots__phones {
-      position: absolute;
-      right: 0;
-      bottom: 0;
-      width: 29%;
-      gap: 0;
-      align-items: flex-end;
-    }
-    .shots__phone { width: 51.5%; }
-    .shots__phone--1 { position: relative; z-index: 1; }
-    .shots__phone--2 { margin-left: -3%; position: relative; z-index: 2; }
-  }
-
-  /* Узкий экран (≤ 720px): ПК сверху, два телефона под ним рядом. */
-  @media (max-width: 719px) {
-    .shots__stage { display: grid; gap: 14px; }
-    .shots__phones { justify-content: center; }
-    .shots__phone { width: calc(50% - 6px); max-width: 240px; }
+  .shots__stage { display:grid; grid-template-columns: minmax(0, 1fr) 22%; align-items:center; gap:clamp(14px,2vw,32px); }
+  .shots__stage img { display:block; width:100%; height:auto; border-radius:14px; outline:1px solid var(--border-strong); }
+  .shots__stage img:last-child { border-radius:10% / 5.8%; }
+  @media(max-width:719px) {
+    .shots__stage { grid-template-columns:100%; justify-items:center; }
+    .shots__stage img:last-child { width:min(73%,300px); }
   }
 </style>

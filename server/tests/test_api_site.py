@@ -202,10 +202,13 @@ def data_url(kind, raw):
     return f"data:image/{kind};base64,{base64.b64encode(raw).decode()}"
 
 
-def test_status_lists_avatars_of_users_with_picture(client, con):
+def test_status_exposes_only_aggregate_user_data(client, con):
     put_row(con, user_id(con, "pic"), "setting", "profile.avatar", data_url("png", PNG))
-    urls = client.get("/api/status").json()["avatars"]
-    assert len(urls) == 1 and urls[0].startswith("https://try-sonar.ru/api/public/users/pic/avatar?v=")
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    assert response.json()["users"] >= 1
+    assert "avatars" not in response.json()
+    assert "/api/public/users/" not in response.text
 
 
 def test_public_avatar_from_profile_setting(client, con):
