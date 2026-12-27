@@ -1876,6 +1876,7 @@ struct QueueSheet: View {
         var lastFocus: QueueFocus?
         var choosing = false
         var selected = Set<QueueUpcomingSelection>()
+        var rangeStart: QueueUpcomingSelection?
         var pendingUndo: QueueBatchEdit?
         var clearSelection = Set<QueueUpcomingSelection>()
         var confirmingClear = false
@@ -1960,7 +1961,11 @@ struct QueueSheet: View {
                             ForEach(Array(entries.enumerated()), id: \.element) { offset, entry in
                                 if upcoming.indices.contains(offset) {
                                     Button {
-                                        if !panel.selected.insert(entry).inserted { panel.selected.remove(entry) }
+                                        if panel.selected.insert(entry).inserted { panel.rangeStart = entry }
+                                        else {
+                                            panel.selected.remove(entry)
+                                            if panel.rangeStart == entry { panel.rangeStart = nil }
+                                        }
                                     } label: {
                                         HStack {
                                             SonarIcon(.check, size: 16)
@@ -1971,7 +1976,11 @@ struct QueueSheet: View {
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(panel.selected.contains(entry) ? .isSelected : [])
                                     .accessibilityValue(ordinal(offset))
-                                    .accessibilityActions { rowActions(entry, offset: offset) }
+                                    .contextMenu { rangeAction(entry, in: entries) }
+                                    .accessibilityActions {
+                                        rangeAction(entry, in: entries)
+                                        rowActions(entry, offset: offset)
+                                    }
                                     .accessibilityFocused($focus, equals: .row(entry))
                                     .id(QueueFocus.row(entry))
                                     .disabled(engine.holdsNextForEdit && offset == 0)
@@ -1980,10 +1989,10 @@ struct QueueSheet: View {
                                 }
                             }
                             .onMove { offsets, destination in
-                                let dragged = Set(offsets.compactMap { entries.indices.contains($0) ? entries[$0] : nil })
-                                let group = dragged.isDisjoint(with: panel.selected) ? dragged : panel.selected
-                                let target = entries.dropFirst(destination).first { !group.contains($0) }
-                                apply(group, target.map { .before($0.trackIndex) } ?? .last)
+                                guard let move = QueueGroupDrag.move(rows: entries, selected: panel.selected,
+                                                                     offsets: offsets, destination: destination,
+                                                                     hold: engine.holdsNextForEdit) else { return }
+                                apply(move.group, move.action)
                             }
                         }
                     } else if autoAt > 0 {
@@ -2024,6 +2033,7 @@ struct QueueSheet: View {
                     pruneSelection()
                 }
                 .onChange(of: engine.pos) { _, _ in pruneSelection() }
+                .onChange(of: engine.holdsNextForEdit) { _, _ in pruneSelection() }
                 .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
                     panel.pendingUndo = nil
                     panel.showingShelf = false
@@ -2106,6 +2116,19 @@ struct QueueSheet: View {
         }
     }
 
+    @ViewBuilder private func rangeAction(_ entry: QueueUpcomingSelection, in rows: [QueueUpcomingSelection]) -> some View {
+        if let start = panel.rangeStart, start != entry {
+            Button(t("Выбрать до этого трека")) {
+                let live = engine.upNext.indices.compactMap { engine.upcomingSelection(at: $0) }
+                guard rows == live, panel.rangeStart == start,
+                      let range = QueueGroupDrag.range(in: rows, from: start, through: entry),
+                      range.isSubset(of: editable) else { return }
+                panel.selected.formUnion(range)
+                if voiceOver { panel.requestedFocus = .row(entry) }
+            }
+        }
+    }
+
     private var editable: Set<QueueUpcomingSelection> {
         Set(engine.upNext.indices.dropFirst(engine.holdsNextForEdit ? 1 : 0).compactMap { engine.upcomingSelection(at: $0) })
     }
@@ -2114,12 +2137,14 @@ struct QueueSheet: View {
         guard panel.choosing else { return }
         let live = editable
         panel.selected.formIntersection(live)
+        if let start = panel.rangeStart, !live.contains(start) { panel.rangeStart = nil }
         if live.isEmpty { stopChoosing() }
     }
 
     private func stopChoosing() {
         panel.choosing = false
         panel.selected = []
+        panel.rangeStart = nil
         panel.clearSelection = []
         panel.confirmingClear = false
     }
@@ -2157,8 +2182,8 @@ struct QueueSheet: View {
     }
 
     private func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
-        engine.schedule(entry, at: placement)
-        panel.pendingUndo = nil
+        guard let edit = engine.schedule(entry, at: placement) else { return }
+        panel.pendingUndo = edit
         if voiceOver { panel.requestedFocus = .row(entry) }
     }
 
@@ -2230,6 +2255,7 @@ struct QueueSheet: View {
             HStack(spacing: Sp.s3) {
                 Button(panel.selected == editable ? t("Снять выбор") : t("Выбрать все")) {
                     panel.selected = panel.selected == editable ? [] : editable
+                    panel.rangeStart = nil
                 }
                 Spacer()
                 Text(String(panel.selected.count)).monospacedDigit()
@@ -2311,20 +2337,26 @@ struct QueueSheet: View {
 
     /// Жест по строке «Далее»: в очереди «следующим» и «в конец» переставляют трек, «удалить» — убирает.
     private func swiped(_ action: GestureAction, track: Track, offset: Int) {
+        let change: QueueBatchEdit.Action, text: String
         switch action {
         case .delete:
-            withAnimation(Motion.spring) { engine.removeUpcoming(offset) }
-            engine.message = "Убрано из очереди: «\(track.title)»"
+            change = .remove
+            text = "Убрано из очереди: «\(track.title)»"
         case .play_next:
-            withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: false) }
-            engine.message = engine.repeatHint ?? "Следующим: «\(track.title)»"
+            change = .first
+            text = engine.repeatHint ?? "Следующим: «\(track.title)»"
         case .enqueue:
-            withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: true) }
-            engine.message = "В конце очереди: «\(track.title)»"
+            change = .last
+            text = "В конце очереди: «\(track.title)»"
         default:
             GestureRunner.perform(action, track: track)
             return
         }
+        guard let entry = engine.upcomingSelection(at: offset),
+              let edit = withAnimation(Motion.spring, { engine.editUpcoming([entry], action: change) }) else { return }
+        panel.pendingUndo = edit
+        engine.message = text
+        restoreFocus(edit, moved: [entry])
         Haptics.tap()
     }
 

@@ -93,6 +93,28 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         var invalidated: Bool
     }
 
+    /// Удалённое вхождение возвращаем только в тот же список и только в доступные строки.
+    /// Список в 2 000 строк индексируется один раз даже при отмене полной очистки.
+    func restorable(_ slots: Set<Int>, tracks: [Track], limit: Int?,
+                    playlist: (String) -> SonarPlaylist?) -> Set<Int> {
+        var result = Set<Int>()
+        for (id, group) in Dictionary(grouping: slots, by: { links[$0]?.playlistID }) {
+            guard let id else { result.formUnion(group); continue }
+            guard let list = playlist(id) else { continue }
+            let keys = PlaylistVersion.keys(list)
+            let allowed = list.personalLimit(limit) == PlaylistCompare.freeRows ? PlaylistCompare.freeRows : keys.count
+            guard keys.count == list.tracks.count, Set(keys).count == keys.count else { continue }
+            let rows = Dictionary(uniqueKeysWithValues: keys.prefix(allowed).enumerated().map { ($1, $0) })
+            for slot in group {
+                guard let link = links[slot], link.createdAt == list.createdAt, let row = rows[link.itemID],
+                      tracks.indices.contains(slot), list.tracks[row].ref == tracks[slot].ref,
+                      list.tracks[row].available else { continue }
+                result.insert(slot)
+            }
+        }
+        return result
+    }
+
     /// Строка в исходном порядке до фильтров. Дописанный вручную дубль общей очереди не считается источником.
     func resumeRow(slot: Int, ref: String, list: SonarPlaylist, hidden: Bool, limit: Int?) -> Int? {
         guard !hidden, !list.hidden, list.owner == nil, !list.isCollab,

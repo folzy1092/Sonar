@@ -16,12 +16,17 @@ def method(signature):
 access = engine[engine.index("    private(set) var tracks:"):engine.index("    private func observePlaylistChanges()")]
 access = access.replace("@ObservationIgnored ", "")
 commands = "\n".join(method(signature) for signature in [
-    "func next()", "func resume()", "private func preloadTargetMatches("
+    "func next()", "func resume()", "private func preloadTargetMatches(",
+    "func editUpcoming(", "func undoUpcoming(", "private func applyUpcoming("
 ])
 stubs = r'''
 import Foundation
 struct Track: Hashable, Sendable { let ref:String; var durationMs=200000; var available=true }
 enum PlaybackOrigin {case playlist}
+@MainActor final class RemovedTracks {static let shared=RemovedTracks();var refs=Set<String>()}
+struct SettingsStore {static let shared=SettingsStore();func bool(_ key:String)->Bool {false}}
+struct BlendPartyStore {static let shared=BlendPartyStore(); func picked(_ id:Int){};func removed(_ id:Int){}}
+struct QueueMarks {var manual=Set<Int>(),pinned=Set<Int>()}
 struct PlaylistSpot { let itemID:String? }
 struct SonarPlaylist {
     var id="pl1", createdAt=1, updatedAt=1, owner:String?, isCollab=false, hidden=false
@@ -75,6 +80,8 @@ struct Room {func transport(_ action:Journal.Action){}}
     var message:String?,loopMode=RepeatMode.off,currentRoom:Room?,inRoom=false
     var pausedOutsideRoom=false, playbackBlocked=false,holdsOfflineStop=false,blendHold=false,effectiveRate=1
     var loaded=[Int](), drops=0, histories=0
+    var queueId=8, holdsNextForEdit=false, queueMarks=QueueMarks(), waveSlots=Set<Int>()
+    var isWave=false, walk:Int?, scopedTempoTarget:Int?
     var current:Track?{order.indices.contains(pos) ? tracks[order[pos]] : nil}
     static func isLocal(_ ref:String)->Bool{false}
     func stopLyricLoop(){};func stopAutoplayRequest(){};func stopOutgoing(){};func stopRender(){}
@@ -107,6 +114,73 @@ cases = r'''
     }
 
     static func check(){
+        do {
+            let order=Array(0..<2000)
+            let rows=(0..<1999).map {QueueUpcomingSelection(queue:8,order:order,pos:0,offset:$0)!}
+            let group=QueueGroupDrag.range(in:rows,from:rows[2],through:rows[1726])!
+            let drag=QueueGroupDrag.move(rows:rows,selected:group,offsets:[2],destination:1999,hold:true)!
+            let edit=QueueBatchEdit(queue:8, order:order, pos:0, hold:true,
+                                    selected:Set(drag.group.map { $0.trackIndex }),action:drag.action)!
+            precondition(edit.updated.suffix(1725).elementsEqual(3...1727))
+            precondition(edit.updated.prefix(3)==[0,1,2])
+            precondition(edit.undo(queue:8,order:edit.updated,pos:1,hold:false){ _ in true }==order)
+            precondition(QueueGroupDrag.move(rows:rows,selected:group,offsets:[2],destination:2000,hold:true)==nil)
+            print("J02 1725 of 2000 to the end, in order, undo after A ends")
+        }
+        do {
+            let e=fixture(0)
+            e.holdsNextForEdit = true
+            e.isWave = true
+            e.waveSlots = [49]
+            e.autoIndices = [500]
+            let rows = (0..<510).map { QueueUpcomingSelection(queue:8,order:e.order,pos:0,offset:$0)! }
+            for indices in [(48,499),(499,48)] {
+                let group = QueueGroupDrag.range(in:rows,from:rows[indices.0],through:rows[indices.1])!
+                precondition(group.count==452)
+                precondition(QueueGroupDrag.move(rows:rows,selected:group,offsets:[48],destination:0,hold:true)==nil)
+                let drag = QueueGroupDrag.move(rows:rows,selected:group,offsets:[48],destination:1,hold:true)!
+                let edit = e.editUpcoming(drag.group,action:drag.action)!
+                precondition(e.order.prefix(2)==[0,1] && Array(e.order[2...453])==Array(49...500))
+                precondition(e.queueMarks.manual.count==452 && e.waveSlots.isEmpty && e.autoIndices.isEmpty)
+                e.undoUpcoming(edit)
+                precondition(e.order==Array(0...510) && e.waveSlots==[49] && e.autoIndices==[500])
+                precondition(e.queueMarks.manual.isEmpty && e.loaded.isEmpty && e.player.starts==0)
+            }
+            print("J02 452 entries in both directions, held deck unchanged, duplicate restored")
+        }
+        do {
+            let e=fixture(0)
+            e.holdsNextForEdit=true
+            e.autoIndices=[3]
+            let rows=Set((1..<510).map {QueueUpcomingSelection(queue:8,order:e.order,pos:0,offset:$0)!})
+            let clear=e.editUpcoming(rows,action:.remove)!
+            precondition(e.order==[0,1])
+            e.pos=1
+            e.holdsNextForEdit=false
+            e.queueEnded=true
+            e.isPlaying=false
+            PlaylistStore.shared.list.tracks[2].available=false
+            PlaylistStore.shared.list.keys[4]="otherCopy"
+            RemovedTracks.shared.refs=["r5"]
+            e.undoUpcoming(clear)
+            precondition(e.order==[0,1]+Array(6...510))
+            let skipped=e.playlistQueue!.source!.omitted!
+            precondition(skipped==["slot2","slot3","slot4","slot5"])
+            precondition(e.queueEnded && !e.isPlaying && e.player.starts==0 && e.loaded.isEmpty && e.pos==1)
+            RemovedTracks.shared.refs=[]
+            precondition(clear.undo(queue: 8, order:[0,1,7,6], pos:1, hold:false){_ in true} == nil)
+            print("J03 clear after end, disabled autoplay, stale, removed and unavailable never return")
+        }
+        do {
+            let e=fixture(0)
+            let rows=Set([48,499,509].map {QueueUpcomingSelection(queue:8,order:e.order,pos:0,offset:$0)!})
+            let edit=e.editUpcoming(rows,action:.remove)!
+            DeepAccess.shared.testOwnerID=1
+            e.undoUpcoming(edit)
+            precondition(e.order.contains(49) && !e.order.contains(500) && e.order.contains(510))
+            precondition(e.loaded.isEmpty && e.player.starts==0)
+            print("J03 three equal refs, position 501 independently rechecked")
+        }
         do {
             let e=fixture(498)
             e.order.removeLast()

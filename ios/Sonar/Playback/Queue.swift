@@ -200,6 +200,10 @@ struct QueueBatchEdit {
     let original: [Int]
     let updated: [Int]
     let deleted: Set<Int>
+    var moved = Set<Int>()
+    var priorManual = Set<Int>()
+    var priorAutomatic = Set<Int>()
+    var priorWave = Set<Int>()
 
     init?(queue: Int, order: [Int], pos: Int, hold: Bool, selected: Set<Int>, action: Action) {
         guard order.indices.contains(pos), !selected.isEmpty else { return nil }
@@ -237,6 +241,9 @@ struct QueueBatchEdit {
         let fixed = Set(prefix)
         let live = Set(order.dropFirst(start))
         let prior = Set(original)
+        // Не перетирать новый порядок после перемешивания или отдельной правки.
+        let common = prior.intersection(live)
+        guard updated.filter(common.contains) == order.dropFirst(start).filter(common.contains) else { return nil }
         var additions = [Int]()
         var before = [Int: [Int]]()
         for item in order.dropFirst(start) {
@@ -256,5 +263,28 @@ struct QueueBatchEdit {
             }
         }
         return result + additions
+    }
+}
+
+/// Смещения List относятся к видимому кадру. Переносим только его вхождения и его границу.
+enum QueueGroupDrag {
+    static func range(in rows: [QueueUpcomingSelection], from start: QueueUpcomingSelection?,
+                      through end: QueueUpcomingSelection) -> Set<QueueUpcomingSelection>? {
+        guard let start, let a = rows.firstIndex(of: start), let b = rows.firstIndex(of: end),
+              start.queue == end.queue, a != b else { return nil }
+        return Set(rows[min(a,b)...max(a,b)])
+    }
+
+    static func move(rows: [QueueUpcomingSelection], selected: Set<QueueUpcomingSelection>,
+                     offsets: IndexSet, destination: Int, hold: Bool)
+    -> (group: Set<QueueUpcomingSelection>, action: QueueBatchEdit.Action)? {
+        let first = hold ? 1 : 0
+        guard let low = offsets.first, low >= first, let high = offsets.last, high < rows.count,
+              destination >= first, destination <= rows.count else { return nil }
+        let dragged = Set(offsets.map { rows[$0] })
+        let group = dragged.isDisjoint(with: selected) ? dragged : selected.union(dragged)
+        guard group.isSubset(of: rows.dropFirst(first)) else { return nil }
+        let target = rows.dropFirst(destination).first { !group.contains($0) }
+        return (group, target.map { .before($0.trackIndex) } ?? .last)
     }
 }

@@ -2546,28 +2546,57 @@ final class PlaybackEngine {
     var holdsNextForEdit: Bool { blend.phase == .prerolling || blend.phase == .running }
 
     func editUpcoming(_ selected: Set<QueueUpcomingSelection>, action: QueueBatchEdit.Action) -> QueueBatchEdit? {
-        guard !inRoom, !playbackBlocked, selected.allSatisfy({ $0.queue == queueId }),
-              let edit = QueueBatchEdit(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit,
+        guard !inRoom, !playbackBlocked, refreshPlaylistQueue(), selected.allSatisfy({ $0.queue == queueId }),
+              var edit = QueueBatchEdit(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit,
                                         selected: Set(selected.map { $0.trackIndex }), action: action) else { return nil }
+        if edit.deleted.isEmpty {
+            edit.moved = Set(selected.map { $0.trackIndex })
+            edit.priorManual = queueMarks.manual.intersection(edit.moved)
+            edit.priorAutomatic = autoIndices.intersection(edit.moved)
+            edit.priorWave = waveSlots.intersection(edit.moved)
+            queueMarks.manual.formUnion(edit.moved)
+            autoIndices.subtract(edit.moved)
+            waveSlots.subtract(edit.moved)
+        }
         playlistQueue?.edited(edit.deleted, removed: true)
         applyUpcoming(edit.updated)
         for item in selected {
             if edit.deleted.contains(item.trackIndex) { BlendPartyStore.shared.removed(item.trackIndex) }
-            else { waveSlots.remove(item.trackIndex); BlendPartyStore.shared.picked(item.trackIndex) }
+            else { BlendPartyStore.shared.picked(item.trackIndex) }
         }
         return edit
     }
 
     func undoUpcoming(_ edit: QueueBatchEdit) {
-        guard !inRoom, !playbackBlocked,
-              let restored = edit.undo(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit, available: { index in
-                  guard tracks.indices.contains(index), playlistAllows(index) else { return false }
-                  let track = tracks[index]
-                  return track.available && !RemovedTracks.shared.refs.contains(track.ref) &&
-                      (!OfflineFlag.isOn || Self.isLocal(track.ref))
-              }), restored != order else { return }
-        playlistQueue?.edited(edit.deleted, removed: false)
-        applyUpcoming(restored)
+        guard !inRoom, !playbackBlocked, edit.queue == queueId, refreshPlaylistQueue() else { return }
+        let stamp = PlaylistStamp()
+        guard playlistStamp == nil || playlistStamp?.session == stamp.session else { return }
+        let allowed = playlistQueue?.restorable(edit.deleted, tracks: tracks, limit: stamp.limit) {
+            PlaylistStore.shared.playlist($0)
+        } ?? edit.deleted
+        let automatic = SettingsStore.shared.bool("general.similar_autoplay") || isWave ||
+            walk != nil || scopedTempoTarget != nil
+        guard var restored = edit.undo(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit, available: { index in
+            guard tracks.indices.contains(index), allowed.contains(index),
+                  automatic || !autoIndices.contains(index) || queueMarks.pinned.contains(index) else { return false }
+            let track = tracks[index]
+            return track.available && !RemovedTracks.shared.refs.contains(track.ref) &&
+                (!OfflineFlag.isOn || Self.isLocal(track.ref))
+        }) else { return }
+        // Ни играющая пара, ни уже сыгранная часть больше не принадлежат операции отмены.
+        let moved = edit.moved.intersection(restored.dropFirst(pos + (holdsNextForEdit ? 2 : 1)))
+        queueMarks.manual.subtract(moved.subtracting(edit.priorManual))
+        waveSlots.formUnion(moved.intersection(edit.priorWave))
+        let originalAuto = moved.intersection(edit.priorAutomatic)
+        if automatic {
+            autoIndices.formUnion(originalAuto)
+        } else {
+            autoIndices.formUnion(originalAuto.intersection(queueMarks.pinned))
+            restored.removeAll { originalAuto.contains($0) && !queueMarks.pinned.contains($0) }
+        }
+        playlistQueue?.edited(edit.deleted.intersection(restored), removed: false)
+        if restored != order { applyUpcoming(restored) }
+        else if !moved.isEmpty { saveSnapshot(force: true) }
     }
 
     private func applyUpcoming(_ next: [Int]) {
@@ -6227,19 +6256,18 @@ extension PlaybackEngine {
         repeatMode == .one ? t("Повтор трека включён. Для перехода нажми «Далее».") : nil
     }
 
-    func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
+    func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) -> QueueBatchEdit? {
         guard refreshPlaylistQueue(), let at = plan(placement, moving: entry),
-              let offset = upcomingOffset(for: entry), playlistAllows(entry.trackIndex) else { return }
-        let slot = entry.trackIndex, row = tracks[slot]
-        guard row.available, !RemovedTracks.shared.refs.contains(row.ref), !OfflineFlag.isOn || Self.isLocal(row.ref) else { return }
-        var next = order
-        next.remove(at: pos + 1 + offset)
-        next.insert(slot, at: at)
-        autoIndices.remove(slot)
-        waveSlots.remove(slot)
-        queueMarks.manual.insert(slot)
-        applyUpcoming(next)
+              let offset = upcomingOffset(for: entry), playlistAllows(entry.trackIndex) else { return nil }
+        let row = tracks[entry.trackIndex]
+        guard row.available, !RemovedTracks.shared.refs.contains(row.ref), !OfflineFlag.isOn || Self.isLocal(row.ref)
+        else { return nil }
+        var remaining = order
+        remaining.remove(at: pos + 1 + offset)
+        let action: QueueBatchEdit.Action = remaining.indices.contains(at) ? .before(remaining[at]) : .last
+        guard let edit = editUpcoming([entry], action: action) else { return nil }
         if let repeatHint { message = repeatHint }
+        return edit
     }
 
     func pinQueue(_ selected: Set<QueueUpcomingSelection>, on: Bool) {
