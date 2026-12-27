@@ -1962,7 +1962,7 @@ struct QueueSheet: View {
                         }
                     }
                     if let current = engine.current {
-                        Section("Сейчас играет") {
+                        Section(t("Сейчас играет")) {
                             if boundary == history.count { autoLine }
                             VStack(alignment: .leading, spacing: Sp.s1) {
                                 row(current, playing: true, automatic: engine.isInAuto)
@@ -2015,7 +2015,7 @@ struct QueueSheet: View {
                             }
                         }
                     } else if autoAt > 0 {
-                        Section("Далее") {
+                        Section(t("Далее")) {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
                                 upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
                                     .coverPrefetch(Array(upcoming), from: index)
@@ -2028,8 +2028,8 @@ struct QueueSheet: View {
                         Toggle(isOn: Binding(get: { settings.bool("general.similar_autoplay") },
                                              set: { settings.set("general.similar_autoplay", $0) })) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Авто похожие").font(.system(size: 15, weight: .medium))
-                                Text("Когда очередь кончается, играть похожие").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                                Text(t("Авто похожие")).font(.system(size: 15, weight: .medium))
+                                Text(t("После очереди играют похожие треки")).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                             }
                         }
                         .tint(Theme.accent)
@@ -2095,9 +2095,14 @@ struct QueueSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if !engine.inRoom && (panel.choosing || !engine.upNext.isEmpty) {
-                        Button(panel.choosing ? t("Готово") : t("Выбрать треки")) {
+                        let label = panel.choosing ? t("Готово") : t("Выбрать треки")
+                        Button {
                             if panel.choosing { stopChoosing() } else { panel.choosing = true }
+                        } label: {
+                            SonarIcon(panel.choosing ? .check : .listCheck, size: 20).foregroundStyle(Theme.text)
                         }
+                        .accessibilityLabel(label)
+                        .help(label)
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
@@ -2106,7 +2111,7 @@ struct QueueSheet: View {
                             panel.draftName = ""
                             panel.editingName = false
                             panel.showingShelf = true
-                        } label: { SonarIcon(.queue, size: 20) }
+                        } label: { SonarIcon(.queue, size: 20).foregroundStyle(Theme.text) }
                             .accessibilityLabel(t("Мои очереди"))
                             .accessibilityFocused($focus, equals: .shelf)
                     }
@@ -2118,7 +2123,7 @@ struct QueueSheet: View {
                         withAnimation(Motion.spring) { panel.savedQueue = id }
                         if id != nil { Haptics.success() }
                     } label: {
-                        SonarIcon(panel.savedQueue == nil ? .addCircle : .check, size: 20)
+                        SonarIcon(panel.savedQueue == nil ? .addCircle : .check, size: 20).foregroundStyle(Theme.text)
                     }
                     // одна очередь — одно сохранение за открытие шторки (двойной тап не плодит копии)
                     .disabled(engine.tracks.isEmpty || panel.savedQueue != nil)
@@ -2360,13 +2365,13 @@ struct QueueSheet: View {
         switch action {
         case .delete:
             change = .remove
-            text = "Убрано из очереди: «\(track.title)»"
+            text = t("Убрано {tracks}", ["tracks": "«\(track.title)»"])
         case .play_next:
             change = .first
-            text = engine.repeatHint ?? "Следующим: «\(track.title)»"
+            text = engine.repeatHint ?? "\(t("Следующим")) · \(track.title)"
         case .enqueue:
             change = .last
-            text = "В конце очереди: «\(track.title)»"
+            text = "\(t("В конец очереди")) · \(track.title)"
         default:
             GestureRunner.perform(action, track: track)
             return
