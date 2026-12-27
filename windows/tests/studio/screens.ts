@@ -9,6 +9,7 @@ import { mixes } from '../../src/pages/mixes.svelte'
 import { theme, coverInfo } from '../../src/theme/theme.svelte'
 import { player } from '../../src/player/player.svelte'
 import { lyrics } from '../../src/lyrics/lyrics.svelte'
+import { account } from '../../src/lib/account.svelte'
 import { settings } from '../../src/lib/settings.svelte'
 import { rows } from '../../../shared/studio/library.mjs'
 import './study.css'
@@ -33,7 +34,7 @@ function art(i: number) {
 const artSet = Array.from({ length: 12 }, (_, i) => art(i))
 const client = window as any
 client.studio = {
-  theme, coverInfo, wave, updater, router,
+  theme, coverInfo, wave, updater, router, account,
   setup(cool = false, long = false) {
     client.fixture.setup('dark')
     sidePane.close()

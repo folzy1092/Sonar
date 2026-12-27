@@ -26,7 +26,7 @@ with sync_playwright() as pw:
         page.wait_for_function('window.studio && window.fixture?.settings.loaded', timeout=90000)
         run("""async () => {
             studio.setup()
-            const {account}=await import('/src/lib/account.svelte.ts')
+            const {account}=studio
             account.checked=true
             fixture.settings.verifiedProfileStamp=()=> 'synthetic'
             window.p=fixture.player
