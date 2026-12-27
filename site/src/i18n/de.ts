@@ -493,6 +493,7 @@ const de: Dict = {
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music und weitere Dienste in einem Player: eigene Likes, gemischte Playlists und Downloads.",
   "Слушать в Sonar": "In Sonar anhören",
   "Слушать здесь": "Hier anhören",
+  "На этой платформе нет приложения Sonar. Выбери сервис для прослушивания.": "Für diese Plattform gibt es keine Sonar-App. Wähle einen Dienst zum Anhören.",
   "Если Sonar не открылся, разреши браузеру открыть приложение или выбери сервис ниже.": "Falls Sonar nicht geöffnet wurde, erlaube dem Browser, die App zu öffnen, oder wähle unten einen Dienst.",
   "Открыть в Sonar": "In Sonar öffnen",
   "Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.": "Der Dienst erlaubt nicht, diesen Track auf der Seite abzuspielen. Hör ihn über die Buttons unten.",
