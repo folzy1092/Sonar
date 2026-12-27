@@ -39,6 +39,7 @@ final class RoomLiveTests: XCTestCase {
         var onList: (@MainActor () -> Void)?
         var enter: (@MainActor (String, String) async throws -> Room)?
         var access: (@MainActor (String, RoomAccess.Change?) async throws -> RoomAccess)?
+        var remove: (@MainActor (String, String, Int) async throws -> Room)?
         var onCreate: (@MainActor () -> Void)?
         var usable = true
         var localNow = 1000
@@ -103,6 +104,10 @@ final class RoomLiveTests: XCTestCase {
                 access: { [weak self] id, change in
                     guard let access = self?.access else { throw CancellationError() }
                     return try await access(id, change)
+                },
+                remove: { [weak self] id, username, rev in
+                    guard let remove = self?.remove else { throw CancellationError() }
+                    return try await remove(id, username, rev)
                 },
                 after: { [weak self] ms, work in
                     guard let self else { return {} }
@@ -718,6 +723,125 @@ final class RoomLiveTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testMemberRemovalRequiresHostAndCurrentCapability() async throws {
+        let rig = await joined(room(members: ["ann"]))
+        XCTAssertNil(rig.live.removalTarget("ann"))
+        for supported: Bool? in [nil, false, true] {
+            rig.access = { _, _ in .init(version: 1, paused: false, passwordRequired: false, canRemove: supported) }
+            _ = try await rig.live.hostAccess("r1", account: "host", change: nil)
+            XCTAssertEqual(rig.live.removalTarget("ann") != nil, supported == true)
+            XCTAssertNil(rig.live.removalTarget("host"))
+            XCTAssertNil(rig.live.removalTarget("missing"))
+        }
+        rig.me = "ann"
+        XCTAssertNil(rig.live.removalTarget("host"))
+        rig.live.syncUsable()
+        XCTAssertFalse(rig.live.canRemoveMembers)
+        await rig.live.load()
+        do {
+            _ = try await rig.live.hostAccess("r1", account: "ann", change: nil)
+            XCTFail()
+        } catch is CancellationError {}
+        XCTAssertNil(rig.live.removalTarget("host"))
+    }
+
+    func testHostRemovesLeaderAndGuestStopsOnNewSnapshot() async throws {
+        var initial = room(leader: "ann", members: ["ann", "sam"], playing: true, rev: 7)
+        initial.djs = ["ann", "sam"]
+        let updated = try RoomCore.apply(initial, by: "ann", .leave, serverNow: 1000).get()
+        let rig = await joined(initial)
+        rig.access = { _, _ in .init(version: 4, paused: false, passwordRequired: false, canRemove: true) }
+        _ = try await rig.live.hostAccess("r1", account: "host", change: nil)
+        let target = try XCTUnwrap(rig.live.removalTarget("ann"))
+        var requests = 0
+        rig.remove = { [weak rig] id, name, rev in
+            requests += 1
+            XCTAssertEqual(id, "r1")
+            XCTAssertEqual(name, "ann")
+            XCTAssertEqual(rev, 7)
+            XCTAssertTrue(rig?.live.room?.isMember("ann") == true)
+            XCTAssertNil(rig?.live.removalTarget("ann"))
+            return updated
+        }
+        await rig.live.removeMember(target)
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(rig.live.room?.leader, "host")
+        XCTAssertEqual(rig.live.room?.djs, ["sam"])
+        XCTAssertFalse(try XCTUnwrap(rig.live.room).isMember("ann"))
+        let guest = Rig()
+        guest.me = "ann"
+        guest.rooms = [initial]
+        await guest.live.load()
+        let before = guest.follower.stops
+        guest.live.receive(state(updated))
+        XCTAssertNil(guest.live.room)
+        XCTAssertFalse(guest.live.effectivePlaying)
+        XCTAssertEqual(guest.follower.stops, before + 1)
+        guest.live.receive(state(initial))
+        guest.rooms = [updated]
+        guest.live.onConnected()
+        await settle()
+        XCTAssertNil(guest.live.room)
+        XCTAssertEqual(guest.follower.stops, before + 1)
+    }
+
+    func testMemberRemovalStaleConfirmationFailuresAndLateResponse() async throws {
+        let initial = room(members: ["ann"], rev: 3)
+        let rig = await joined(initial)
+        rig.access = { _, _ in .init(version: 4, paused: false, passwordRequired: false, canRemove: true) }
+        _ = try await rig.live.hostAccess("r1", account: "host", change: nil)
+        let first = try XCTUnwrap(rig.live.removalTarget("ann"))
+        rig.remove = { _, _, _ in XCTFail(); throw CancellationError() }
+        rig.live.receive(state(room(members: ["ann"], rev: 4)))
+        await rig.live.removeMember(first)
+        let target = try XCTUnwrap(rig.live.removalTarget("ann"))
+        for code in ["stale", "not_member"] {
+            let before = rig.sent.count
+            rig.remove = { _, _, _ in throw APIError(status: 409, code: code, message: "") }
+            await rig.live.removeMember(target)
+            await settle()
+            XCTAssertGreaterThan(rig.sent.count, before)
+            XCTAssertEqual(rig.sentTypes.last, "room.join")
+            XCTAssertTrue(rig.live.room?.isMember("ann") == true)
+            XCTAssertNil(rig.live.removing)
+        }
+        let newer = room(members: ["ann"], rev: 6)
+        let removed = room(rev: 5)
+        rig.remove = { [weak rig] _, _, _ in
+            rig?.live.onState(newer)
+            return removed
+        }
+        await rig.live.removeMember(target)
+        XCTAssertEqual(rig.live.room, newer)
+        let later = try XCTUnwrap(rig.live.removalTarget("ann"))
+        let last = room(rev: 7)
+        rig.remove = { [weak rig] _, _, _ in
+            rig?.me = "other"
+            rig?.live.syncUsable()
+            return last
+        }
+        await rig.live.removeMember(later)
+        XCTAssertNil(rig.live.room)
+        XCTAssertFalse(rig.live.canRemoveMembers)
+    }
+
+    func testMemberRemovalPostAndAccessVersion() async throws {
+        let reply = try JSONEncoder().encode(room(rev: 8))
+        let client = APIClient(base: URL(string: "https://example.invalid/api")!) { request in
+            if request.url?.path == "/api/rooms/r1/access" {
+                return (Data(#"{"version":7,"paused":false,"password_required":false,"can_remove":true}"#.utf8), 200)
+            }
+            XCTAssertEqual(request.url?.path, "/api/rooms/r1/remove")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(String(decoding: request.httpBody ?? Data(), as: UTF8.self), #"{"rev":7,"username":"ann"}"#)
+            return (reply, 200)
+        }
+        let access = try await client.roomAccess("r1", change: nil)
+        XCTAssertEqual(access.canRemove, true)
+        let updated = try await client.removeRoomMember("r1", username: "ann", rev: 7)
+        XCTAssertEqual(updated.rev, 8)
+    }
+
     func testEntryPostAndLegacyAccess() async throws {
         let reply = try JSONEncoder().encode(room())
         let client = APIClient(base: URL(string: "https://example.invalid/api")!) { request in
@@ -772,6 +896,7 @@ final class RoomLiveTests: XCTestCase {
         }
         let result = try await client.roomAccess("r1", change: nil)
         XCTAssertTrue(result.passwordRequired)
+        XCTAssertNil(result.canRemove)
         func encoded(_ change: RoomAccess.Change) throws -> String {
             String(decoding: try APIClient.encoder.encode(change), as: UTF8.self)
         }

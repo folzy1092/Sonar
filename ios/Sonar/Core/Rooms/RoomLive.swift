@@ -173,6 +173,7 @@ struct RoomLiveDeps {
     var invite: @MainActor (String, String) async throws -> Bool
     var enter: @MainActor (String, String) async throws -> Room
     var access: @MainActor (String, RoomAccess.Change?) async throws -> RoomAccess
+    var remove: @MainActor (String, String, Int) async throws -> Room
     var after: @MainActor (Int, @escaping @MainActor () -> Void) -> RoomCancel
     var pause: @MainActor (Int) async -> Void
     /// Карточки по ref (кэш, потом сервис); нет карточки — нет ключа.
@@ -215,6 +216,13 @@ final class RoomLive {
 
     /// Что показываем: снимок сервера или наше предсказание поверх него.
     private(set) var room: Room?
+    struct Removal: Equatable {
+        let roomID, host, username: String
+        let epoch, rev: Int
+    }
+    private(set) var canRemoveMembers = false
+    private(set) var removing: Removal?
+    @ObservationIgnored private var accessRequest = 0
     struct Entry: Equatable {
         let id = UUID()
         let invite: RoomInvite
@@ -325,6 +333,9 @@ final class RoomLive {
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
+        removing = nil
+        canRemoveMembers = false
+        accessRequest &+= 1
         entry = nil
         joining = nil
         roomEpoch &+= 1
@@ -470,6 +481,12 @@ final class RoomLive {
         let afterRejection = pendingPause.map { $0.rejected && snapshot.rev > $0.baseRev } ?? false
         let checked = pauseCheck != nil || afterRejection
         if let base, snapshot.rev < base.rev || (snapshot.rev == base.rev && !checked) { return }
+        // Исключённого гостя нельзя оставлять слушателем до следующего переподключения.
+        guard snapshot.isMember(me) else {
+            invites.removeAll { $0.roomId == snapshot.id }
+            clear()
+            return
+        }
         let taken = base.map { max(0, snapshot.rev - $0.rev) } ?? 0
         confirmed = snapshot
         if checked {
@@ -802,13 +819,62 @@ final class RoomLive {
                 room?.id == id && room?.host == account && room?.closed == false
         }
         guard current() else { throw CancellationError() }
+        accessRequest &+= 1
+        let request = accessRequest
         do {
             let result = try await deps.access(id, change)
-            guard current() else { throw CancellationError() }
+            guard current(), request == accessRequest else { throw CancellationError() }
+            canRemoveMembers = result.canRemove == true
             return result
         } catch {
-            guard current() else { throw CancellationError() }
+            guard current(), request == accessRequest else { throw CancellationError() }
+            if change == nil { canRemoveMembers = false }
             throw error
+        }
+    }
+
+    func removalTarget(_ username: String) -> Removal? {
+        guard let room, room.id == roomId, !room.closed, canRemoveMembers,
+              usable, owner == me, room.host == me, room.isMember(me), username != me,
+              room.isMember(username), queueConfirmed, removing == nil else { return nil }
+        return .init(roomID: room.id, host: me, username: username, epoch: roomEpoch, rev: room.rev)
+    }
+
+    func removeMember(_ target: Removal) async {
+        func current() -> Bool {
+            !Task.isCancelled && usable && roomEpoch == target.epoch && roomId == target.roomID &&
+                target.host == me && owner == me && room?.host == me && room?.closed == false
+        }
+        guard current(), removing == nil else { return }
+        guard target == removalTarget(target.username) else {
+            say(t("Состояние комнаты изменилось. Попробуй ещё раз."))
+            return
+        }
+        removing = target
+        defer { if removing == target { removing = nil } }
+        do {
+            let next = try await deps.remove(target.roomID, target.username, target.rev)
+            guard current(), removing == target else { return }
+            // Ответ может прийти уже после room.state. При более новой ревизии
+            // onState сохранит текущее состояние, включая повторный вход по приглашению.
+            guard next.id == target.roomID, next.rev > target.rev, next.host == target.host,
+                  !next.isMember(target.username), !next.djs.contains(target.username),
+                  next.leader != target.username else {
+                requestJoin()
+                say(t("Состояние комнаты изменилось. Попробуй ещё раз."))
+                return
+            }
+            onState(next)
+        } catch {
+            guard current(), removing == target else { return }
+            if let api = error as? APIError, api.status == 409 {
+                requestJoin()
+                say(api.code == "not_member" ? Self.roomErrorText("no_user") :
+                    t("Состояние комнаты изменилось. Попробуй ещё раз."))
+            } else {
+                if let api = error as? APIError, api.status == 404 || api.status == 405 { canRemoveMembers = false }
+                say(Self.failText(error))
+            }
         }
     }
 

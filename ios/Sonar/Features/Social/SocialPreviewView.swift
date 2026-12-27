@@ -10,6 +10,7 @@ struct SocialPreviewView: View {
     @State private var live = RoomLive.shared
     @State private var friends = FriendsStore.shared
     @State private var clearTarget: Room?
+    @State private var removal: RoomLive.Removal?
     var invitePeer: String? = nil
 
     private var me: String { live.me }
@@ -55,6 +56,18 @@ struct SocialPreviewView: View {
         } message: { _ in
             Text(t("Музыка остановится у всех. Участники останутся в комнате."))
         }
+        .confirmationDialog(t("Исключить из комнаты"),
+                            isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+                            titleVisibility: .visible, presenting: removal) { target in
+            Button(t("Исключить из комнаты"), role: .destructive) {
+                Task { await live.removeMember(target) }
+            }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: { target in
+            Text(t("Чтобы вернуться, @{name} понадобится новое приглашение", ["name": target.username]))
+        }
+        .onChange(of: live.room?.id) { _, _ in removal = nil }
+        .onChange(of: me) { _, _ in removal = nil }
     }
 
     // MARK: — без входа и офлайн
@@ -210,6 +223,18 @@ struct SocialPreviewView: View {
                         .font(.system(size: 13)).foregroundStyle(Theme.textTertiary)
                 }
                 Spacer(minLength: 0)
+                if manage && live.canRemoveMembers && member.username != room.host {
+                    Button {
+                        removal = live.removalTarget(member.username)
+                    } label: {
+                        SonarIcon(.close, size: 16).foregroundStyle(Theme.danger).frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(!live.queueConfirmed || live.removing != nil)
+                    .accessibilityLabel(t("Исключить из комнаты"))
+                    .accessibilityValue(member.username)
+                }
             }
             if manage && member.username != room.leader {
                 HStack(spacing: 8) {

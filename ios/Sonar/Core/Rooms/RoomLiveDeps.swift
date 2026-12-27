@@ -100,6 +100,7 @@ extension RoomLiveDeps {
             },
             enter: { try await client().enterRoom($0, password: $1) },
             access: { try await client().roomAccess($0, change: $1) },
+            remove: { try await client().removeRoomMember($0, username: $1, rev: $2) },
             after: { ms, work in
                 let task = Task {
                     try? await Task.sleep(for: .milliseconds(ms))
@@ -120,10 +121,12 @@ struct RoomAccess: Decodable, Equatable, Sendable {
     let version: Int
     let paused: Bool
     let passwordRequired: Bool
+    var canRemove: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, paused
         case passwordRequired = "password_required"
+        case canRemove = "can_remove"
     }
 
     enum Change: Encodable, Sendable {
@@ -166,6 +169,11 @@ struct RoomAccess: Decodable, Equatable, Sendable {
 }
 
 extension APIClient {
+    func removeRoomMember(_ id: String, username: String, rev: Int) async throws -> Room {
+        struct Body: Encodable { let username: String; let rev: Int }
+        return try await send("POST", "rooms/\(RoomLiveDeps.segment(id))/remove", body: Body(username: username, rev: rev))
+    }
+
     func roomAccess(_ id: String, change: RoomAccess.Change?) async throws -> RoomAccess {
         try await send(change == nil ? "GET" : "POST", "rooms/\(RoomLiveDeps.segment(id))/access", body: change)
     }
