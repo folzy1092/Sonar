@@ -153,6 +153,8 @@ fun DupesSheet(
     val toRemove = DupePick.spots(groups, marks).size
 
     // правка списка (в том числе «Отменить» или синк) — сверка заново; тысячи треков считаются заметно — не на главном потоке
+    var showEditions by remember(source) { mutableStateOf(false) }
+    val owner = remember(source) { SonarApp.account.ownerGeneration.value }
     val current = scan
     LaunchedEffect(current?.key, current?.tracks == null) {
         val tracks = current?.tracks
@@ -190,6 +192,14 @@ fun DupesSheet(
     ) {
         Column(Modifier.navigationBarsPadding().fillMaxWidth()) {
             Header(title, groups, Modifier.padding(horizontal = Sp.gutter))
+            current?.tracks?.let { rows ->
+                if (rows.size > 1) {
+                    Box(Modifier.padding(horizontal = Sp.gutter)) {
+                        com.folzy.sonar.ui.components.DialogButton(t("Версии песен"), { showEditions = true })
+                    }
+                    if (showEditions) SongEditions(source, rows, owner) { showEditions = false }
+                }
+            }
             when {
                 loading -> Box(Modifier.fillMaxWidth().padding(top = Sp.s6, bottom = Sp.s6), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Theme.textSecondary, modifier = Modifier.size(SpinnerSide), strokeWidth = Line.strong)
