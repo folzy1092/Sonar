@@ -9,7 +9,7 @@ struct GroupChatScreen: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var store = GroupsStore.shared
     @State private var dm = DMStore.shared
-    @State private var draft = MessageDraft()
+    private var draft: MessageDraft { ConversationDrafts.shared.current(.group(chat.rawValue)) }
 
     private var thread: String { GroupsCore.thread(chat) }
 
@@ -46,7 +46,6 @@ struct GroupChatScreen: View {
         }
         .padding(.bottom, BottomChrome.nestedListInset)
         .onDisappear { if store.openChat == chat { store.openChat = nil } }
-        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in draft = MessageDraft() }
         .task {
             store.openChat = chat
             store.lastError = nil // ошибка прошлого чата сюда не переезжает
@@ -89,7 +88,8 @@ struct GroupChatScreen: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        @Bindable var draft = self.draft
+        return VStack(alignment: .leading, spacing: Sp.s2) {
             if let err = store.lastError {
                 Text(err).sonarFont(.meta).foregroundStyle(Theme.danger)
             }
@@ -122,6 +122,7 @@ struct GroupChatScreen: View {
     }
 
     private func submit() {
+        let draft = self.draft
         guard let request = draft.begin() else { return }
         let session = AccountStore.shared.sessionStamp
         store.lastError = nil

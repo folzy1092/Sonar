@@ -2,6 +2,7 @@ package com.folzy.sonar.features.social
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -14,8 +15,16 @@ import com.folzy.sonar.core.model.Track
 internal class MessageDraft {
     data class Submission(val id: String, val text: String, val attachments: List<DMAttachment>)
 
-    var text by mutableStateOf("")
-    var track by mutableStateOf<Track?>(null)
+    private var revision = 0L
+    private var submitted = 0L
+    private var body by mutableStateOf("")
+    private var attachment by mutableStateOf<Track?>(null)
+    var text: String
+        get() = body
+        set(value) { if (value != body) { body = value; revision++ } }
+    var track: Track?
+        get() = attachment
+        set(value) { if (value != attachment) { attachment = value; revision++ } }
     var sending by mutableStateOf(false)
         private set
     private var attempt: Submission? = null
@@ -30,6 +39,7 @@ internal class MessageDraft {
         val current = content(attempt?.id.orEmpty()) ?: return null
         val request = if (current == attempt) current else current.copy(id = DMWire.clientId())
         attempt = request
+        submitted = revision
         sending = true
         return request
     }
@@ -38,7 +48,7 @@ internal class MessageDraft {
         if (attempt != request) return
         sending = false
         if (!sent) return
-        if (content(request.id) == request) {
+        if (submitted == revision && content(request.id) == request) {
             text = ""
             track = null
         }
@@ -66,6 +76,28 @@ internal class MessageDraft {
     }
 }
 
+/** В пределах одной сессии возврат с другого экрана получает тот же объект,
+ * включая начатую отправку. Восстановленный снимок не затирает более свежий текст. */
+internal class ConversationDrafts {
+    private var session: Pair<String?, Long>? = null
+    private val entries = mutableMapOf<String, MessageDraft>()
+
+    fun open(owner: String?, generation: Long, thread: String, restored: MessageDraft = MessageDraft()): MessageDraft {
+        val current = owner to generation
+        if (session != current) {
+            entries.clear()
+            session = current
+        }
+        return entries.getOrPut(thread) { restored }
+    }
+}
+
+private val activeDrafts = ConversationDrafts()
+
 @Composable
-internal fun rememberMessageDraft(owner: String?, generation: Long, thread: String): MessageDraft =
-    rememberSaveable(owner, generation, thread, saver = MessageDraft.saver(owner, generation, thread)) { MessageDraft() }
+internal fun rememberMessageDraft(owner: String?, generation: Long, thread: String): MessageDraft {
+    val draft = rememberSaveable(owner, generation, thread, saver = MessageDraft.saver(owner, generation, thread)) {
+        activeDrafts.open(owner, generation, thread)
+    }
+    return remember(owner, generation, thread, draft) { activeDrafts.open(owner, generation, thread, draft) }
+}

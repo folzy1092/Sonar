@@ -21,7 +21,7 @@ final class DMLiveTests: XCTestCase {
         let client = APIClient(base: try XCTUnwrap(URL(string: "https://fixture.invalid/api"))) { req in
             try await server.receive(req)
         }
-        var draft = MessageDraft()
+        let draft = MessageDraft()
         draft.text = "Песня"
         draft.track = Track(ref: "sc:1", title: "T", artist: "A", artists: [], album: nil, durationMs: 1000,
                             coverURL: nil, url: nil, explicit: false, available: true, plays: nil, tags: nil)
@@ -46,8 +46,44 @@ final class DMLiveTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testConversationDraftSurvivesNavigationOnlyWithinOneSession() throws {
+        let store = ConversationDrafts()
+        let session = AccountStore.SessionStamp(epoch: 1, serverRevision: 1, base: nil, enabled: true)
+        let first = store.draft(.direct("a"), owner: "1", session: session)
+        first.text = "Вчера"
+        let request = try XCTUnwrap(first.begin())
+        XCTAssertEqual(store.draft(.group("a"), owner: "1", session: session).text, "")
+        XCTAssertEqual(store.draft(.direct("b"), owner: "1", session: session).text, "")
+        let back = store.draft(.direct("a"), owner: "1", session: session)
+        XCTAssertTrue(back === first)
+        first.finish(request, sent: false)
+        let retry = try XCTUnwrap(back.begin())
+        XCTAssertEqual(retry.id, request.id)
+        back.text = "Сегодня"
+        first.finish(retry, sent: true)
+        XCTAssertEqual(back.text, "Сегодня")
+        let next = AccountStore.SessionStamp(epoch: 2, serverRevision: 1, base: nil, enabled: true)
+        XCTAssertEqual(store.draft(.direct("a"), owner: "1", session: next).text, "")
+        XCTAssertEqual(store.draft(.direct("a"), owner: "2", session: next).text, "")
+        XCTAssertEqual(store.draft(.direct("a"), owner: "1", session: session).text, "")
+    }
+
+    func testEqualTextRetypedAfterSubmissionSurvives() throws {
+        for next in ["Привет", "Привет "] {
+            let draft = MessageDraft()
+            draft.text = "Привет"
+            let sent = try XCTUnwrap(draft.begin())
+            draft.text = ""
+            draft.text = next
+            draft.finish(sent, sent: true)
+            XCTAssertEqual(draft.text, next)
+            XCTAssertNotEqual(try XCTUnwrap(draft.begin()).id, sent.id)
+        }
+    }
+
     func testManualRetryUsesSameIDAndProtectsNewText() throws {
-        var draft = MessageDraft()
+        let draft = MessageDraft()
         draft.text = "Привет"
         let first = try XCTUnwrap(draft.begin())
         XCTAssertNil(draft.begin())

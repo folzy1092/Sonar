@@ -95,15 +95,18 @@ enum DMWire {
 }
 
 /// До подтверждения хранит текст и выбранную запись. Только ручной повтор того же содержимого получает прежний id.
-struct MessageDraft {
+@Observable
+final class MessageDraft {
     struct Submission: Equatable {
         let id: String
         let text: String
         let attachments: [DMAttachment]
     }
 
-    var text = ""
-    var track: Track?
+    private var revision: UInt64 = 0
+    private var submitted: UInt64 = 0
+    var text = "" { didSet { if text != oldValue { revision &+= 1 } } }
+    var track: Track? { didSet { if track != oldValue { revision &+= 1 } } }
     private var attempt: Submission?
     private(set) var sending = false
 
@@ -113,22 +116,50 @@ struct MessageDraft {
         return Submission(id: id, text: body, attachments: items)
     }
 
-    mutating func begin() -> Submission? {
+    func begin() -> Submission? {
         guard !sending, let body = content(id: attempt?.id ?? "") else { return nil }
         if body != attempt { attempt = Submission(id: DMWire.clientID(), text: body.text, attachments: body.attachments) }
+        submitted = revision
         sending = true
         return attempt
     }
 
-    mutating func finish(_ request: Submission, sent: Bool) {
+    func finish(_ request: Submission, sent: Bool) {
         guard attempt == request else { return }
         sending = false
         guard sent else { return }
-        if content(id: request.id) == request {
+        if revision == submitted && content(id: request.id) == request {
             text = ""
             track = nil
         }
         attempt = nil
+    }
+}
+
+/// В памяти текущего сеанса. Возврат к диалогу видит тот же экземпляр,
+/// поэтому завершение отправки не оставит черновик навсегда занятым.
+@MainActor
+final class ConversationDrafts {
+    static let shared = ConversationDrafts()
+    enum Key: Hashable { case direct(String), group(String) }
+    private var stamp: AccountStore.SessionStamp?
+    private var owner: String?
+    private var entries: [Key: MessageDraft] = [:]
+
+    func current(_ key: Key) -> MessageDraft {
+        draft(key, owner: AccountStore.shared.user?.id, session: AccountStore.shared.sessionStamp)
+    }
+
+    func draft(_ key: Key, owner: String?, session: AccountStore.SessionStamp) -> MessageDraft {
+        if stamp != session || owner != self.owner {
+            entries.removeAll()
+            self.owner = owner
+            stamp = session
+        }
+        if let stored = entries[key] { return stored }
+        let new = MessageDraft()
+        entries[key] = new
+        return new
     }
 }
 
@@ -456,9 +487,15 @@ final class DMStore {
     }
 
     private func receive(_ task: URLSessionWebSocketTask) {
+        let owner = AccountStore.shared.sessionStamp
         task.receive { [weak self] result in
             Task { @MainActor in
                 guard let self, self.socket === task else { return }
+                guard owner == AccountStore.shared.sessionStamp else {
+                    task.cancel(with: .goingAway, reason: nil)
+                    self.socket = nil
+                    return
+                }
                 switch result {
                 case let .success(.string(text)):
                     self.handle(Data(text.utf8))

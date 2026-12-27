@@ -78,7 +78,7 @@ fun GroupChatScreen(
     val lock = remember(state, chat) { groups.lock(chat) }
     val me = groups.me
     val generation by SonarApp.account.ownerGeneration.collectAsState()
-    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, chat.raw)
+    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, "group:" + chat.raw)
 
     DisposableEffect(chat) {
         groups.setOpenChat(chat)

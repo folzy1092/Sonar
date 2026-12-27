@@ -75,7 +75,7 @@ struct ThreadScreen: View {
     @Environment(Router.self) private var router
     @State private var momentTask: Task<Void, Never>?
     @State private var momentRequest = UUID()
-    @State private var draft = MessageDraft()
+    private var draft: MessageDraft { ConversationDrafts.shared.current(.direct(threadID)) }
     @State private var loadingOlder = false
 
     var body: some View {
@@ -122,7 +122,6 @@ struct ThreadScreen: View {
             composer
         }
         .padding(.bottom, 90)
-        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in draft = MessageDraft() }
         .task {
             // свой цикл живых событий: экран списка при переходе сюда уходит и свой отменяет, а из профиля списка нет
             store.openThread = threadID
@@ -138,7 +137,8 @@ struct ThreadScreen: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        @Bindable var draft = self.draft
+        return VStack(alignment: .leading, spacing: Sp.s2) {
             if let err = store.lastError {
                 Text(err).sonarFont(.meta).foregroundStyle(Theme.danger)
             }
@@ -226,6 +226,7 @@ struct ThreadScreen: View {
     }
 
     private func submit() {
+        let draft = self.draft
         guard let request = draft.begin() else { return }
         let session = AccountStore.shared.sessionStamp
         store.lastError = nil

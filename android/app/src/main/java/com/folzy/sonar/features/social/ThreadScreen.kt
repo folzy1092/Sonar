@@ -58,7 +58,7 @@ fun ThreadScreen(
     val playback by player.state.collectAsState()
     val feed = remember(state.messages, threadId) { state.timeline(threadId) }
     val generation by SonarApp.account.ownerGeneration.collectAsState()
-    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, threadId)
+    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, "dm:" + threadId)
 
     // открытый тред: его лента обновляется вместе со списком, чужие сообщения в нём не считаются непрочитанными
     DisposableEffect(threadId) {

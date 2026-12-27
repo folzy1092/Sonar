@@ -15,6 +15,41 @@ import org.junit.Test
 
 class SocialLogicTest {
     @Test
+    fun retypedEqualTextSurvivesLateAnswer() {
+        for (next in listOf("Привет", "Привет ")) {
+            val draft = MessageDraft()
+            draft.text = "Привет"
+            val request = checkNotNull(draft.begin())
+            draft.text = ""
+            draft.text = next
+            draft.finish(request, true)
+            assertEquals(next, draft.text)
+            check(checkNotNull(draft.begin()).id != request.id)
+        }
+    }
+
+    @Test
+    fun draftLivesAcrossThreadNavigationButNotAfterOwnerChange() {
+        val drafts = ConversationDrafts()
+        val first = drafts.open("a", 1, "dm:1")
+        first.text = "один"
+        val pending = checkNotNull(first.begin())
+        assertEquals("", drafts.open("a", 1, "group:1").text)
+        assertEquals("", drafts.open("a", 1, "dm:2").text)
+        val back = drafts.open("a", 1, "dm:1", MessageDraft().apply { text = "старое" })
+        assertTrue(back === first)
+        assertNull(back.begin())
+        first.finish(pending, false)
+        val retry = checkNotNull(back.begin())
+        assertEquals(pending.id, retry.id)
+        back.text = "два"
+        first.finish(retry, true)
+        assertEquals("два", back.text)
+        assertEquals("", drafts.open("b", 2, "dm:1").text)
+        assertEquals("", drafts.open("a", 3, "dm:1").text)
+    }
+
+    @Test
     fun editingWhileSendingKeepsNewTextAndDoesNotReuseTheOldId() {
         val draft = MessageDraft()
         draft.text = "раз"
