@@ -194,6 +194,8 @@ const strings = {
     transition: opacity 900ms var(--ease);
   }
   .backdrop img.is-loaded { opacity: 0.45; }
+  /* Подвал не занимает первый экран, пока загружается содержимое ссылки. */
+  :global(.js) .track { min-height: calc(100svh - var(--header-h)); }
   .track {
     position: relative;
     z-index: 1;

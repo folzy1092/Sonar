@@ -13,7 +13,7 @@ const { t } = useT(lang)
 
 /** Главные плюсы для витрины — по номеру в `plans.json` (полный список — на /pay). */
 const TEASER_PERKS = [0, 1, 4, 9, 10].map((i) => PERKS[i]).filter(Boolean)
-const fromPrice = lowestMonthly()
+const monthly = t('от {price} в месяц при оплате за год', { price: rub(lowestMonthly()) })
 ---
 
 <section class="section deep" aria-labelledby="deep-title">
@@ -31,7 +31,7 @@ const fromPrice = lowestMonthly()
             {t('Тарифы')}
             <Icon name="mc:arrow-right-line" />
           </a>
-          <span class="muted">{t('от {price} в месяц при оплате за год', { price: rub(fromPrice) })}</span>
+          <span class="muted">{monthly.split(/(₽)/).map(part => part === '₽' ? <span class="currency">{part}</span> : part)}</span>
         </div>
       </div>
       <ul class="deep__perks" role="list" data-reveal-group>
@@ -62,6 +62,8 @@ const fromPrice = lowestMonthly()
     border-color: color-mix(in srgb, var(--deep) 22%, var(--border));
   }
   .deep__text { position: relative; display: grid; gap: 18px; justify-items: start; }
+  /* Один знак рубля иначе докачивает весь набор Golos Text Latin Extended. */
+  .currency { font-family: system-ui, sans-serif; }
   .deep__cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
   .deep__perks {
     position: relative;

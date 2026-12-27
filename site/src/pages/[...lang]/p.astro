@@ -157,6 +157,8 @@ const strings = {
     transition: opacity 900ms var(--ease);
   }
   .backdrop img.is-loaded { opacity: 0.45; }
+  /* Подвал не занимает первый экран, пока загружается содержимое ссылки. */
+  :global(.js) .list { min-height: calc(100svh - var(--header-h)); }
   .list {
     position: relative;
     z-index: 1;

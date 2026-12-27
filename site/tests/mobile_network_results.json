@@ -1,0 +1,119 @@
+{
+  "baseline": "1041ee73",
+  "comparison": "W08",
+  "browser": "Helium",
+  "viewport": {
+    "width": 360,
+    "height": 800,
+    "dpr": 2
+  },
+  "cache": "disabled",
+  "runs": 3,
+  "units": {
+    "fcp": "ms",
+    "lcp": "ms",
+    "load": "ms",
+    "total": "encoded bytes"
+  },
+  "command": "python tests/mobile_network.py --out DIR [--playlist] [--verify]",
+  "profile": {
+    "offline": false,
+    "latency": 150,
+    "downloadThroughput": 200000,
+    "uploadThroughput": 93750,
+    "connectionType": "cellular3g"
+  },
+  "chromium": "159.0.8154.112",
+  "home": {
+    "path": "/",
+    "snapshotDelayMs": 0,
+    "before": {
+      "median": {
+        "lcp": 2384,
+        "fcp": 1548,
+        "load": 5149,
+        "cls": 0,
+        "total": 633738,
+        "fontBytes": 161456,
+        "shots": 52,
+        "shotBytes": 389618,
+        "offscreenReady": 20
+      },
+      "fonts": 5,
+      "measurements": {
+        "fcp": [3564, 1548, 1164],
+        "lcp": [4536, 2384, 1980],
+        "load": [7111, 5149, 4808],
+        "cls": [0, 0, 0]
+      },
+      "scroll": {
+        "shotsAfterScroll": 52,
+        "shotsHeight": 555,
+        "shotsHeightAfterScroll": 555
+      }
+    },
+    "after": {
+      "median": {
+        "lcp": 1972,
+        "fcp": 1220,
+        "load": 2206,
+        "cls": 0,
+        "total": 225155,
+        "fontBytes": 142276,
+        "shots": 0,
+        "shotBytes": 0,
+        "offscreenReady": 0
+      },
+      "fonts": 4,
+      "measurements": {
+        "fcp": [2660, 1040, 1220],
+        "lcp": [3396, 1788, 1972],
+        "load": [3650, 2027, 2206],
+        "cls": [0, 0, 0]
+      },
+      "scroll": {
+        "shotsAfterScroll": 52,
+        "shotsHeight": 555,
+        "shotsHeightAfterScroll": 555
+      }
+    }
+  },
+  "list": {
+    "path": "/p/1234AbC",
+    "snapshotDelayMs": 900,
+    "before": {
+      "median": {
+        "lcp": 1996,
+        "fcp": 1308,
+        "load": 2100,
+        "cls": 0.77147,
+        "total": 191270,
+        "fontBytes": 142276
+      },
+      "fonts": 4,
+      "measurements": {
+        "fcp": [2960, 1308, 1072],
+        "lcp": [3636, 1996, 1776],
+        "load": [3722, 2100, 1875],
+        "cls": [0.77147, 0.77147, 0.77147]
+      }
+    },
+    "after": {
+      "median": {
+        "lcp": 2088,
+        "fcp": 1396,
+        "load": 2175,
+        "cls": 0,
+        "total": 191298,
+        "fontBytes": 142276
+      },
+      "fonts": 4,
+      "measurements": {
+        "fcp": [2760, 1072, 1396],
+        "lcp": [3456, 1772, 2088],
+        "load": [3546, 1874, 2175],
+        "cls": [0, 0, 0]
+      }
+    }
+  }
+}
