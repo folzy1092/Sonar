@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.ui.components.CoverPoint
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.coverEnd
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -173,7 +176,13 @@ private fun LocalFullPlayerScreen(
             }
             val split = splitPlayer(width.value, height.value)
             val backdrop = playerBackdrop(split, grid, lyricsOpen)
-            if (backdrop == PlayerBackdropKind.Artwork) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+            if (backdrop == PlayerBackdropKind.Artwork) {
+                val motion = LocalCoverMotion.current
+                val end = remember(motion, track.ref, track.coverUrl) {
+                    if (motion == null) null else CoverPoint(track.ref, 0.dp)
+                }
+                PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize().coverEnd(motion, end))
+            }
             ProvidePlayerBackdrop(backdrop) {
                 val short = height < 520.dp || density.fontScale >= 1.35f
                 val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)

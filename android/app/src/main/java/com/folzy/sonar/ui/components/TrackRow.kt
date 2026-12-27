@@ -110,6 +110,10 @@ fun TrackRow(
     val rowAlpha = rememberRowAlpha(track.ref, track.available)
     val secondary = colors?.secondary ?: Theme.textSecondary
     val durationColor = colors?.duration ?: if (grid) Theme.textSecondary else Theme.textTertiary
+    val motion = LocalCoverMotion.current
+    val start = androidx.compose.runtime.remember(motion, track.ref, track.coverUrl) {
+        if (motion == null) null else CoverPoint(track.ref, TrackRowStyle.coverRadius)
+    }
     val menu = LocalTrackMenu.current
     val haptics = LocalHapticFeedback.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -139,7 +143,10 @@ fun TrackRow(
                         }
                     },
                     onClick = {
-                        if (reason == null) onClick()
+                        if (reason == null) {
+                            if (track.available && !removed && valid?.invoke() != false) motion?.launch(start, expand = false)
+                            onClick()
+                        }
                         else android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_SHORT).show()
                     },
                 ),
@@ -148,7 +155,8 @@ fun TrackRow(
         ) {
             CoverImage(
                 track.coverUrl, metrics.cover, TrackRowStyle.coverRadius,
-                modifier = Modifier.alpha(if (locked) 0.30f else colors?.coverAlpha ?: 1f),
+                modifier = Modifier.coverStart(start).alpha(if (locked) 0.30f else colors?.coverAlpha ?: 1f),
+                onCover = start?.ready,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

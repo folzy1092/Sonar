@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.ui.components.CoverPoint
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.coverEnd
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.Orientation
@@ -212,7 +215,11 @@ fun PlayerCover(
                             spotColor = Color.Black.copy(alpha = SHADOW_ALPHA),
                         ),
                 ) {
-                    CoverImage(coverUrl, side, CoverRadius)
+                    val motion = LocalCoverMotion.current
+                    val point = remember(motion, ref, coverUrl) {
+                        if (motion == null || ref == null) null else CoverPoint(ref, CoverRadius)
+                    }
+                    CoverImage(coverUrl, side, CoverRadius, Modifier.coverEnd(motion, point), point?.ready)
                 }
             }
         }

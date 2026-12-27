@@ -1,5 +1,9 @@
 package com.folzy.sonar.app.root
 
+import com.folzy.sonar.ui.components.CoverMotion
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.CoverTransfer
+import com.folzy.sonar.ui.components.coverRoot
 import com.folzy.sonar.Action
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
@@ -449,6 +453,12 @@ private fun RootContent(
     val currentRef = remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }
 
     // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
+    val motionAllowed = com.folzy.sonar.features.player.rememberPlayerMotionAllowed()
+    val coverMotion = remember(motionAllowed, remoteMini != null) {
+        if (motionAllowed && remoteMini == null) CoverMotion() else null
+    }
+    val expandingCover = remember(playerPresentation, coverMotion) { coverMotion?.hop?.full == true }
+    androidx.compose.runtime.CompositionLocalProvider(LocalCoverMotion provides coverMotion) {
     ProvidePlayerSurfaces(mini?.coverUrl) {
     TrackMenuHost(
         player = player,
@@ -469,7 +479,8 @@ private fun RootContent(
         }
         Box(
             modifier.fillMaxSize().background(Theme.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .coverRoot(coverMotion),
         ) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
             NavHost(
@@ -834,8 +845,12 @@ private fun RootContent(
             // полный плеер поверх панели; закрытие — в `FullPlayerScreen` (⌄, смахивание вниз, «назад»)
             AnimatedVisibility(
                 visible = playerOpen && hasMini,
-                enter = slideInVertically { it },
-                exit = slideOutVertically { it },
+                enter = when {
+                    !motionAllowed -> androidx.compose.animation.EnterTransition.None
+                    expandingCover -> fadeIn(androidx.compose.animation.core.tween(175))
+                    else -> slideInVertically { it }
+                },
+                exit = if (motionAllowed) slideOutVertically { it } else androidx.compose.animation.ExitTransition.None,
             ) {
                 key(playerPresentation) {
                     FullPlayerScreen(
@@ -846,6 +861,8 @@ private fun RootContent(
                     )
                 }
             }
+
+            CoverTransfer(coverMotion, playerOpen && hasMini, mini?.trackRef)
 
             // пропала сеть — предложить офлайн-режим; сам режим не включается
             AnimatedVisibility(
@@ -867,6 +884,7 @@ private fun RootContent(
 
             overlay(RootOverlay(chromeOffset, tipsBlocked))
         }
+    }
     }
     }
 }

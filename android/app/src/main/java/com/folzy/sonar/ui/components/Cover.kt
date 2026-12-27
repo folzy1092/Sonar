@@ -51,7 +51,10 @@ object CoverLoader {
 
 /** Квадратная обложка стороной [size]; без ссылки или пока грузится — нота на `Theme.raised`. */
 @Composable
-fun CoverImage(url: String?, size: Dp, cornerRadius: Dp, modifier: Modifier = Modifier) {
+fun CoverImage(
+    url: String?, size: Dp, cornerRadius: Dp, modifier: Modifier = Modifier,
+    onCover: ((androidx.compose.ui.graphics.painter.Painter) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
     val icon = (size * PLACEHOLDER_ICON_RATIO).coerceIn(MinIcon, MaxIcon)
@@ -66,10 +69,15 @@ fun CoverImage(url: String?, size: Dp, cornerRadius: Dp, modifier: Modifier = Mo
             // версия обложек растёт, когда обложка докачалась или стёрлась — картинка обновится сама, без перерисовки
             val coversVersion = if (inspecting) 0 else SonarApp.downloads.coversVersion.collectAsState().value
             val local = remember(url, coversVersion) { if (inspecting) null else SonarApp.downloads.knownCover(url) }
-            val request = remember(url, local) { ImageRequest.Builder(context).data(local ?: url).crossfade(FADE_MS).build() }
+            val request = remember(url, local) {
+                ImageRequest.Builder(context).data(local ?: url).apply {
+                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) crossfade(FADE_MS)
+                }.build()
+            }
             AsyncImage(
                 model = request,
                 contentDescription = null,
+                onSuccess = { onCover?.invoke(it.painter) },
                 imageLoader = CoverLoader.get(context),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(size),

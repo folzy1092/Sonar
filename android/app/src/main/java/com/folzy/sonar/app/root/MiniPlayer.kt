@@ -1,5 +1,8 @@
 package com.folzy.sonar.app.root
 
+import com.folzy.sonar.ui.components.CoverPoint
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.coverMini
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -81,6 +84,7 @@ data class MiniPlayerState(
     val toggleLabel: String? = null,
     val canToggle: Boolean = true,
     val roomReturn: MiniRoomReturn? = null,
+    val trackRef: String? = null,
 ) {
     internal fun withRoom(controls: RoomControls) = copy(
         artist = controls.pauseNote ?: artist,
@@ -150,6 +154,7 @@ fun miniPlayerState(
         isLiked = track.ref in likedRefs,
         progress = progress,
         coverUrl = track.coverUrl,
+        trackRef = track.ref,
     )
 }
 
@@ -189,6 +194,10 @@ fun MiniPlayer(
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val motion = LocalCoverMotion.current
+    val point = androidx.compose.runtime.remember(motion, state.trackRef, state.coverUrl) {
+        if (motion == null || state.trackRef == null) null else CoverPoint(state.trackRef, CoverRadius)
+    }
     BoxWithConstraints(modifier = modifier) {
         val radius = maxHeight / 2
         val shape = RoundedCornerShape(radius)
@@ -201,7 +210,10 @@ fun MiniPlayer(
                 .playerSurface(PlayerSurfaceRole.Mini, shape)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
-                .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = onOpen),
+                .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = {
+                    motion?.launch(point, expand = true)
+                    onOpen()
+                }),
         ) {
             Row(
                 Modifier
@@ -209,7 +221,7 @@ fun MiniPlayer(
                     .padding(start = padStart, end = if (compact) PadEndCompact else PadEndExpanded),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverImage(state.coverUrl, CoverSide, CoverRadius)
+                CoverImage(state.coverUrl, CoverSide, CoverRadius, Modifier.coverMini(motion, point), point?.ready)
                 Spacer(Modifier.width(gap))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
