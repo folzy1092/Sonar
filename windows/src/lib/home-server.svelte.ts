@@ -8,7 +8,7 @@ import { assemble, handoffPlan, missingRefs } from './queue-handoff'
 import { myQuotasOn } from './my-subscription.svelte'
 import { ordinaryAccess } from './playlist-access'
 import { ownList, uniqueWindow } from '../player/playlist-queue'
-import { captureLibraryScope } from './library-scope'
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { batches } from './track-backfill'
 
 export interface ChartTrack {
@@ -81,7 +81,8 @@ export interface Elsewhere {
 export const ELSEWHERE_FRESH_MS = 24 * 3600_000
 
 export function shouldOffer(e: Elsewhere | null, currentRef: string | null, now: number): boolean {
-  return !!e && now - e.updated_at < ELSEWHERE_FRESH_MS && e.state.ref !== currentRef && !!e.state.track?.title
+  return !!e && now - e.updated_at < ELSEWHERE_FRESH_MS && typeof e.state?.ref === 'string' && !!e.state.ref &&
+    e.state.ref !== currentRef && !!e.state.track?.title && (!e.state.track.ref || e.state.track.ref === e.state.ref)
 }
 
 /** Карточка трека из чарта / чужого состояния плеера → `Track` для плеера. */
@@ -145,7 +146,7 @@ export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Prom
     if (!got) break
     for (const t of got.tracks) if (t.title) cards.set(t.ref, t)
   }
-  const current = asTrack({ ref: e.state.ref, ...e.state.track })
+  const current = asTrack({ ...e.state.track, ref: e.state.ref })
   return { ...assemble(plan, cards, current), more: plan.more }
 }
 
@@ -160,10 +161,26 @@ class HomeServer {
   }
 
   private loadedAt = 0
+  private request = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      this.request++
+      this.loadedAt = 0
+      if (changed) {
+        this.charts = this.elsewhere = null
+        this.dismissedAt = 0
+      }
+    })
+  }
 
   /** `again` — фокус окна: не чаще раза в 15 с (чарты на сервере и так в кэше на 10 минут). */
   async load(again = false) {
-    if (again && Date.now() - this.loadedAt < 15_000) return
+    // При прямой смене профиля signedIn остаётся true. Подписываем эффект
+    // Главной и на номер сессии, чтобы сразу запросить новую карточку.
+    const session = account.sessionGeneration
+    if (again && this.usable && Date.now() - this.loadedAt < 15_000) return
+    const id = ++this.request
     this.loadedAt = Date.now()
     if (!this.usable) {
       this.charts = null
@@ -174,6 +191,7 @@ class HomeServer {
       serverApi<Charts>('GET', 'charts').catch(() => null),
       serverApi<Elsewhere | null>('GET', 'player/elsewhere').catch(() => null),
     ])
+    if (id !== this.request || session !== account.sessionGeneration || !this.usable) return
     this.charts = c
     this.elsewhere = e && typeof e === 'object' && 'state' in e ? e : null
   }

@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('./server-api', () => ({ serverApi: async () => null }))
+const request = vi.hoisted(() => vi.fn())
+vi.mock('./server-api', () => ({ serverApi: request }))
 vi.mock('./account.svelte', () => ({ account: { signedIn: true } }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
 const api = vi.hoisted(() => ({ cachedTracks: vi.fn(), fillTracks: vi.fn(), playlist: vi.fn(), limited: false }))
 vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => api.limited }))
 vi.mock('./api', () => ({ api }))
 
-import { artistRefOf, asTrack, ELSEWHERE_FRESH_MS, handoffQueue, shouldOffer, type Elsewhere } from './home-server.svelte'
+import { accountScopeChanged } from './library-scope'
+import { homeServer, artistRefOf, asTrack, ELSEWHERE_FRESH_MS, handoffQueue, shouldOffer, type Elsewhere } from './home-server.svelte'
 
 const e = (ref = 'sc:1', at = 1000): Elsewhere => ({ state: { ref, position_ms: 5000, track: { title: 'zombie', artist: 'A' } }, updated_at: at, device: { name: 'iPhone', platform: 'ios' } })
 
@@ -17,6 +19,42 @@ describe('Продолжить с другого устройства', () => {
     expect(shouldOffer(e(), 'sc:1', 2000)).toBe(false)
     expect(shouldOffer(e('sc:1', 0), null, ELSEWHERE_FRESH_MS + 1)).toBe(false)
     expect(shouldOffer(null, null, 0)).toBe(false)
+  })
+
+  it('не переносит предложение после смены аккаунта, даже при позднем ответе', async () => {
+    let finish!: (value: Elsewhere) => void
+    const delayed = new Promise<Elsewhere>(resolve => { finish = resolve })
+    request.mockImplementation(async (_: string, path: string) => path === 'player/elsewhere' ? delayed : null)
+    homeServer.elsewhere = e('sc:3')
+    homeServer.dismissedAt = 123
+    const before = homeServer.load()
+    accountScopeChanged(true)
+    const cleared = [homeServer.elsewhere, homeServer.dismissedAt]
+    finish(e('sc:4'))
+    await before
+    expect([cleared, homeServer.elsewhere]).toEqual([[null, 0], null])
+  })
+
+  it('поздний ответ не меняет более свежее предложение с того же устройства', async () => {
+    let finish!: (value: Elsewhere) => void
+    const delayed = new Promise<Elsewhere>(resolve => { finish = resolve })
+    request.mockResolvedValueOnce(null).mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(e('sc:6'))
+    const before = homeServer.load()
+    await homeServer.load()
+    finish(e('sc:5'))
+    await before
+    expect(homeServer.elsewhere?.state.ref).toBe('sc:6')
+  })
+
+  it('берёт ref из состояния, если внутри подписи остался ref предыдущего трека', async () => {
+    const elsewhere = e('sc:12')
+    elsewhere.state.track = { title: 'Подпись', ref: 'sc:11' }
+    expect(shouldOffer(elsewhere, null, 2000)).toBe(false)
+    api.cachedTracks.mockResolvedValueOnce([])
+    api.fillTracks.mockResolvedValueOnce({ tracks: [], failed: [] })
+    const q = await handoffQueue(elsewhere)
+    expect(q.tracks[q.index].ref).toEqual('sc:12')
   })
 
   it('карточка → трек', () => {
