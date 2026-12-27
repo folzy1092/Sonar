@@ -13,7 +13,14 @@ class Toast {
   second = $state<ToastAction | null>(null)
   private timer: ReturnType<typeof setTimeout> | null = null
 
-  show(text: string, ms = 2600, action: ToastAction | null = null, second: ToastAction | null = null) {
+  private peer?: string
+
+  dismissPeer(peer: string) {
+    if (this.peer === peer) this.hide()
+  }
+
+  show(text: string, ms = 2600, action: ToastAction | null = null, second: ToastAction | null = null, peer?: string) {
+    this.peer = peer
     this.text = text
     this.action = action
     this.second = action ? second : null
@@ -24,6 +31,7 @@ class Toast {
   hide() {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.peer = undefined
     this.text = null
     this.action = null
     this.second = null

@@ -7,6 +7,7 @@ export default {
   'Все друзья': 'All friends',
   'Друзья живут на сервере: без входа их не увидеть.': 'Friends live on the server: sign in to see them.',
   'Заблокировать': 'Block',
+  'Если вы в одной комнате, ты выйдешь из неё. Если комнату создал ты, выйдет этот человек.': 'If you’re in the same room, you’ll leave it. If you created the room, the other person will leave.',
   'Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.': 'Block @{name}? They won’t be able to message you or send friend requests.',
   'Заявка отправлена': 'Request sent',
   'Заявки': 'Requests',

@@ -127,3 +127,17 @@ it('одна пара подписок при повторном открыти�
     vi.useRealTimers()
   }
 })
+
+it('R06 не возвращает скрытое предложение после запоздалого ответа сервера', async () => {
+  let finish!: (value: InboxItem) => void
+  calls.fill.mockResolvedValue({ tracks: [fresh] })
+  calls.server.mockImplementationOnce(() => new Promise<InboxItem>(done => { finish = done }))
+  const sending = inbox.answer(item, 'next')
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  calls.server.mockRejectedValue(new Error('offline'))
+  inbox.forgetPeer('test')
+  finish({ ...item, answer: 'next' })
+  await sending
+  expect(inbox.items).toEqual([])
+  expect(calls.queue).not.toHaveBeenCalled()
+})

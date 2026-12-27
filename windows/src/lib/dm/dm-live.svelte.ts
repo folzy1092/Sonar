@@ -5,6 +5,8 @@ import { SONAR_REQUEST_FAILED, sonarFailureKey } from '../sonar-connection'
 // вне открытого чата — тост и счётчик `unread`. Нет соединения — опрос раз в `POLL_MS`, пока открыт экран чатов (`SocialPage`);
 // тянем список тредов (с последним сообщением) и ленту только открытого треда.
 // Правила черновика и правки — `dm-core.ts` (те же проверит сервер). Без сквозного шифрования — сервер видит текст.
+import { socialChanged } from '../social-change'
+import { chatDrafts } from './dm-drafts.svelte'
 import { LiveBindings } from '../live-bindings'
 import { invoke } from '@tauri-apps/api/core'
 import { serverApi, nick } from '../server-api'
@@ -73,6 +75,41 @@ class DMLive {
   private viewing = false
   private gen = 0
   private owner = ''
+  private revision = 0
+  private listRequest = 0
+
+  private identity() {
+    return JSON.stringify([account.server, account.sessionGeneration, account.user?.id, this.me])
+  }
+
+  private readonly removed = new Map<string, number>()
+
+  private capture(id?: string) {
+    const version = () => id ? this.removed.get(id) : this.revision
+    const revision = version()
+    const owner = this.identity()
+    return () => revision === version() && owner === this.identity() && this.usable
+  }
+
+  private discard(id: string) {
+    this.removed.set(id, ++this.revision)
+    this.messages = this.messages.filter(m => m.thread_id !== id)
+    delete this.history[id]
+    this.refreshPending.delete(id)
+    this.perThread.delete(id)
+    chatDrafts.forget(id)
+    if (this.active === id) this.active = ''
+  }
+
+  forgetPeer(peer: string) {
+    this.revision++
+    for (const th of this.threads) if (th.peer === peer) this.discard(th.id)
+    this.threads = this.threads.filter(th => th.peer !== peer)
+    this.names = new Map(this.names)
+    this.names.delete(peer)
+    this.unread = [...this.perThread.values()].reduce((n, count) => n + count, 0)
+    void this.load()
+  }
   private history = $state<Record<string, { first: DMMessage; last: DMMessage; more: boolean; unreadBefore: boolean }>>({})
   private fetching = new Set<string>()
   private refreshPending = new Set<string>()
@@ -92,8 +129,10 @@ class DMLive {
   }
 
   private resetIfOtherAccount() {
-    if (this.owner === this.me) return
-    this.owner = this.me
+    if (this.owner === this.identity()) return
+    this.owner = this.identity()
+    this.revision++
+    this.removed.clear()
     this.threads = []
     this.messages = []
     this.history = {}
@@ -109,14 +148,23 @@ class DMLive {
   async load() {
     if (!this.usable) return
     this.resetIfOtherAccount()
+    const request = ++this.listRequest
+    const current = this.capture()
     let issue = SONAR_REQUEST_FAILED
     const r = await serverApi<{ threads: ServerThread[] }>('GET', 'dm/threads').catch((e) => { issue = sonarFailureKey(e); return null })
+    if (!current() || request !== this.listRequest) return
     if (!r) {
       this.loadIssue = issue
       this.loadFailed = true
       return
     }
-    const names = new Map(this.names)
+    const present = new Set(r.threads.map(th => th.id))
+    const removed = this.threads.filter(th => !present.has(th.id))
+    if (removed.length) {
+      this.revision++
+      for (const th of removed) this.discard(th.id)
+    }
+    const names = new Map<string, string>()
     this.threads = r.threads.map((th) => {
       if (th.peer) names.set(th.peer.username, th.peer.display_name || th.peer.username)
       return { id: th.id, peer: th.peer?.username ?? null, room_id: th.room_id, my_read_at: th.my_read_at, peer_read_at: th.peer_read_at }
@@ -132,6 +180,7 @@ class DMLive {
     // групповой чат (`g:…`, COMMUNITY Э4) открыт — не сбрасываем на первый личный
     if (!this.active || (!this.active.startsWith('g:') && !this.threads.some((th) => th.id === this.active))) this.active = this.threads[0]?.id ?? ''
     if (this.active && !this.active.startsWith('g:')) await this.loadThread(this.active)
+    if (request !== this.listRequest || this.owner !== this.identity()) return
     this.loaded = true
     this.loadFailed = false
   }
@@ -147,13 +196,24 @@ class DMLive {
     const query = older && previous ? '?' + new URLSearchParams({
       before: String(previous.first.sent_at), before_id: previous.first.id,
     }) : ''
-    const owner = this.me
+    const current = this.capture(id)
     this.fetching.add(id)
     try {
       const page = await serverApi<{ messages: DMMessage[]; has_older?: boolean; unread_before?: boolean }>(
         'GET', `dm/threads/${encodeURIComponent(id)}/messages${query}`,
-      ).catch(() => null)
-      if (!page || owner !== this.me || !this.usable) return
+      ).catch(error => {
+        if (error === 'dm:unavailable' && current()) {
+          const peer = this.threads.find(th => th.id === id)?.peer
+          if (peer) socialChanged(peer)
+          else {
+            this.discard(id)
+            this.threads = this.threads.filter(th => th.id !== id)
+            this.unread = [...this.perThread.values()].reduce((n, count) => n + count, 0)
+          }
+        }
+        return null
+      })
+      if (!page || !current()) return
       const first = page.messages[0]
       const last = page.messages.at(-1)
       if (first && last) {
@@ -179,7 +239,7 @@ class DMLive {
   /** Живые события — всегда, пока Sonar запущен и вошли (вызывает App): ЛС вне экрана «Сообщество» не теряются. */
   async listenGlobal() {
     if (!isTauri) return
-    const active = await this.liveBindings.start(event => this.onLive(event))
+    const active = await this.liveBindings.start(event => this.onLive(event), () => void this.load())
     if (!active?.()) return
     if (this.usable) void this.load()
   }
@@ -212,40 +272,54 @@ class DMLive {
     if (!this.usable) return
     this.resetIfOtherAccount()
     const type = ev.type
+    if (type === 'social.changed' && typeof ev.peer === 'string') return socialChanged(ev.peer)
     if ((type === 'dm.message' || type === 'dm.edit' || type === 'dm.delete') && ev.message) {
       const m = ev.message as DMMessage
       const known = this.threads.some((th) => th.id === m.thread_id)
+      // Не показываем текст из неизвестного или уже закрытого диалога до сверки с сервером.
+      if (!known) {
+        const current = this.capture()
+        void this.load().then(() => {
+          if (current() && type === 'dm.message' && m.from !== this.me
+              && this.threads.some(th => th.id === m.thread_id && th.peer === m.from)
+              && this.unreadOf(m.thread_id)) this.notify(m)
+        })
+        return
+      }
       this.messages = upsert(this.messages, m)
       if (type === 'dm.message' && m.from !== this.me) {
         const seen = this.viewing && this.active === m.thread_id
         this.unread += 1
         this.perThread.set(m.thread_id, (this.perThread.get(m.thread_id) ?? 0) + 1)
-        if (seen && known) void this.loadThread(m.thread_id)
-        if (!seen) {
-          toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: t('Трек'), other: t('Вложение') }), 4000)
-        }
+        if (seen) void this.loadThread(m.thread_id)
+        else this.notify(m)
       }
-      if (!known) void this.load()
     } else if (type === 'dm.read' && typeof ev.thread_id === 'string' && ev.user !== this.me) {
       const at = Number(ev.at) || 0
       this.threads = this.threads.map((th) => (th.id === ev.thread_id ? { ...th, peer_read_at: Math.max(th.peer_read_at, at) } : th))
     }
   }
 
+  private notify(m: DMMessage) {
+    toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: t('Трек'), other: t('Вложение') }), 4000, null, null, m.from)
+  }
+
   /** Личный тред с другом: есть — тот же, нет — новый. → id. `focus: false` — открытый чат не переключать
    *  (отправка трека из меню). */
   async open(username: string, { focus = true } = {}): Promise<string> {
+    this.resetIfOtherAccount()
+    const current = this.capture()
     const r = await serverApi<{ id: string }>('POST', 'dm/threads', { username: nick(username) })
+    if (!current()) throw new Error(t('Объект больше недоступен'))
     if (focus) this.active = r.id
     await this.load()
+    if (!current() || !this.threads.some(th => th.id === r.id)) throw new Error(t('Объект больше недоступен'))
     return r.id
   }
 
   /** → удалось ли: нет — экран возвращает текст в поле ввода. */
   async send(draft: DMMessage): Promise<boolean> {
-    const session = account.sessionGeneration
-    const user = account.user?.username
-    const current = () => session === account.sessionGeneration && user === account.user?.username
+    const current = this.capture(draft.thread_id)
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
     // в `messages` — только открытый тред: письмо в другой тред туда не кладём
     const shown = m.thread_id === this.active
@@ -269,14 +343,16 @@ class DMLive {
   }
 
   async replace(m: DMMessage) {
+    const current = this.capture(m.thread_id)
     const before = this.messages.find((x) => x.id === m.id)
     this.messages = upsert(this.messages, m)
     try {
       const saved = m.deleted
         ? await serverApi<DMMessage>('DELETE', `dm/messages/${encodeURIComponent(m.id)}`)
         : await serverApi<DMMessage>('PATCH', `dm/messages/${encodeURIComponent(m.id)}`, { text: m.text })
-      this.messages = upsert(this.messages, saved)
+      if (current()) this.messages = upsert(this.messages, saved)
     } catch (e) {
+      if (!current()) return
       if (before) this.messages = upsert(this.messages, before)
       toast.show(errorText(e))
     }
@@ -287,9 +363,10 @@ class DMLive {
     const thread = this.threads.find((th) => th.id === threadId)
     if (!page || page.unreadBefore || !thread || page.last.sent_at <= thread.my_read_at) return
     const owner = this.me
+    const current = this.capture(threadId)
     const at = page.last.sent_at
     const result = await serverApi<{ at: number }>('POST', `dm/threads/${encodeURIComponent(threadId)}/read`, { at }).catch(() => null)
-    if (!result || this.me !== owner) return
+    if (!result || !current()) return
     const unread = this.messages.filter((m) => m.thread_id === threadId && m.from !== owner && !m.deleted && m.sent_at > result.at).length
     this.unread = Math.max(0, this.unread - (this.perThread.get(threadId) ?? 0) + unread)
     this.perThread.set(threadId, unread)

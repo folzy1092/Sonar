@@ -96,3 +96,69 @@ it('потерянный ответ не повторяет запрос сам 
     dmLive.messages = []
   }
 })
+
+it('R06 скрывает диалог на всех сессиях и не возвращает его с опоздавшим ответом', async () => {
+  const before = h.serverApi
+  const thread = { id: 't1', peer: { username: 'mira' }, room_id: null, last: msg('m_1'), unread: 4 }
+  const other = { ...thread, id: 't2', peer: { username: 'nick' }, last: null, unread: 1 }
+  const pending: ((data: unknown) => void)[] = []
+  const { onSocialChange } = await import('../social-change')
+  const stop = onSocialChange(peer => dmLive.forgetPeer(peer))
+  try {
+    h.session.user.username = 'receiver'
+    h.serverApi = async (_, path) => path === 'dm/threads' ? { threads: [thread, other] } : { messages: [msg('m_1')] }
+    await dmLive.load()
+    expect(dmLive.active).toBe('t1')
+    expect(dmLive.unread).toBe(5)
+    h.serverApi = () => new Promise(resolve => pending.push(resolve))
+    const page = dmLive.loadThread('t1')
+    const list = dmLive.load()
+    const open = dmLive.open('mira')
+    const edit = dmLive.replace(msg('m_1', 'изменено'))
+    h.serverApi = async () => { throw new Error('offline') }
+    dmLive['onLive']({ type: 'social.changed', peer: 'mira' })
+    expect(dmLive.unread).toBe(1)
+    expect(dmLive.threads.map(t => t.id)).toEqual(['t2'])
+    expect(dmLive.names.has('mira')).toBe(false)
+    expect(dmLive.active).toBe('')
+    pending[0]({ messages: [msg('late')] })
+    pending[1]({ threads: [thread, other] })
+    pending[2]({ id: 't1' })
+    pending[3](msg('m_1', 'изменено'))
+    await Promise.all([page, list, expect(open).rejects.toThrow(), edit])
+    dmLive['onLive']({ type: 'dm.message', message: { ...msg('late'), from: 'mira' } })
+    expect(dmLive.messages).toEqual([])
+    expect(dmLive.active).toBe('')
+    expect(dmLive.unreadOf('t1')).toBe(0)
+  } finally {
+    stop()
+    h.serverApi = before
+  }
+})
+
+it('R06 пропущенное событие закрывает только недоступный чат и сохраняет откат в другом', async () => {
+  const before = h.serverApi
+  const { onSocialChange } = await import('../social-change')
+  const stop = onSocialChange(peer => dmLive.forgetPeer(peer))
+  try {
+    h.session.user.username = 'two_threads'
+    const old = { ...msg('m_previous'), thread_id: 't2', text: 'исходный' }
+    const thread = { id: 't1', peer: { username: 'mira' }, room_id: null, last: msg('m_1'), unread: 0 }
+    const second = { ...thread, id: 't2', peer: { username: 'lev' }, last: old }
+    h.serverApi = async (_, path) => path === 'dm/threads' ? { threads: [thread, second] } : { messages: [thread.last] }
+    await dmLive.load()
+    let reject!: () => void
+    h.serverApi = () => new Promise((_, fail) => { reject = () => fail(new Error('offline')) })
+    const edit = dmLive.replace({ ...old, text: 'не отправлено' })
+    h.serverApi = async (_, path) => Promise.reject(path === 'dm/threads/t1/messages' ? 'dm:unavailable' : 'offline')
+    await dmLive.loadThread('t1')
+    reject()
+    await edit
+    expect(dmLive.threads.map(t => t.id)).toEqual(['t2'])
+    expect(dmLive.messages).toEqual([old])
+    expect(dmLive.active).not.toBe('t1')
+  } finally {
+    stop()
+    h.serverApi = before
+  }
+})

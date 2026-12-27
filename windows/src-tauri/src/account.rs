@@ -682,10 +682,24 @@ pub(crate) async fn request(
   request_at(core,db,method,path,body,auth,timeout,None).await
 }
 
+// Код для открытого диалога отличается от сбоя связи. Текст локализует клиент.
+fn message_access_error(method: &reqwest::Method, path: &str, error: CallError) -> String {
+  if method == reqwest::Method::GET
+    && matches!(path.split('?').next().unwrap_or_default().split('/').collect::<Vec<_>>().as_slice(),
+                ["dm", "threads", id, "messages"] if !id.is_empty())
+    && matches!(&error, CallError::Api(e) if matches!(e.status, 403 | 404)
+                && matches!(e.code.as_str(), "not_allowed" | "not_found"))
+  {
+    return "dm:unavailable".into();
+  }
+  error.into_front()
+}
+
 async fn profile_request(
   core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,stamp:&ProfileAuthStamp,
 )->Res<Value> {
-  request_at(core,db,method,path,body,auth,TIMEOUT,Some(stamp)).await.map_err(CallError::into_front)
+  request_at(core,db,method.clone(),path,body,auth,TIMEOUT,Some(stamp)).await
+    .map_err(|error| message_access_error(&method, path, error))
 }
 
 /// Адрес и поколение авторизации относятся к тому же входу, с которым начат обмен.
@@ -1536,6 +1550,16 @@ mod tests {
     for body in [b"<html>Login</html>".as_slice(), b"{}", br#"{"ok":false}"#, br#"{"ok":"true"}"#, b""] {
       assert!(!health_document(body));
     }
+  }
+
+  #[test]
+  fn message_access_codes_are_specific_to_reading_a_known_thread() {
+    let read = "dm/threads/t1/messages?before=7";
+    let denied = || CallError::Api(parse_error(403, r#"{"error":{"code":"not_allowed","message":"closed"}}"#));
+    assert_eq!(message_access_error(&reqwest::Method::GET, read, denied()), "dm:unavailable");
+    assert_eq!(message_access_error(&reqwest::Method::POST, read, denied()), "closed");
+    assert_eq!(message_access_error(&reqwest::Method::GET, "users/a", denied()), "closed");
+    assert_ne!(message_access_error(&reqwest::Method::GET, read, CallError::Transport), "dm:unavailable");
   }
 
   #[test]

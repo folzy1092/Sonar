@@ -5,6 +5,7 @@
   import { untrack } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
+  import { onSocialChange } from '../lib/social-change'
   import { friends } from '../lib/friends.svelte'
   import { cleanNick, type Member } from '../lib/friends-core'
   import { account } from '../lib/account.svelte'
@@ -22,7 +23,7 @@
   import { NOW_EVERY_MS } from '../lib/friends.svelte'
 
   let query = $state('')
-  let found = $state<Member[]>([])
+  let found = $state<(Member & { blocked?: boolean })[]>([])
   let searching = $state(false)
   let searchError = $state('')
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -48,11 +49,24 @@
   const suggested = $derived(recent(inbox.items, inbox.clock).filter((i) => i.kind === 'suggestion'))
   const answerText = (a: InboxAnswer) => (a === 'next' ? t('Играет следом') : a === 'queue' ? t('В очереди') : t('Не надо'))
 
+  let revision = $state(0)
+  $effect(() => onSocialChange(() => { revision++ }))
+  $effect(() => {
+    void account.sessionGeneration
+    void account.user?.id
+    void account.server
+    void revision
+    sent = new Set()
+    busy = new Set()
+  })
   $effect(() => {
     const q = cleanNick(query)
+    const current = captureSearch()
+    found = []
+    searching = false
     clearTimeout(timer)
     searchError = ''
-    if (q.length < 2) {
+    if (!account.signedIn || offline.on || q.length < 2) {
       found = []
       return
     }
@@ -61,13 +75,13 @@
       // ответ на устаревший запрос (дописали ник, пока шёл первый) не перетирает свежий
       friends
         .search(q)
-        .then((r) => cleanNick(query) === q && (found = r))
+        .then((r) => current() && cleanNick(query) === q && (found = r))
         .catch((e) => {
-          if (cleanNick(query) !== q) return
+          if (!current() || cleanNick(query) !== q) return
           found = []
           searchError = sonarFailureKey(e)
         })
-        .finally(() => cleanNick(query) === q && (searching = false))
+        .finally(() => current() && cleanNick(query) === q && (searching = false))
     }, 250)
     return () => clearTimeout(timer)
   })
@@ -77,17 +91,25 @@
   let busy = $state<Set<string>>(new Set())
   const known = $derived(new Set([...(friends.list ?? []).map((f) => f.username), ...friends.outgoing.map((r) => r.user.username), ...sent]))
 
+  function captureSearch() {
+    const generation = account.sessionGeneration, id = account.user?.id, server = account.server, rev = revision
+    return () => account.signedIn && !offline.on && generation === account.sessionGeneration
+      && id === account.user?.id && server === account.server && rev === revision
+  }
+
   async function add(username: string) {
+    const current = captureSearch()
     if (busy.has(username)) return
     busy = new Set([...busy, username])
     try {
       await friends.send(username)
+      if (!current()) return
       sent = new Set([...sent, username])
       toast.show(t('Заявка отправлена'))
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     } finally {
-      busy = new Set([...busy].filter((u) => u !== username))
+      if (current()) busy = new Set([...busy].filter((u) => u !== username))
     }
   }
 
@@ -130,7 +152,9 @@
         {#each found as m (m.username)}
           <li>
             {@render person(m)}
-            {#if known.has(m.username)}
+            {#if m.blocked}
+              <button class="pill" onclick={() => open(m.username)}>{t('Разблокировать')}</button>
+            {:else if known.has(m.username)}
               <span class="sent">{(friends.list ?? []).some((f) => f.username === m.username) ? t('В друзьях') : t('Запрос отправлен')}</span>
             {:else}
               <button class="pill primary" disabled={busy.has(m.username)} onclick={() => add(m.username)}>{t('Добавить')}</button>

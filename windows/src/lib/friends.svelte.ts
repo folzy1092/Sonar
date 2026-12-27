@@ -1,6 +1,7 @@
 import { SONAR_REQUEST_FAILED, sonarFailureKey } from './sonar-connection'
 // Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
 // Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
+import { socialChanged } from './social-change'
 import { serverApi, nick } from './server-api'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { verifiedServerArtist, type PublicPlaylist, type PublicTrack } from './public-profile'
@@ -91,7 +92,7 @@ class Friends {
     this.receivedAt = Date.now()
   }
 
-  search(q: string): Promise<Member[]> {
+  search(q: string): Promise<(Member & { blocked?: boolean })[]> {
     return serverApi<{ users: Member[] }>('GET', `users/search?q=${encodeURIComponent(q)}`).then((r) => r.users)
   }
 
@@ -127,6 +128,7 @@ class Friends {
     const current = captureLibraryScope()
     await serverApi('POST', `users/${nick(username)}/block`)
     if (!current()) return
+    socialChanged(nick(username), true)
     // Даже если обновление не ответит, не показываем старую выдачу после блокировки.
     this.reset(null)
     await Promise.all([this.refresh(), this.loadNow()])

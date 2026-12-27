@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Диалог и комната</title>
+<style>main{height:100vh;overflow:auto;padding:32px}</style>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { emit } from '@tauri-apps/api/event'
+import { mount, tick } from 'svelte'
+let hold = true, release
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd === 'favorites') return []
+  if (cmd === 'live_connected') return true
+  if (cmd === 'account_api' || cmd === 'room_api') {
+    const {method, path, body} = args
+    const result = await window.requestFixture(method, path, body)
+    if (result.status >= 400) throw new Error('test: ' + result.status)
+    if (hold && path.startsWith('users/search?')) {
+      hold = false
+      await new Promise(done => { release = done })
+    }
+    return result.value
+  }
+  return null
+}, { shouldMockEvents: true })
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { account } = await import('../../src/lib/account.svelte')
+const { router } = await import('../../src/app/router.svelte')
+const { default: Social } = await import('../../src/pages/SocialPage.svelte')
+const { watchSocialChanges } = await import('../../src/lib/social-watch')
+const { dmLive } = await import('../../src/lib/dm/dm-live.svelte')
+const { roomLive } = await import('../../src/lib/rooms/room-live.svelte')
+const { inbox } = await import('../../src/lib/inbox.svelte')
+const { friends } = await import('../../src/lib/friends.svelte')
+const { toast } = await import('../../src/lib/toast.svelte')
+await settings.load()
+theme.init()
+const me = location.search.slice(1)
+account.sessionGeneration++
+account.user = { id: me, username: me, display_name: me }
+account.signedIn = true
+account.checked = true
+account.reachable = true
+watchSocialChanges()
+await Promise.all([dmLive.listenGlobal(), roomLive.listenGlobal(), inbox.listenGlobal()])
+router.go('social', 'chat')
+mount(Social, { target: document.querySelector('main') })
+window.check = {
+  async search() {
+    const { default: Friends } = await import('../../src/pages/FriendsPage.svelte')
+    const target = document.body.appendChild(document.createElement('aside'))
+    mount(Friends, { target })
+  },
+  pending: () => !!release,
+  release: () => release(),
+  state: () => ({
+    members: roomLive.room?.members.map(m => m.username).sort() ?? [],
+    active: dmLive.active, messages: dmLive.messages.length, unread: dmLive.unread,
+    names: [...dmLive.names.keys()], contacts: friends.list?.length, inbox: inbox.items.length,
+    chats: dmLive.threads.length, toast: toast.text,
+  }),
+  async receive(event) { await emit('live-event', event); await tick() },
+  room() { router.go('social','room') },
+  block(peer) { return friends.block(peer) },
+}
+</script>
+</html>

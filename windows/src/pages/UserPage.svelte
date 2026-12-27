@@ -6,6 +6,7 @@
   import EmptyState from '../components/EmptyState.svelte'
   import { captureLibraryScope } from '../lib/library-scope'
   import ProfileView from './profile/ProfileView.svelte'
+  import { onSocialChange } from '../lib/social-change'
   import { friends } from '../lib/friends.svelte'
   import { fromServerProfile, relationButton, type RelationInfo } from '../lib/friends-core'
   import type { TasteBlock } from './profile/TasteMatch.svelte'
@@ -79,6 +80,10 @@
     } else if (username) void load(username, true)
     return () => { loadId++; busy = false; mixing = false }
   })
+
+  $effect(() => onSocialChange(peer => {
+    if (account.signedIn && peer === username) void load(username, true)
+  }))
 
   const button = $derived(relationButton(relation))
 
@@ -162,6 +167,7 @@
     const current = activeView()
     const ok = await confirm.ask({
       title: t('Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.', { name: username }),
+      text: t('Если вы в одной комнате, ты выйдешь из неё. Если комнату создал ты, выйдет этот человек.'),
       yes: t('Заблокировать'),
       no: t('Отмена'),
       danger: true,

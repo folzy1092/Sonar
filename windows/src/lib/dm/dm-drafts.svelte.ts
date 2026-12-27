@@ -48,6 +48,10 @@ export class ChatDrafts {
   private session = -1
   private entries = new Map<string, Draft>()
 
+  forget(thread: string) {
+    this.entries.delete(thread)
+  }
+
   forThread(owner: string, session: number, thread: string): Draft {
     if (owner !== this.owner || session !== this.session) {
       this.entries.clear()

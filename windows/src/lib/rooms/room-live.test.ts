@@ -31,7 +31,7 @@ vi.mock('../settings.svelte', () => ({ settings: {
   get loaded() { return h.scope.loaded }, loadFailed: false, get: () => h.scope.visibility, verifiedProfileStamp: () => h.scope.stamp,
 } }))
 vi.mock('../offline.svelte', () => ({ offline: h.offline }))
-vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a) } }))
+vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a), dismissPeer: vi.fn() } }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string, p?: Record<string, string>) => (p ? s.replace(/\{(\w+)\}/g, (_, k) => p[k]) : s) }))
 vi.mock('../api', () => ({
   api: {
@@ -446,6 +446,38 @@ describe('переподключение, часы, приглашения', () 
     expect(h.go).toHaveBeenCalledWith('social')
     expect(sent()).toEqual([{ type: 'room.join', transport_version: 2, room: 'r7' }])
     expect(roomLive.invites).toEqual([])
+  })
+
+  it('R06 снимает приглашение третьего участника и не принимает предыдущий ответ на вход', async () => {
+    live({ type: 'room.invite', room_id: 'r7', from: 'third' })
+    const oldAction = h.toast.mock.calls[0][2]
+    await roomLive.accept('r1')
+    h.invoke.mockClear()
+    h.invoke.mockRejectedValueOnce(new Error('offline'))
+    roomLive.refreshContact('mira')
+    expect(roomLive.hasChatInvite('r7', 'third')).toBe(false)
+    live({ type: 'room.state', room: room({ id: 'r1' }) })
+    live({ type: 'room.invite', room_id: 'r7', from: 'third' })
+    oldAction.run()
+    await flush()
+    expect(roomLive.room).toBeNull()
+    expect(sent()).toEqual([])
+    expect(h.go).not.toHaveBeenCalled()
+  })
+
+  it('R06 снимает отложенное приглашение и действие в старом уведомлении при сбое обновления', async () => {
+    live({ type: 'room.invite', room_id: 'r7', from: 'mira' })
+    const action = h.toast.mock.calls[0][2]
+    roomLive.decline('r7')
+    h.invoke.mockClear()
+    h.invoke.mockRejectedValueOnce(new Error('offline'))
+    roomLive.refreshContact('mira')
+    action.run()
+    await flush()
+    expect(roomLive.hasChatInvite('r7', 'mira')).toBe(false)
+    expect(roomLive.openFromChat('r7', 'mira')).toBe(false)
+    expect(sent()).toEqual([])
+    expect(h.go).not.toHaveBeenCalled()
   })
 
   it('«Не сейчас» убирает карточку и не возвращает её при следующей загрузке', async () => {

@@ -102,6 +102,7 @@
   import { dmLive } from './lib/dm/dm-live.svelte'
   import { groups } from './lib/groups/groups-live.svelte'
   import { inbox } from './lib/inbox.svelte'
+  import { watchSocialChanges } from './lib/social-watch'
   import { roomLive } from './lib/rooms/room-live.svelte'
 
   const pages = {
@@ -197,6 +198,8 @@
     void offline.on
     untrack(() => buildGate.refresh(scope))
   })
+
+  onMount(watchSocialChanges)
 
   // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {

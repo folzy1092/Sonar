@@ -64,6 +64,21 @@ class Inbox {
     this.answering = new Set()
   }
 
+  forgetPeer(peer: string) {
+    this.loading = undefined
+    this.items = this.items.filter(i => i.from.username !== peer)
+    void this.load()
+  }
+
+  private reconnect() {
+    // За время разрыва закрытая связь могла исчезнуть из выдачи без новой строки курсора.
+    this.loading = undefined
+    this.pageAfter = undefined
+    this.primed = false
+    this.items = []
+    void this.load()
+  }
+
   async load() {
     if (!this.usable || this.loading) return
     this.resetIfOtherAccount()
@@ -93,7 +108,7 @@ class Inbox {
   /** Живые события и запасной опрос — на всё время работы Sonar (вызывает App). */
   async listenGlobal() {
     if (!isTauri) return
-    const active = await this.liveBindings.start(event => this.onLive(event), () => void this.load())
+    const active = await this.liveBindings.start(event => this.onLive(event), () => this.reconnect())
     if (!active?.()) return
     this.timer = setInterval(() => void this.load(), POLL_MS)
     void this.load()
@@ -118,14 +133,14 @@ class Inbox {
   }
 
   private toastReaction(item: InboxItem) {
-    if (settings.get('notify.reactions')) toast.show(reactionText(item), TOAST_MS)
+    if (settings.get('notify.reactions')) toast.show(reactionText(item), TOAST_MS, null, null, item.from.username)
   }
 
   async markRead(item: InboxItem) {
     if (!this.usable || item.read_at || !this.items.some(i => i.id === item.id)) return
     const session = account.sessionGeneration
     const saved = await serverApi<InboxItem>('POST', 'inbox/' + encodeURIComponent(item.id) + '/read', {})
-    if (session === account.sessionGeneration && saved.id === item.id && this.owner === this.scope()) {
+    if (session === account.sessionGeneration && saved.id === item.id && this.owner === this.scope() && this.items.some(i => i.id === item.id)) {
       this.items = mergeItems(this.items, [saved])
     }
   }
@@ -183,7 +198,7 @@ class Inbox {
       if (!pendingHere()) return
       if (!track && action !== 'no') return toast.show(t('Объект больше недоступен'))
       const { repeat, ...saved } = await serverApi<InboxItem>('POST', `suggestions/${encodeURIComponent(item.id)}/answer`, { action })
-      if (!active() || saved.id !== item.id || saved.kind !== 'suggestion') return
+      if (!active() || !this.items.some(i => i.id === item.id) || saved.id !== item.id || saved.kind !== 'suggestion') return
       this.items = mergeItems(this.items, [saved])
       if (track && !repeat && saved.answer === action && saved.track?.ref === ref && !removedTracks.refs.has(ref)) {
         await player.addToQueue([track], action === 'next')

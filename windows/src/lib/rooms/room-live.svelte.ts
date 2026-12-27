@@ -580,25 +580,42 @@ class RoomLive {
     if (known) return
     this.suggestions = [...this.suggestions, { by: ev.by, ref: ev.ref }].slice(-SUGGESTIONS_MAX)
     void this.fillTracks([ev.ref])
-    toast.show(t('{name} предлагает трек в комнату', { name: this.nameOf(ev.by) }))
+    toast.show(t('{name} предлагает трек в комнату', { name: this.nameOf(ev.by) }), 2600, null, null, ev.by)
+  }
+
+  private contactRevision = 0
+
+  refreshContact(peer: string) {
+    this.contactRevision++
+    this.inviteVersion++
+    // Пригласить мог и третий участник общей комнаты. Проверяем все приглашения заново.
+    for (const invite of [...this.invites, ...this.deferred]) toast.dismissPeer(invite.from)
+    if (!this.confirmed && (this.roomId || this.entryId)) this.clear()
+    this.invited = this.invited.filter(name => name !== peer)
+    this.inviting = this.inviting.filter(name => name !== peer)
+    this.suggestions = this.suggestions.filter(s => s.by !== peer)
+    this.invites = []
+    this.deferred = []
+    void this.load()
   }
 
   private onInvite(ev: Record<string, unknown>) {
     if (typeof ev.room_id !== 'string' || typeof ev.from !== 'string') return
     const id = ev.room_id
     const from = ev.from
+    const revision = this.contactRevision
     const current = this.currentSession()
     this.forgetInvite(id)
     this.invites = [...this.invites, { room_id: id, from }]
     toast.show(t('{name} зовёт тебя в комнату', { name: from }), 8000, {
       label: t('Войти'),
       run: () => {
-        if (!current() || !this.invites.some(i => i.room_id === id && i.from === from)) return
+        if (!current() || revision !== this.contactRevision || !this.invites.some(i => i.room_id === id && i.from === from)) return
         if (this.roomId && this.roomId !== id) return void toast.show(roomErrorText('already_open'))
         router.go('social')
         void this.accept(id)
       },
-    })
+    }, null, from)
   }
 
   // ——— REST ———
@@ -718,7 +735,7 @@ class RoomLive {
     this.inviting = [...this.inviting, username]
     try {
       const r = await roomApi<{ sent: boolean }>('POST', `rooms/${encodeURIComponent(id)}/invite`, { username })
-      if (!current() || this.roomId !== id) return false
+      if (!current() || this.roomId !== id || !this.inviting.includes(username)) return false
       if (r.sent && !this.invited.includes(username) && !this.room?.members.some((m) => m.username === username)) {
         this.invited = [...this.invited, username]
       }
