@@ -36,6 +36,7 @@ describe('экран мест', () => {
   })
 
   it('ошибку not_friends показывает общий act через errorText', () => {
-    expect(src).toMatch(/catch \(e\) \{\s*toast\.show\(errorText\(e\)\)/)
+    expect(src).toContain('const current = () => owner === scope && request === sequence')
+    expect(src).toMatch(/catch \(e\) \{\s*if \(current\(\)\) toast\.show\(errorText\(e\)\)/)
   })
 })
