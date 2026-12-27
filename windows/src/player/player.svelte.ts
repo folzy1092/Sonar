@@ -1182,7 +1182,8 @@ class Player {
   /** «Следующим» (`next`) или «В очередь» (в конец, но перед похожими автоплея). Пустая очередь —
    *  сразу играет. `auto` — обычный автоплей с отметкой; `atTail` — фоновая порция Mix/темпа
    *  без отметки автоплея и без изменения последнего явного запроса подбора. */
-  async addToQueue(all: Track[], next: boolean | 'album' | 'manual', auto = false, atTail = false) {
+  async addToQueue(all: Track[], next: boolean | 'album' | 'manual', auto = false, atTail = false,
+    added?: (undo?: () => void) => void) {
     const anchor = this.entryIds[this.order[this.pos]], session = account.sessionGeneration
     const limited = all.some(sourceOf) && myQuotasOn()
     if (limited) {
@@ -1194,7 +1195,11 @@ class Player {
     if (planned && (anchor === undefined || anchor !== this.entryIds[this.order[this.pos]] || !this.canPlan(next))) return
     const { tracks } = playableQueue(all, 0, row => this.permits(row, limited) && offline.allows(row))
     if (!tracks.length) return
-    if (!this.current) return this.playList(tracks, 0, 'queue')
+    if (!this.current) {
+      await this.playList(tracks, 0, 'queue')
+      if (session === account.sessionGeneration && this.current) added?.()
+      return
+    }
     if (this.privatePlayback) this.hiddenQueue = true
     this.touch(!auto && !atTail)
     void api.cacheTracks(tracks).catch(() => {})
@@ -1215,6 +1220,7 @@ class Player {
       this.entryIds = [...ids, ...this.freshIds(edit.added.length)]
       this.order = edit.order
       this.saveState()
+      added?.()
       return
     }
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
@@ -1235,6 +1241,18 @@ class Player {
     this.entryIds = ids
     this.order = insertBatch(order, at, first, tracks.length)
     this.saveState()
+    if (added) {
+      const inserted = new Set(ids.slice(first))
+      const scope = this.snapScope, epoch = this.playlistEpoch
+      // Исходный индекс после перестановки ненадёжен. Удаляем лишь добавленные
+      // вхождения, оставляя принятые деки, историю и последующие добавления.
+      added(isRoomContext(this.context) ? undefined : () => {
+        if (session !== account.sessionGeneration || scope !== this.snapScope || epoch !== this.playlistEpoch) return
+        if (!this.dropEntries((_, i) => inserted.has(this.entryIds[i]), this.firstEditable - this.pos - 1).length) return
+        this.touch()
+        this.saveState()
+      })
+    }
     if (next && this.repeatMode === 'one') this.explainRepeat()
   }
 

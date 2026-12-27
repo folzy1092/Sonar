@@ -261,3 +261,34 @@ it('T10. В сете точечная вставка из списка не за
   await player['refreshPlaylistAccess'](list)
   expect(ids()).toEqual(['-', '-'])
 })
+
+it('TRIAL12. Отмена касается только вставленных ID, даже после перестановки и новой копии', async () => {
+  await player.playList([entry(2),entry(50)], 0, context)
+  const before = player.entryIds.slice()
+  let undo: (() => void) | undefined
+  await player.addToQueue([playlistRow(entry(50), list),playlistRow(entry(501), list)], false, false, false, fn => undo = fn)
+  expect(undo).toBeTypeOf('function')
+  await player.addToQueue([playlistRow(entry(501), list)], false)
+  const last = player.entryIds.at(-1)
+  player.order = [0,3,1,4,2]
+  undo!()
+  expect(ids()).toEqual(['k2','k50','k501'])
+  expect(player.entryIds).toEqual([...before,last])
+  expect(player.current?.ref).toBe('sc:2')
+  undo!()
+  expect(player.entryIds).toEqual([...before,last])
+})
+
+it('TRIAL12. Не выдёргивает заигравшее вхождение и не переносит отмену на другую очередь', async () => {
+  await player.playList([entry(1)], 0, context)
+  let undo: (() => void) | undefined
+  await player.addToQueue([entry(2),entry(3)], false, false, false, fn => undo = fn)
+  await player.next()
+  undo!()
+  expect(player.current?.ref).toBe('sc:2')
+  expect(player.tracks.map(t => t.ref)).toEqual(['sc:1','sc:2'])
+  await player.addToQueue([entry(3)], false, false, false, fn => undo = fn)
+  await player.playList([entry(2),entry(3)], 0, context)
+  undo!()
+  expect(ids()).toEqual(['k2','k3'])
+})

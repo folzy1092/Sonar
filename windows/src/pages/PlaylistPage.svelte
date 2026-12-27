@@ -104,11 +104,10 @@
     else if (sort.id === 'duration') list.sort((a, b) => a.duration_ms - b.duration_ms)
     return list
   })
-  // окно списка: «Любимые» на тысячи треков не рисуются целиком; новый фильтр или порядок — окно снова маленькое
+  // При сортировке отмеченного не сужать уже раскрытое окно до первых 60 строк.
   let limit = $state(LIST_WINDOW)
   $effect.pre(() => {
     void filter
-    void sortIdx
     limit = LIST_WINDOW
   })
   const shown = $derived(visible.length > limit ? visible.slice(0, limit) : visible)
@@ -377,13 +376,14 @@
   }
 
   // ——— перетаскивание (только свой плейлист, порядок «По порядку», без поиска) ———
-  let dragFrom = $state<number | null>(null)
+  let dragFrom = $state<string | null>(null)
   let dragOver = $state<number | null>(null)
 
-  async function drop(to: number) {
-    const from = dragFrom
+  async function drop(key: string) {
+    const from = items.findIndex(row => row.item_id === dragFrom)
+    const to = items.findIndex(row => row.item_id === key)
     dragFrom = dragOver = null
-    if (!canReorder || from === null || from === to || !items[from] || !items[to]) return
+    if (selecting || !canReorder || from < 0 || to < 0 || from === to) return
     const current = captureLibraryScope()
     const revision = library.version
     const next = items.slice()
@@ -408,8 +408,9 @@
   // ——— режим выбора треков (кнопка «Выбрать треки»; панель — components/SelectBar.svelte) ———
   let selecting = $state(false)
   let picked = $state(new Set<string>())
-  /** Строка прошлой отметки в `visible` — от неё считается диапазон по Shift. */
-  let anchor: number | null = null
+  let selectionTools: ReturnType<typeof SelectBar> | undefined
+  /** После смены порядка диапазон по Shift начинается с того же вхождения. */
+  let anchor: string | null = null
   /** Отмечено и видно на экране: отметки, которые скрыл поиск, в действия не попадают. */
   const selected = $derived(pickSelected(visible, picked))
 
@@ -431,11 +432,22 @@
     picked = new Set(visible.map(selKey))
   }
 
-  function pickRow(i: number, shift: boolean) {
+  function pickRow(key: string, shift: boolean) {
     const keys = visible.map(selKey)
-    if (shift && anchor !== null) picked = new Set([...picked, ...rangeKeys(keys, anchor, i)])
-    else picked = toggleKey(picked, keys[i])
-    anchor = i
+    const at = keys.indexOf(key)
+    if (at === -1) return
+    const from = shift && anchor !== null ? keys.indexOf(anchor) : -1
+    if (from !== -1) picked = new Set([...picked, ...rangeKeys(keys, from, at)])
+    else picked = toggleKey(picked, key)
+    anchor = key
+  }
+
+  async function cycleSort() {
+    const top = tracksEl?.scrollTop
+    sortIdx = (sortIdx + 1) % sorts.length
+    if (!selecting) { limit = LIST_WINDOW; return }
+    await tick()
+    if (tracksEl && top !== undefined) tracksEl.scrollTop = top
   }
 
   async function removeSelected() {
@@ -468,6 +480,9 @@
 
 {#snippet selectionBar()}
   <SelectBar
+    bind:this={selectionTools}
+    sortLabel={t('Сортировка: {sort}', { sort: t(sort.label) })}
+    onsort={cycleSort}
     tracks={sourceReady ? selected : []}
     playable={sourceReady ? (access?.queue(selected) ?? selected) : []}
     total={visible.length}
@@ -478,7 +493,7 @@
     canLike={kind !== 'favorites'}
     canDownload={kind !== 'local'}
     onall={selectAll}
-    onnone={() => (picked = new Set())}
+    onnone={() => { picked = new Set(); anchor = null }}
     onclose={closeSelect}
     onremove={removeSelected}
   />
@@ -571,7 +586,7 @@
     <button class="tool plain" aria-label={t('Поделиться')} title={t('Поделиться')} disabled={!avail.length && !(kind === 'own' && account.signedIn && !offline.on)} onclick={share}>
       <Icon name="share" size={16} />
     </button>
-    <button class="tool plain" class:on={sortIdx > 0} title={t('Сортировка: {sort}', { sort: t(sort.label) })} onclick={() => (sortIdx = (sortIdx + 1) % sorts.length)}>
+    <button class="tool plain" class:on={sortIdx > 0} title={t('Сортировка: {sort}', { sort: t(sort.label) })} onclick={cycleSort}>
       <Icon name="sort" size={16} />{#if sortIdx > 0} {t(sort.label)}{/if}
     </button>
     <label class="find">
@@ -615,12 +630,16 @@
         <div
           in:freshIn={{ fresh, key: rowKey(t, i) }}
           class="drag"
-          class:over={dragOver === i && dragFrom !== i}
+          class:over={dragOver === i && dragFrom !== t.item_id}
           draggable={canReorder && !selecting}
+          onpointerdown={(e) => {
+            if (selecting && picked.has(selKey(t))) selectionTools?.grab(e, selKey(t))
+          }}
           role="listitem"
           ondragstart={(e) => {
-            dragFrom = i
-            e.dataTransfer?.setData('text/plain', String(i))
+            if (selecting || !canReorder || !t.item_id) return e.preventDefault()
+            dragFrom = t.item_id
+            e.dataTransfer?.setData('application/x-sonar-row', 'move')
           }}
           ondragover={(e) => {
             if (dragFrom === null) return
@@ -628,7 +647,7 @@
             dragOver = i
           }}
           ondragend={() => (dragFrom = dragOver = null)}
-          ondrop={(e) => (e.preventDefault(), drop(i))}
+          ondrop={(e) => (e.preventDefault(), drop(selKey(t)))}
         >
           <TrackRow
             track={t}
@@ -638,7 +657,7 @@
             addedBy={adderOf(members, t.added_by)}
             {selecting}
             selected={picked.has(selKey(t))}
-            onselect={(shift) => pickRow(i, shift)}
+            onselect={(shift) => pickRow(selKey(t), shift)}
             canAct={kind === 'own' ? rowReady : undefined}
             onremove={kind === 'own' ? removeRow : undefined}
             onlockedremove={access && !access.allows(t.item_id) ? () => removeRow(t) : undefined}
@@ -746,6 +765,7 @@
     color: var(--accent);
     font-weight: 600;
   }
+  .drag :global(.row.selected:not(.limited)) { cursor: grab; }
   .drag.over {
     border-top-color: var(--accent);
   }

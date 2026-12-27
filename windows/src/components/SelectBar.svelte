@@ -7,6 +7,7 @@
   // Меню «в плейлист» открывается и закрывается только кликом (правило владельца).
   import { onDestroy } from 'svelte'
   import { myQuotasOn } from '../lib/my-subscription.svelte'
+  import { captureLibraryScope } from '../lib/library-scope'
   import { selKey } from '../lib/track-select'
   import Icon from './Icon.svelte'
   import type { Track } from '../lib/api'
@@ -36,13 +37,15 @@
     dupesId?: string
     canLike?: boolean
     canDownload?: boolean
+    sortLabel: string
+    onsort: () => void
     onall: () => void
     onnone: () => void
     onclose: () => void
     onremove: () => void | Promise<void>
   }
 
-  let { tracks, playable: allowed, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  let { sortLabel, onsort, tracks, playable: allowed, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
   const playable = $derived(allowed ?? tracks)
 
   const n = $derived(tracks.length)
@@ -73,6 +76,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && drag?.moving) { cancelDrag(); return }
     if (trackMenu.target || hasLayer()) return
     const field = (e.target as HTMLElement | null)?.closest('input, textarea')
     if (e.key === 'Escape') {
@@ -88,10 +92,55 @@
     if (playable.length) void player.playList(playable, 0, fromPlaylist ? `playlist:${fromPlaylist}` : null, title)
   }
 
-  function queue(next: boolean) {
+  let queueButton: HTMLButtonElement
+  let drag: { pointer: number; x: number; y: number; row: HTMLElement; valid: () => boolean; moving: boolean } | null = null
+  let moving = $state(false)
+
+  // Встроенный перенос файлов Tauri перехватывает HTML drag/drop в WebView2.
+  // Внутри списка мышь передаёт только текущее выделение, без данных из ОС.
+  export function grab(e: PointerEvent, key: string) {
+    if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch' || !playable.some(row => selKey(row) === key)) return
+    if (!(e.target instanceof Element) || e.target.closest('button, a, input')) return
+    const row = e.target.closest<HTMLElement>('[data-track-row]')
+    if (!row) return
+    const initial = stamp, current = captureLibraryScope(), revision = library.version
+    drag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, row, moving: false,
+      valid: () => mounted && current() && revision === library.version && initial === stamp && row.isConnected }
+  }
+
+  function cancelDrag() {
+    drag = null
+    moving = false
+  }
+
+  function moveDrag(e: PointerEvent) {
+    if (!drag || drag.pointer !== e.pointerId) return
+    if (!e.buttons || !drag.valid()) return cancelDrag()
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) moving = drag.moving = true
+  }
+
+  function drop(e: PointerEvent) {
+    if (!drag || drag.pointer !== e.pointerId) return
+    const previous = drag
+    cancelDrag()
+    if (!previous.moving || !previous.valid() || !queueButton.contains(document.elementFromPoint(e.clientX, e.clientY))) return
+    previous.row.focus({preventScroll: true})
+    queue(false, previous.row)
+  }
+
+  function queue(next: boolean, focus: HTMLElement = queueButton) {
     if (!playable.length) return
-    void player.addToQueue(playlistRows(playable, fromPlaylist), next)
-    toast.show(next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь'))
+    const current = captureLibraryScope()
+    void player.addToQueue(playlistRows(playable, fromPlaylist), next, false, false, undo => {
+      if (!current()) return
+      const message = next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь')
+      if (!undo) return toast.show(message)
+      toast.show(message, 8000, {label: t('Отменить'), run() {
+        if (!current()) return
+        undo()
+        if (mounted && focus.isConnected) focus.focus({preventScroll: true})
+      }})
+    })
   }
 
   async function like() {
@@ -123,7 +172,8 @@
   }
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} />
+<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onpointermove={moveDrag}
+  onpointerup={drop} onpointercancel={cancelDrag} onblur={cancelDrag} />
 
 <div class="sel" in:pop={{ y: -4 }}>
   <button class="round" aria-label={t('Выйти из выбора')} title={t('Выйти из выбора')} onclick={onclose}><Icon name="x" size={16} /></button>
@@ -133,11 +183,12 @@
   {/if}
   <button class="text" onclick={all ? onnone : onall}>{all ? t('Снять выбор') : t('Выбрать все')}</button>
 
+  <button class="tool plain" aria-label={sortLabel} title={sortLabel} onclick={onsort}><Icon name="sort" size={16} /></button>
   <span class="spacer"></span>
 
   <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!playable.length} onclick={play}><Icon name="play" size={16} filled /></button>
   <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!playable.length} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
-  <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!playable.length} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
+  <button bind:this={queueButton} class="tool plain" class:on={moving} aria-label={t('В очередь')} title={t('В очередь')} disabled={!playable.length} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
 
   <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={playable.length < 2} onclick={() => setBuilder.start(playable, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
 
