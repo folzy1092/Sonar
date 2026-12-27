@@ -433,7 +433,9 @@ def test_get_room_and_list(client, tok):
 
 
 def test_config_has_room_limit(client):
-    assert client.get("/api/config").json()["room_limit"] == {"free": 4, "deep": 8}
+    config = client.get("/api/config").json()
+    assert config["room_limit"] == {"free": 4, "deep": 8}
+    assert config["room_blend_version"] == 1
 
 
 def test_join_requires_invite(client, tok):
@@ -1435,3 +1437,150 @@ def test_reconnected_former_leader_gets_current_controls_without_second_advance(
     assert host.receive_json()["type"] == "pong"
     quiet(guest)
     quiet(second)
+
+
+def blend_offer(room):
+    a, b = room["queue"][room["pos"]:room["pos"] + 2]
+    return {"type": "blend.offer", "a": a["entry_id"], "b": b["entry_id"], "a_end_ms": 30000,
+            "b_in_ms": 1100, "b_end_ms": 80000, "duration_ms": 6000, "version": 1}
+
+
+def test_shared_blend_plan_bounds():
+    room = fresh()
+    for i, row in enumerate(room["queue"]):
+        row["entry_id"] = f"q{i}"
+    offer = blend_offer(room)
+    assert rooms.parse_op(offer) == offer
+    for bad in ({"duration_ms": 0}, {"duration_ms": 31000}, {"version": True}, {"version": 2},
+                {"a": "private"}, {"a": "q1"}, {"a_end_ms": 3600}, {"b_end_ms": 7100},
+                {"b_in_ms": -1}, {"gains": []}, {"url": "private"}, {"b_in_ms": float("nan")}):
+        assert rooms.parse_op({**offer, **bad}) is None
+    assert rooms.parse_op({"type": "blend.ready", "id": "b7", "ready": True, "path": "private"}) is None
+    assert rooms.parse_op({"type": "blend.ready", "id": "b7", "ready": 1}) is None
+    assert err(rooms.apply_op(room, "mira", {**offer, "b": "q2"}, NOW)) == "incompatible"
+    assert err(rooms.apply_op(room, "kostya", offer, NOW)) == "forbidden"
+
+
+def test_shared_blend_phase_and_single_finish(client, tok, con):
+    from sonar import feature_flags
+
+    rid = make_room(client, tok, ["kostya"])["id"]
+    host, guest = (uid(con, name) for name in ("mira", "kostya"))
+    now = now_ms()
+    state, error, changed = rooms.join(con, rid, guest, now, blend_supported=True)
+    assert not error and changed
+    peers = {host, guest}
+
+    def request(command, user=host, at=0, connected=peers, revision=None):
+        return rooms.apply(con, rid, user, command, now + at, blend_peers=connected,
+                           client_rev=state["rev"] if revision is None else revision)
+
+    def commit(command, user=host, at=0):
+        nonlocal state
+        update = ok(request(command, user, at))
+        assert update["rev"] == state["rev"] + 1
+        state = rooms.load(con, rid)
+        assert state.get("blend") == update.get("blend")
+        return state
+
+    def deep(user):
+        con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note, created_at)"
+                    " VALUES (?, 'ping', 'paid', 'admin', 0, ?, 0, '', 0)", (user, now + 60000))
+
+    for ref in ("sc:1", "sc:1", "ym:3"):
+        commit({"type": "queue.add", "ref": ref})
+    commit({"type": "play", "position_ms": 0})
+    commit({"type": "dj.set", "username": "kostya", "on": True})
+    offer = blend_offer(state)
+    deep(guest)
+    assert err(request(offer)) == err(request(offer, guest)) == "forbidden"
+    con.execute("DELETE FROM subscriptions WHERE user_id=?", (guest,))
+    deep(host)
+    assert err(request(offer, revision=0)) == "stale"
+    assert err(request(offer, connected={host})) == "incompatible"
+    feature_flags.set_flag(con, "blend", ["android"], now + 60000, by="test", reason="Проверка комнаты", now=now)
+    assert err(request(offer)) == "forbidden"
+    feature_flags.clear_flag(con, "blend", by="test", reason="Возврат после теста", now=now)
+    first = commit(offer)["blend"]["id"]
+    commit({"type": "blend.ready", "id": first, "ready": False}, guest)
+    assert state["playing"] and state["blend"]["stage"] == "unavailable"
+    assert err(request({"type": "blend.start", "id": first})) == "stale"
+    plan = commit(offer)["blend"]
+    key = plan["id"]
+    assert key != first and plan["gains"][0] == [1, 0] and plan["gains"][-1] == [0, 1]
+    assert all(abs(x*x + y*y - 1) < 0.000001 for x, y in plan["gains"])
+    start = {"type": "blend.start", "id": key}
+    finish = {"type": "blend.finish", "id": key}
+    assert err(request(start)) == "not_ready"
+    for member_id in (host, guest):
+        commit({"type": "blend.ready", "id": key, "ready": True}, member_id)
+    assert err(request(start, guest)) == "forbidden"
+    assert err(request(start, connected={host})) == "incompatible"
+    assert err(request(start, at=23000)) == "late"
+    assert commit(start)["blend"]["start_ms"] == now + 24000
+    assert err(request(finish, at=25000)) == "early"
+    # Досрочная отмена несовместимыми действиями проверяется на копиях одного и того же снимка.
+    for command in ({"type": "queue.remove", "index": 1}, {"type": "seek", "position_ms": 50},
+                    {"type": "queue.clear"}, {"type": "prev"}, {"type": "jump", "index": 0},
+                    {"type": "speed.set", "speed": 1.25}, {"type": "close"}):
+        assert "blend" not in ok(rooms.apply_op(state, "mira", command, now + 25100))
+    assert rooms.join(con, rid, guest, now + 25500, blend_supported=True) == (state, None, False)
+    assert rooms.join(con, rid, guest, now + 25500, blend_supported=False)[1] == "incompatible"
+    commit({"type": "pause", "position_ms": 0}, at=26000)
+    assert state["blend"]["start_ms"] is None and state["anchor"]["position_ms"] == 26000
+    assert err(request(finish, at=36000)) == "early"
+    commit({"type": "play"}, at=36000)
+    assert state["blend"]["start_ms"] == now + 34000
+    commit({"type": "leader.set", "username": "kostya"}, at=37000)
+    assert state["blend"]["start_ms"] == now + 34000
+    con.execute("DELETE FROM subscriptions WHERE user_id=?", (host,))
+    rev = state["rev"]
+    assert err(request(finish, at=40100)) == "forbidden"
+    commit(finish, guest, at=40100)
+    assert state["pos"] == 1 and state["anchor"]["position_ms"] == 7200 and "blend" not in state
+    assert err(request(finish, guest, at=40101, revision=rev)) == "stale"
+    assert err(request(blend_offer(state), at=40102)) == "forbidden"
+    assert rooms.load(con, rid)["pos"] == 1
+
+
+def test_shared_blend_socket_negotiation_and_unavailable_guest(client, tok, con):
+    rid = make_room(client, tok, ["kostya"])["id"]
+    host_id = uid(con, "mira")
+    con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note, created_at)"
+                " VALUES (?, 'ping', 'paid', 'admin', 0, ?, 0, '', 0)", (host_id, now_ms() + 60000))
+    for ref in ("sc:1", "sc:2"):
+        ok(rooms.apply(con, rid, host_id, {"type": "queue.add", "ref": ref}))
+    host, guest = (open_ws(client, tok, name) for name in ("mira", "kostya"))
+    hello = {"type": "room.join", "room": rid, "transport_version": 3}
+    host.send_json(hello)
+    assert host.receive_json()["type"] == "room.state"
+    state = join(guest, rid)
+    assert host.receive_json() == state
+    offer = blend_offer(state["room"])
+    message = {"type": "room.op", "room": rid, "client_rev": state["room"]["rev"], "op": offer}
+    host.send_json(message)
+    assert host.receive_json()["code"] == "incompatible"
+    assert host.receive_json() == state
+    guest.send_json(hello)
+    assert guest.receive_json() == state
+    host.send_json({**message, "op": {**offer, "path": "private"}})
+    assert host.receive_json()["code"] == "bad_plan"
+    host.send_json(message)
+    agreed = host.receive_json()
+    assert agreed["type"] == "room.state" and guest.receive_json() == agreed
+    proposed = agreed["room"]["blend"]
+    assert proposed["stage"] == "preparing" and proposed["start_ms"] is None
+    guest.send_json({**message, "client_rev": agreed["room"]["rev"],
+                     "op": {"type": "blend.ready", "id": proposed["id"], "ready": False}})
+    fallback = guest.receive_json()
+    assert fallback["type"] == "room.state" and host.receive_json() == fallback
+    assert fallback["room"]["blend"]["stage"] == "unavailable"
+    assert fallback["room"]["anchor"] == state["room"]["anchor"]
+    assert "private" not in str(fallback)
+    guest.send_json(hello)
+    assert guest.receive_json() == fallback
+    host.send_json({**message, "client_rev": fallback["room"]["rev"],
+                    "op": {"type": "blend.cancel", "id": proposed["id"]}})
+    normal = host.receive_json()
+    assert normal["type"] == "room.state" and guest.receive_json() == normal
+    assert "blend" not in normal["room"] and normal["room"]["queue"] == state["room"]["queue"]

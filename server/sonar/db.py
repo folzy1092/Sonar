@@ -162,6 +162,11 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, user_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+-- Общий план действует только в своей комнате. Ссылки на потоки сюда не попадают.
+CREATE TABLE IF NOT EXISTS room_blends (
+  room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  plan TEXT NOT NULL
+) WITHOUT ROWID;
 -- Один голос и один ответ на участника, независимо от числа его подключений.
 CREATE TABLE IF NOT EXISTS room_participation (
   room_id       TEXT NOT NULL,

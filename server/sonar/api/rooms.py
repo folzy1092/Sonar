@@ -216,7 +216,8 @@ async def enter(room_id: str, request: Request, s: Session = Depends(session)):
     with session_write(request, s) as con:
         transport = data.get("transport_version")
         room, err, changed = rooms.join(con, room_id, s.user_id, verified_version=verified,
-                                        speed_supported=type(transport) is int and transport >= 2)
+                                        speed_supported=type(transport) is int and transport >= 2,
+                                        blend_supported=type(transport) is int and transport >= 3)
         if room is None:
             raise ApiError(404 if err == "not_member" else 409, err or "not_member", "Не удалось войти в комнату")
     if changed:

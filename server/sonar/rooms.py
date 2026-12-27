@@ -28,7 +28,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Callable
 
 from . import friends as F
-from . import subs
+from . import room_blend, subs
 from .db import now_ms, tx
 
 if TYPE_CHECKING:  # live.py сам подключает обработчик — импортировать его здесь нельзя (цикл)
@@ -56,7 +56,7 @@ _last_prune = 0.0
 
 PARTICIPATION_OPS = ("queue.editor.set", "queue.vote", "queue.ready")
 OPS = ("play", "pause", "speed.set", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move", "queue.clear",
-       "leader.set", "dj.set", "close", "leave", "suggest", *PARTICIPATION_OPS)
+       "leader.set", "dj.set", "close", "leave", "suggest", *PARTICIPATION_OPS, *room_blend.OPS)
 
 Room = dict
 Result = tuple[Room | None, str | None]    # (новая комната, None) | (None, код ошибки)
@@ -108,7 +108,11 @@ def can(room: Room, username: str, op: str) -> bool:
         return False
     if op in ("leave", "suggest", "queue.ready", "queue.vote"):
         return True
-    if op in ("play", "pause"):
+    if op == "blend.ready":
+        return True
+    if op == "blend.finish":
+        return username == room["leader"]
+    if op in ("play", "pause", "blend.offer", "blend.start", "blend.cancel"):
         return username == room["host"]
     if op == "speed.set":
         return username == room["host"] or username in room["djs"]
@@ -152,6 +156,8 @@ def _next_entry(room: Room) -> str | None:
 
 def _ok(room: Room, **patch) -> Result:
     new = {**room, **patch, "rev": room["rev"] + 1}
+    if "blend" in new:
+        room_blend.reconcile(new, patch)
     if new["closed"]:
         new["members"] = [_fresh_member(m) for m in new["members"]]
     elif "queue" in patch or "pos" in patch:
@@ -186,6 +192,8 @@ def _op_play(room: Room, by: str, op: dict, now: int) -> Result:
     if room["playing"]:
         return _fail("noop")
     pos = op["position_ms"] if op.get("position_ms") is not None else anchor_position(room, now)
+    if room.get("blend") and pos != room["anchor"]["position_ms"]:
+        return _ok(room, blend=None, **_at(room, now, pos, True))
     return _ok(room, **_at(room, now, pos, True))
 
 
@@ -214,7 +222,7 @@ def _op_speed(room: Room, by: str, op: dict, now: int) -> Result:
 
 
 def _op_seek(room: Room, by: str, op: dict, now: int) -> Result:
-    return _ok(room, **_at(room, now, op["position_ms"]))
+    return _ok(room, blend=None, **_at(room, now, op["position_ms"]))
 
 
 def _op_next(room: Room, by: str, op: dict, now: int) -> Result:
@@ -226,7 +234,7 @@ def _op_next(room: Room, by: str, op: dict, now: int) -> Result:
 def _op_prev(room: Room, by: str, op: dict, now: int) -> Result:
     # как у плеера: дальше 3 с — в начало трека, иначе — предыдущий
     if anchor_position(room, now) > PREV_RESTART_MS or room["pos"] == 0:
-        return _ok(room, **_at(room, now, 0))
+        return _ok(room, blend=None, **_at(room, now, 0))
     return _ok(room, **_start_track(now, room["pos"] - 1))
 
 
@@ -354,6 +362,11 @@ def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = 
         return _fail("not_member")
     if not can(room, by, op["type"]):
         return _fail("forbidden")
+    if op["type"] in room_blend.OPS:
+        if room_blend.parse(op, MAX_POSITION_MS) is None:
+            return _fail("bad_plan")
+        patch, error = room_blend.change(room, by, op, server_now, anchor_position(room, server_now))
+        return _fail(error) if error else _ok(room, **patch)
     return _OP_HANDLERS[op["type"]](room, by, op, server_now)
 
 
@@ -400,6 +413,8 @@ def parse_op(raw) -> dict | None:
     if not isinstance(raw, dict) or raw.get("type") not in OPS:
         return None
     t = raw["type"]
+    if t in room_blend.OPS:
+        return room_blend.parse(raw, MAX_POSITION_MS)
     if t == "speed.set":
         return {"type": t, "speed": raw["speed"]} if _valid_speed(raw.get("speed")) else None
     if t == "play":
@@ -445,8 +460,9 @@ class RoomError(Exception):
 def load(con: sqlite3.Connection, room_id: str) -> Room | None:
     """Снимок комнаты — ровно `Room` из `room-core.ts`."""
     with tx(con, immediate=False):
-        r = con.execute("SELECT r.*, h.username AS host, l.username AS leader FROM rooms r"
-                        " JOIN users h ON h.id = r.host_id JOIN users l ON l.id = r.leader_id WHERE r.id = ?",
+        r = con.execute("SELECT r.*, h.username AS host, l.username AS leader, b.plan AS blend_plan FROM rooms r"
+                        " JOIN users h ON h.id = r.host_id JOIN users l ON l.id = r.leader_id"
+                        " LEFT JOIN room_blends b ON b.room_id = r.id WHERE r.id = ?",
                         (room_id,)).fetchone()
         if r is None:
             return None
@@ -456,7 +472,8 @@ def load(con: sqlite3.Connection, room_id: str) -> Room | None:
                            " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
         queue = con.execute("SELECT q.ref, q.entry_id, q.idx, COALESCE(u.username, '') AS added_by FROM room_queue q"
                             " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
-        return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
+        return {**room_blend.decode(r["blend_plan"]), "id": r["id"], "host": r["host"],
+                "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
                 "members": [{**card, "queue_editor": bool(row["queue_editor"]), "vote_entry": row["vote_entry"],
                              "next_ready": None if row["next_ready"] is None else bool(row["next_ready"])}
                             for card, row in zip(F.members(con, rows), rows)],
@@ -480,6 +497,7 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
              *(q["added_by"] for q in new["queue"] if q["added_by"])}
     ids = _ids(con, names)
     with tx(con):
+        room_blend.save(con, old, new)
         con.execute("UPDATE rooms SET leader_id = ?, pos = ?, playing = ?, anchor_ts = ?, anchor_pos = ?, rev = ?,"
                     " speed_hundredths = ?, closed_at = COALESCE(closed_at, ?) WHERE id = ?",
                     (ids[new["leader"]], new["pos"], int(new["playing"]), new["anchor"]["server_ts_ms"],
@@ -529,7 +547,8 @@ def members_limit(con: sqlite3.Connection, room_id: str) -> int:
 
 
 def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None,
-          *, client_rev: int | None = None, speed_supported: bool = True) -> Result:
+          *, client_rev: int | None = None, speed_supported: bool = True,
+          blend_peers: set[str] | None = None) -> Result:
     """Захватываем запись до чтения версии, иначе два соединения могут записать один и тот же rev + 1."""
     with tx(con):
         now = now or now_ms()
@@ -539,13 +558,20 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         # Версия и право сверяются с тем же состоянием, в которое пишем. Старые пульты присылают 0.
         kind = op["type"]
         if not room["closed"] and can(room, me["username"], kind):
-            required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set", *PARTICIPATION_OPS)
+            required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set", *PARTICIPATION_OPS,
+                                *room_blend.OPS)
             legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
             # Роли, закрытие и правки очереди тоже относятся к показанному снимку.
             # Старый пульт без версии по-прежнему может управлять комнатой.
             if required or (kind != "leave" and not legacy):
                 if type(client_rev) is not int or client_rev != room["rev"]:
                     return _fail("stale")
+            if kind in ("blend.offer", "blend.start"):
+                if not room_blend.authorized(con, user_id, now):
+                    return _fail("forbidden")
+                participants = {row[0] for row in con.execute("SELECT user_id FROM room_members WHERE room_id=?", (room_id,))}
+                if blend_peers != participants:
+                    return _fail("incompatible")
             if kind == "speed.set" and op.get("speed") != 1 and not speed_supported:
                 return _fail("incompatible")
         new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
@@ -570,7 +596,7 @@ def access(con: sqlite3.Connection, room_id: str) -> tuple[int, bool, str | None
 
 
 def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None, *,
-         speed_supported: bool = True, verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
+         speed_supported: bool = True, blend_supported: bool = False, verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
     with tx(con):
@@ -578,7 +604,10 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
         room, me = load(con, room_id), F.user_row(con, user_id)
         if room is None or me is None:
             return None, "not_member", False
-        incompatible = not speed_supported and not room["closed"] and room["speed"] != 1
+        incompatible = not room["closed"] and (
+            (not speed_supported and room["speed"] != 1)
+            or (not blend_supported and room.get("blend", {}).get("stage") == "armed")
+        )
         if _is_member(room, me["username"]):
             return (None, "incompatible", False) if incompatible else (room, None, False)
         if not invited(con, room_id, user_id, now):
@@ -830,7 +859,7 @@ async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
 
 async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, transport: int,
                    pause_check: object = None) -> None:
-    room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2)
+    room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2, blend_supported=transport >= 3)
     if room is None:
         await conn.send(_error(room_id, err or "not_member"))
         return
@@ -859,7 +888,17 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
     if op["type"] == "speed.set":
         peers = hub.channels.get(channel(room_id), ())
         compatible = conn in peers and all(peer.room_transport.get(channel(room_id), 1) >= 2 for peer in peers)
-    room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev, speed_supported=compatible)
+    blend_peers = None
+    if op["type"] in room_blend.OPS:
+        group = channel(room_id)
+        peers = hub.channels.get(group, ())
+        if conn not in peers or conn.room_transport.get(group, 1) < 3:
+            await conn.send(_error(room_id, "incompatible"))
+            return
+        if all(peer.room_transport.get(group, 1) >= 3 for peer in peers):
+            blend_peers = {peer.user_id for peer in peers}
+    room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev,
+                      speed_supported=compatible, blend_peers=blend_peers)
     # После пропуска смены ведущего или отзыва прав вернём старому пульту новый состав.
     role_ops = ("queue.add", "queue.remove", "queue.move", "seek", "next", "prev", "jump", "speed.set")
     check_rights = err == "forbidden" and op["type"] in role_ops and type(client_rev) is int and client_rev > 0
@@ -908,6 +947,8 @@ async def handle(conn: Conn, msg: dict) -> None:
         if op is None or (op["type"] == "suggest" and op["ref"] is None):
             if isinstance(msg.get("op"), dict) and msg["op"].get("type") == "speed.set":
                 await conn.send(_error(room_id, "bad_speed"))
+            if isinstance(msg.get("op"), dict) and msg["op"].get("type") in room_blend.OPS:
+                await conn.send(_error(room_id, "bad_plan"))
             return
         if throttled(hub, room_id, conn.user_id):
             return      # слишком часто — молча
