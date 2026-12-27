@@ -21,7 +21,7 @@ const tabs = [
   { name: t('Главная'), icon: 'mc:home-4-fill' },
   { name: t('Медиатека'), icon: 'mc:playlist-line' },
   { name: t('Поиск'), icon: 'mc:search-line' },
-  { name: t('Профиль'), icon: 'mc:user-3-line' },
+  { name: t('Профиль'), icon: 'mc:settings-3-line' },
 ]
 ---
 
@@ -69,9 +69,9 @@ const tabs = [
   <div class="tabbar">
     {
       tabs.map((tab, i) => (
-        <span class={`tabbar__it${i === 0 ? ' tabbar__it--on' : ''}`}>
+        <span title={tab.name} class={`tabbar__it${i === 0 ? ' tabbar__it--on' : ''}`}>
           <span class="ic"><Icon name={tab.icon} size={20} /></span>
-          <i>{tab.name}</i>
+
         </span>
       ))
     }
@@ -206,18 +206,18 @@ const tabs = [
 
   .tabbar {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: 12%;
+    right: 12%;
+    bottom: calc(var(--u) * 8);
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    height: calc(var(--u) * 58);
-    padding-top: calc(var(--u) * 8);
-    border-top: 1px solid var(--border);
+    height: calc(var(--u) * 40);
+    align-items:center;
+    border: 1px solid var(--border-strong);
+    border-radius:999px;
     background: rgba(11, 11, 13, 0.96);
   }
   .tabbar__it { display: grid; justify-items: center; align-content: start; gap: calc(var(--u) * 3); color: var(--text-3); font-size: calc(var(--u) * 20); }
-  .tabbar__it i { font-size: calc(var(--u) * 9.5); }
   .tabbar__it--on { color: var(--text); }
 
   @media (prefers-reduced-motion: reduce) {

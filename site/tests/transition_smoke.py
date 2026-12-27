@@ -1,146 +1,90 @@
-"""Публичные страницы собранного сайта. Сеть замкнута на dist."""
-import os
+"""Owner-supplied MP3: no prefetch, real media clock, scrubbing, replay, failure and local requests."""
+import os,re,sys,time
 from pathlib import Path
-import sys
-import time
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+from site_languages import HOST,LANGS,ROOT,serve
 
-from site_languages import HOST, LANGS, check_head, serve
-
-out = Path(sys.argv[1])
+out=Path(sys.argv[1])
 out.mkdir(parents=True,exist_ok=True)
-before = '--before' in sys.argv
-
-
-def until(page, condition):
-    # wait_for_function использует eval, которого на сайте нет в CSP.
-    deadline = time.monotonic()+15
-    while time.monotonic() < deadline:
-        if page.evaluate(condition):
-            return
-        time.sleep(.05)
-    raise AssertionError(condition)
-
-
-def open_home(page, lang):
-    # Без JavaScript DOM уже готов, когда таблицы стилей ещё читаются.
-    # Измеряем после загрузки, проверяем обе части и сохраняем исходный предел.
-    page.goto(HOST+('/' if lang=='ru' else '/'+lang+'/'), wait_until='load')
-    page.evaluate('document.fonts.ready')
-    assert page.evaluate("""() => {
-      const styles = [...document.querySelectorAll('link[rel="stylesheet"]')]
-      return styles.length > 0 && styles.every(link => link.sheet !== null)
-    }"""), lang
-
-
-def shot(page, width, name):
-    page.set_viewport_size({'width':width,'height':800})
-    art = page.locator('.art-sound')
-    art.scroll_into_view_if_needed()
-    page.evaluate('document.fonts.ready')
-    art.locator('..').screenshot(path=out/(name+'-'+str(width)+'.png'),animations='disabled')
-
-
-if __name__ == '__main__':
-    check_head()
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--mute-audio'])
-        page = browser.new_page(java_script_enabled=False,viewport={'width':360,'height':800},reduced_motion='reduce')
-        page.route('**/*', serve)
-        for lang in LANGS:
-            open_home(page, lang)
-            assert page.locator('html').get_attribute('lang')==lang
-            assert page.locator('#features h2').first.is_visible()
-            assert page.locator('.art-sound').is_visible()
-            assert not page.locator('.art-sound button:visible').count()
-            width, viewport = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
-            assert width <= viewport,(lang,width,viewport)
-            if before and lang=='ru':
-                for width in (360,1280):
-                    shot(page,width,'before')
-                page.set_viewport_size({'width':360,'height':800})
-        page.close()
-        print('6 языков без JavaScript')
-        if not before:
-            errors=[]
-            page = browser.new_page(viewport={'width':360,'height':800},reduced_motion='reduce')
-            page.route('**/*', serve)
-            page.on('pageerror', lambda err: errors.append(str(err)))
-            page.add_init_script("""window.started=0; window.openContexts=[];
-              window.gains = []
-              const Audio = window.AudioContext
-              window.AudioContext = class extends Audio {
-                constructor(...args){super(...args);openContexts.push(this)}
-                createGain(){
-                  const gain=super.createGain()
-                  gains.push(gain.gain)
-                  return gain
-                }
-                createBufferSource(){
-                  const n=super.createBufferSource(), begin=n.start.bind(n)
-                  n.start=(...args)=>{window.started++;window.channels=n.buffer.numberOfChannels;window.frames=n.buffer.length;window.rate=this.sampleRate;begin(...args)}
-                  return n
-                }
-              }""")
-            for lang in LANGS:
-                open_home(page, lang)
-                assert '<a ' not in page.locator('.hero__cta').inner_text(),lang
-                root=page.locator('[data-transition-demo]')
-                play=root.locator('.listen')
-                play.wait_for()
-                assert page.evaluate('started===0 && !openContexts.length')
-                if lang=='ru':
-                    for size in (360,1280):
-                        shot(page,size,'proposal')
-                for width in (320,360,768,1280):
-                    page.set_viewport_size({'width':width,'height':800})
-                    assert root.evaluate('(e)=>e.scrollWidth<=e.clientWidth && e.parentNode.scrollHeight<=e.parentNode.clientHeight+1'),(lang,width)
-                smooth=root.locator('[data-curve="smooth"]')
-                linear=root.locator('[data-curve="linear"]')
-                graph=root.locator('path[stroke]').first
-                assert smooth.get_attribute('aria-pressed') == 'true'
-                assert '71' in root.locator('.level').inner_text()
-                first=graph.get_attribute('d')
-                linear.press('Enter')
-                assert linear.get_attribute('aria-pressed') == 'true' and graph.get_attribute('d') != first
-                assert '50' in root.locator('.level').inner_text()
-                assert page.evaluate('started===0 && !openContexts.length')
-                if lang=='ru':
-                    shot(page,360,'linear')
-                    page.set_viewport_size({'width':1280,'height':800})
-                one=root.locator('[data-width="1"]')
-                long_path=root.locator('path[stroke]').first.get_attribute('d')
-                one.press('Enter')
-                assert one.get_attribute('aria-pressed')=='true'
-                assert long_path != root.locator('path[stroke]').first.get_attribute('d')
-                assert page.evaluate('started===0')
-                play.press('Space')
-                until(page, 'started===1')
-                assert page.evaluate('channels===2 && frames===5*rate && gains.length===2')
-                assert page.evaluate('gains[0].value===0 && gains[1].value===1')
-                smooth.press('Space')
-                until(page, 'gains[0].value>.99 && gains[1].value<.01')
-                assert page.evaluate("started===1 && openContexts.length===1 && openContexts[0].state==='running'")
-                assert '71' in root.locator('.level').inner_text()
-                assert root.locator('line').get_attribute('opacity')=='0'
-                root.locator('[data-width="4"]').click()
-                until(page, "openContexts.every(c=>c.state==='closed')")
-                assert page.evaluate('started===1')
-            play.click()
-            until(page, 'started===2')
-            until(page, "openContexts.every(c=>c.state==='closed')")
-            assert root.locator('output').inner_text()=='0:00 / 0:05'
-            page.emulate_media(reduced_motion='no-preference')
-            play.click()
-            until(page, 'started===3')
-            until(page, "document.querySelector('.graph line').getAttribute('opacity')==='.82'")
-            page.emulate_media(reduced_motion='reduce')
-            until(page, "document.querySelector('.graph line').getAttribute('opacity')==='0'")
-            play.press('Space')
-            until(page, "openContexts.every(c=>c.state==='closed')")
-            page.evaluate("() => {window.AudioContext=class { constructor(){ throw Error('unavailable') }}}")
-            play.click()
-            assert root.locator('[role=status]').is_visible()
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--mute-audio'])
+    for lang in LANGS:
+        url=HOST+('/' if lang=='ru' else '/'+lang+'/')
+        for js in (False,True):
+            page=browser.new_page(java_script_enabled=js,viewport={'width':320,'height':720},reduced_motion='reduce')
+            errors,media=[],[]
+            page.on('pageerror',lambda e: errors.append(str(e)))
+            def route(r):
+                if r.request.url.endswith('.mp3'):
+                    media.append(r.request.url)
+                    payload=(ROOT/'previews'/'sonar-blend-no-one-7-stars.mp3').read_bytes()
+                    # Starlette's production StaticFiles supports byte-range reads; route.fulfill(path=...)
+                    # alone does not. A 200-only fake origin makes the Chromium media seek range empty.
+                    m=re.fullmatch(r'bytes=(\d+)-(\d*)',r.request.headers.get('range',''))
+                    headers={'Accept-Ranges':'bytes','Content-Type':'audio/mpeg'}
+                    if m:
+                        start=int(m[1]); end=min(len(payload)-1,int(m[2]) if m[2] else len(payload)-1)
+                        if start>end:return r.fulfill(status=416,headers={'Content-Range':f'bytes */{len(payload)}'})
+                        headers['Content-Range']=f'bytes {start}-{end}/{len(payload)}'
+                        r.fulfill(status=206,headers=headers,body=payload[start:end+1])
+                    else:r.fulfill(status=200,headers=headers,body=payload)
+                    return
+                serve(r)
+            page.route('**/*',route)
+            page.goto(url,wait_until='load')
+            if js and page.locator('[data-cookie-ok]').is_visible():page.locator('[data-cookie-ok]').click()
+            demo=page.locator('[data-transition-demo]')
+            expect(demo.get_by_text('no one → 7 stars',exact=True)).to_be_visible()
+            expect(demo.locator('output')).to_have_attribute('aria-live','off')
+            action=demo.locator('button')
+            assert not media
+            if not js:
+                expect(action).to_be_hidden()
+            else:
+                bar=demo.locator('input')
+                action.press('Enter')
+                frame=demo.locator('audio')
+                for _ in range(50):
+                    if frame.evaluate('a=>a.currentTime>.05'):break
+                    time.sleep(.1)
+                assert frame.evaluate('a=>a.currentTime>.05 && a.duration>23 && a.duration<24'),(lang,media,frame.evaluate('a=>[a.error?.code,a.readyState,a.currentTime]'))
+                expect(demo).to_have_class(re.compile('playing'))
+                action.press('Space')
+                assert frame.evaluate('a=>a.paused')
+                bar.focus()
+                bar.press('End')
+                expect(demo.locator('output')).to_have_text('0:23 / 0:23')
+                expect(demo.locator('[data-now]')).to_have_text('7 stars')
+                bar.press('Home')
+                expect(demo.locator('output')).to_have_text('0:00 / 0:23')
+                expect(demo.locator('[data-now]')).to_have_text('no one')
+                # Real decoded media seeks across both sides of the measured title change.
+                for seconds,title in ((13.8,'7 stars'),(13.5,'no one')):
+                    frame.evaluate('(a,t)=>a.currentTime=t',seconds)
+                    expect(demo.locator('[data-now]')).to_have_text(title)
+                bar.press('End')
+                action.press('Enter')
+                expect(demo.locator('[data-now]')).to_have_text('no one')
+                assert frame.evaluate('a=>a.currentTime<5')
+                page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+                assert frame.evaluate('a=>a.paused')
+                assert set(media)=={HOST+'/previews/sonar-blend-no-one-7-stars.mp3'}
+                for scheme in ('light','dark'):
+                    page.emulate_media(color_scheme=scheme)
+                    for width in (320,375,768,1280,1920):
+                        page.set_viewport_size({'width':width,'height':800})
+                        assert demo.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),(lang,width)
+                        if lang=='ru' and width in (375,1280):demo.screenshot(path=out/f'blend-{scheme}-{width}.png',animations='disabled')
             assert not errors,errors
-            print('6 языков, клавиатура, 5 секунд, две кривые без перезапуска, смена длины, отказ и reduced motion')
-        browser.close()
+            page.close()
+        print(lang,flush=True)
+    page=browser.new_page()
+    page.route('**/*',serve)
+    page.route('**/*.mp3',lambda r:r.fulfill(status=404,body='missing'))
+    page.goto(HOST+'/')
+    if page.locator('[data-cookie-ok]').is_visible():page.locator('[data-cookie-ok]').click()
+    demo=page.locator('[data-transition-demo]')
+    demo.locator('button').press('Enter')
+    expect(demo.locator('[role=status]')).to_be_visible()
+    expect(demo).not_to_have_class(re.compile('playing'))
+    browser.close()

@@ -15,13 +15,11 @@ interface Feature {
   readonly art: Art
   readonly title: string
   readonly text: string
-  readonly wide?: boolean
 }
 
 const FEATURES: readonly Feature[] = [
   {
     art: 'mix',
-    wide: true,
     title: 'Sonar Mix',
     text: t('Включи другой режим и посмотри, как меняется очередь.'),
   },
@@ -62,12 +60,11 @@ const FEATURES: readonly Feature[] = [
   },
   {
     art: 'remote',
-    title: t('Пульт с iPhone'),
-    text: t('Пульт ставит музыку на паузу на компьютере. Подключи оба устройства к одной сети Wi-Fi.'),
+    title: t('С телефона на ПК'),
+    text: t('Управляй музыкой на компьютере с iPhone или Android. Подключи устройства к одной сети Wi-Fi.'),
   },
   {
     art: 'stats',
-    wide: true,
     title: t('Статистика и итоги'),
     text: t('Что, сколько и когда ты слушаешь, любимые исполнители и итоги месяца и года.'),
   },
@@ -86,7 +83,7 @@ const FEATURES: readonly Feature[] = [
     <ul class="features__grid" role="list" data-reveal-group>
       {
         FEATURES.map((f) => (
-          <li class:list={['feat', 'card', { 'feat--wide': f.wide }]} data-reveal>
+          <li class:list={['feat', 'card', { 'feat--large': ['mix','lists','lyrics','sound'].includes(f.art) }]} data-reveal>
             <div class={`feat__art art-${f.art}`}>
               <FeaturePreview {lang} art={f.art} />
             </div>
@@ -108,7 +105,7 @@ const FEATURES: readonly Feature[] = [
 
   .features__grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: clamp(12px, 1.6vw, 18px);
     margin: 0;
     padding: 0;
@@ -116,23 +113,23 @@ const FEATURES: readonly Feature[] = [
   }
   .feat {
     display: grid;
-    grid-template-rows: 1fr auto;
+    grid-column:span 2; grid-template-rows:auto 1fr;
     overflow: hidden;
     transition: border-color var(--t) var(--ease), transform var(--t) var(--ease), background-color var(--t) var(--ease);
   }
   .feat:hover { border-color: var(--border-strong); background: var(--surface-1); }
-  .feat--wide { grid-column: span 2; }
+  .feat--large { grid-column:span 3; }
   .feat__art {
     position: relative;
-    min-height: 238px;
+    min-width:0;
     display: grid;
     place-items: center;
-    padding: 20px;
+    padding:clamp(12px,1.7vw,20px);
     border-bottom: 1px solid var(--border);
     background: var(--surface-1);
     overflow: hidden;
   }
-  .feat__body { display: grid; align-content: start; gap: 8px; padding: 20px 22px 24px; }
+  .feat__body { display: grid; align-content: start; gap: 5px; padding: 15px 19px 18px; }
   .feat__title {
     display: flex;
     flex-wrap: wrap;
@@ -145,10 +142,10 @@ const FEATURES: readonly Feature[] = [
 
   @media (max-width: 980px) {
     .features__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .feat,.feat--large{grid-column:auto}
   }
   @media (max-width: 620px) {
     .features__grid { grid-template-columns: 1fr; }
-    .feat--wide { grid-column: auto; }
 
   }
 

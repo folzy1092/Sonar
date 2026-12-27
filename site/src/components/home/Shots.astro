@@ -22,14 +22,18 @@ const { t } = useT(lang)
       <h2 id="shots-title" class="h2">{t('Так выглядит Sonar')}</h2>
     </div>
 
+    <div class="shots__selector" role="group" aria-label={t('Интерфейс')} hidden>
+      <button type="button" aria-pressed="true" data-show="home">{t('Главная')}</button>
+      <button type="button" aria-pressed="false" data-show="playlist">{t('Твой вечер')}</button>
+    </div>
     <div
       class="shots__stage"
       data-reveal
       style="--i: 1"
       role="img"
-      aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')}
+      aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')} data-alt-playlist={t('Экраны Sonar: подборка на компьютере, главная и плеер на iPhone')}
     >
-      <div class="shots__pc" aria-hidden="true"><MockPc lang={lang} /></div>
+      <div class="shots__pc" aria-hidden="true"><div data-shot="home"><MockPc {lang} /></div><div data-shot="playlist" hidden><MockPc {lang} view="playlist"/></div></div>
       <div class="shots__phones" aria-hidden="true">
         <div class="shots__phone shots__phone--1"><MockPhoneHome lang={lang} /></div>
         <div class="shots__phone shots__phone--2"><MockPhonePlayer lang={lang} /></div>
@@ -44,6 +48,14 @@ const { t } = useT(lang)
   // Статичные рамки сохраняют пропорции, пока обложки и холсты далеко за экраном.
   const stage = document.querySelector<HTMLElement>('.shots__stage')
   if (stage) {
+    const selector=document.querySelector<HTMLElement>('.shots__selector')!
+    const home=stage.getAttribute('aria-label')!
+    selector.hidden=false
+    for(const button of selector.querySelectorAll<HTMLButtonElement>('button')) button.addEventListener('click',()=>{
+      for(const other of selector.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===button))
+      for(const shot of stage.querySelectorAll<HTMLElement>('[data-shot]'))shot.hidden=shot.dataset.shot!==button.dataset.show
+      stage.setAttribute('aria-label',button.dataset.show==='home'?home:stage.dataset.altPlaylist!)
+    })
     const reveal = () => {
       stage.classList.add('is-ready')
       stage.querySelectorAll<HTMLCanvasElement>('canvas[data-mock-field]').forEach(mountField)
@@ -63,6 +75,11 @@ const { t } = useT(lang)
   .shots__head { margin-bottom: clamp(24px, 4vw, 40px); }
   .shots__head .eyebrow { margin-bottom: 10px; }
 
+  .shots__selector{display:inline-flex;gap:2px;margin-bottom:12px;padding:3px;background:var(--surface-1);border:1px solid var(--border);border-radius:99px}
+  .shots__selector button{min-height:44px;background:transparent;color:var(--text-2);border:0;border-radius:99px;font:inherit;padding:5px 16px;cursor:pointer}
+  .shots__selector [aria-pressed=true]{background:var(--surface-3);color:var(--text)}
+  .shots__selector button:focus-visible{outline:2px solid var(--deep)}
+  @media(prefers-reduced-motion:no-preference){[data-shot]:not([hidden]){animation:show .23s var(--ease)}@keyframes show{from{opacity:.5}to{opacity:1}}}
   .shots__stage { position: relative; }
   :global(.js) .shots__stage:not(.is-ready) :global(.pc > *),
   :global(.js) .shots__stage:not(.is-ready) .shots__phone > :global(*) { display: none; }
@@ -93,12 +110,12 @@ const { t } = useT(lang)
 
   /* Широкий экран: телефоны поверх ПК, справа внизу, второй чуть правее и ниже. */
   @media (min-width: 720px) {
-    .shots__stage { padding-bottom: 12%; padding-right: 3%; }
+    .shots__stage { padding-right: 18%; }
     .shots__phones {
       position: absolute;
       right: 0;
       bottom: 0;
-      width: 38%;
+      width: 29%;
       gap: 0;
       align-items: flex-end;
     }

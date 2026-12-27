@@ -13,7 +13,7 @@ describe('Эмблема Sonar Deep на сайте', () => {
   })
 
   it('помечает эмблемой условия Deep на странице оплаты и на главной', () => {
-    for (const path of ['home/DeepTeaser.astro', 'home/FeaturePreview.astro', 'pay/PayForm.astro']) {
+    for (const path of ['home/DeepTeaser.astro', 'home/TransitionDemo.astro', 'pay/PayForm.astro']) {
       expect(component(path)).toContain('name="sonar:deep"')
       expect(component(path)).not.toContain('name="mc:diamond-line"')
     }

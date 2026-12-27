@@ -1,30 +1,21 @@
-// Обе пробы занимают ровно пять секунд. Частоты и длительность совпадают для любой кривой.
-export const duration = 5
-export type Width = 1 | 4
-export type Curve = 'smooth' | 'linear'
-export function levels(second: number, width: Width, curve: Curve = 'smooth') {
-  const phase = Math.max(0, Math.min(1,(second - (duration - width) / 2) / width))
-  const edge = Math.max(0, Math.min(1, second / .04, (duration - second) / .04))
-  if (curve === 'linear') return [edge * (1 - phase), edge * phase] as const
-  return [edge * Math.cos(phase * Math.PI / 2), edge * Math.sin(phase * Math.PI / 2)] as const
+// The owner's short, two-source edit, aligned to the recorded UI. The source
+// position and the video's relative time are different clocks. No video audio.
+import edit from '../../data/transition-demo.json'
+export const clip = Object.freeze(edit)
+export const demoUrl = edit.file
+export function frameAt(time: number) {
+  const pos = Number.isFinite(time) ? Math.min(clip.seconds, Math.max(0, time)) : 0
+  const incoming=pos>=clip.handoff
+  return { pos, incoming, trackTime:incoming?clip.incoming+pos-clip.enterAt:clip.start+pos, progress:pos / clip.seconds }
 }
-
-export function middleLevel(curve: Curve) {
-  return Math.round(100 * levels(duration / 2, 4, curve)[0])
+export function clock(seconds: number) {
+  const s = Math.floor(seconds)
+  return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`
 }
-
-export function paths(width: Width, curve: Curve = 'smooth') {
-  return [0, 1].map(channel => Array.from({length:251}, (_,i) => {
-    const y = 52 - 46 * levels(i * duration / 250, width, curve)[channel]
-    return (i ? 'L' : 'M') + i + ',' + y.toFixed(2)
-  }).join(''))
-}
-
-/** Два негромких тестовых тона. На краях короткие рампы против щелчка. */
-export function signal(samples: Float32Array, rate: number, width: Width, curve: Curve = 'smooth') {
-  for (let i = 0; i < samples.length; i++) {
-    const at = i / rate
-    const [a,b] = levels(at, width, curve)
-    samples[i] = .08 * (a * Math.sin(2 * Math.PI * 319 * at) + b * Math.sin(2 * Math.PI * 637 * at))
-  }
+export function curve(deck: 0|1) {
+  return Array.from({length:121},(_,i)=>{
+    const phase=Math.min(1,Math.max(0,(i*clip.seconds/120-clip.enterAt)/clip.blend))
+    const gain=deck===0?Math.cos(phase*Math.PI/2):Math.sin(phase*Math.PI/2)
+    return (i===0?'M':'L')+(i*3)+','+(42-gain*33).toFixed(2)
+  }).join(' ')
 }
