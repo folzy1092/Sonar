@@ -179,9 +179,9 @@ struct FriendsScreen: View {
         lookup = token
         unavailable = nil
         guard let card = event.track else { unavailable = event.id; return }
-        guard inbox.items.contains(where: { $0.id == event.id && $0.track?.ref == card.ref }) else { return }
-        let track = await MusicCore.shared.track(ref: card.ref)
-        guard inbox.items.contains(where: { $0.id == event.id && $0.track?.ref == card.ref }),
+        guard inbox.currentEvent(event) != nil else { return }
+        let track = await inbox.resolve(card.ref)
+        guard inbox.currentEvent(event) != nil,
               token == lookup, !Task.isCancelled, stamp == AccountStore.shared.sessionStamp else { return }
         guard let track, track.ref == card.ref, track.available else { unavailable = event.id; return }
         router.showMenu(track)
@@ -212,6 +212,9 @@ struct FriendsScreen: View {
                 HStack {
                     note(t("Объект больше недоступен"))
                     Button(t("Назад")) { unavailable = nil }.frame(minHeight: 44)
+                    if i.track != nil {
+                        Button(t("Повторить")) { Task { await inspect(i) } }.frame(minHeight: 44)
+                    }
                 }
             }
             if i.kind == "suggestion", i.track != nil, unavailable != i.id {

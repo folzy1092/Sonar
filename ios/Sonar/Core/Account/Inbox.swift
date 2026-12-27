@@ -182,11 +182,23 @@ final class InboxStore {
     var suggested: [InboxItem] { InboxCore.events(items, kind: "suggestion", now: Self.nowMs()) }
     var reactions: [InboxItem] { InboxCore.events(items, kind: "reaction", now: Self.nowMs()) }
 
+    func currentEvent(_ item: InboxItem) -> InboxItem? {
+        items.first { InboxDelivery.matches(item, $0) }
+    }
+
+    func resolve(_ ref: String) async -> Track? {
+        guard !OfflineFlag.isOn, !RemovedTracks.shared.refs.contains(ref) else { return nil }
+        let found = await HTTP.$fresh.withValue(true) { await MusicCore.shared.track(ref: ref) }
+        guard !OfflineFlag.isOn, !RemovedTracks.shared.refs.contains(ref),
+              let found, found.ref == ref, found.available else { return nil }
+        return found
+    }
+
     func markRead(_ item: InboxItem) async throws {
-        guard item.readAt == nil, items.contains(where: { $0.id == item.id }) else { return }
+        guard let row = currentEvent(item), row.readAt == nil else { return }
         let stamp = AccountStore.shared.sessionStamp
         let saved = try await needClient().send("POST", "inbox/\(item.id)/read", as: InboxItem.self)
-        guard saved.id == item.id, stamp == AccountStore.shared.sessionStamp else { return }
+        guard stamp == AccountStore.shared.sessionStamp, currentEvent(item) != nil, InboxDelivery.matches(item, saved) else { return }
         items = InboxCore.merge(items, [saved])
     }
 
@@ -294,24 +306,32 @@ final class InboxStore {
         }
     }
 
-    /// Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — в очередь. Уже отвечено (здесь, с
-    /// другого устройства, 409) — в очередь не ставим, список подтягиваем заново.
     func answer(_ item: InboxItem, _ action: InboxAnswer) async throws {
-        guard currentScope, items.contains(where: { $0.id == item.id }), let card = item.track, item.answer == nil, !answering.contains(item.id) else { return }
+        guard let row = currentEvent(item), row.answer == nil, row.kind == "suggestion",
+              !answering.contains(item.id) else { return }
         let client = try needClient()
         let stamp = AccountStore.shared.sessionStamp
         answering.insert(item.id)
-        defer { answering.remove(item.id) }
-        // id — из сервера (`i_` + base64url), `APIClient` сам кодирует путь: своё кодирование дало бы двойное
-        let saved: Answered
+        defer { if stamp == AccountStore.shared.sessionStamp { answering.remove(item.id) } }
         do {
-            saved = try await client.send("POST", "suggestions/\(item.id)/answer", body: AnswerBody(action: action.rawValue), as: Answered.self)
-        } catch let e as APIError where e.code == "answered" {
-            await load()
-            return
+            try await InboxDelivery.answer(item, action, current: {
+                guard stamp == AccountStore.shared.sessionStamp, !OfflineFlag.isOn else { return nil }
+                return currentEvent(item)
+            }, resolve: { await resolve($0) }, post: {
+                let saved = try await client.send("POST", "suggestions/\(item.id)/answer",
+                                                  body: AnswerBody(action: action.rawValue), as: Answered.self)
+                return (saved.item, saved.repeated)
+            }, accept: { items = InboxCore.merge(items, [$0]) }, enqueue: { track, next in
+                guard !RemovedTracks.shared.refs.contains(track.ref) else { return }
+                PlaybackEngine.shared.enqueue(track, next: next)
+            })
+        } catch {
+            guard stamp == AccountStore.shared.sessionStamp, !Task.isCancelled, currentEvent(item) != nil else { return }
+            if let api = error as? APIError, api.code == "answered" { await load(); return }
+            if error is InboxDelivery.Failure {
+                throw APIError(status: 404, code: "missing_track", message: t("Объект больше недоступен"))
+            }
+            throw error
         }
-        guard currentScope, stamp == AccountStore.shared.sessionStamp else { return }
-        items = InboxCore.merge(items, [saved.item])
-        if action != .no, !saved.repeated { PlaybackEngine.shared.enqueue(card.track, next: action == .next) }
     }
 }

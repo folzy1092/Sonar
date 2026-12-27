@@ -78,3 +78,93 @@ final class InboxCoreTests: XCTestCase {
         XCTAssertEqual(i.updatedAt, 2)
     }
 }
+
+extension InboxCoreTests {
+    @MainActor
+    func testResolveUnavailableDoesNotAnswerAndManualRetryUsesRealTrack() async throws {
+        for action in [InboxAnswer.next, .queue] {
+            let event = item()
+            var live = event
+            var ack = event
+            ack.answer = action.rawValue
+            var posts = 0, enqueued: [String] = []
+            var unavailable = card.track
+            unavailable.available = false
+            var wrong = card.track
+            wrong.ref = "ym:other"
+            var real = card.track
+            real.title = "Проверенная запись"
+            for result in [nil, unavailable, wrong, real] {
+                do {
+                    try await InboxDelivery.answer(event, action, current: { live }, resolve: { _ in result },
+                                                   post: { posts += 1; return (ack, false) }, accept: { live = $0 },
+                                                   enqueue: { row, next in
+                                                       XCTAssertEqual(next, action == .next)
+                                                       enqueued.append(row.title)
+                                                   })
+                    XCTAssertEqual(result, real)
+                } catch InboxDelivery.Failure.unavailable {
+                    XCTAssertNil(live.answer)
+                    XCTAssertTrue(enqueued.isEmpty)
+                    XCTAssertEqual(posts, 0)
+                }
+            }
+            XCTAssertEqual(posts, 1)
+            XCTAssertEqual(enqueued, [real.title])
+            XCTAssertEqual(live.answer, action.rawValue)
+        }
+    }
+
+    @MainActor
+    func testStaleAccountLateResolutionAndMismatchedAnswerCannotEnqueue() async throws {
+        let event = item()
+        for trial in 0..<8 {
+            var live: InboxItem? = event
+            var response = event
+            response.answer = "queue"
+            var posted = false, accepted = false
+            if trial == 0 { live?.from.username = "other" }
+            if trial == 1 { live?.track?.ref = "other" }
+            if trial == 5 { response.id = "other" }
+            if trial == 6 { response.answer = "next" }
+            do {
+                try await InboxDelivery.answer(event, .queue, current: { live }, resolve: { _ in
+                    if trial == 2 { live = nil }
+                    if trial == 3 { live?.answer = "no" }
+                    return self.card.track
+                }, post: {
+                    posted = true
+                    if trial == 4 { live = nil }
+                    return (response, trial == 7)
+                }, accept: { _ in accepted = true }, enqueue: { _, _ in XCTFail("Повтор или старый ответ") })
+            } catch InboxDelivery.Failure.unexpected {
+                XCTAssertTrue(trial == 5 || trial == 6)
+            }
+            XCTAssertEqual(posted, trial >= 4)
+            XCTAssertEqual(accepted, trial == 7)
+        }
+    }
+
+    @MainActor
+    func testDeclineWithoutCatalogAndReadAtDuringCheck() async throws {
+        for action in [InboxAnswer.no, .next] {
+            let event = item()
+            var live = event
+            var accepted = false, enqueued = false
+            try await InboxDelivery.answer(event, action, current: { live }, resolve: { _ in
+                XCTAssertNotEqual(action, .no)
+                live.readAt = self.now
+                return self.card.track
+            }, post: {
+                var saved = live
+                saved.answer = action.rawValue
+                return (saved, false)
+            }, accept: { saved in
+                accepted = true
+                XCTAssertEqual(saved.readAt, live.readAt)
+            }, enqueue: { _, _ in enqueued = true })
+            XCTAssertTrue(accepted)
+            XCTAssertEqual(enqueued, action == .next)
+        }
+    }
+}
