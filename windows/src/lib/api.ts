@@ -850,6 +850,7 @@ export const api = {
   storageUsage: (protectedRefs: string[] = []) => call<StorageUsage>('storage_usage', { protectedRefs }),
   clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all', protectedRefs: string[] = []) => call<number>('clear_storage', { kind, protectedRefs }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
+  blendPreviewSource: (trackRef: string) => call<BlendSource | null>('blend_preview_source', { trackRef }),
   blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
   blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),

@@ -58,7 +58,7 @@
   player.tracks = ['Стеклянный берег', 'Летний дождь'].map((title,i)=>({ref:'sc:'+(i+1),title,artist:'Студия',duration_ms:122000,available:true}))
   if (q.has('preview')) {
     player.tracks = player.tracks.map((track,i) => {
-      const ref='local:'+(i+1)
+      const ref=(q.has('cache')?'sc:':'local:')+(i+1)
       analyses[ref] = {...analyses[track.ref],ref}
       return {...track,ref}
     })
@@ -68,6 +68,7 @@
     player.mix.connect(player.ctx.destination)
     // Файлы для /file отдаёт локальный сценарий Playwright.
     api.blendSource = async ref => ({url:location.origin+'/file?ref='+encodeURIComponent(ref),temp:false})
+    api.blendPreviewSource = async ref => ({url:location.origin+'/preview?ref='+encodeURIComponent(ref),temp:false})
     window.cancelPreview = () => player.audio.dispatchEvent(new Event('seeking'))
   }
   player.order=[0,1]

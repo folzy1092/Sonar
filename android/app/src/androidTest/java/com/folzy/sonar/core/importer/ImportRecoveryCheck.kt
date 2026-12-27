@@ -97,6 +97,11 @@ class ImportRecoveryCheck : Instrumentation() {
                         "calendar" -> calendar()
                         "storage" -> storage()
                         "sync" -> syncRows()
+                        "clip" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkTransitionClip(targetContext, directory)
+                        }
                         else -> error("mode")
                     }
                 }

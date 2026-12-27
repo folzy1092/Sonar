@@ -299,6 +299,33 @@ final class RenderOutputTests: XCTestCase {
         return try XCTUnwrap(store.singleOutputAuthorization(ref: ref))
     }
 
+    func testIndependentTransitionClip() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 48_000 * 40)
+        let plan = BlendFixtures.planOf(.bass) { $0.outMs = 14_000; $0.endAMs = 29_000 }
+        let a = BlendFixtures.track("a"), b = BlendFixtures.track("b")
+        let clip = try TransitionClip(plan, a: a, b: b)
+        XCTAssertEqual(clip.cue, 12 * TransitionClip.rate)
+        XCTAssertEqual(clip.frames, 42 * TransitionClip.rate)
+        let data = try await clip.render(file, file)
+        XCTAssertEqual(data.count, clip.frames)
+        XCTAssertEqual(data.first, .zero)
+        XCTAssertEqual(data.last, .zero)
+        for sec in [10, 40] {
+            let part = data[(sec * TransitionClip.rate)..<((sec + 1) * TransitionClip.rate)]
+            XCTAssertGreaterThan(part.map { abs($0.x) }.max() ?? 0, 0.18)
+            XCTAssertGreaterThan(part.map { abs($0.y) }.max() ?? 0, 0.08)
+            XCTAssertGreaterThan(part.map { abs($0.x - $0.y) }.max() ?? 0, 0.25)
+        }
+        XCTAssertThrowsError(try TransitionClip(BlendFixtures.planOf(.bass) { $0.outMs = 1000 }, a: a, b: b))
+        try FileManager.default.removeItem(at: file.url)
+        do {
+            _ = try await clip.render(file, file)
+            XCTFail("удалённый файл не должен начать воспроизведение")
+        } catch TransitionClip.Failure.missing {}
+    }
+
     func testTwoLocalFilesThroughR128AndEQOnIndependentChannels() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

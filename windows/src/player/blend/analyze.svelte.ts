@@ -17,14 +17,15 @@ import { SAMPLE_RATE } from './features'
 /** `ready` — есть, `pending` — считается, `failed` — не вышло (будет обычный кроссфейд), `none` — не просили. */
 export type AnalysisState = 'ready' | 'pending' | 'failed' | 'none'
 
-/** Проба принимает только индексированный локальный файл. Запрос не может стать сетевым при очистке кэша. */
+/** Проба принимает только локальный файл или копию с отдельного маршрута. Запрос не может стать сетевым при очистке кэша. */
 const MAX_BYTES = 48 * 1024 * 1024
 
 export async function localBytes(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal) {
   signal.throwIfAborted()
   const url = new URL(src.url)
-  if (!ref.startsWith('local:') || src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
-    url.pathname !== '/file' || url.searchParams.getAll('ref').length !== 1 || url.searchParams.get('ref') !== ref)
+  const path = ref.startsWith('local:') ? '/file' : '/preview'
+  if (src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+    url.pathname !== path || url.searchParams.getAll('ref').length !== 1 || url.searchParams.get('ref') !== ref)
     throw new Error('Нет локальной записи')
   const res = await fetch(url, { redirect: 'error', credentials: 'omit', cache: 'no-store', signal })
   const length = Number(res.headers.get('Content-Length'))

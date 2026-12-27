@@ -125,7 +125,8 @@
   const listen = new ListeningSession()
   const available = $derived(open && more && on ? player.blend.previewChoices() : [])
   const address = $derived.by<PreviewAddress | null>(() => {
-    if (!available.length || !a || !b || isRoomContext(player.context)) return null
+    if (!available.length || !a || !b || isRoomContext(player.context) ||
+        ![a, b].every(track => track.ref.startsWith('local:'))) return null
     const owner = accountKeyOf(account)
     const i = player.order[player.pos], j = player.order[player.pos+1]
     if (!owner || !Number.isInteger(player.entryIds[i]) || !Number.isInteger(player.entryIds[j])) return null
@@ -154,8 +155,20 @@
     bassBase = undefined
     draft = choice || invalid ? {address, base: available[0], choice, invalid} : undefined
   }
+  let cachedPair = $state(false)
+  $effect(() => {
+    cachedPair = false
+    if (!available.length || !a || !b) return
+    const refs = [...new Set([a.ref, b.ref].filter(ref => !ref.startsWith('local:')))]
+    if (!refs.length) return
+    let live = true
+    void Promise.all(refs.map(ref => api.blendPreviewSource(ref))).then(results => {
+      if (live) cachedPair = results.every(Boolean)
+    }).catch(() => { /* Копия недоступна. */ })
+    return () => { live = false }
+  })
   const previewHint = $derived.by(() => {
-    if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
+    if (!a || !b || ![a, b].every(track => (track.ref.startsWith('local:') || cachedPair) && track.available &&
       offline.allows(track) && track.duration_ms > 0 && track.duration_ms <= 600_000))
       return t('Для сравнения нужны два локальных файла до 10 минут каждый.')
     if (player.playing || player.loading) return t('Поставь плеер на паузу для сравнения.')

@@ -17,6 +17,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import com.folzy.sonar.core.blend.BlendNext
+import com.folzy.sonar.playback.blend.ClipOutput
+import com.folzy.sonar.playback.blend.TransitionClip
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -203,7 +216,62 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
             }
             BlendPill(t("К переходу"), selected = false, enabled = buttons.canPreview && !remote, modifier = Modifier.weight(1f)) { player.blendPreview() }
         }
+        val suggestion = blend.next
+        if (suggestion != null && !remote && !blend.active && suggestion.from == a && suggestion.to == b) {
+            ClipControls(suggestion, playback.isPlaying || playback.isLoading, playback.positionMs, playback.timelineEpoch)
+        }
     }
+}
+
+@Composable
+private fun ClipControls(next: BlendNext, playing: Boolean, position: Long, epoch: Long) {
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var available by remember(next, owner) { mutableStateOf<Boolean?>(null) }
+    var requested by remember(next, owner, playing, position, epoch) { mutableStateOf(false) }
+    var loading by remember(next, owner) { mutableStateOf(false) }
+    var failed by remember(next, owner) { mutableStateOf(false) }
+    val a = SonarApp.blend.peek(next.from)
+    val b = SonarApp.blend.peek(next.to)
+    LaunchedEffect(next, owner, a, b, requested) {
+        if (requested) return@LaunchedEffect
+        available = a != null && b != null && a.durationMs in 1.0..600000.0 && b.durationMs in 1.0..600000.0 &&
+            withContext(Dispatchers.IO) { ClipOutput.file(context, next.from) != null && ClipOutput.file(context, next.to) != null }
+    }
+    DisposableEffect(lifecycle, requested) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) requested = false }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    LaunchedEffect(requested, next, owner, playing, epoch, position) {
+        if (!requested || playing || a == null || b == null) return@LaunchedEffect
+        failed = false
+        loading = true
+        try {
+            val clip = TransitionClip(next.plan, a, b)
+            val data = ClipOutput.render(clip, next.from, next.to, context)
+            loading = false
+            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            loading = false
+            requested = false
+        }
+    }
+    val hint = when {
+        playing -> t("Поставь плеер на паузу для сравнения.")
+        available == null || loading -> t("Загрузка…")
+        available != true -> t("Для сравнения нужны два локальных файла до 10 минут каждый.")
+        failed -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
+        else -> t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
+    }
+    Text(hint, style = TypeScale.small.style(), color = Theme.textSecondary)
+    BlendPill(if (requested) t("Остановить") else t("Слушать"), selected = requested,
+        enabled = !playing && available == true, modifier = Modifier.fillMaxWidth()) { requested = !requested }
 }
 
 @Composable

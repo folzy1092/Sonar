@@ -346,6 +346,7 @@ pub fn run() {
       account::eq_headphones,
       account::eq_headphone,
       blend::blend_source,
+      blend::blend_preview_source,
       blend::blend_cancel,
       blend::blend_release,
       blend::blend_get,

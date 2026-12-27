@@ -37,7 +37,7 @@ export class ListeningSession {
     const bus = player.previewBus
     const media = player.media
     if (!bus || !media || !next || player.blend.phase !== 'planned' || next.plan !== choices[0]?.plan ||
-      !choices[index] || ![next.from, next.to].every(t => t.ref.startsWith('local:') && t.available &&
+      !choices[index] || ![next.from, next.to].every(t => t.available &&
         t.duration_ms > 0 && t.duration_ms <= 600_000 && offline.allows(t))) return this.stop()
     if (owner !== this) owner?.stop()
     owner = this
@@ -69,7 +69,11 @@ export class ListeningSession {
       }
       const read = async (ref: string) => {
         signal.throwIfAborted()
-        return withAudioFile(ref, async () => decodeLocal(ref, await api.blendSource(ref), signal, RATE))
+        return withAudioFile(ref, async () => {
+          const source = ref.startsWith('local:') ? await api.blendSource(ref) : await api.blendPreviewSource(ref)
+          if (!source) throw new Error('Нет локальной записи')
+          return decodeLocal(ref, source, signal, RATE)
+        })
       }
       const a = await read(next.from.ref)
       const b = next.from.ref === next.to.ref ? a : await read(next.to.ref)
