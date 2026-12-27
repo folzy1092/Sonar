@@ -83,7 +83,24 @@ enum Phase { case retiring }
         precondition(blendDecks.count == 1 && currentItem === item)
     }
 
-    enum Failure: Error { case notReady, noMix, retainedResources }
+    /// TRIAL01. Две установки после HLS, с обеих сторон одной и той же пары слотов.
+    /// Проверяем позиционирование AVFoundation на паузе без замены микса и tap.
+    func verifySeeks() async throws {
+        guard let item = currentItem, let mix = item.audioMix,
+              let tap = mix.inputParameters.first?.audioTapProcessor else { throw Failure.noMix }
+        let deck = player
+        for time in [9.504, 34.24, 34.24] {
+            let target = CMTime(seconds: time, preferredTimescale: 48_000)
+            let complete = await deck.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            let actual = item.currentTime().seconds
+            guard complete, actual.isFinite, abs(actual - time) <= 0.001, deck === player,
+                  currentItem === item, let live = item.audioMix?.inputParameters.first?.audioTapProcessor,
+                  live === tap else { throw Failure.positionOrTap }
+            print("TRIAL01 slot=\(active) wanted=\(time) actual=\(actual) sameItemAndTap=true")
+        }
+    }
+
+    enum Failure: Error { case notReady, noMix, retainedResources, positionOrTap }
     func snapshot(_ index: Int) -> [Int] {
         let counts = [observers.allObjects.count, players.allObjects.count,
                       mixes.allObjects.count, liveContexts.load(ordering: .relaxed)]
@@ -109,6 +126,7 @@ enum Phase { case retiring }
         let local = URL(fileURLWithPath: CommandLine.arguments[2])
         for cycle in 1...100 {
             for url in [hls, local, local] { try await host.install(url) }
+            if cycle <= 2 { try await host.verifySeeks() }
             if cycle % 10 == 0 {
                 try await Task.sleep(for: .milliseconds(100))
                 _ = host.snapshot(cycle)

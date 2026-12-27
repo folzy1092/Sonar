@@ -202,10 +202,11 @@ private final class FakeDeck: BlendDeckControl {
         } else if frozen > 0 {
             frozen = max(0, frozen - dt)
         } else if !isPaused {
-            if startWait > 1e-9 {
-                startWait -= dt
-            } else {
-                time += dt * rate * speedError
+            // Учитываем сыгранную часть первого тика при неполной задержке запуска.
+            let playing = max(0, dt - startWait)
+            startWait = max(0, startWait - dt)
+            if playing > 1e-9 {
+                time += playing * rate * speedError
                 renderedThisTick = true
             }
         }
@@ -279,7 +280,7 @@ private final class Rig: BlendHost {
     private var ticks = 0
     private var timers: [Int: (at: Double, run: @MainActor () -> Void)] = [:]
     private var timerSeq = 0
-    private var currentDeck: FakeDeck
+    private(set) var currentDeck: FakeDeck
 
     init(_ setup: Setup = Setup()) {
         self.setup = setup
@@ -565,7 +566,13 @@ final class BlendControllerTests: XCTestCase {
     }
 
     func testFilter100To71AtUnityKeepsBRunningAfterRetirement() throws {
-        let rig = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6, bpmA: 100, bpmB: 71))
+        try checkFilterHandoff(extraLatency: 0)
+        try checkFilterHandoff(extraLatency: 0.096)
+    }
+
+    private func checkFilterHandoff(extraLatency: Double) throws {
+        let rig = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6, bpmA: 100, bpmB: 71,
+                            startDelaySec: BlendController.playLeadSec + extraLatency))
         try rig.toPreroll()
         let plan = try XCTUnwrap(rig.ctl.current).plan
         XCTAssertEqual(plan.kind, .filter)
@@ -575,7 +582,21 @@ final class BlendControllerTests: XCTestCase {
         let b = try XCTUnwrap(rig.deckB)
         XCTAssertTrue(rig.promoted.first?.deck === b)
         let atHandoff = b.currentTime
-        rig.advance(23.15)
+        XCTAssertEqual(atHandoff, 9.6 - extraLatency, accuracy: 0.001)
+        let seeks = b.seeks
+        var ticks = 0
+        for ms in [421, 1174, 2427, 23135] {
+            // Стенд идёт по 50 мс. Берём первый тик на отметке или после неё.
+            let end = Int(ceil(Double(ms) / (1000 * step)))
+            rig.advance(Double(end - ticks) * step)
+            ticks = end
+            XCTAssertFalse(b.isPaused)
+            XCTAssertEqual(b.rate, 1)
+            XCTAssertEqual(b.seeks, seeks)
+            XCTAssertTrue(rig.currentDeck === b)
+            XCTAssertEqual(b.currentTime - atHandoff, Double(ticks) * step, accuracy: 0.001)
+            print("TRIAL01 Filter 100/71 ms=\(ms) handoff=\(atHandoff) time=\(b.currentTime) rate=\(b.rate)")
+        }
         XCTAssertEqual(rig.released.filter { $0 === rig.deckA }.count, 1)
         XCTAssertTrue(rig.deckA.isPaused)
         XCTAssertFalse(b.isPaused)

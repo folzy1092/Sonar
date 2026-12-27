@@ -53,8 +53,8 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run(['swiftc', '-swift-version', '6', '-parse-as-library', str(program), '-o', str(exe)], check=True)
     wav = fixtures / 'stereo.wav'
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i',
-                    'aevalsrc=0.06*sin(2*PI*330*t)|0.04*sin(2*PI*550*t):s=48000:d=2', str(wav)], check=True)
-    subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(wav), '-codec:a', 'aac', '-hls_time', '1',
+                    'aevalsrc=0.06*sin(2*PI*330*t)|0.04*sin(2*PI*550*t):s=48000:d=40', str(wav)], check=True)
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(wav), '-t', '2', '-codec:a', 'aac', '-hls_time', '1',
                     '-hls_playlist_type', 'vod', str(fixtures / 'stream.m3u8')], check=True)
     with ThreadingHTTPServer(('127.0.0.1', 0), partial(Media, directory=fixtures)) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
