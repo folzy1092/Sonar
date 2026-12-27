@@ -27,6 +27,14 @@ class PlaylistImportMatcherTest {
     }
 
     @Test
+    fun commonImportVersionPairs() {
+        for (row in java.io.File("../../docs/fixtures/import-versions.tsv").readLines()) {
+            val (source, candidate, expected) = row.split('\t')
+            assertEquals(expected == "1", picked(source, candidate) != null, row)
+        }
+    }
+
+    @Test
     fun cleanDoesNotMatchAnUnlabelledCopyWithTheSameDuration() {
         assertNull(picked("Colours (Clean)", "Colours"))
         assertNull(picked("Colours (Clean)", "Colours (Explicit)"))

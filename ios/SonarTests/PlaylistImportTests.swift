@@ -243,6 +243,21 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(near?.track?.ref, "sc:4")
     }
 
+    func testCommonImportVersionPairs() async throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../docs/fixtures/import-versions.tsv")
+        let stub = Stub()
+        for row in try String(contentsOf: source, encoding: .utf8).split(separator: "\n") {
+            let parts = row.split(separator: "\t")
+            let original = makeTrack(spotifyRef, "A", title: String(parts[0]), durationMs: 180_000)
+            let candidate = makeTrack("ym:1", "A", title: String(parts[1]), durationMs: 180_000)
+            stub.results[.ym] = [candidate]
+            let step = await ImportMatcher.match(original, index: 0, order: [.ym], backend: stub)
+            XCTAssertEqual(step?.status, parts[2] == "1" ? .found : .missing, String(row))
+            XCTAssertEqual(TrackMatch.sameTrack(original, candidate), parts[2] == "1", String(row))
+        }
+    }
+
     func testImportVersionsBeforeTitleCleanup() async {
         let long = "Everything We Shared Underneath The Northern Lights"
         let different = [

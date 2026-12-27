@@ -317,6 +317,18 @@ mod tests {
   }
 
   #[test]
+  fn common_import_version_pairs() {
+    for row in include_str!("../../../../docs/fixtures/import-versions.tsv").lines() {
+      let parts: Vec<_> = row.split('\t').collect();
+      let source = ym("1", "A", parts[0], 180_000);
+      let target = ym("2", "A", parts[1], 180_000);
+      let matches = parts[2] == "1";
+      assert_eq!(same_track(&source, &target), matches, "{row}");
+      assert_eq!(Wanted::from_track(&source).best(&[target]).is_some(), matches, "{row}");
+    }
+  }
+
+  #[test]
   fn rejects_version_substitution_even_when_the_title_core_matches() {
     let plain = ym("1", "A", "Morning Lights", 100_000);
     for label in ["Live", "Remix", "Acoustic", "Sped Up", "SpedUp", "SpeedUp", "Лайв", "Акустическая"] {
