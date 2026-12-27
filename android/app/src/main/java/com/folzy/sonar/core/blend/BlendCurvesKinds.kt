@@ -62,10 +62,11 @@ internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendD
             return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + 0.015 * plan.tempoA / 240.0, 1.0, Shape.EQ)))
         }
         val a: BlendDeckCurves = mapOf(
+            DeckParam.LOW to listOf(key(cue - BEAT, 0.0), key(cue, -16.0)),
             DeckParam.GAIN to listOf(key(cue, 1.0), key(cue + BEAT, 0.18), key(n, 0.0)),
             DeckParam.HP_HZ to listOf(key(cue - BEAT, HP_FROM), key(cue, FILTER_BASS_HANDOFF_HZ, Shape.EXP), key(n, FILTER_HP_TO, Shape.EXP)),
         )
-        return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + BEAT, 1.0, Shape.EQ)))
+        return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + 0.045 * plan.tempoA / 240.0, 1.0, Shape.EQ)))
     }
     // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
     val handoff = (n * ln(FILTER_BASS_HANDOFF_HZ / HP_FROM)) / ln(FILTER_HP_TO / HP_FROM)

@@ -127,10 +127,12 @@ function filter(plan: TransitionPlan, nyquist: number): Pick<BlendCurves, 'a' | 
     }
     return {
       a: {
+        // Две плотные сетки. Снимаем низ A до удара B, сохраняя середину хвоста.
+        low: [k(cue - BEAT, 0), k(cue, -16)],
         gain: [k(cue, 1), k(cue + BEAT, 0.18), k(n, 0)],
         hpHz: [k(cue - BEAT, HP_FROM), k(cue, FILTER_BASS_HANDOFF_HZ, 'exp'), k(n, FILTER_HP_TO, 'exp')],
       },
-      b: { gain: [k(cue, 0), k(cue + BEAT, 1, 'eq')] },
+      b: { gain: [k(cue, 0), k(cue + 0.045 * plan.tempoA / 240, 1, 'eq')] },
     }
   }
   // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ

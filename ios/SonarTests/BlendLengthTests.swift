@@ -144,17 +144,30 @@ final class BlendLengthTests: XCTestCase {
         XCTAssertEqual(best.outMs, 148_800)
         XCTAssertEqual(best.endAMs, 153_600)
         XCTAssertEqual(best.inMs, 0)
-        // Тот же стык с прежней огибающей остаётся контрольной точкой.
+        // Тот же стык с обычным фильтром и с разметкой первого слова.
         XCTAssertEqual(best.vocalPickup, true)
         var regular = best
         regular.vocalPickup = nil
         let pair = BlendPair(a, b, opts: dense)
-        let oldOverlap = BlendPlanner.vocalOverlap(regular, pair)
+        let regularOverlap = BlendPlanner.vocalOverlap(regular, pair)
+        // Исторический контроль. У старого фильтра вход занимал целую долю.
+        // Для 100→71 это восемь окон по 300 мс на последнем такте.
+        var oldOverlap = 0.0
+        for i in 0..<8 {
+            let x = (Double(i) + 0.5) / 8
+            let aGain = x < 0.25 ? 1 - 0.82 * x / 0.25 : 0.18 * (1 - x) / 0.75
+            let bGain = sin(min(1, x / 0.25) * .pi / 2)
+            oldOverlap += 0.3 * aGain * bGain
+        }
+        XCTAssertGreaterThan(regularOverlap, oldOverlap)
         let newOverlap = BlendPlanner.vocalOverlap(best, pair)
         XCTAssertLessThan(newOverlap, oldOverlap)
         regular.parts[.vocal] = 1 / (1 + 2 * oldOverlap)
         let control = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (regular.parts[$1] ?? 0) }
         XCTAssertEqual(BlendMath.round(control / BlendPlanner.weightSum, 4), 0.7151, accuracy: 0.00001)
+        regular.parts[.vocal] = 1 / (1 + 2 * regularOverlap)
+        let drums = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (regular.parts[$1] ?? 0) }
+        XCTAssertEqual(BlendMath.round(drums / BlendPlanner.weightSum, 4), 0.7077, accuracy: 0.00001)
         XCTAssertEqual(best.score, 0.7419, accuracy: 0.00001)
         dense.type = .filter
         XCTAssertEqual(BlendPlanner.plan(a, b, opts: dense).first?.bars, 4)

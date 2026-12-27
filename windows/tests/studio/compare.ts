@@ -29,6 +29,49 @@ function pulses(track: BlendAnalysis, right: boolean) {
   return buffer
 }
 
+// D03. Импульсы 58/73 Гц разнесены по каналам. Меряем после реальных фильтров и хвоста.
+async function drums() {
+  const a = track('a',100,false), b = track('b',71,false)
+  const options = { timing:{mode:'auto' as const}, lengthSec:10, cutSec:0, tempoTolPct:6,
+    keyShift:false, rateA:1, rateB:1, linkedA:false, linkedB:false }
+  const pick = (type: 'smooth'|'filter'|'auto'|'echo') => plan(a,b,{...options,type})[0]
+  function kick(t: BlendAnalysis, channel: number, hz: number) {
+    const data = new AudioBuffer({length:Math.ceil(t.durationMs * RATE/1000), sampleRate:RATE, numberOfChannels:2})
+    const samples = data.getChannelData(channel)
+    for (let i = 0; i < samples.length; i++) {
+      const seconds = (i / RATE * t.bpm / 60 % 1) * 60 / t.bpm
+      samples[i] = 0.6 * Math.sin(2 * Math.PI * hz * seconds) * Math.exp(-seconds * 11)
+    }
+    return data
+  }
+  const left = kick(a,0,58), right = kick(b,1,73)
+  const results = []
+  for (const type of ['filter','smooth','echo','auto'] as const) {
+    const p = pick(type)
+    if (!p || p.sync || p.inMs !== 0 || p.endAMs !== a.endMs) throw Error('Разные точки сравнения ' + type)
+    const choice = {plan:p,bpmA:a.bpm,bpmB:b.bpm}
+    const curves = curvesFor(p,RATE/2)
+    const cue = previewClock(choice,curves.endBar,keyBars(curves,0,curves.endBar)).find(x=>x.bar===p.inAtBar)!.time
+    const signal = await renderPreview(choice,left,right)
+    const x = signal.getChannelData(0), y = signal.getChannelData(1)
+    const step = RATE/40
+    let overlapMs = 0, first = -1, total = 0
+    for (let i = Math.round(cue * RATE); i + step <= x.length; i += step) {
+      let l = 0, r = 0
+      for (let j = i; j < i + step; j++) {
+        l += x[j] ** 2
+        r += y[j] ** 2
+      }
+      const common = Math.sqrt(Math.min(l,r)/step)
+      total += common * 25
+      if (common >= 0.02) overlapMs += 25
+      if (first < 0 && Math.sqrt(r/step) >= 0.02) first = Math.round((i/RATE - cue)*1000)
+    }
+    results.push({type,kind:p.kind,bars:p.bars,join:p.inAtBar,overlapMs,first,common:total})
+  }
+  return results
+}
+
 async function test(late: boolean) {
   const a = track('a', late ? 128 : 100, false), b = track('b', late ? 126 : 71, late)
   const options = { type: 'auto' as const, timing: { mode: 'auto' as const }, lengthSec: late ? 22 : 10,
@@ -87,6 +130,11 @@ function describe() {
     (x.swap + 1) + ', во втором на такте ' + (y.swap + 1) + '.'
 }
 const init = async () => {
+  if (location.search === '?drums') {
+    byId('probe').textContent = JSON.stringify(await drums())
+    document.body.dataset.ready = 'true'
+    return
+  }
   for (const late of [false, true]) results.push(await test(late))
   byId('pair').removeAttribute('disabled')
   describe()

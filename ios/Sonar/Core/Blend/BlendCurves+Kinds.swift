@@ -56,9 +56,10 @@ extension BlendMix {
                 ], [.gain: [key(cue, 0), key(cue + open, 1, .eq)]])
             }
             return ([
+                .low: [key(cue - beat, 0), key(cue, -16)],
                 .gain: [key(cue, 1), key(cue + beat, 0.18), key(n, 0)],
                 .hpHz: highPass
-            ], [.gain: [key(cue, 0), key(cue + beat, 1, .eq)]])
+            ], [.gain: [key(cue, 0), key(cue + 0.045 * plan.tempoA / 240, 1, .eq)]])
         }
         // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
         let handoff = (n * log(filterBassHandoffHz / hpFrom)) / log(filterHpTo / hpFrom)

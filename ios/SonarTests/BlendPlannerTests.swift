@@ -221,6 +221,8 @@ enum BlendArrangementChecks {
             let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
             let cue = Double(plan.inAtBar)
             check("фильтр открыт на входе B", BlendTimeline.deckValue(curves, side: .a, .hpHz, bar: cue) == 150)
+            check("низ A ослаблен до атаки", BlendTimeline.deckValue(curves, side: .a, .low, bar: cue) == -16)
+            check("атака B за 45 мс", BlendTimeline.deckValue(curves, side: .b, .gain, bar: cue + 0.045 * plan.tempoA / 240) == 1)
             check("громкость B за долю", BlendTimeline.deckValue(curves, side: .b, .gain, bar: cue + 0.25) == 1)
         }
         var manual = automatic
@@ -281,6 +283,23 @@ enum BlendArrangementChecks {
 extension BlendPlannerTests {
     func testAutomaticArrangementAcrossDecks() {
         for (title, ok) in BlendArrangementChecks.run() { XCTAssertTrue(ok, title) }
+    }
+
+    func testAcousticRegionsCannotSetWordBoundaries() {
+        var track = BlendFixtures.track("v", bpm: 120, nBars: 8)
+        track.bars.mid = [0.9, 0.9, 0.3, 0.94, 0.1, 0.8, 0.8, 0.9]
+        track.bars.low = [0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.89]
+        track.bars.onsets = Array(repeating: 0.4, count: 8)
+        XCTAssertTrue(BlendPlanner.acousticSpans(track).isEmpty)
+        track.version = 2
+        track.startMs = 130
+        let pair = BlendPair(track, track, opts: BlendFixtures.opts { $0.timing = .auto })
+        XCTAssertEqual(pair.voiceA.spans.map(\.startMs), [130, 10_000])
+        XCTAssertEqual(pair.voiceB.spans.map(\.endMs), [4_000, 14_000])
+        XCTAssertEqual(pair.voiceWeight, 0.16, accuracy: 1e-8)
+        XCTAssertNil(pair.firstWord)
+        XCTAssertEqual(pair.lastWordEnd, 0)
+        XCTAssertFalse(pair.vocalPickup)
     }
 
     func testFirstWordAtOrJustAfterDownbeatGetsFastEntryEvenWithoutCut() throws {

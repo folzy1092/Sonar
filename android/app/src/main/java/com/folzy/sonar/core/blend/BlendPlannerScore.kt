@@ -237,7 +237,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     )
     if (auto && p.voice.a.isNotEmpty() && p.voice.b.isNotEmpty()) {
         val conflict = BlendArrangement.vocalOverlap(result, p.voice, barMs(a), barMs(b), p.opts.heldTempo)
-        parts[ScorePart.VOCAL] = 1 / (1 + 2 * conflict)
+        parts[ScorePart.VOCAL] = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
     }
     val total = ScorePart.entries.sumOf { it.weight * parts.getValue(it) }
     return result.copy(score = BlendMath.round(total / weightSum, 4))

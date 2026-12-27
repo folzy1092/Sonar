@@ -370,12 +370,15 @@ object BlendPlanner {
 
 /** Всё, что считается один раз на пару треков. */
 class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) {
+    private val wordsA = BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs)
+    private val wordsB = BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs)
+    internal val voiceWeight = (if (wordsA.isEmpty()) 0.4 else 1.0) * (if (wordsB.isEmpty()) 0.4 else 1.0)
     internal val voice = BlendArrangement.VoiceContext(
-        BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs),
-        BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs),
+        wordsA.ifEmpty { BlendArrangement.acousticSpans(a) },
+        wordsB.ifEmpty { BlendArrangement.acousticSpans(b) },
     )
-    val lastWordEnd = voice.a.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
-    val firstWord = voice.b.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
+    val lastWordEnd = wordsA.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
+    val firstWord = wordsB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
     val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB
     val tempoA: Double = a.bpm * opts.rateA

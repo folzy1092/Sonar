@@ -29,6 +29,25 @@ class BlendArrangementTest {
     }
 
     @Test
+    fun acousticRegionsCannotSetWordBoundaries() {
+        val original = BlendFixtures.track("v", bpm = 120.0, nBars = 8)
+        val sample = original.copy(startMs = 130.0, bars = original.bars.copy(
+            mid = listOf(0.9, 0.9, 0.3, 0.94, 0.1, 0.8, 0.8, 0.9),
+            low = listOf(0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.89),
+            onsets = List(8) { 0.4 },
+        ))
+        assertTrue(BlendArrangement.acousticSpans(sample).isEmpty())
+        val track = sample.copy(version = 2)
+        val pair = BlendPair(track, track, opts)
+        assertEquals(listOf(130.0, 10_000.0), pair.voice.a.map { it.startMs })
+        assertEquals(listOf(4_000.0, 14_000.0), pair.voice.b.map { it.endMs })
+        assertEquals(0.16, pair.voiceWeight, 1e-8)
+        assertTrue(pair.firstWord == null)
+        assertEquals(0.0, pair.lastWordEnd)
+        assertFalse(pair.vocalPickup)
+    }
+
+    @Test
     fun dense100To71AvoidsDoubleDrumsWithoutTouchingManualFilterOrQuietIntro() {
         val a = dense("a", 100.0)
         val b = dense("b", 71.0)
@@ -42,6 +61,8 @@ class BlendArrangementTest {
         val accelerated = best.copy(tempoB = 71 * 1.1)
         assertEquals(best.inMs + 660.0, BlendTimeline.expectedB(accelerated, b, cue + 0.25), 1e-8)
         assertEquals(150.0, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.HP_HZ, cue), 1e-8)
+        assertEquals(-16.0, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.LOW, cue), 1e-8)
+        assertEquals(1.0, BlendTimeline.deckValue(curves, BlendSide.B, DeckParam.GAIN, cue + 0.045 * best.tempoA / 240), 1e-8)
         assertEquals(0.18, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.GAIN, cue + 0.25), 1e-8)
         assertEquals(0.0, BlendTimeline.deckValue(curves, BlendSide.B, DeckParam.GAIN, cue))
         assertEquals(1.0, BlendTimeline.deckValue(curves, BlendSide.B, DeckParam.GAIN, cue + 0.25))

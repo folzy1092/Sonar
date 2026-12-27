@@ -1,12 +1,13 @@
 // Планировщик сведения (docs/BLEND.md §7, §14) на синтетическом анализе: детерминизм, откат на «Эхо» вне
 // допуска темпа и без устойчивой сетки, срез не больше настройки, топ-8 без повторов.
 
+import { acousticSpans, voiceContext, vocalOverlap } from './arrangement'
 import pulseVectors from './pulse.fixture.json'
 import { describe, expect, it } from 'vitest'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 import { BLEND_KINDS, ECHO_DRY_FADE_BARS, kindsFor, lengthBars, plan, type PlanOpts, shapeOf, TOP_PLANS } from './planner'
-import { curvesFor, paramsAt } from './curves'
+import { curvesFor, paramsAt, tempoAt } from './curves'
 import { plannedWallMs } from './controller.svelte'
 import { preferForPair, type Issue } from './pair-feedback'
 import type { TransitionPlan } from './planner'
@@ -321,6 +322,58 @@ describe('Автоматическое сведение по общей шкал
     return a
   }
 
+  it('D02 · совпадает с проходом по часам воспроизведения при разных cue, темпе и нормализации', () => {
+    const base = plan(track('a'), track('b'), { ...opts, type:'smooth' })[0]
+    for (const sync of [false, true]) for (const held of [false, true]) for (const gainDb of [-6, 0, 6]) {
+      const p = { ...base, kind:'smooth' as const, bars:4, inAtBar:0, outMs:60_000, inMs:3200,
+        tempoA:110, tempoB:sync ? 114 : 71, sync, beatRatio:1, gainDb }
+      const curve = curvesFor(p, 24_000)
+      const context = voiceContext([{startMs:62_320,endMs:65_740,role:'main'}],
+        [{startMs:4300,endMs:7140,role:'main'}])
+      // Независимый отсчёт с шагом в 1 мс. A записан в 100 BPM, B в 90 BPM.
+      let a = p.outMs, b = p.inMs, seconds = 0
+      while (a < p.outMs + 4 * 2400) {
+        const at = (a - p.outMs) / 2400
+        const bpm = held ? p.tempoA : (tempoAt(p, at) ?? p.tempoA)
+        if (a >= 62320 && a < 65740 && b >= 4300 && b < 7140) {
+          const level = paramsAt(curve, at)
+          const trim = gainDb > 0 ? -gainDb * at / 4 : gainDb * (1 - at / 4)
+          seconds += level.a.gain * level.b.gain * 10 ** (trim / 20) / 1000
+        }
+        a += bpm / 100
+        b += (sync ? bpm : p.tempoB) / 90
+      }
+      const actual = vocalOverlap(p,context,2400,240000/90,held)
+      expect(seconds).toBeGreaterThan(0)
+      expect(Math.abs(actual - seconds)).toBeLessThan(0.003)
+      expect(vocalOverlap({...p,inMs:7140},context,2400,240000/90,held)).toBe(0)
+    }
+  })
+
+  it('C05 · середина даёт интервалы без права обрезать первые слова', () => {
+    const t = track('v', { bpm:120, nBars:8 })
+    t.startMs = 130
+    t.bars.mid = [0.9, 0.9, 0.3, 0.94, 0.1, 0.8, 0.8, 0.9]
+    t.bars.low = [0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.89]
+    t.bars.onsets.fill(0.4)
+    expect(acousticSpans(t)).toEqual([])
+    t.version = 2
+    expect(acousticSpans(t)).toEqual([
+      {startMs:130, endMs:4000, role:'main'}, {startMs:10000, endMs:14000, role:'main'},
+    ])
+    const left = track('a'), right = track('b')
+    for (const side of [left, right]) {
+      side.version = 2
+      side.bars.mid.fill(0.86)
+      side.bars.low.fill(0.2)
+    }
+    const proposals = plan(left, right, opts)
+    expect(proposals.some(p => p.sync && p.parts.vocal < 1)).toBe(true)
+    expect(proposals.every(p => !p.vocalPickup && p.parts.vocal >= 0.84 - 1e-9)).toBe(true)
+    const main = { confidence:0.9, spans:[{ startMs:0, endMs:left.endMs, role:'main' as const }] }
+    expect(plan(left,right,{...opts,vocalsA:main}).some(p => p.parts.vocal < 0.84)).toBe(true)
+  })
+
   it('100 → 71: плотные барабаны расходятся, тихое интро и ручной фильтр не сокращаются', () => {
     const a = dense('a', 100), b = dense('b', 71)
     const best = plan(a, b, opts)[0]
@@ -329,6 +382,8 @@ describe('Автоматическое сведение по общей шкал
     expect(best.inAtBar).toBe(best.bars - 1)
     const curves = curvesFor(best, 24_000)
     expect(paramsAt(curves, best.inAtBar).a.hpHz).toBeCloseTo(150)
+    expect(paramsAt(curves, best.inAtBar).a.low).toBe(-16)
+    expect(paramsAt(curves, best.inAtBar + 0.045 * best.tempoA / 240).b.gain).toBe(1)
     expect(paramsAt(curves, best.inAtBar + 0.25).a.gain).toBeCloseTo(0.18)
     expect(paramsAt(curves, best.inAtBar + 0.25).b.gain).toBe(1)
     expect(plan(a, b, { ...opts, type: 'filter' })[0].inAtBar).toBe(0)

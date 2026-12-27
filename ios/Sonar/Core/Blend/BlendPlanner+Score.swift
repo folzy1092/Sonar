@@ -232,7 +232,7 @@ extension BlendPlanner {
         if p.vocalPickup { result.vocalPickup = true }
         if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
             let conflict = vocalOverlap(result, p, cache: &voiceCurves)
-            result.parts[.vocal] = 1 / (1 + 2 * conflict)
+            result.parts[.vocal] = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
         }
         let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (result.parts[$1] ?? 0) }
         result.score = BlendMath.round(total / weightSum, 4)
@@ -242,6 +242,26 @@ extension BlendPlanner {
 
 // Зеркало windows/src/player/blend/arrangement.ts. Для карты v1 доступны только целые такты.
 extension BlendPlanner {
+    /// Середина может быть инструментом. Только вес в оценке, границы слов по ней не режем.
+    static func acousticSpans(_ t: BlendAnalysis) -> [BlendVocalTiming.Span] {
+        let b = t.bars
+        guard t.version >= 2, t.beatMs > 0 else { return [] }
+        let n = min(b.mid.count, b.energy.count, b.low.count, b.onsets.count)
+        var first = 0
+        var spans: [BlendVocalTiming.Span] = []
+        for i in 0...n {
+            if i < n && b.mid[i] >= 0.62 && b.energy[i] >= 0.25 &&
+                b.mid[i] >= b.low[i] + 0.12 && b.onsets[i] <= 0.82 { continue }
+            if i - first >= 2 {
+                let start = max(0, t.startMs, barTime(t, first))
+                let end = min(t.durationMs, t.endMs, barTime(t, i))
+                if end > start { spans.append(.init(startMs: start, endMs: end, role: .main)) }
+            }
+            first = i + 1
+        }
+        return spans
+    }
+
     static func reliableSpans(_ cues: BlendVocalTiming?, duration: Double) -> [BlendVocalTiming.Span] {
         guard let cues, (0.75...1).contains(cues.confidence) else { return [] }
         return cues.spans.filter { $0.startMs >= 0 && $0.startMs < $0.endMs && $0.endMs <= duration }

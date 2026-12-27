@@ -6,6 +6,26 @@ import kotlin.math.pow
 
 // Зеркало windows/src/player/blend/arrangement.ts. Время реплик дано в миллисекундах исходной записи.
 internal object BlendArrangement {
+    // Середина может быть инструментом. Это только подсказка для оценки, без обрезки.
+    fun acousticSpans(t: BlendAnalysis): List<BlendVocalTiming.Span> {
+        if (t.version < 2 || !(t.beatMs > 0)) return emptyList()
+        val b = t.bars
+        val n = minOf(b.mid.size, b.energy.size, b.low.size, b.onsets.size)
+        var first = 0
+        return buildList {
+            for (i in 0..n) {
+                if (i < n && b.mid[i] >= 0.62 && b.energy[i] >= 0.25 &&
+                    b.mid[i] >= b.low[i] + 0.12 && b.onsets[i] <= 0.82) continue
+                if (i - first >= 2) {
+                    val start = maxOf(0.0, t.startMs, BlendPlanner.barTime(t, first))
+                    val end = minOf(t.durationMs, t.endMs, BlendPlanner.barTime(t, i))
+                    if (end > start) add(BlendVocalTiming.Span(start, end, BlendVocalTiming.Role.MAIN))
+                }
+                first = i + 1
+            }
+        }
+    }
+
     fun reliableSpans(cues: BlendVocalTiming?, duration: Double): List<BlendVocalTiming.Span> {
         if (cues == null || cues.confidence !in 0.75..1.0) return emptyList()
         return cues.spans.filter { it.startMs >= 0 && it.startMs < it.endMs && it.endMs <= duration }

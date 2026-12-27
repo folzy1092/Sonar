@@ -10,7 +10,7 @@
 import { cutFactor } from './sections'
 import { overlapKey } from './local-key'
 import { localSync } from './pulse'
-import { bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
+import { acousticSpans, bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
 import { ECHO_DRY_FADE_BARS } from './curves'
 export { ECHO_DRY_FADE_BARS } from './curves'
 import type { BlendAnalysis } from './analysis'
@@ -129,6 +129,7 @@ interface Pair {
   b: BlendAnalysis
   opts: PlanOpts
   voice: ReturnType<typeof voiceContext>
+  voiceWeight: number
   lastWordEnd: number
   firstWord?: number
   vocalPickup: boolean
@@ -200,7 +201,8 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     a,
     b,
     opts,
-    voice: voiceContext(voicesA, voicesB),
+    voice: voiceContext(voicesA.length ? voicesA : acousticSpans(a), voicesB.length ? voicesB : acousticSpans(b)),
+    voiceWeight: (voicesA.length ? 1 : 0.4) * (voicesB.length ? 1 : 0.4),
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     firstWord,
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
@@ -449,7 +451,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   }
   if (auto && p.voice.a.length && p.voice.b.length) {
     const conflict = vocalOverlap(result, p.voice, barMs(a), barMs(b), opts.heldTempo)
-    parts.vocal = 1 / (1 + 2 * conflict)
+    parts.vocal = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
   }
   const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
   result.score = round(total / WEIGHT_SUM, 4)

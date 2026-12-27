@@ -357,6 +357,7 @@ struct BlendPair {
     let a: BlendAnalysis
     let b: BlendAnalysis
     let opts: PlanOpts
+    let voiceWeight: Double
     let voiceA: BlendPlanner.SpanIndex
     let lastWordEnd: Double
     let voiceB: BlendPlanner.SpanIndex
@@ -380,10 +381,13 @@ struct BlendPair {
         self.a = a
         self.b = b
         self.opts = opts
-        voiceA = .init(BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs))
-        lastWordEnd = voiceA.spans.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
-        voiceB = .init(BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs))
-        let first = voiceB.spans.first { $0.role == .main }?.startMs
+        let wordsA = BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs)
+        let wordsB = BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs)
+        voiceWeight = (wordsA.isEmpty ? 0.4 : 1.0) * (wordsB.isEmpty ? 0.4 : 1.0)
+        voiceA = .init(wordsA.isEmpty ? BlendPlanner.acousticSpans(a) : wordsA)
+        voiceB = .init(wordsB.isEmpty ? BlendPlanner.acousticSpans(b) : wordsB)
+        lastWordEnd = wordsA.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
+        let first = wordsB.first { $0.role == .main }?.startMs
         firstWord = first
         // До первого слова нужно 250 мс на часах. При ускорении B запас в файле больше.
         vocalPickup = opts.type == .auto && (first.map { $0 - BlendPlanner.barTime(b, 0) < 250 * opts.rateB } ?? false)

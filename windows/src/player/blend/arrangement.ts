@@ -15,6 +15,26 @@ export function reliableSpans(cues: VocalTiming | undefined, duration: number) {
 
 type Spans = ReturnType<typeof reliableSpans>
 
+// Относительные полосы v2 не отличают голос от солирующего инструмента.
+// Два соседних такта с выраженной серединой дают только слабую подсказку для оценки.
+export function acousticSpans(t: BlendAnalysis): Spans {
+  const spans: Spans = []
+  if (t.version < 2 || !(t.beatMs > 0)) return spans
+  const { mid, low, energy, onsets } = t.bars
+  let first = 0
+  for (let i = 0; i <= mid.length; i++) {
+    if (i < mid.length && mid[i] >= 0.62 && energy[i] >= 0.25 &&
+        mid[i] >= low[i] + 0.12 && onsets[i] <= 0.82) continue
+    if (i - first >= 2) {
+      const startMs = Math.max(0, t.startMs, t.firstBeatMs + (t.downbeat + 4 * first) * t.beatMs)
+      const endMs = Math.min(t.durationMs, t.endMs, t.firstBeatMs + (t.downbeat + 4 * i) * t.beatMs)
+      if (endMs > startMs) spans.push({ startMs, endMs, role: 'main' })
+    }
+    first = i + 1
+  }
+  return spans
+}
+
 // Вокальные строки могут лежать друг на друге. Префикс максимальных окончаний
 // монотонен даже для длинной реплики с короткими бэками внутри неё.
 export function spanIndex(spans: Spans) {
