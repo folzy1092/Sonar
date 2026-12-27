@@ -552,6 +552,79 @@ def seed_startup(page, db):
     return expected
 
 
+def cover_contrast(page, mode, glass):
+    """Измеряем выбранные плеером цвета на обоих краях яркости фона окна."""
+    page.wait_for_function("""([light,glass])=>{
+      const root=document.documentElement
+      return root.classList.contains('light')===light && root.classList.contains('glass')===glass &&
+        !root.classList.contains('neutral-cover') && document.querySelector('.open-full img.loaded') &&
+        !!root.style.getPropertyValue('--bg')
+    }""", arg=[mode == "light", glass])
+    values = page.evaluate("""async () => {
+      const root=document.documentElement, style=getComputedStyle(root)
+      const title=document.querySelector('.side h1[data-fx-title]')
+      const artist=document.querySelector('.side .head p.artist')
+      const canvas=document.createElement('canvas')
+      canvas.width=canvas.height=1
+      const g=canvas.getContext('2d',{willReadFrequently:true})
+      const rgb=(...layers)=>{
+        g.clearRect(0,0,1,1)
+        for(const layer of layers){g.fillStyle=layer;g.fillRect(0,0,1,1)}
+        return [...g.getImageData(0,0,1,1).data]
+      }
+      const luminance=color=>{
+        const [r,g,b]=color.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+        return .2126*r+.7152*g+.0722*b
+      }
+      const bg=style.getPropertyValue('--bg')
+      const ratio=el=>Math.min(...['black','white'].map(base=>{
+        const a=luminance(rgb(base,bg)), b=luminance(rgb(base,bg,getComputedStyle(el).color))
+        return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)
+      }))
+      return {bg:rgb(bg),accent:rgb(style.getPropertyValue('--accent')),title:ratio(title),artist:ratio(artist)}
+    }""")
+    assert (values["bg"][-1] < 255) == glass, values
+    assert values["title"] >= 4.5 and values["artist"] >= 4.5, values
+    return values
+
+
+def installed_palette(page, folder):
+    for title, color in [("Amber", "#c54922"), ("Blue", "#1466be")]:
+        fixture(page, folder, title, color)
+    invoke(page, "local_rescan")
+    assert {"Amber", "Blue"} <= {t["title"] for t in invoke(page, "local_tracks")}
+    settings = invoke(page, "all_settings")
+    patch = {"appearance.cover_theme": True, "appearance.tint": "full", "appearance.cover_strength": "strong",
+             "appearance.animations": False, "appearance.opacity": 80}
+    defaults = {**patch, "appearance.animations": True, "appearance.mode": "dark", "appearance.glass": False}
+    try:
+        for key, value in patch.items():
+            invoke(page, "set_setting", key=key, value=value)
+        for mode in ("dark", "light"):
+            for glass in (False, True):
+                key = f"WIN-A05-{mode}-{'glass' if glass else 'solid'}"
+                with check(page, key):
+                    invoke(page, "set_setting", key="appearance.mode", value=mode)
+                    invoke(page, "set_setting", key="appearance.glass", value=glass)
+                    page.reload(wait_until="domcontentloaded")
+                    page.locator(".stage").wait_for(timeout=20000)
+                    page.locator("#splash").wait_for(state="detached")
+                    samples = []
+                    for title in ("Amber", "Blue"):
+                        page.locator('button[data-onboard-tip="library"]').click()
+                        page.get_by_role("button", name=re.compile("^(Все файлы|All files)$")).click()
+                        page.locator("#tracks .title").filter(has_text=title).click()
+                        page.locator('button[data-onboard-tip="player"]').click()
+                        expect(page.locator(".side h1[data-fx-title]")).to_have_text(title)
+                        samples.append(cover_contrast(page, mode, glass))
+                        page.screenshot(path=OUT / f"{key}-{title}.png")
+                    assert samples[0]["accent"] != samples[1]["accent"], samples
+                    report["checks"][key] = samples
+    finally:
+        for key, default in defaults.items():
+            invoke(page, "set_setting", key=key, value=settings.get(key, default))
+
+
 def installed_icon(exe):
     """Содержимое ресурса установленного EXE сверяем с ICO этой сборки."""
     source = Path(__file__).resolve().parents[1] / "src-tauri" / "icons" / "icon.ico"
@@ -708,6 +781,8 @@ def run():
                     inspect_window(page, root)
                     with check(page, "WIN-A04"):
                         report["checks"]["WIN-A04"] = legacy_icon(page, exe)
+                    with check(page, "WIN-A05"):
+                        installed_palette(page, root / "Music")
                     expected = seed_startup(page, db)
                     invoke(page, "set_tray_mode", on=False)
                     with page.expect_event("close", timeout=12000):
