@@ -47,6 +47,9 @@ checks = {
         "guard checkRenderAccess() else { return }" in section(e, "func pollRender()", "func loadRenderPeer(") and
         "guard checkRenderAccess() else { return }" in section(e, "func resumeRender()", "func rememberRoute()") and
         "self?.checkRenderAccess()" in section(e, "private func observeSubscription()", "private func observeSettings()"),
+    "plain peer waits until EOF after failed handoff or protected pause":
+        section(e, "func startPlain(", "func promoteRender(").index("if !atEnd && blend.needsSingleDeckFallback(a.file.ref, b.file.ref, on: a)") <
+        section(e, "func startPlain(", "func promoteRender(").index("plainNext = nil"),
     "peer and promotion admit only same current Dev account":
         peer.count("renderAccess.permits(account: account)") == 2 and
         "renderAccess.permits(account: account)" in section(e, "func startPlain(", "func promoteRender(") and

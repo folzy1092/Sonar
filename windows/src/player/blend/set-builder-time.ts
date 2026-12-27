@@ -6,7 +6,7 @@ import { curvesFor } from './curves'
 import { preferForPair, type PairBinding } from './pair-feedback'
 import { barMs, plan, type BlendKind, type TransitionPlan } from './planner'
 import { buildSet, isJump, type SetCurve, type SetResult } from './set-builder'
-import type { VocalTiming } from './tail'
+import { fallbackOverlapMs, protectedPauseEnd, type VocalTiming } from './tail'
 import type { EnergyEdit } from './set-builder-energy'
 import { energyOrder, rankInOrder } from './set-builder-slots'
 import { streamExtent } from '../truncated'
@@ -68,6 +68,10 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
   let plans = plan(a, b, input).filter(fits)
   if (!plans.length && input.timing && input.timing.mode !== 'cutLimit') {
     plans = plan(a, b, { ...input, timing: { mode: 'cutLimit' } }).filter(fits)
+    if (settings.type === 'auto' && input.timing.mode === 'auto') {
+      const pause = protectedPauseEnd(a)
+      if (pause !== undefined) plans = plans.filter(p => p.outMs >= pause)
+    }
   }
   if (!plans.length) return
   const binding = settings.type === 'auto' && settings.timing?.mode !== 'startBefore'
@@ -143,8 +147,11 @@ async function measure(
     const dry = track.durationMs / track.rate
     const blend = previous && await transition(previous, track, cursor, opts)
     // player.maybeCrossfade: отрезки короче 20 с играют до конца, запасная длина в секундах на часах.
-    const fallback = !blend && previous && previous.durationMs >= 20_000 && dry > opts.crossfadeMs
-      ? Math.min(opts.crossfadeMs, (previous.durationMs - cursor) / previous.rate) : 0
+    const pause = !blend && previous?.analysis && opts.settings.type === 'auto' && opts.settings.timing?.mode === 'auto'
+      ? protectedPauseEnd(previous.analysis) : undefined
+    const fallback = !blend && previous && (pause === undefined || previous.durationMs - pause > 12_300 * previous.rate)
+      ? Math.min(fallbackOverlapMs(opts.crossfadeMs, previous.durationMs, previous.rate, track.durationMs, track.analysis),
+          (previous.durationMs - cursor) / previous.rate) : 0
     const delta = blend?.deltaMs ?? dry - fallback
     if (!(delta > 0)) continue
     const length = result.durationMs + delta
@@ -162,9 +169,7 @@ async function measure(
       const from = previous.ref, to = track.ref
       result.points.push(blend
         ? { from, to, kind: blend.kind, outMs: blend.outMs, inMs: blend.inMs, overlapMs: blend.overlapMs }
-        : fallback > 0
-          ? { from, to, kind: 'crossfade', outMs: Math.max(0, previous.durationMs - fallback * previous.rate), inMs: 0, overlapMs: fallback }
-          : { from, to, kind: 'unknown' })
+        : { from, to, kind: 'crossfade', outMs: Math.max(0, previous.durationMs - fallback * previous.rate), inMs: 0, overlapMs: fallback })
     }
     if (previous && !blend) result.fallbacks++
     result.overlapMs += blend?.overlapMs ?? fallback

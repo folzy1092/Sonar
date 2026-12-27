@@ -5353,6 +5353,8 @@ private extension PlaybackEngine {
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: b.file.ref), b.validateAuthorization(), !b.stream.failed.load(ordering: .acquiring)
         else { cancelPlain(); return false }
+        // После отказа перехода или перед авторской паузой оставляем готовую B до конца A.
+        if !atEnd && blend.needsSingleDeckFallback(a.file.ref, b.file.ref, on: a) { return false }
         let left = (a.duration - a.currentTime) / Double(max(a.actualRate, 0.5))
         let span = Fades.overlapSpan(seconds: overlapSec, outgoing: duration, incoming: b.duration)
         guard atEnd || (span > 0 && left <= span) else { return false }

@@ -12,6 +12,7 @@ import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
+import { fallbackOverlapMs } from './blend/tail'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { addLowCorrection } from './blend/low-mix'
@@ -2003,10 +2004,8 @@ class Player {
     // Как на телефонах, короткая запись не должна целиком уйти на кроссфейд.
     // До загрузки личной скорости B учитываем максимум 2×. Краевую тишину не считаем музыкой.
     const analysis = this.blendAnalysisOf(next.ref)
-    const material = analysis && analysis.endMs > analysis.startMs ? analysis.endMs - analysis.startMs : Infinity
-    const incoming = Math.min(next.duration_ms > 0 ? next.duration_ms : Infinity, material)
-    const span = Math.min(requested, dur / (3 * heard), incoming / 6)
-    if (span < 100) return // очень короткая вставка переходит по штатному ended
+    const span = fallbackOverlapMs(requested, dur, heard, next.duration_ms, analysis)
+    if (!span) return // очень короткая вставка переходит по штатному ended
     const left = (dur - ms) / heard
     if (left < span + 6000 && this.warmedFor !== next.ref) {
       this.warmedFor = next.ref

@@ -169,3 +169,16 @@ it('G05 · замена считает превышение, не добавля
     } else expect(result.nextMs).toBeNull()
   }
 })
+
+it('G07 · резервные точки не срезают авторскую паузу и не перекрывают весь джингл', async () => {
+  const a = row(1, 180000, 1, 120)
+  const b = row(2, 30000)
+  const predict = (x: TimedTrack, y: TimedTrack) => timeSet([x,y], 'flat', 0, { ...options, order:[x.ref,y.ref] })
+  a.analysis!.sections = [{ bar:80, role:'break', confidence:.9 }, { bar:87, role:'outro', confidence:.9 }]
+  const kept = await predict(a,b)
+  expect(kept.overlapMs).toBe(0)
+  expect(kept.points[0]).toMatchObject({ kind:'crossfade', outMs:180000, inMs:0, overlapMs:0 })
+  expect((await predict(row(1), row(2,400))).overlapMs).toBe(0)
+  expect((await predict(row(1), row(2,1200))).overlapMs).toBe(200)
+  expect((await predict(row(1), row(2,30000))).overlapMs).toBe(5000)
+})

@@ -133,6 +133,15 @@ export function rhythmicEntries(a: BlendAnalysis): (number | undefined)[] {
   return result
 }
 
+/** Согласовано для воспроизведения и сохранённого прогноза. Скорость второй записи может быть до 2×. */
+export function fallbackOverlapMs(requested: number, duration: number, rate: number,
+  incoming: number, analysis?: BlendAnalysis | null) {
+  if (duration < 20_000 || !(rate > 0)) return 0
+  const material = analysis && analysis.endMs > analysis.startMs ? analysis.endMs - analysis.startMs : Infinity
+  const span = Math.min(requested, duration / (3 * rate), Math.min(incoming > 0 ? incoming : Infinity, material) / 6)
+  return span >= 100 ? span : 0
+}
+
 /** Внутренняя пауза подтверждена возвратом музыки. Тишина на краю файла сама по себе не пауза. */
 export function protectedPauseEnd(a: BlendAnalysis): number | undefined {
   if (!a.gridStable || !a.sections) return
