@@ -146,6 +146,12 @@ final class ConversationDrafts {
     private var owner: String?
     private var entries: [Key: MessageDraft] = [:]
 
+    func discard(_ key: Key) {
+        guard let entry = entries.removeValue(forKey: key) else { return }
+        entry.text = ""
+        entry.track = nil
+    }
+
     func current(_ key: Key) -> MessageDraft {
         draft(key, owner: AccountStore.shared.user?.id, session: AccountStore.shared.sessionStamp)
     }
@@ -186,6 +192,64 @@ final class DMStore {
     @ObservationIgnored private var runners = 0
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var accountEpoch: UInt64 = 0
+    @ObservationIgnored private var ownerSession: AccountStore.SessionStamp?
+    @ObservationIgnored private var revisions = [String: UInt64]()
+    @ObservationIgnored private let overrideClient: APIClient?
+    @ObservationIgnored private let contacts: FriendsStore?
+    @ObservationIgnored private let drafts: ConversationDrafts
+    private(set) var unavailable = Set<String>()
+
+    init(client: APIClient? = nil, contacts: FriendsStore? = nil, drafts: ConversationDrafts = .shared) {
+        self.overrideClient = client
+        self.contacts = contacts
+        self.drafts = drafts
+    }
+
+    private func discard(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            revisions[id, default: 0] &+= 1
+            unavailable.insert(id)
+            history[id] = nil
+            serverUnread[id] = nil
+            refreshPending.remove(id)
+            if openThread == id { openThread = nil }
+            drafts.discard(.direct(id))
+        }
+        names = names.filter { name, _ in !threads.contains { ids.contains($0.id) && $0.peer == name } }
+        threads.removeAll { ids.contains($0.id) }
+        messages.removeAll { ids.contains($0.threadID) }
+    }
+
+    /// Сокет мог пропустить смену доступа. Только отказ чтения закрывает диалог.
+    /// Запрет отправки или отсутствие сообщения требуют сверки с сервером.
+    private func lostAccess(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let peers = Set(threads.filter { ids.contains($0.id) }.compactMap(\.peer))
+        discard(ids)
+        for peer in peers { (contacts ?? (overrideClient == nil ? .shared : nil))?.socialChanged(peer) }
+    }
+
+    private func denied(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return false }
+        return api.status == 403 || api.status == 404
+    }
+
+    func clearPeer(_ peer: String) {
+        resetIfOtherAccount()
+        listLoad.reset()
+        lastError = nil
+        discard(Set(threads.filter { $0.peer.map(FriendsCore.cleanNick) == peer }.map(\.id)))
+    }
+
+    private struct Check: Equatable {
+        let session: AccountStore.SessionStamp
+        let revision: UInt64
+    }
+
+    private func check(_ id: String) -> Check {
+        Check(session: AccountStore.shared.sessionStamp, revision: revisions[id] ?? 0)
+    }
 
     private struct ThreadWire: Decodable {
         var id: String
@@ -243,6 +307,7 @@ final class DMStore {
     var me: String { AccountStore.shared.user?.username ?? "" }
 
     private var client: APIClient? {
+        if let overrideClient, !OfflineFlag.isOn { return overrideClient }
         guard !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken else { return nil }
         return APIClient(base: base, token: token)
     }
@@ -256,8 +321,12 @@ final class DMStore {
     }
 
     /// Другой аккаунт — ленты прошлого не показываем.
-    private func resetIfOtherAccount() {
-        guard owner != me else { return }
+    func resetIfOtherAccount() {
+        let current = AccountStore.shared.sessionStamp
+        guard owner != me || ownerSession != current else { return }
+        ownerSession = current
+        unavailable = []
+        revisions = [:]
         // При первом открытии прямо из профиля экран уже выбрал тред; сбрасываем только выбор прошлого владельца.
         if !owner.isEmpty { openThread = nil }
         lastError = nil
@@ -280,9 +349,14 @@ final class DMStore {
         resetIfOtherAccount()
         guard let client else { return }
         let account = owner
+        let session = ownerSession
         let ticket = listLoad.begin()
         let reply = try? await client.send("GET", "dm/threads", as: ThreadsBody.self)
-        guard !Task.isCancelled, available, me == account, listLoad.finish(ticket, success: reply != nil), let r = reply else { return }
+        guard !Task.isCancelled, available, session == AccountStore.shared.sessionStamp, me == account, listLoad.finish(ticket, success: reply != nil), let r = reply else { return }
+        let returned = Set(r.threads.map(\.id))
+        lostAccess(Set(threads.map(\.id)).subtracting(returned))
+        unavailable.subtract(returned)
+        names = [:]
         for th in r.threads { if let p = th.peer { names[p.username] = p.displayName.isEmpty ? p.username : p.displayName } }
         threads = r.threads.map { DMThread(id: $0.id, peer: $0.peer?.username, roomID: $0.roomID, peerReadAt: $0.peerReadAt, myReadAt: $0.myReadAt) }
         serverUnread = Dictionary(uniqueKeysWithValues: r.threads.map { ($0.id, $0.unread ?? 0) })
@@ -294,6 +368,8 @@ final class DMStore {
 
     func loadThread(_ id: String, older: Bool = false) async {
         resetIfOtherAccount()
+        guard !unavailable.contains(id) else { return }
+        let ticket = check(id)
         let previous = history[id]
         if older && previous?.more != true { return }
         guard let client else { return }
@@ -309,8 +385,17 @@ final class DMStore {
         }
         let epoch = accountEpoch
         let query = older ? previous.map { [("before", String($0.first.sentAt)), ("before_id", $0.first.id)] } ?? [] : []
-        guard let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", query: query, as: MessagesBody.self),
-              !Task.isCancelled, available, owner == me, epoch == accountEpoch else { return }
+        let page: MessagesBody
+        do {
+            page = try await client.send("GET", "dm/threads/\(path(id))/messages", query: query, as: MessagesBody.self)
+        } catch {
+            if check(id) == ticket, denied(error) {
+                listLoad.reset()
+                lostAccess([id])
+            }
+            return
+        }
+        guard !Task.isCancelled, available, owner == me, epoch == accountEpoch, check(id) == ticket else { return }
         if let first = page.messages.first?.model, let last = page.messages.last?.model {
             let more = page.hasOlder ?? (page.messages.count == 50)
             let unreadBefore = page.unreadBefore ?? more
@@ -332,9 +417,16 @@ final class DMStore {
 
     func open(_ username: String) async throws -> String {
         guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
+        resetIfOtherAccount()
+        let friends = contacts ?? .shared
+        let expected = friends.scope
         let r = try await client.send("POST", "dm/threads", body: OpenBody(username: FriendsCore.cleanNick(username)), as: OpenReply.self)
+        guard !Task.isCancelled, expected == friends.scope else { throw CancellationError() }
         openThread = r.id
         await load()
+        guard !Task.isCancelled, expected == friends.scope, openThread == r.id, !unavailable.contains(r.id),
+              threads.contains(where: { $0.id == r.id && $0.peer.map(FriendsCore.cleanNick) == FriendsCore.cleanNick(username) })
+        else { if openThread == r.id { openThread = nil }; throw CancellationError() }
         return r.id
     }
 
@@ -349,40 +441,53 @@ final class DMStore {
     func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?, id: String = DMWire.clientID()) async -> Bool {
         guard let client else { return false }
         resetIfOtherAccount()
-        let session = AccountStore.shared.sessionStamp
+        guard !unavailable.contains(thread) else { return false }
+        let expected = check(thread)
         let draft = DMMessage(id: id, threadID: thread, from: me, text: text, attachments: attachments,
                               replyTo: replyTo, sentAt: Int(Date().timeIntervalSince1970 * 1000), editedAt: nil, deleted: false)
         messages = DMWire.upsert(messages, draft)
         do {
             let saved = try await Self.post(.init(id: id, text: text, attachments: attachments),
                                             path: path(thread), replyTo: replyTo, client: client)
-            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
+            guard expected == check(thread), draft.from == me else { return false }
             messages = DMWire.upsert(messages, saved.model)
             return true
         } catch {
-            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
+            guard expected == check(thread), draft.from == me else { return false }
             messages.removeAll { $0 == draft }
+            if denied(error) { await loadThread(thread) }
+            guard expected == check(thread) else { return false }
             if !Task.isCancelled { lastError = error.localizedDescription }
             return false
         }
     }
 
     func edit(_ msg: DMMessage, text: String) async {
-        guard let client else { return }
+        guard let client, !unavailable.contains(msg.threadID) else { return }
+        let expected = check(msg.threadID)
         do {
             let saved = try await client.send("PATCH", "dm/messages/\(path(msg.id))", body: EditBody(text: text), as: DMWireMessage.self)
+            guard check(msg.threadID) == expected, saved.threadID == msg.threadID else { return }
             messages = DMWire.upsert(messages, saved.model)
         } catch {
+            guard check(msg.threadID) == expected else { return }
+            if denied(error) { await loadThread(msg.threadID) }
+            guard check(msg.threadID) == expected else { return }
             lastError = error.localizedDescription
         }
     }
 
     func delete(_ msg: DMMessage) async {
-        guard let client else { return }
+        guard let client, !unavailable.contains(msg.threadID) else { return }
+        let expected = check(msg.threadID)
         do {
             let saved = try await client.send("DELETE", "dm/messages/\(path(msg.id))", as: DMWireMessage.self)
+            guard check(msg.threadID) == expected, saved.threadID == msg.threadID else { return }
             messages = DMWire.upsert(messages, saved.model)
         } catch {
+            guard check(msg.threadID) == expected else { return }
+            if denied(error) { await loadThread(msg.threadID) }
+            guard check(msg.threadID) == expected else { return }
             lastError = error.localizedDescription
         }
     }
@@ -390,10 +495,19 @@ final class DMStore {
     func read(_ thread: String) async {
         guard let client, let page = history[thread], !page.unreadBefore,
               page.last.sentAt > (threads.first { $0.id == thread }?.myReadAt ?? 0) else { return }
-        let epoch = accountEpoch
-        guard let result = try? await client.send("POST", "dm/threads/\(path(thread))/read",
-                                                  body: ReadBody(at: page.last.sentAt), as: ReadReply.self),
-              owner == me, epoch == accountEpoch else { return }
+        let epoch = accountEpoch, expected = check(thread)
+        let result: ReadReply
+        do {
+            result = try await client.send("POST", "dm/threads/\(path(thread))/read",
+                                           body: ReadBody(at: page.last.sentAt), as: ReadReply.self)
+        } catch {
+            if expected == check(thread), denied(error) {
+                listLoad.reset()
+                lostAccess([thread])
+            }
+            return
+        }
+        guard owner == me, epoch == accountEpoch, expected == check(thread) else { return }
         threads = threads.map { var th = $0; if th.id == thread { th.myReadAt = max(th.myReadAt, result.at) }; return th }
         serverUnread[thread] = messages.lazy.filter { $0.threadID == thread && $0.from != self.me && !$0.deleted && $0.sentAt > result.at }.count
     }
@@ -512,11 +626,12 @@ final class DMStore {
     private struct LiveEvent: Decodable {
         var type: String
         var message: DMWireMessage?
+        var peer: String?
         var threadID: String?
         var user: String?
         var at: Int?
         enum CodingKeys: String, CodingKey {
-            case type, message, user, at
+            case type, message, user, at, peer
             case threadID = "thread_id"
         }
     }
@@ -524,7 +639,7 @@ final class DMStore {
     private struct InboxEvent: Decodable { var item: InboxItem }
     private struct EventKind: Decodable { var type: String }
 
-    private func handle(_ data: Data) {
+    func handle(_ data: Data) {
         // групповые чаты (COMMUNITY Э6) — тем же сокетом; разбираем их до `LiveEvent`: у группового сообщения нет
         // `thread_id`, и разбор как ЛС падал бы целиком — событие терялось
         guard let kind = try? JSONDecoder().decode(EventKind.self, from: data) else { return }
@@ -539,15 +654,20 @@ final class DMStore {
         }
         guard let ev = try? JSONDecoder().decode(LiveEvent.self, from: data) else { return }
         switch ev.type {
+        case "social.changed":
+            guard let peer = ev.peer, FriendsCore.validNick(peer) else { return }
+            (contacts ?? .shared).socialChanged(peer)
         case "dm.message", "dm.edit", "dm.delete":
             guard let m = ev.message?.model else { return }
-            let known = threads.contains(where: { $0.id == m.threadID })
+            guard !unavailable.contains(m.threadID), threads.contains(where: { $0.id == m.threadID }) else {
+                Task { await load() }
+                return
+            }
             messages = DMWire.upsert(messages, m)
             if ev.type == "dm.message", m.from != me {
                 serverUnread[m.threadID, default: 0] += 1
-                if known, openThread == m.threadID { Task { await loadThread(m.threadID) } }
+                if openThread == m.threadID { Task { await loadThread(m.threadID) } }
             }
-            if !known { Task { await load() } }
         case "dm.read":
             guard let id = ev.threadID, ev.user != me, let at = ev.at else { return }
             threads = threads.map { var th = $0; if th.id == id { th.peerReadAt = max(th.peerReadAt, at) }; return th }

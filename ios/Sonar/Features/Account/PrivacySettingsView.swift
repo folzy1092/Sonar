@@ -48,6 +48,14 @@ struct PrivacySettingsView: View {
                     SystemChoiceRow(icon: icon(row.key), title: t(row.title), subtitle: t(row.hint),
                                     options: audiences, selection: audience(row.key))
                 }
+                RowDivider()
+                NavigationLink {
+                    ProfilePreviewView()
+                } label: {
+                    SystemRow(title: t("Как видят мой профиль"),
+                              subtitle: FriendsStore.Viewer.allCases.map { t($0.title) }.joined(separator: " · "), chevron: true)
+                }
+                .buttonStyle(PressableStyle(scale: 0.99))
             }
             .cascade(1)
             SystemSection(title: t("Комнаты и сообщения"), footer: t("Кто может писать, звать в комнату и видит её")) {

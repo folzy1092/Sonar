@@ -168,7 +168,17 @@ final class Router {
 
     private(set) var toastActions: [ToastAction] = []
 
-    func say(_ text: String, seconds: Double = FallbackNotice.otherSeconds, actions: [ToastAction] = []) {
+    private var socialPeer: String?
+    private var roomInvitation = false
+
+    func clearNotice(for peer: String? = nil) {
+        guard let socialPeer, peer == nil || peer == socialPeer || roomInvitation else { return }
+        hideToast()
+    }
+
+    func say(_ text: String, seconds: Double = FallbackNotice.otherSeconds, actions: [ToastAction] = [], social: String? = nil, invitation: Bool = false) {
+        roomInvitation = invitation
+        socialPeer = social.map(FriendsCore.cleanNick)
         toastTask?.cancel()
         withAnimation(Motion.spring) {
             toast = text

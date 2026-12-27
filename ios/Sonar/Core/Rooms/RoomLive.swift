@@ -244,6 +244,8 @@ final class RoomLive {
     private(set) var entry: Entry?
     private(set) var joining: RoomInvite?
     private(set) var invites: [RoomInvite] = []
+    private var verifyMembership: String?
+    private var checkInvitations = false
     private(set) var suggestions: [RoomSuggestion] = []
     private(set) var limit = RoomLimit.standard
     /// Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния.
@@ -357,7 +359,11 @@ final class RoomLive {
     /// Часы сервера сейчас (по лучшему из пингов).
     func now() -> Int { RoomSync.serverTime(localNow: deps.localNow(), clock: clock) }
 
-    private func say(_ text: String, actions: [RoomToastAction] = []) {
+    static private(set) var toastPeer: String?
+
+    private func say(_ text: String, actions: [RoomToastAction] = [], peer: String? = nil) {
+        Self.toastPeer = peer
+        defer { Self.toastPeer = nil }
         deps.say(text, actions)
     }
 
@@ -368,6 +374,7 @@ final class RoomLive {
         clear()
         leaving = nil
         invites = []
+        checkInvitations = false
         dismissed = []
         limitLoaded = false
         limit = .standard
@@ -398,6 +405,7 @@ final class RoomLive {
         blendRequest = nil
         busy = false
         roomId = nil
+        verifyMembership = nil
         confirmed = nil
         room = nil
         suggestions = []
@@ -682,17 +690,33 @@ final class RoomLive {
         if suggestions.contains(where: { $0.by == by && $0.ref == ref }) { return }
         suggestions = Array((suggestions + [RoomSuggestion(by: by, ref: ref)]).suffix(Self.suggestionsMax))
         requestCards([ref])
-        say(t("{name} предлагает трек в комнату", ["name": nameOf(by)]))
+        say(t("{name} предлагает трек в комнату", ["name": nameOf(by)]), peer: by)
     }
 
     private func onInvite(roomId id: String, from: String) {
         dismissed.remove(id)
         let invitation = RoomInvite(roomId: id, from: from)
+        if checkInvitations {
+            let account = owner, epoch = roomEpoch
+            Task { [weak self] in
+                guard let self, self.stillOwner, self.owner == account, self.roomEpoch == epoch else { return }
+                await self.load()
+                guard self.stillOwner, self.owner == account, self.roomEpoch == epoch,
+                      self.invites.contains(invitation) else { return }
+                self.showInvite(invitation)
+            }
+        } else {
+            showInvite(invitation)
+        }
+    }
+
+    private func showInvite(_ invitation: RoomInvite) {
+        let id = invitation.roomId, from = invitation.from
         if let index = invites.firstIndex(where: { $0.roomId == id }) { invites[index] = invitation }
         else { invites.append(invitation) }
         let text = t("{name} зовёт тебя в комнату", ["name": from])
         // Карточка остаётся в списке. Действие уведомления не должно выводить из другой комнаты.
-        guard roomId == nil, !busy, entry == nil else { return say(text) }
+        guard roomId == nil, !busy, entry == nil else { return say(text, peer: from) }
         let account = owner, epoch = roomEpoch
         say(text, actions: [RoomToastAction(label: t("Войти")) { [weak self] in
             Task {
@@ -703,7 +727,18 @@ final class RoomLive {
                       !self.screenIsOpen else { return }
                 Self.openHook?()
             }
-        }])
+        }], peer: from)
+    }
+
+    func clearPeer(_ name: String) {
+        listLoad.reset()
+        if room?.isMember(name) == true { verifyMembership = roomId }
+        // Позвать мог третий участник. Состав приглашённой комнаты известен только серверу.
+        checkInvitations = true
+        invites = []
+        entry = nil
+        joining = nil
+        suggestions.removeAll { FriendsCore.cleanNick($0.by) == name }
     }
 
     // MARK: REST
@@ -726,6 +761,14 @@ final class RoomLive {
         // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
         if let leaving, !mine.rooms.contains(where: { $0.id == leaving }) { self.leaving = nil }
         let open = mine.rooms.first { !$0.closed && $0.id != leaving }
+        // Если сокет пропустил room.state, после смены прав REST должен подтвердить членство.
+        if let id = verifyMembership, roomId == id {
+            verifyMembership = nil
+            guard mine.rooms.contains(where: { $0.id == id && $0.isMember(account) && !$0.closed }) else {
+                clear()
+                return
+            }
+        }
         if roomId == nil, room == nil, !busy, selection == deps.selection(), let open, open.isMember(account) {
             openRoom(open)
         } else if let id = roomId, let fresh = mine.rooms.first(where: { $0.id == id }) {

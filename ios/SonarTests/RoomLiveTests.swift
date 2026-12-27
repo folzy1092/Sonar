@@ -922,6 +922,47 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertNil(rig.live.removalTarget("host"))
     }
 
+    func testBlockOfRoomMemberInvalidatesInvitationFromThirdPerson() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig)
+        XCTAssertEqual(entry.invite.from, "lisa")
+        rig.live.clearPeer("bob")
+        XCTAssertNil(rig.live.entry)
+        XCTAssertTrue(rig.live.invites.isEmpty)
+        await rig.live.submitEntry(entry, password: "test")
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+        rig.live.receive(event(#"{"type":"room.invite","room_id":"r1","from":"lisa"}"#))
+        await settle()
+        XCTAssertNil(rig.live.entry)
+        XCTAssertTrue(rig.live.invites.isEmpty)
+        rig.invites = [RoomInvite(roomId: "r7", from: "sam")]
+        await rig.live.load()
+        XCTAssertEqual(rig.live.invites, rig.invites)
+    }
+
+    func testSocialRefreshWithoutSocketRestoresHostAndStopsDepartedGuest() async throws {
+        let initial = room(leader: "ann", members: ["ann", "sam"], playing: true, rev: 7)
+        let host = await joined(initial)
+        let guest = Rig()
+        guest.me = "ann"
+        guest.rooms = [initial]
+        await guest.live.load()
+        await settle()
+        let updated = try RoomCore.apply(initial, by: "ann", .leave, serverNow: 1000).get()
+        host.rooms = [updated]
+        guest.rooms = []
+        host.live.clearPeer("ann")
+        guest.live.clearPeer("sam")
+        await host.live.load()
+        await guest.live.load()
+        XCTAssertEqual(host.live.room?.leader, "host")
+        XCTAssertFalse(try XCTUnwrap(host.live.room).isMember("ann"))
+        XCTAssertNil(guest.live.room)
+        XCTAssertFalse(guest.live.effectivePlaying)
+        guest.live.receive(state(initial))
+        XCTAssertNil(guest.live.room)
+    }
+
     func testHostRemovesLeaderAndGuestStopsOnNewSnapshot() async throws {
         var initial = room(leader: "ann", members: ["ann", "sam"], playing: true, rev: 7)
         initial.djs = ["ann", "sam"]

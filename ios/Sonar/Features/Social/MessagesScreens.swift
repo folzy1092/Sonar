@@ -119,9 +119,13 @@ struct ThreadScreen: View {
                 }
                 .onAppear { if let id = feed.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
             }
-            composer
+            if thread != nil && !store.unavailable.contains(threadID) { composer }
         }
         .padding(.bottom, 90)
+        .onChange(of: store.unavailable.contains(threadID), initial: true) {
+            if store.unavailable.contains(threadID) { dismiss() }
+        }
+        .onChange(of: AccountStore.shared.sessionStamp) { dismiss() }
         .task {
             // свой цикл живых событий: экран списка при переходе сюда уходит и свой отменяет, а из профиля списка нет
             store.openThread = threadID
