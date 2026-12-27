@@ -8,6 +8,51 @@ use serde_json::{Value,json};
 
 pub(crate) const FIELDS:[&str;4]=["appearance.animations","audio.eq","audio.eq_enabled","audio.eq_presets"];
 const MAX:usize=64;
+const STYLE:&str="x.appearance_style";
+const SURFACE:&str="x.appearance_surface";
+const STYLE_KEYS:[&str;2]=[STYLE,SURFACE];
+
+// Таблица встроенных стилей общая с theme/style.ts. Настраиваемые стили и их имена не покидают v2.
+type Styles=std::collections::BTreeMap<String,Pairs>;
+fn presets()->&'static Styles {
+  static PRESETS:std::sync::OnceLock<Styles>=std::sync::OnceLock::new();
+  PRESETS.get_or_init(||serde_json::from_str(include_str!("../../src/theme/style-axes.json")).expect("built-in styles"))
+}
+
+fn applies(k:&str)->bool {
+  FIELDS.contains(&k) || k=="appearance.style" ||
+    k.strip_prefix("appearance.").is_some_and(|axis|presets()["classic"].contains_key(axis))
+}
+
+fn expand_style(extra:&Pairs)->Option<Pairs>{
+  let mut values=Pairs::new();
+  if let Some(style)=extra.get(STYLE) {
+    let axes=presets().get(style.as_str()?)?;
+    values.insert("appearance.style".into(),style.clone());
+    for (name,value) in axes { values.insert(format!("appearance.{name}"),value.clone()); }
+  }
+  if let Some(surface)=extra.get(SURFACE) {
+    if !codec::valid_wire("appearance.surface",surface) {return None}
+    values.insert("appearance.surface".into(),surface.clone());
+  }
+  Some(values)
+}
+
+fn export_style(current:&Pairs, saved:&Saved)->Pairs {
+  if STYLE_KEYS.iter().any(|k|saved.extra.contains_key(*k)){return Pairs::new()}
+  let mut result=Pairs::new();
+  let Some(surface)=current.get("appearance.surface") else {return result};
+  let Some(style)=current.get("appearance.style").and_then(Value::as_str) else {return result};
+  let Some(axes)=presets().get(style) else {return result};
+  let matches=axes.iter().all(|(k,v)|k=="surface" || current.get(&format!("appearance.{k}"))==Some(v));
+  let asked=saved.priority.iter().any(|k|STYLE_KEYS.contains(&k.as_str()));
+  // Повторный экспорт старого переносимого файла со стандартным видом не дополняем парой по умолчанию.
+  if !asked && !saved.priority.is_empty() && style=="classic" && surface=="classic" {return result}
+  if matches {result.insert(STYLE.into(),json!(style));}
+  result.insert(SURFACE.into(),surface.clone());
+  result
+}
+
 
 fn extension(k:&str, value:&Value)->bool {
   let Some((prefix,s))=k.split_once('.') else {return false};
@@ -64,10 +109,17 @@ fn load(c:&Connection,scope:&str)->Result<Data,Error>{
 
 fn encode(current:&Pairs, saved:&Saved)->Result<Vec<u8>,Error>{
   let mut fields=saved.extra.clone();
-  for key in saved.priority.iter().map(String::as_str).chain(FIELDS) {
-    if fields.len()==MAX {break}
-    if FIELDS.contains(&key) && let Some(v)=current.get(key){fields.insert(key.into(),v.clone());}
+  let style=export_style(current,saved);
+  for key in &saved.priority {
+    let value=if FIELDS.contains(&key.as_str()){current.get(key)}else{style.get(key)};
+    if let Some(v)=value {fields.insert(key.clone(),v.clone());}
   }
+  if fields.len()>MAX{return Err(Error::TooLarge)}
+  for key in FIELDS {
+    if fields.len()==MAX {break}
+    if let Some(v)=current.get(key){fields.insert(key.into(),v.clone());}
+  }
+  if fields.keys().chain(style.keys()).collect::<std::collections::BTreeSet<_>>().len()<=MAX {fields.extend(style);}
   let rows:Vec<_>=fields.iter().collect();
   let raw=serde_json::to_vec(&json!(["sonarprefs",3,"windows",rows])).map_err(|_|Error::Invalid)?;
   decode(&raw)?;
@@ -92,21 +144,31 @@ pub(crate) fn prepare(c:&Connection,scope:&str,user:&str,lang:Option<&str>,input
   let mut local=overlay::read(c,scope)?;
   let mut after=before.clone();
   if let Some(input)=input {
-    let (common,extra):(Pairs,Pairs)=input.into_iter().partition(|(k,_)|FIELDS.contains(&k.as_str()));
+    let (mut common,mut extra):(Pairs,Pairs)=input.into_iter().partition(|(k,_)|FIELDS.contains(&k.as_str()));
+    after.saved.priority=common.keys().cloned().collect();
+    if STYLE_KEYS.iter().any(|k|extra.contains_key(*k)) {
+      for k in STYLE_KEYS {after.saved.extra.remove(k);}
+      // Сохраняем неизвестную пару целиком: даже известная поверхность не меняет текущий вид.
+      if let Some(values)=expand_style(&extra) {
+        common.extend(values);
+        for k in STYLE_KEYS {
+          if extra.remove(k).is_some(){after.saved.priority.push(k.into());}
+        }
+      }
+    }
     let mut applied=codec::plan_import(&old,&common)?.allowed;
     applied.retain(|k,v|old.get(k)!=Some(v));
     let previous=local.iter().filter(|(k,_)|applied.contains_key(*k)).map(|(k,v)|(k.clone(),v.clone())).collect();
     local.extend(applied.clone());
-    after.saved.priority=common.keys().cloned().collect();
     after.saved.extra.extend(extra);
-    if after.saved.extra.len()+common.len()>MAX {return Err(Error::TooLarge)}
+    if after.saved.extra.len()+after.saved.priority.len()>MAX {return Err(Error::TooLarge)}
     after.undo=Some(Backup {previous:before.saved.clone(),local:previous,applied});
   } else if let Some(backup)=after.undo.take() {
     for (k,v) in backup.applied {
-      if !FIELDS.contains(&k.as_str()) || local.get(&k)!=Some(&v) {return Err(Error::Stale)}
+      if !applies(k.as_str()) || local.get(&k)!=Some(&v) {return Err(Error::Stale)}
       local.remove(&k);
     }
-    if backup.local.keys().any(|k|!FIELDS.contains(&k.as_str())) {return Err(Error::Invalid)}
+    if backup.local.keys().any(|k|!applies(k.as_str())) {return Err(Error::Invalid)}
     local.extend(backup.local);
     after.saved=backup.previous;
   }
@@ -116,6 +178,8 @@ pub(crate) fn prepare(c:&Connection,scope:&str,user:&str,lang:Option<&str>,input
   encode(&new,&after.saved)?;
   let mut rows=Vec::new();
   let mut keys=FIELDS.iter().map(|k|k.to_string()).collect::<std::collections::BTreeSet<_>>();
+  keys.insert("appearance.style".into());
+  keys.extend(presets()["classic"].keys().map(|k|format!("appearance.{k}")));
   keys.extend(before.saved.extra.keys().cloned());
   keys.extend(after.saved.extra.keys().cloned());
   for k in keys {
@@ -131,7 +195,7 @@ pub(crate) fn apply(c:&mut Connection,scope:&str,user:&str,lang:Option<&str>,pla
   let tx=db(c.transaction())?;
   if load(&tx,scope)?!=plan.before || overlay::snapshot(&tx,scope,user,lang)?!=plan.old {return Err(Error::Stale)}
   for (k,_,_) in &plan.rows {
-    if !FIELDS.contains(&k.as_str()){continue}
+    if !applies(k.as_str()){continue}
     if let Some(v)=plan.local.get(k) {
       if !codec::valid_wire(k,v){return Err(Error::Invalid)}
       db(tx.execute("INSERT OR REPLACE INTO settings_profile_overrides(scope,key,wire_json) VALUES (?1,?2,?3)",params![scope,k,v.to_string()]))?;
@@ -190,5 +254,87 @@ mod tests {
     let plan=prepare(&c,"A","u",None,Some(decode(FIXTURE).unwrap())).unwrap();
     overlay::apply(&mut c,"A","u",None,&Pairs::from([("audio.eq_enabled".into(),json!(false))])).unwrap();
     assert_eq!(apply(&mut c,"A","u",None,plan),Err(Error::Stale));
+  }
+
+  fn portable_style(style:&str,surface:&str)->Pairs {
+    let doc=json!(["sonarprefs",3,"ios",[[STYLE,style],[SURFACE,surface]]]);
+    decode(doc.to_string().as_bytes()).unwrap()
+  }
+
+  #[test]
+  fn builtins_have_valid_axes_and_preview_every_change_before_applying() {
+    let mut c=prepare_db();
+    let original=overlay::snapshot(&c,"A","u",None).unwrap();
+    let first=decode(&export(&c,"A",&original).unwrap()).unwrap();
+    assert_eq!(first[STYLE],"classic");
+    assert_eq!(first[SURFACE],"classic");
+    for (style,axes) in presets() {
+      assert_eq!(axes.len(),10);
+      let input=portable_style(style,axes["surface"].as_str().unwrap());
+      let plan=prepare(&c,"A","u",None,Some(input.clone())).unwrap();
+      let mut expected=original.clone();
+      for (key,before,after) in &plan.rows {
+        assert!(applies(key));
+        assert_eq!(expected[key],*before);
+        expected.insert(key.clone(),after.clone());
+      }
+      assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),original);
+      if !plan.rows.is_empty(){apply(&mut c,"A","u",None,plan).unwrap();}
+      let full=overlay::snapshot(&c,"A","u",None).unwrap();
+      assert_eq!(full,expected);
+      for (key,value) in axes { assert_eq!(&full[&format!("appearance.{key}")],value); }
+      let repeated=decode(&export(&c,"A",&full).unwrap()).unwrap();
+      assert_eq!(repeated[STYLE],input[STYLE]);
+      assert_eq!(repeated[SURFACE],input[SURFACE]);
+      if style=="sonar" {
+        if let Some(path)=std::env::var_os("SONAR_PORTABLE_STYLE_RESULT"){
+          std::fs::write(path,export(&c,"A",&full).unwrap()).unwrap();
+        }
+      }
+      if full!=original {
+        let undo=prepare(&c,"A","u",None,None).unwrap();
+        apply(&mut c,"A","u",None,undo).unwrap();
+        assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),original);
+      }
+    }
+  }
+
+  #[test]
+  fn unknown_pair_is_roundtripped_without_repainting_and_undo_restores_it() {
+    let mut c=prepare_db();
+    let original=overlay::snapshot(&c,"A","u",None).unwrap();
+    for input in [portable_style("future","echo"),portable_style("sonar","future"),portable_style("custom","edge")] {
+      let unknown=prepare(&c,"A","u",None,Some(input.clone())).unwrap();
+      assert!(unknown.rows.iter().all(|(k,_,_)|STYLE_KEYS.contains(&k.as_str())));
+      apply(&mut c,"A","u",None,unknown).unwrap();
+      assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),original);
+      let known=prepare(&c,"A","u",None,Some(portable_style("sonar","signal"))).unwrap();
+      apply(&mut c,"A","u",None,known).unwrap();
+      let full=overlay::snapshot(&c,"A","u",None).unwrap();
+      assert_eq!(full["appearance.style"],"sonar");
+      assert_eq!(full["appearance.surface"],"signal");
+      assert_eq!(full["appearance.font"],"Golos Text Variable");
+      let undo=prepare(&c,"A","u",None,None).unwrap();
+      apply(&mut c,"A","u",None,undo).unwrap();
+      assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),original);
+      let result=decode(&export(&c,"A",&original).unwrap()).unwrap();
+      assert_eq!(result[STYLE],input[STYLE]);
+      assert_eq!(result[SURFACE],input[SURFACE]);
+      assert_eq!(decode(&export(&c,"B",&original).unwrap()).unwrap()[STYLE],"classic");
+    }
+  }
+
+  #[test]
+  fn later_manual_edits_are_not_overwritten_by_undo() {
+    let mut c=prepare_db();
+    let plan=prepare(&c,"A","u",None,Some(portable_style("sonar","monolith"))).unwrap();
+    apply(&mut c,"A","u",None,plan).unwrap();
+    overlay::apply(&mut c,"A","u",None,&Pairs::from([("appearance.surface".into(),json!("edge"))])).unwrap();
+    assert!(matches!(prepare(&c,"A","u",None,None),Err(Error::Stale)));
+    let full=overlay::snapshot(&c,"A","u",None).unwrap();
+    assert_eq!(full["appearance.surface"],"edge");
+    let exported=decode(&export(&c,"A",&full).unwrap()).unwrap();
+    assert_eq!(exported[SURFACE],"edge");
+    assert_eq!(exported[STYLE],"sonar");
   }
 }
