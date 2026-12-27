@@ -25,5 +25,6 @@ const { t } = useT(lang)
 </Base>
 
 <style>
+  :global(html:not(.js)) .page :global([data-view="loading"]) { display: none; }
   .page { padding-block: clamp(32px, 6vw, 72px) clamp(56px, 9vw, 112px); }
 </style>

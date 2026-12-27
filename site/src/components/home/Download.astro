@@ -73,7 +73,7 @@ const IOS_STEPS = iosInstallSteps(t)
           </p>
         </div>
 
-        <div class="dl__panel" role="tabpanel" id="panel-ios" aria-labelledby="tab-ios" data-panel="ios" hidden>
+        <div class="dl__panel" role="tabpanel" id="panel-ios" aria-labelledby="tab-ios" data-panel="ios">
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('IPA для iPhone')}</p>
@@ -98,7 +98,7 @@ const IOS_STEPS = iosInstallSteps(t)
           </p>
         </div>
 
-        <div class="dl__panel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" data-panel="android" hidden>
+        <div class="dl__panel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" data-panel="android">
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('APK для Android')}</p>
@@ -264,7 +264,7 @@ const IOS_STEPS = iosInstallSteps(t)
 </script>
 
 <style>
-  .dl__wrap { display: grid; gap: clamp(24px, 4vw, 40px); justify-items: center; }
+  .dl__wrap { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: clamp(24px, 4vw, 40px); justify-items: center; }
   .dl__head { display: grid; gap: 10px; text-align: center; }
   .dl__box {
     width: 100%;
@@ -273,10 +273,14 @@ const IOS_STEPS = iosInstallSteps(t)
     display: grid;
     gap: 22px;
   }
+  :global(html:not(.js)) .dl__tabs,
+  :global(.js) .dl__box:not([data-tab]) .dl__panel:not(.is-active) { display: none; }
+  :global(html:not(.js)) .dl__panel { opacity: 1; transform: none; }
+  :global(html:not(.js)) .dl__panel + .dl__panel { margin-top: 28px; }
   .dl__tabs {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     padding: 4px;
     border-radius: var(--r-pill);
     background: var(--surface-1);
@@ -368,7 +372,11 @@ const IOS_STEPS = iosInstallSteps(t)
   .dl__links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 22px; font-size: 14px; }
 
   @media (max-width: 520px) {
-    .dl__main .btn { width: 100%; }
+    .dl__main .btn { width: 100%; white-space: normal; }
+  }
+  @media (max-width: 400px) {
+    .dl__tabs button { padding-inline: 2px; font-size: 14px; }
+    .dl__tabs button :global(svg) { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     .dl__panel { transform: none; }

@@ -1,66 +1,15 @@
 """Публичные страницы собранного сайта. Сеть замкнута на dist."""
-from html.parser import HTMLParser
 import os
 from pathlib import Path
 import sys
 import time
-from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1] / 'dist'
-HOST = 'https://sonar.test'
-LANGS = ('ru','en','uk','es','de','pl')
+from site_languages import HOST, LANGS, check_head, serve
+
 out = Path(sys.argv[1])
 out.mkdir(parents=True,exist_ok=True)
 before = '--before' in sys.argv
-
-
-class Head(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.meta = {}
-        self.links = {}
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'meta':
-            self.meta[attrs.get('name',attrs.get('property'))] = attrs.get('content')
-        if tag == 'link' and attrs.get('rel') in ('canonical','alternate'):
-            self.links[attrs.get('hreflang','canonical')] = attrs.get('href')
-
-
-def check_head():
-    plain = shared = 0
-    for path in ROOT.rglob('index.html'):
-        head = Head()
-        head.feed(path.read_text().partition('</head>')[0])
-        image = urlsplit(head.meta.get('og:image',''))
-        assert image.hostname == 'try-sonar.ru' and (ROOT/image.path.lstrip('/')).is_file(),path
-        if 'noindex' in head.meta.get('robots',''):
-            assert not head.links,path
-            shared += 1
-        else:
-            assert set(head.links)=={'canonical','x-default',*LANGS},(path,head.links)
-            assert head.links['ru']==head.links['x-default']
-            for code, url in head.links.items():
-                addr=urlsplit(url)
-                assert addr.hostname=='try-sonar.ru' and addr.scheme=='https',url
-                dest = ROOT/addr.path.lstrip('/')/'index.html'
-                assert dest.is_file() and (code != 'canonical' or dest==path),(path,url)
-            plain += 1
-    print('canonical',plain,'noindex',shared)
-
-
-def serve(route):
-    address = urlsplit(route.request.url)
-    if address.hostname != 'sonar.test':
-        return route.abort()
-    path = (ROOT/address.path.lstrip('/')).resolve()
-    if path.is_dir():
-        path = path/'index.html'
-    if not path.is_relative_to(ROOT) or not path.is_file():
-        return route.abort()
-    return route.fulfill(path=path)
 
 
 def until(page, condition):

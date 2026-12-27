@@ -482,6 +482,7 @@ const es: Dict = {
   "Трек не загрузился": "El tema no se cargó",
   "Сервер не ответил, а ссылка в порядке. Обнови страницу через минуту.": "El servidor no respondió, pero el enlace está bien. Actualiza la página en un minuto.",
   "Обновить страницу": "Actualizar la página",
+  "Чтобы пользоваться этой страницей, включи JavaScript.": "Activa JavaScript para usar esta página.",
   "Страница трека работает с включённым JavaScript.": "La página del tema necesita JavaScript activado.",
   "Плеер грузится только после нажатия: до этого — ни чужих скриптов, ни cookie.": "El reproductor solo se carga al pulsar el botón: hasta entonces, ni scripts de terceros ni cookies.",
   "Текст": "Letra",

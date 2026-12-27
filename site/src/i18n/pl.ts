@@ -482,6 +482,7 @@ const pl: Dict = {
   "Трек не загрузился": "Utwór się nie wczytał",
   "Сервер не ответил, а ссылка в порядке. Обнови страницу через минуту.": "Serwer nie odpowiedział, ale link jest w porządku. Odśwież stronę za minutę.",
   "Обновить страницу": "Odśwież stronę",
+  "Чтобы пользоваться этой страницей, включи JavaScript.": "Włącz JavaScript, aby korzystać z tej strony.",
   "Страница трека работает с включённым JavaScript.": "Strona utworu wymaga włączonego JavaScriptu.",
   "Плеер грузится только после нажатия: до этого — ни чужих скриптов, ни cookie.": "Odtwarzacz ładuje się dopiero po kliknięciu: do tego czasu żadnych obcych skryptów ani cookies.",
   "Текст": "Tekst",

@@ -482,6 +482,7 @@ const en: Dict = {
   "Трек не загрузился": "Track didn't load",
   "Сервер не ответил, а ссылка в порядке. Обнови страницу через минуту.": "The server didn't answer, but the link is fine. Refresh the page in a minute.",
   "Обновить страницу": "Refresh the page",
+  "Чтобы пользоваться этой страницей, включи JavaScript.": "Turn on JavaScript to use this page.",
   "Страница трека работает с включённым JavaScript.": "The track page needs JavaScript turned on.",
   "Плеер грузится только после нажатия: до этого — ни чужих скриптов, ни cookie.": "The player loads only after you press the button: until then, no third-party scripts and no cookies.",
   "Текст": "Lyrics",
