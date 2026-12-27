@@ -73,9 +73,9 @@ struct Result: Encodable {
     let jumps: [Bool]
     let analyzed: Int
     let worst, total, micros: Double
-    init(_ input: [SetInput], _ c: SetCurve, _ ranking: SetBuilder.Ranking) {
+    init(_ input: [SetInput], _ c: SetCurve, _ ranking: SetBuilder.Ranking, refs: [String: String] = [:]) {
         let t = DispatchTime.now().uptimeNanoseconds
-        let result = SetBuilder.build(input, curve: c, ranking: ranking)
+        let result = SetBuilder.build(input, curve: c, ranking: ranking, originals: refs)
         micros = Double(DispatchTime.now().uptimeNanoseconds - t) / 1000
         let costs = SetBuilder.costs(input, result, c)
         worst = costs.max() ?? 0
@@ -87,12 +87,37 @@ struct Result: Encodable {
     }
 }
 
+struct Example: Decodable {
+    let curve: String
+    let input: [SetInput]
+    let pins: Set<Int>
+}
+
 @main struct Runner {
     static func main() throws {
         let data = FileHandle.standardInput.readDataToEndOfFile()
+        if CommandLine.arguments.contains("--shared") {
+            let examples = try JSONDecoder().decode([Example].self, from: data)
+            let orders = examples.map {
+                SetSlots.order($0.input, slots: Array($0.input.indices), pins: $0.pins,
+                               curve: SetCurve(rawValue: $0.curve)!, rebuild: false)
+            }
+            FileHandle.standardOutput.write(try JSONEncoder().encode(orders))
+            return
+        }
         let sets = try JSONDecoder().decode([[SetInput]].self, from: data)
         var output = [[Result]]()
         for input in sets {
+            if CommandLine.arguments.contains("--occurrences") {
+                let slots = input.enumerated().map {
+                    SetInput(ref: String($0.offset), bpm: $0.element.bpm, key: $0.element.key, loudness: $0.element.loudness)
+                }
+                let refs = Dictionary(uniqueKeysWithValues: zip(slots.map(\.ref), input.map(\.ref)))
+                for c in SetCurve.allCases {
+                    output.append([Result(slots, c, .greedy), Result(slots, c, .chain), Result(slots, c, .chain, refs: refs)])
+                }
+                continue
+            }
             for curve in SetCurve.allCases {
                 output.append([Result(input, curve, .greedy), Result(input, curve, .twoStep), Result(input, curve, .chain)])
             }
@@ -102,7 +127,7 @@ struct Result: Encodable {
 }
 """)
     subprocess.run(["swiftc", "-swift-version", "6", "-O", "-whole-module-optimization", "-num-threads", "1",
-                    *[sw / (name + ".swift") for name in ("BlendAnalysis", "BlendFFT", "BlendCamelot")],
+                    *[sw / (name + ".swift") for name in ("BlendAnalysis", "BlendFFT", "BlendCamelot", "SetSlots")],
                     folder / "Cases.swift", "-o", folder / "cases"], check=True)
     # Node убирает типы TS сам. Расширения нужны для его загрузчика модулей.
     for name in ("set-builder", "camelot", "party-core"):
@@ -162,6 +187,46 @@ def report(rows, left, right, expected):
           " → ".join("%.4f" % result["worst"] for result in left[i]))
 
 
+def repeated(folder):
+    examples = json.loads((root / "shared/studio/set-repeats.json").read_text())
+    orders = json.loads(subprocess.check_output([folder / "cases", "--shared"], input=json.dumps(examples).encode()))
+    assert len(orders) == len(examples) >= 15
+    for case, order in zip(examples, orders):
+        assert order == case["expected"], (case["name"], order, case["expected"])
+        assert sorted(order) == list(range(len(case["input"])))
+        assert all(order[i] == i for i in case["pins"])
+    print("Общие примеры с повторами и закреплениями:", len(orders))
+
+    rng = random.Random(71100129)
+    sets = []
+    for _ in range(24):
+        source = [dict(ref="sc:" + str(i), bpm=rng.randrange(85, 156), key=rng.randrange(24),
+                       loudness=-rng.randrange(60, 210) / 10) for i in range(60)]
+        sets.append(source + rng.choices(source, k=40))
+    output = json.loads(subprocess.check_output([folder / "cases", "--occurrences"], input=json.dumps(sets).encode()))
+    assert len(output) == len(sets) * len(curves)
+    repeats = [0] * 3
+    for i, variants in enumerate(output):
+        refs = [x["ref"] for x in sets[i // len(curves)]]
+        adjacent = []
+        for j, result in enumerate(variants):
+            assert sorted(map(int, result["order"])) == list(range(100))
+            ordered = [refs[int(slot)] for slot in result["order"]]
+            adjacent.append(sum(a == b for a, b in zip(ordered, ordered[1:])))
+            repeats[j] += adjacent[-1]
+        _, before, after = variants
+        assert before["order"][0] == after["order"][0] and adjacent[2] <= adjacent[1]
+        assert after["worst"] <= before["worst"] + 1e-8 and sum(after["jumps"]) <= sum(before["jumps"])
+    assert repeats[2] < repeats[1]
+    for idx, label in enumerate(["жадный", "до", "после"]):
+        values = [row[idx] for row in output]
+        times = sorted(r["micros"] for r in values)
+        print(len(output), "сетов по 100 вхождений,", label, "соседних повторов", repeats[idx],
+              "среднее худшего %.4f" % statistics.mean(r["worst"] for r in values),
+              "скачков", sum(sum(r["jumps"]) for r in values),
+              "мкс p50/p95 %.1f/%.1f" % (statistics.median(times), times[int(0.95 * len(times))]))
+
+
 if __name__ == "__main__":
     rows, expected = corpus()
     with tempfile.TemporaryDirectory(prefix="sonar-order-") as tmp:
@@ -171,3 +236,4 @@ if __name__ == "__main__":
         swift = json.loads(subprocess.check_output([folder / "cases"], input=data))
         pc = json.loads(subprocess.check_output(["node", "--experimental-strip-types", folder / "compare.mjs"], input=data))
         report(rows, swift, pc, expected)
+        repeated(folder)
