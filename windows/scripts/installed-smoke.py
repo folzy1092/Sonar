@@ -92,6 +92,41 @@ def attach(pw, profile, app):
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
+def matching_driver(bundled, runtime, root):
+    if not re.fullmatch(r"\d{1,4}(?:\.\d{1,6}){3}", runtime):
+        raise RuntimeError("Unknown WebView2 version")
+
+    def matches(path):
+        line = subprocess.check_output([path, "--version"], timeout=10, text=True)
+        return runtime in line.split()
+
+    if bundled and bundled.is_file() and matches(bundled):
+        report["driver_source"] = "runner"
+        return bundled
+    # Образ runner может обновить Edge раньше, чем Evergreen. Драйвер нужен
+    # только тесту на одноразовой машине, в комплект Sonar он не попадает.
+    url = f"https://msedgedriver.microsoft.com/{runtime}/edgedriver_win64.zip"
+    import shutil
+    import zipfile
+    from urllib.request import urlopen
+    archive = root / "driver.zip"
+    with urlopen(url, timeout=30) as response, archive.open("xb") as out:
+        shutil.copyfileobj(response, out)
+    binary = root / "msedgedriver.exe"
+    with zipfile.ZipFile(archive) as package, package.open(binary.name) as data, binary.open("xb") as out:
+        shutil.copyfileobj(data, out)
+    subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+        $s = Get-AuthenticodeSignature -LiteralPath $env:SONAR_SMOKE_DRIVER
+        if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+            exit 1
+        }
+    """], env=dict(os.environ, SONAR_SMOKE_DRIVER=str(binary)), check=True, timeout=30)
+    if not matches(binary):
+        raise RuntimeError("WebView2 and downloaded driver differ")
+    report["driver_source"] = "runtime"
+    return binary
+
+
 def driver_request(port, method, path, data=None, timeout=5):
     client = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -437,7 +472,8 @@ def run():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
         profile = root / "WebView2"
         driver = Path(os.environ["EDGEWEBDRIVER"]) / "msedgedriver.exe" if os.getenv("EDGEWEBDRIVER") else None
-        if os.getenv("GITHUB_REF") == "refs/heads/dev" and driver and driver.is_file():
+        if os.getenv("GITHUB_REF") == "refs/heads/dev":
+            driver = matching_driver(driver, report["runtime_after"], root)
             try:
                 with driven_webview(pw, driver, exe, profile) as browser:
                     inspect_window(connect(browser), root)
