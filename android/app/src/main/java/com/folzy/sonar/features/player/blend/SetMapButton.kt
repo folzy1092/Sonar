@@ -53,7 +53,7 @@ private fun SetPair.canReplay(): Boolean {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Unit) {
+internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Unit, entry: Boolean = true) {
     val app = LocalContext.current.applicationContext as SonarApp
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val user = SonarApp.account.user?.id
@@ -84,7 +84,7 @@ internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Un
         LaunchedEffect(open) { if (open) show(false) }
         return
     }
-    BlendPill(t("Переходы сета"), false, Modifier.fillMaxWidth()) { show(true) }
+    if (entry) BlendPill(t("Переходы сета"), false, Modifier.fillMaxWidth()) { show(true) }
     if (!open) return
     val scope = rememberCoroutineScope()
     var selected by remember(files, privacy) { mutableStateOf<String?>(null) }
@@ -164,4 +164,10 @@ internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Un
         ConfirmDialog(t("Убрать из сохранённых пар?"), row.from.title + " → " + row.to.title,
             t("Удалить"), { removing = null; change(row, false) }, { removing = null }, destructive = true)
     }
+}
+
+@Composable
+internal fun CompletedSet() {
+    val deep = rememberBlendDeepUser()
+    SetMapButton(true, !BlendDeepLock.locked(deep), { if (!it) playedSet.dismiss() }, entry = false)
 }

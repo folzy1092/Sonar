@@ -11,14 +11,16 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Независимые часы пробы. Шаг 1/64 такта и границы совпадают с preview.ts. */
-internal class TransitionClip(plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis) {
+internal class TransitionClip(
+    plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis,
+    private val curves: com.folzy.sonar.core.blend.BlendCurves = BlendMix.curvesFor(plan, RATE / 2.0),
+) {
     companion object {
         const val RATE = 24_000
         const val BEFORE = 12
         const val AFTER = 15
     }
 
-    private val curves = BlendMix.curvesFor(plan, RATE / 2.0)
     private val gain = 10.0.pow(plan.gainDb / 20)
     val first = BlendDeckProgram(curves, BlendSide.A, gain, BlendBarMap.a(plan, a))
     val second = BlendDeckProgram(curves, BlendSide.B, gain, BlendBarMap.b(plan, b))

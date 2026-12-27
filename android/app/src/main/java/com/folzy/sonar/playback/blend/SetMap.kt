@@ -2,6 +2,7 @@ package com.folzy.sonar.playback.blend
 
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendBars
+import com.folzy.sonar.core.blend.BlendCurves
 import com.folzy.sonar.core.blend.BlendDone
 import com.folzy.sonar.core.blend.TransitionPlan
 import com.folzy.sonar.core.model.Track
@@ -46,19 +47,21 @@ internal data class PairSide(
     val durationMs: Int, val available: Boolean, val explicit: Boolean, val analysis: BlendAnalysis,
 ) {
     fun valid() = position >= 0 && slot >= 0 && durationMs >= 0 && analysis.validFor(ref) &&
-        analysis.durationMs > 0 && ref.matches(Regex("[a-z]+:[a-zA-Z0-9_-]{1,256}"))
+        analysis.durationMs > 0 && analysis.bpm in 60.0..200.0 &&
+        analysis.beatMs in 300.0..1000.0 && ref.matches(Regex("[a-z]+:[a-zA-Z0-9_-]{1,256}"))
 
     fun track() = Track(ref, title, artist, durationMs = durationMs, available = available, explicit = explicit)
 }
 
 @Serializable
 internal data class SetPair(
-    val id: String, val playlist: String?, val from: PairSide, val to: PairSide, val plan: TransitionPlan, val created: Long,
+    val id: String, val playlist: String?, val from: PairSide, val to: PairSide, val plan: TransitionPlan, val curves: BlendCurves, val created: Long,
 ) {
     fun valid() = UUID.fromString(id).toString() == id && created > 0 && from.valid() && to.valid() &&
         from.position != to.position && plan.bars in 1..128 && plan.inAtBar in 0..128 &&
         plan.outMs >= 0 && plan.endAMs >= plan.outMs && plan.inMs >= 0 && plan.tempoA > 0 && plan.tempoB > 0 &&
-        plan.beatRatio in 0.5..2.0 && plan.gainDb in -9.0..9.0
+        curves.endBar in 0.0..128.0 && curves.promoteBar in 0.0..curves.endBar &&
+        plan.inAtBar <= curves.endBar && plan.beatRatio in 0.5..2.0 && plan.gainDb in -9.0..9.0
 }
 
 private fun SetOccurrence.side(track: Track, analysis: BlendAnalysis) = PairSide(
@@ -72,9 +75,19 @@ internal class SetMap(private val privacy: PrivateListening) {
     private var run: SetOccurrence? = null
     private val rows = MutableStateFlow<List<SetPair>>(emptyList())
     val pairs = rows.asStateFlow()
+    private val finishedSession = MutableStateFlow<String?>(null)
+    val finished = finishedSession.asStateFlow()
     fun visible() = privacy.publicSince(run?.visibility)
+    fun dismiss() { finishedSession.value = null }
+
+    fun ended(last: SetOccurrence?) {
+        if (last != null && visible() && last.session == run?.session && rows.value.isNotEmpty()) {
+            finishedSession.value = last.session
+        }
+    }
 
     fun begin(occurrence: SetOccurrence) {
+        dismiss()
         run = occurrence
         rows.value = emptyList()
     }
@@ -82,7 +95,7 @@ internal class SetMap(private val privacy: PrivateListening) {
     /** Зовём только при передаче основного выхода подтверждённой B в Blend. */
     fun accept(
         slots: Map<Int, SetOccurrence>, tracks: List<Track>, first: Int, second: Int, done: BlendDone,
-        plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis,
+        plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis, curves: BlendCurves,
     ) {
         val left = slots[first] ?: return
         val right = slots[second] ?: return
@@ -91,7 +104,7 @@ internal class SetMap(private val privacy: PrivateListening) {
         val source = tracks.getOrNull(first)?.takeIf { it.ref == a.ref } ?: return
         val target = tracks.getOrNull(second)?.takeIf { it.ref == b.ref } ?: return
         val pair = SetPair(UUID.randomUUID().toString(), left.playlist, left.side(source, a), right.side(target, b),
-            plan, System.currentTimeMillis())
+            plan, curves, System.currentTimeMillis())
         if (!pair.valid()) return
         // Повтор всего сета не раздувает карту. Разные вхождения одного ref остаются отдельными.
         rows.value = rows.value.filterNot {

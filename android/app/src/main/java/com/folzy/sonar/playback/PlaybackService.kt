@@ -914,6 +914,7 @@ class PlaybackService : MediaLibraryService() {
     internal val hasLyricsLoop: Boolean get() = lyricsLoop != null
 
     private fun replaceTimeline() {
+        playedSet.dismiss()
         clearLyricsLoop()
         tempoRefillJob?.cancel()
         scopedFixedTempo?.refill?.discardReady()
@@ -1632,6 +1633,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     // дошёл до конца своего плейлиста: следующий не успел подгрузиться — берём обычным путём
                     val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+                    if (target == null && publicListening) playedSet.ended(order.getOrNull(pos)?.let(origins.setRows::get))
                     if (target != null && target != pos) {
                         pos = target
                         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
@@ -1791,7 +1793,7 @@ class PlaybackService : MediaLibraryService() {
                 val after = QueueMath.nextPos(pos, order.size, repeat, manual = false)
                 val pair = decks.blend.pair
                 if (pair != null && after != null) {
-                    playedSet.accept(origins.setRows, tracks, order[pos], order[after], it, pair.plan, pair.anA, pair.anB)
+                    playedSet.accept(origins.setRows, tracks, order[pos], order[after], it, pair.plan, pair.anA, pair.anB, pair.curves)
                 }
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)

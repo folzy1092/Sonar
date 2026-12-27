@@ -44,6 +44,7 @@ object BlendChain {
 enum class DeckParam { GAIN, LOW, MID, HIGH, HP_HZ, HP_Q, LP_HZ, ECHO_SEND, FEEDBACK }
 
 /** Значения всех ручек дека. */
+@kotlinx.serialization.Serializable
 data class DeckValues(
     val gain: Double,
     val low: Double,
@@ -89,6 +90,7 @@ data class DeckValues(
 /** Как прийти к точке от предыдущей: по прямой, по экспоненте (частоты), с равной мощностью (громкость). */
 enum class BlendCurveShape { LIN, EXP, EQ }
 
+@kotlinx.serialization.Serializable
 data class BlendCurveKey(val bar: Double, val v: Double, val shape: BlendCurveShape)
 
 /** Какой дек: уходящий A или входящий B. */
@@ -96,6 +98,7 @@ enum class BlendSide { A, B }
 
 typealias BlendDeckCurves = Map<DeckParam, List<BlendCurveKey>>
 
+@kotlinx.serialization.Serializable
 data class BlendCurves(
     val a: BlendDeckCurves,
     val b: BlendDeckCurves,

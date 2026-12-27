@@ -261,7 +261,8 @@ internal fun ClipControls(
         loading = true
         try {
             check(allowed())
-            val clip = TransitionClip(next.plan, a, b)
+            val clip = if (replay == null) TransitionClip(next.plan, a, b)
+                else TransitionClip(next.plan, a, b, replay.curves)
             val data = ClipOutput.render(clip, next.from, next.to, context)
             val second = alternate?.takeUnless { alternativeFailed }?.let {
                 try {
