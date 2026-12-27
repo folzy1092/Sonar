@@ -222,6 +222,41 @@ final class DownloadPlanTests: XCTestCase {
         XCTAssertNil(store.message)
     }
 
+    func testSwitchToConstrainedNetworkYieldsToPendingNextAndHonorsManualPause() async throws {
+        let dir = tempDirectory(), gate = FetchGate(), link = GateFlag()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir)
+        store.scheduling = { (link.open, link.open ? "sc:3" : nil) }
+        for ref in ["sc:1", "sc:2", "sc:3"] { store.download(track(ref)) }
+        try await poll { await gate.running == 2 }
+        link.open = true
+        store.resume()
+        try await poll { await gate.entered == 3 }
+        let afterChange = await gate.started
+        XCTAssertEqual(afterChange.last, "sc:3")
+        let running = await gate.running
+        XCTAssertEqual(running, 1)
+        store.setPaused(true)
+        try await poll { await gate.aborted == 3 }
+        store.resume()
+        store.audioWaiting(true)
+        store.audioWaiting(false)
+        XCTAssertTrue(store.paused)
+        XCTAssertTrue(store.downloaded.isEmpty)
+        XCTAssertEqual(store.progress.count, 3)
+        let paused = await gate.running
+        XCTAssertEqual(paused, 0)
+        store.setPaused(false)
+        try await poll { await gate.entered == 4 }
+        let active = await gate.running
+        XCTAssertEqual(active, 1)
+        let next = await gate.started
+        XCTAssertEqual(next.last, "sc:3")
+        await gate.release()
+        try await poll { store.progress.isEmpty }
+        XCTAssertEqual(Set(store.downloaded.map(\.ref)), ["sc:1", "sc:2", "sc:3"])
+    }
+
     // MARK: автоскачивание Любимых
 
     func testLikedPlanSkipsHaveAndCountsQueued() {

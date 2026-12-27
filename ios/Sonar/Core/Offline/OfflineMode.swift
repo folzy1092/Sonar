@@ -47,9 +47,13 @@ final class OfflineMode {
             // сеть вернули: только синк (свой таймер); проверки обновлений и новинок — по своему расписанию
             SyncService.shared.start()
             DownloadStore.shared.resume()
+            WaveCache.shared.resume()
+            RecentCache.shared.resume()
             return
         }
         DownloadStore.shared.suspendForOffline()
+        WaveCache.shared.suspendForOffline()
+        RecentCache.shared.suspendForOffline()
         BlendAnalysisHub.shared.suspendStitch()
         SyncService.shared.stop()
         DMStore.shared.disconnect()   // WebSocket сторож сети не видит — закрываем сами

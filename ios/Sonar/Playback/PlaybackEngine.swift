@@ -237,6 +237,7 @@ final class PlaybackEngine {
                 yieldedDownloads = false
                 DownloadStore.shared.audioWaiting(false)
                 WaveCache.shared.audioWaiting(false)
+                RecentCache.shared.audioWaiting(false)
             }
             return
         }
@@ -249,6 +250,7 @@ final class PlaybackEngine {
             self.yieldedDownloads = true
             DownloadStore.shared.audioWaiting(true)
             WaveCache.shared.audioWaiting(true)
+            RecentCache.shared.audioWaiting(true)
             // Уже звучавшая вторая дека после передачи не всегда присылает новое событие.
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))

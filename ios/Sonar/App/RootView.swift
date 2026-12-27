@@ -324,8 +324,13 @@ struct RootView: View {
         }
         .onChange(of: DownloadStore.shared.message) { _, message in
             if let message {
-                router.say(message)
-                DownloadStore.shared.message = nil
+                let downloads = DownloadStore.shared
+                if !downloads.noSpace.isEmpty && message == t("Не хватает места для загрузки") {
+                    router.say(message, seconds: 8, actions: [Router.ToastAction(label: t("Повторить скачивание")) {
+                        downloads.retryAfterCleanup()
+                    }])
+                } else { router.say(message) }
+                downloads.message = nil
             }
         }
     }
@@ -363,7 +368,15 @@ struct RootView: View {
         .onChange(of: NetworkStatus.shared.isOnline) { _, online in
             withAnimation(Motion.spring) { offline.networkChanged(online: online) }
             // При возврате мобильной сети isUnmetered может остаться false.
-            if online { DownloadStore.shared.resume() }
+            DownloadStore.shared.resume()
+            RecentCache.shared.resume()
+        }
+        .onChange(of: engine.isPlaying || engine.isLoading) { _, _ in
+            DownloadStore.shared.resume()
+            RecentCache.shared.resume()
+        }
+        .onChange(of: engine.nextTrackPreview?.ref) { _, _ in
+            DownloadStore.shared.resume()
         }
         .onChange(of: NetworkStatus.shared.isUnmetered) { _, _ in
             // Wi‑Fi вернулся — очередь «Скачать» продолжает (только Wi‑Fi — `storage.download_wifi_only`)

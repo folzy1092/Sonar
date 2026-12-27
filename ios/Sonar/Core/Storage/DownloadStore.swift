@@ -158,6 +158,10 @@ final class DownloadStore {
     private(set) var downloaded: [Track] = []
     /// ref → 0…1, пока качается.
     private(set) var progress: [String: Double] = [:]
+    /// Ручная пауза и нехватка места независимы от Wi-Fi, офлайна и ожидания плеера.
+    private(set) var paused = false
+    private(set) var noSpace: [String: Track] = [:]
+    @ObservationIgnored var waitForDisk = true
     /// Последняя ошибка — для тоста.
     var message: String?
 
@@ -205,6 +209,9 @@ final class DownloadStore {
     @ObservationIgnored private var active: Set<String> = []
     /// Можно ли сейчас начинать (сеть подходит).
     @ObservationIgnored private let mayStart: @MainActor () -> Bool
+    /// Ожидание звука — признак слабой сети даже на безлимитном Wi-Fi.
+    @ObservationIgnored private var limitedUntil: ContinuousClock.Instant?
+    private var recoveringAudio: Bool { limitedUntil.map { $0 > .now } ?? false }
     /// Очередь приложения может дать один слот вместо двух и поднять уже запрошенный следующий трек.
     /// У независимых очередей волны и короткой памяти свои правила сети.
     @ObservationIgnored var scheduling: @MainActor () -> (limited: Bool, next: String?) = { (false, nil) }
@@ -369,13 +376,15 @@ final class DownloadStore {
             if !silent { message = t("Нет доступа к сети: включён офлайн-режим") }
             return
         }
+        if silent, noSpace[ref] != nil { return }
+        noSpace[ref] = nil
         failed.remove(ref)
         if silent { quiet.insert(ref) }
         progress[ref] = 0
         // Отменили и тут же передумали — прежняя задача вернёт трек в начало очереди.
         if cancelled.remove(ref) != nil, active.contains(ref) { return }
         pending.append(track)
-        pump()
+        if !active.isEmpty, scheduling().next == ref { resume() } else { pump() }
     }
 
     /// Отменяем именно текущие задачи, до асинхронных уведомлений URLSession.
@@ -386,7 +395,54 @@ final class DownloadStore {
 
     /// Сеть вернулась / офлайн выключили / сняли «только Wi‑Fi» — продолжить очередь.
     func resume() {
+        if !active.isEmpty {
+            let policy = scheduling()
+            if OfflineFlag.isOn || !mayStart() {
+                suspendForOffline()
+            } else if policy.limited || recoveringAudio {
+                // Уже идущие загрузки тоже подчиняются новой сети. Оставляем следующую
+                // песню либо наиболее полную копию, если следующую не запрашивали.
+                let priority = policy.next.flatMap { progress[$0] != nil ? $0 : nil }
+                let keep = priority ?? active.max { (progress[$0] ?? 1) < (progress[$1] ?? 1) }
+                for (ref, task) in tasks where ref != keep && progress[ref] != nil { task.cancel() }
+            }
+        }
         pump()
+    }
+
+    func setPaused(_ value: Bool) {
+        guard paused != value else { return }
+        paused = value
+        if value { for task in tasks.values { task.cancel() } }
+        else { pump() }
+    }
+
+    /// Возвращаем только не записанные ранее файлы. Остальным достаточно снять
+    /// ограничение очереди. Автовозврат сети никогда не подтверждает этот повтор.
+    func retryAfterCleanup() {
+        guard !OfflineFlag.isOn, !noSpace.isEmpty else { return }
+        let retry = noSpace.values.sorted { $0.ref < $1.ref }
+        noSpace.removeAll()
+        for track in retry.reversed() {
+            let ref = track.ref
+            failed.remove(ref)
+            guard progress[ref] == nil, localURL(ref) == nil else { continue }
+            progress[ref] = 0
+            pending.insert(track, at: 0)
+        }
+        pump()
+    }
+
+    nonisolated static func diskFull(_ error: Error) -> Bool {
+        var cause: NSError? = error as NSError
+        // Cocoa, FileDownloader и HLS могут обернуть исходную ошибку файловой системы.
+        for _ in 0..<8 {
+            guard let value = cause else { return false }
+            if value.domain == NSPOSIXErrorDomain, value.code == Int(POSIXErrorCode.ENOSPC.rawValue) { return true }
+            if value.domain == NSCocoaErrorDomain, value.code == CocoaError.Code.fileWriteOutOfSpace.rawValue { return true }
+            cause = value.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     @ObservationIgnored private var buffering = false
@@ -398,17 +454,20 @@ final class DownloadStore {
         if waiting {
             for task in tasks.values { task.cancel() }
         } else {
+            limitedUntil = .now.advanced(by: .seconds(30))
             pump()
         }
     }
 
     private func pump() {
-        guard !buffering, !pending.isEmpty, active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
+        guard !paused, noSpace.isEmpty, !buffering, !pending.isEmpty,
+              active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
         let policy = scheduling()
-        let slots = policy.limited ? 1 : DownloadPlan.parallel
+        let slots = policy.limited || recoveringAudio ? 1 : DownloadPlan.parallel
         while active.count < slots, !pending.isEmpty {
             let position = policy.next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
             let track = pending.remove(at: position)
+            if localURL(track.ref) != nil { progress[track.ref] = nil; continue }
             active.insert(track.ref)
             tasks[track.ref] = Task {
                 await run(track)
@@ -422,9 +481,12 @@ final class DownloadStore {
     private func run(_ track: Track) async {
         let ref = track.ref
         do {
+            try Task.checkCancellation()
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
             let source = try await fetcher.source(for: track)
             try Task.checkCancellation()
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // Разные ref могут совпасть после нормализации имени. У каждого запроса свой временный файл.
             let part = directory.appendingPathComponent(UUID().uuidString + ".part")
@@ -435,6 +497,7 @@ final class DownloadStore {
                     self.progress[ref] = min(1, max(0, value))
                 }
             }
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             try save(track, part: part, fallbackExtension: source.fileExtension, quality: source.quality)
             progress[ref] = nil
             await finishSaved(track)
@@ -447,6 +510,14 @@ final class DownloadStore {
                     progress[ref] = 0
                     pending.insert(track, at: 0)
                 }
+            } else if Self.diskFull(error) {
+                progress[ref] = nil
+                failed.insert(ref)
+                if waitForDisk {
+                    noSpace[ref] = track
+                    for (other, task) in tasks where other != ref && progress[other] != nil { task.cancel() }
+                }
+                if !quiet.contains(ref) { message = t("Не хватает места для загрузки") }
             } else if OfflineFlag.isOn || !mayStart() {
                 // оборвал офлайн или ушли с Wi‑Fi — ждать в начале очереди, без ошибки
                 progress[ref] = 0
@@ -591,6 +662,7 @@ final class DownloadStore {
             pending.removeAll { $0.ref == ref }
             progress[ref] = nil
         }
+        if noSpace.removeValue(forKey: ref) != nil { pump() }
         failed.remove(ref)
         quiet.remove(ref)
         guard let entry = entries.removeValue(forKey: ref) else { return false }
@@ -608,7 +680,9 @@ final class DownloadStore {
 
     /// Удалить все загрузки (Хранилище).
     func removeAll() {
-        for ref in Array(entries.keys) + Array(progress.keys) { remove(ref) }
+        let stalled = Array(noSpace.keys)
+        noSpace.removeAll()
+        for ref in Array(entries.keys) + Array(progress.keys) + stalled { remove(ref) }
     }
 
     /// `sc:123` → `sc_123.mp3`: только буквы, цифры, «-» и «_».

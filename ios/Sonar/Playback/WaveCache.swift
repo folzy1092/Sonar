@@ -69,9 +69,14 @@ final class WaveCache {
     }
 
     init() {
-        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory)
+        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory) {
+            NetworkStatus.shared.isUnmetered
+        }
+        store.waitForDisk = false
         network.onChange = { [weak self] in self?.reapply() }
     }
+
+    func suspendForOffline() { store.suspendForOffline() }
 
     func audioWaiting(_ waiting: Bool) { store.audioWaiting(waiting) }
 
@@ -156,7 +161,10 @@ final class WaveCache {
     }
 
     /// Сеть сменилась (пришёл Wi‑Fi) — продолжить с тем же «Далее».
+    func resume() { store.resume() }
+
     private func reapply() {
+        store.resume()
         guard lastEnabled else { flushReleasedRenderPins(); return }
         update(upcoming: lastUpcoming, current: lastCurrent, isWave: true, enabled: true)
     }

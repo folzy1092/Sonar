@@ -114,6 +114,53 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), old)
     }
 
+    func testOutOfSpaceStopsTheBatchAndReturnsOnlyMissingSongsWithoutUnpausing() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = try await seed(root)
+        let cause = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                            userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        XCTAssertTrue(DownloadStore.diskFull(cause))
+        XCTAssertTrue(DownloadStore.diskFull(CocoaError(.fileWriteOutOfSpace)))
+        XCTAssertFalse(DownloadStore.diskFull(POSIXError(.EACCES)))
+        XCTAssertFalse(DownloadStore.diskFull(URLError(.notConnectedToInternet)))
+        let full = root.appendingPathComponent("full")
+        try Data([1]).write(to: full)
+        let io = DownloadStore.CommitIO(writeIndex: { bytes, url in
+            if FileManager.default.fileExists(atPath: full.path) { throw cause }
+            try bytes.write(to: url, options: .atomic)
+        })
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: root, commitIO: io)
+        store.fetchesCovers = false
+        store.scheduling = { (true, nil) }
+        let last = makeTrack("sc:last", "Last")
+        store.download(first)
+        store.download(second)
+        store.download(last)
+        try await wait { store.isFailed(self.second.ref) }
+        XCTAssertEqual(Set(store.noSpace.keys), [second.ref])
+        XCTAssertTrue(store.isQueued(last.ref))
+        XCTAssertEqual(store.message, t("Не хватает места для загрузки"))
+        XCTAssertNil(store.localURL(second.ref))
+        XCTAssertEqual(try Data(contentsOf: previous), old)
+        store.resume()
+        store.audioWaiting(true)
+        store.audioWaiting(false)
+        XCTAssertEqual(store.downloaded, [first])
+        store.setPaused(true)
+        try FileManager.default.removeItem(at: full)
+        store.retryAfterCleanup()
+        store.resume()
+        XCTAssertTrue(store.paused)
+        XCTAssertEqual(Set(store.progress.keys), [second.ref, last.ref])
+        XCTAssertEqual(store.downloaded, [first])
+        store.setPaused(false)
+        try await wait { store.progress.isEmpty }
+        XCTAssertEqual(store.downloaded, [last, second, first])
+        XCTAssertTrue(store.noSpace.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: previous), old)
+    }
+
     func testRestartBetweenRenameAndIndexIgnoresOrphan() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
