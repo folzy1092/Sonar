@@ -37,6 +37,7 @@ final class Deck {
     let player:Player, item:Item, hls:Bool, dsp=DSP()
     var dipped=true, seekToken=0, stepper:Task<Void,Never>?, automation=Automation(), renderGate=Gate()
     var baseGain=1.0, hlsGain=1.0
+    var mayPlay: () -> Bool = { true }
     init(_ p:Player,_ i:Item,_ h:Bool) { player=p; item=i; hls=h }
 """
 if 'private var ownsCurrentItem:' in src:
@@ -56,7 +57,12 @@ for i in 0..<30 {
     if p.rate != 1 || p.defaultRate != 1 || p.volume != 0.37 || p.prerollCancels != before || old.cancels != 1 { errors+=1 }
     p.rate=0; stale.play()
     if p.rate != 0 { errors+=1 } // user's pause on the new item wins
-    let owner=Deck(p,fresh,true); owner.rate=0.91; owner.play(); owner.pause(); owner.stop(cancelPendingPositioning:true)
+    let owner=Deck(p,fresh,true); owner.rate=0.91
+    owner.mayPlay = { false }; owner.play()
+    if p.rate != 0 { errors+=1 }
+    owner.mayPlay = { true }; owner.play()
+    if p.rate != 0.91 { errors+=1 }
+    owner.pause(); owner.stop(cancelPendingPositioning:true)
     if p.rate != 0 || p.defaultRate != 0.91 || p.volume != 1 || p.prerollCancels != before+1 { errors+=1 }
 }
 print("30 alternating slot reuses / stale rate, pause, release, play + positive owner controls: \\(errors) failed assertions")

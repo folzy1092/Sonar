@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
+import { privateSession } from '../lib/private-session.svelte'
 import { player } from './player.svelte'
 import { tempo } from './tempo.svelte'
 import type { BlendAnalysis } from './blend/analysis'
@@ -85,7 +86,7 @@ it('takes the normal ended → next path once after a failed DJ start instead of
   Object.defineProperty(audio, 'ended', { value: true })
   player['onEnded']()
   player['onEnded']()
-  expect(load).toHaveBeenCalledExactlyOnceWith(true)
+  expect(load).toHaveBeenCalledExactlyOnceWith(true, 0, false, 0, undefined, privateSession.mark())
   expect(player.pos).toBe(1)
 })
 

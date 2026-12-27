@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
+import { privateSession } from '../lib/private-session.svelte'
 import { player } from './player.svelte'
 
 const track = (ref: string, duration_ms: number): Track => ({ ref, title: ref, artist: 'A', artists: [], album: null,
@@ -38,7 +39,7 @@ it.each([400, 1800])('ограничивает запасное перекрыт
     expect(crossfade).not.toHaveBeenCalled()
     Object.defineProperty(audio, 'ended', { value: true })
     player['onEnded']()
-    expect(load).toHaveBeenCalledExactlyOnceWith(true)
+    expect(load).toHaveBeenCalledExactlyOnceWith(true, 0, false, 0, undefined, privateSession.mark())
     expect(player.pos).toBe(1)
   }
 })
