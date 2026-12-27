@@ -72,6 +72,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
   import { player } from './player/player.svelte'
+  import SetMapDialog from './app/SetMapDialog.svelte'
   import FullPlayer from './player/FullPlayer.svelte'
   import BlendDebug from './player/BlendDebug.svelte'
   import { lyrics } from './lyrics/lyrics.svelte'
@@ -517,6 +518,7 @@
 <PlaylistMenu />
 <ConfirmDialog />
 <SetBuilder />
+<SetMapDialog />
 <SmartEditor />
 <QuickOpen />
 <RecapViewer />
