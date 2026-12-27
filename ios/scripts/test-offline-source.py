@@ -120,7 +120,8 @@ enum BlendStitchPlan {
             }
         }
     }
-    static func trial() async {
+    static func trial(offlineFirst:Bool) async {
+        let pins = offlineFirst ? [1] : [1,2]
         let core=MusicCore.shared
         for pause in [false,true] {
             for seek in [nil,0.0,0.15,29.5] as [Double?] {
@@ -128,7 +129,7 @@ enum BlendStitchPlan {
                 core.kind="hold"; core.returned=[]
                 OfflineFlag.set(false)
                 DownloadStore.shared.url=nil
-                for pin in [1,2] {
+                for pin in pins {
                     LibraryStore.shared.pin=pin
                     e.sourceChanged("sc:123")
                     while core.held[pin]==nil {await Task.yield()}
@@ -138,6 +139,12 @@ enum BlendStitchPlan {
                 if let seek {e.seek(seek)}
                 DownloadStore.shared.url=core.local
                 OfflineFlag.set(true)
+                if offlineFirst {
+                    // Старая ссылка истекла, ответ ещё в пути. Смена сервиса
+                    // после разрыва не должна запускать второй запрос.
+                    LibraryStore.shared.pin=2
+                    e.sourceChanged("sc:123")
+                }
                 for _ in 0..<200 where e.attached.isEmpty {try? await Task.sleep(for:.milliseconds(5))}
                 precondition(e.attached==[core.local] && !e.isLoading && core.returned.isEmpty)
                 let file=try! AVAudioFile(forReading:e.attached[0])
@@ -146,13 +153,13 @@ enum BlendStitchPlan {
                 try! file.read(into:buffer)
                 precondition(buffer.frameLength==32 && buffer.floatChannelData![0][0]==0.03125)
                 OfflineFlag.set(false)
-                for pin in [2,1] {core.held.removeValue(forKey:pin)!.resume()}
-                while core.returned.count<2 {await Task.yield()}
+                for pin in pins.reversed() {core.held.removeValue(forKey:pin)!.resume()}
+                while core.returned.count<pins.count {await Task.yield()}
                 precondition(e.position==(seek ?? 49.75) && e.isPlaying != pause)
-                precondition(LibraryStore.shared.pin==2 && e.failed==0 && e.attached==[core.local] && core.calls==before+2)
+                precondition(LibraryStore.shared.pin==2 && e.failed==0 && e.attached==[core.local] && core.calls==before+pins.count)
             }
         }
-        print("TRIAL23: two delayed sources, offline before expired and late replies, manual pin, pause and 4 seek positions: 8/8")
+        print("TRIAL23: offline",offlineFirst ? "before" : "after","source change, expired and late replies, manual pin, pause and 4 seek positions: 8/8")
     }
     static func observe(_ block:() async throws -> MusicCore.Playable) async rethrows -> MusicCore.Playable {try await block()}
 ''' + body + r'''
@@ -212,7 +219,8 @@ enum BlendStitchPlan {
         precondition(online != nil && core.calls==before+1)
         print("offline after await: \(failed)/18 failures, six reconnect races, pin switch, expired result after replacement and online/offline controls passed")
         if failed>0 {exit(1)}
-        await trial()
+        await trial(offlineFirst:false)
+        await trial(offlineFirst:true)
     }
 }
 '''
