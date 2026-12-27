@@ -197,6 +197,8 @@ class Theme {
       mq.addEventListener('change', (e) => (this.systemLight = e.matches))
     }
     void settings.load().then(() => {
+      // Не заменять сохранённые настройки умолчаниями, если прочитать их не удалось.
+      if (settings.loadFailed) return
       this.switchToClassic()
       this.switchToSonarRail()
       this.switchToTitlebar()
@@ -333,8 +335,7 @@ class Theme {
   /** Один раз переводит с прежнего умолчательного «Чёлка» на «Вкладки в заголовке»; после — выбор за человеком.
    *  Идёт после switchToSonarRail: тот трогает только `default`, этот только `notch` — друг другу не мешают. */
   private switchToTitlebar() {
-    // база не ответила — в values умолчания: флаг не ставим, иначе сохранённая «Чёлка» не переведётся никогда
-    if (settings.loadFailed || settings.normalValue('tabs.titlebar_switched') === true) return
+    if (settings.normalValue('tabs.titlebar_switched') === true) return
     const style = settings.normalValue('tabs.style')
     const target = titlebarSwitchTarget(false, typeof style === 'string' ? style : '')
     if (target) settings.set('tabs.style', target, 'system')

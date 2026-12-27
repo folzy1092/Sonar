@@ -2,6 +2,7 @@
   // Выбор строками (SETTINGS_NEXT «Аудио»): значок, название и подпись слева, справа — крупное число и
   // мелкая единица («320 kbps»). Выбранная строка светлее, у неё значок в акценте. Без прокрутки вбок:
   // сколько вариантов, столько строк.
+  import { radioKey } from './option-keys'
   import Icon from '../Icon.svelte'
   import type { IconName } from '../icons'
 
@@ -24,14 +25,16 @@
     onchange?: (v: T) => void
   }
   let { title, hint, value, options, onchange, disabled = false }: Props = $props()
+  const selected = $derived(Math.max(0, options.findIndex(o => o.id === value)))
 </script>
 
 <div class="block">
   {#if title}<b class="title">{title}</b>{/if}
   {#if hint}<small>{hint}</small>{/if}
   <div class="rows" role="radiogroup" aria-label={title}>
-    {#each options as o (o.id)}
-      <button {disabled} class="row" class:on={value === o.id} role="radio" aria-checked={value === o.id} onclick={() => onchange?.(o.id)}>
+    {#each options as o, i (o.id)}
+      <button {disabled} class="row" class:on={value === o.id} role="radio" aria-checked={value === o.id}
+        tabindex={i === selected ? 0 : -1} onkeydown={radioKey} onclick={() => onchange?.(o.id)}>
         {#if o.icon}<span class="ic"><Icon name={o.icon} size={17} /></span>{/if}
         <span class="txt">
           <span class="label">{o.label}</span>

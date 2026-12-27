@@ -2,6 +2,7 @@
   // Карточки-превью сеткой (SETTINGS_NEXT «Общие приёмы вида»): сверху живой рисунок варианта, под ним
   // название. Все варианты видны сразу — без ряда вбок; рамка выбранной переезжает (`use:indicator`).
   // Если `value` — список, можно выбрать несколько: рамка и галочка у каждой выбранной, без переезда.
+  import { radioKey } from './option-keys'
   import type { Snippet } from 'svelte'
   import { indicator } from '../../lib/indicator'
 
@@ -23,13 +24,14 @@
 
   const multi = $derived(Array.isArray(value))
   const isOn = (id: T) => (Array.isArray(value) ? value.includes(id) : value === id)
+  const selected = $derived(Math.max(0, options.findIndex(o => o.id === value)))
 </script>
 
 <div class="block">
   {#if title}<b class="title">{title}</b>{/if}
   {#if hint}<small>{hint}</small>{/if}
   <div class="grid" role={multi ? 'group' : 'radiogroup'} aria-label={title} style:--cols={cols} style:--min="{min}px" use:indicator={{ key: multi ? null : value, kind: 'pill' }}>
-    {#each options as o (o.id)}
+    {#each options as o, i (o.id)}
       {@const on = isOn(o.id)}
       <button
         class="tile"
@@ -37,6 +39,8 @@
         class:picked={on && multi}
         role={multi ? 'checkbox' : 'radio'}
         aria-checked={on}
+        tabindex={multi || i === selected ? 0 : -1}
+        onkeydown={multi ? undefined : radioKey}
         onclick={() => onchange(o.id)}
       >
         <span class="pic">

@@ -1,9 +1,10 @@
 <script lang="ts" generics="T extends string">
   // Выпадающий список настройки (как «Формат статуса» у Discord): название и подсказка слева,
-  // справа кнопка с выбранным; список открывается и закрывается только кликом (пункт, снова кнопка или
-  // мимо), пункты появляются каскадом, у выбранного — галочка. Узкое окно — кнопка
+  // справа кнопка с выбранным. Стрелки переносят фокус, Enter подтверждает, Escape отменяет.
+  // Пункты появляются каскадом, у выбранного — галочка. Узкое окно — кнопка
   // уходит под название во всю ширину (общая раскладка settings-row.css).
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
+  import { optionKey } from './option-keys'
   import './settings-row.css'
   import Icon from '../Icon.svelte'
   import { pop } from '../../lib/motion'
@@ -22,15 +23,63 @@
   let { title, hint, value, options, onchange }: Props = $props()
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
-  const cur = $derived(options.find((o) => o.id === value))
+  const id = $props.id()
+  let trigger = $state<HTMLButtonElement>()
+  let above = $state(false)
+  let height = $state(280)
+  const cur = $derived(options.find((o) => o.id === value) ?? (options.length === 1 ? options[0] : undefined))
   const current = $derived(cur?.label ?? '')
 
+  const choices = () => [...(root?.querySelectorAll<HTMLButtonElement>('[role=option]:enabled') ?? [])]
+
+  async function expand() {
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const panel = trigger.closest('.scroll')?.getBoundingClientRect()
+    const top = rect.top - Math.max(0, panel?.top ?? 0)
+    const bottom = Math.min(window.innerHeight, panel?.bottom ?? window.innerHeight) - rect.bottom
+    above = top > bottom && bottom < 300
+    height = Math.min(320, Math.max(96, Math.floor((above ? top : bottom) - 12)))
+    open = true
+    await tick()
+    if (!open) return
+    const items = choices()
+    const selected = items.find(el => el.getAttribute('aria-selected') === 'true') ?? items[0]
+    selected?.focus({ preventScroll: true })
+    selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+
+  function close() {
+    open = false
+    trigger?.focus({ preventScroll: true })
+  }
+
+  function key(event: KeyboardEvent) {
+    if (!open) {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      event.preventDefault()
+      void expand()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    } else if (event.key === 'Tab') {
+      close()
+    } else {
+      optionKey(event, choices())
+    }
+  }
+
   onMount(() => {
-    const outside = (e: MouseEvent) => {
+    const outside = (e: Event) => {
       if (open && root && !root.contains(e.target as Node)) open = false
     }
     window.addEventListener('mousedown', outside, true)
-    return () => window.removeEventListener('mousedown', outside, true)
+    window.addEventListener('focusin', outside, true)
+    return () => {
+      window.removeEventListener('mousedown', outside, true)
+      window.removeEventListener('focusin', outside, true)
+    }
   })
 </script>
 
@@ -40,29 +89,38 @@
     {#if hint}<small>{hint}</small>{/if}
   </span>
   <div class="wrap" bind:this={root}>
-    <button class="btn" class:open aria-haspopup="listbox" aria-expanded={open} onclick={() => (open = !open)}>
-      {#if cur?.flag}<Flag lang={cur.flag} size={18} />{/if}
+    {#if options.length <= 1}
       <span class="cur">{current}</span>
-      <span class="chev"><Icon name="chevronDown" size={15} /></span>
-    </button>
-    {#if open}
-      <div class="list" role="listbox" use:cascade in:pop={{ y: -6 }} out:pop={{ y: -6 }}>
-        {#each options as o (o.id)}
-          <button
-            class="opt"
-            class:on={o.id === value}
-            role="option"
-            aria-selected={o.id === value}
-            disabled={o.soon}
-            title={o.soon ? t('{label}: скоро', { label: o.label }) : undefined}
-            onclick={() => {
-              onchange(o.id)
-              open = false
-            }}
-            >{#if o.flag}<Flag lang={o.flag} size={18} />{/if}<span>{o.label}</span>{#if o.soon}<i class="soon">{t('скоро')}</i>{:else if o.id === value}<span class="tick"><Icon name="check" size={15} /></span>{/if}</button
-          >
-        {/each}
-      </div>
+    {:else}
+      <button class="btn" class:open bind:this={trigger} aria-label="{title} · {current}"
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined}
+        onkeydown={key} onclick={() => open ? close() : expand()}>
+        {#if cur?.flag}<Flag lang={cur.flag} size={18} />{/if}
+        <span class="cur">{current}</span>
+        <span class="chev"><Icon name="chevronDown" size={15} /></span>
+      </button>
+      {#if open}
+        <div class="list" class:above {id} role="listbox" aria-label={title} style:max-height="{height}px"
+          use:cascade in:pop={{ y: above ? 6 : -6 }}>
+          {#each options as o (o.id)}
+            <button
+              class="opt"
+              class:on={o.id === value}
+              role="option"
+              tabindex="-1"
+              onkeydown={key}
+              aria-selected={o.id === value}
+              disabled={o.soon}
+              title={o.soon ? t('{label}: скоро', { label: o.label }) : undefined}
+              onclick={() => {
+                onchange(o.id)
+                close()
+              }}
+              >{#if o.flag}<Flag lang={o.flag} size={18} />{/if}<span>{o.label}</span>{#if o.soon}<i class="soon">{t('скоро')}</i>{:else if o.id === value}<span class="tick"><Icon name="check" size={15} /></span>{/if}</button
+            >
+          {/each}
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -123,7 +181,11 @@
     z-index: 30;
     display: flex;
     flex-direction: column;
-    min-width: max(100%, 210px);
+    min-width: 100%;
+    width: max-content;
+    max-width: max(100%, min(280px, 60vw));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 5px;
     border-radius: 14px;
     background: var(--surface-2);
@@ -131,7 +193,15 @@
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
     transform-origin: top right;
   }
+  .list.above {
+    top: auto;
+    bottom: calc(100% + 6px);
+    transform-origin: bottom right;
+  }
   .opt {
+    flex: none;
+    scroll-margin: 5px;
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     gap: 10px;

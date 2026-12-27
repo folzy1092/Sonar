@@ -37,7 +37,7 @@
     {#if hint}<small>{hint}</small>{/if}
   </span>
   {#if preview}{@render preview()}{/if}
-  <div class="seg" class:icons class:dim={soon} use:indicator={{ key: value, kind: 'pill' }}>
+  <div class="seg" role="group" aria-label={title} class:icons class:dim={soon} use:indicator={{ key: value, kind: 'pill' }}>
     {#each options as o (o.id)}
       <button
         class:on={value === o.id}
