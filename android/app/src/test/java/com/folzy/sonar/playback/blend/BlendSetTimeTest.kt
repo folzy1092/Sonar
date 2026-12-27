@@ -44,6 +44,13 @@ class BlendSetTimeTest {
     private fun build(rows: List<TimedTrack>, minutes: Int = 20, options: BlendSettings = settings) =
         BlendSetTime.build(rows, SetCurve.WAVE, minutes, options, crossfadeSec = 6.0)
 
+    @Test fun forecastsAnotherWholeSongEvenWhenItsOverrunExceedsTheRemainingMinute() {
+        val result = build(listOf(row(1, 1_140_000.0), row(2, 166_000.0)))
+        assertEquals(1_140_000.0, result.durationMs)
+        assertEquals(60_000.0, result.remainingMs)
+        assertEquals(1_300_000.0, result.nextMs)
+    }
+
     @Test fun commonDurationOverlapAndTrimForAllThreeTargets() {
         val file = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "windows/src/player/blend/set-builder-time.fixture.json") }.first { it.isFile }

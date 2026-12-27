@@ -27,6 +27,8 @@ data class SetInput(
     val key: Int?,
     /** ~LUFS; null — анализа нет. */
     val loudness: Double?,
+    /** В редакторе ref равен номеру слота. Для оценки повторов нужен исходный идентификатор песни. */
+    val sourceRef: String? = null,
 )
 
 data class SetRow(
@@ -70,7 +72,7 @@ object SetBuilder {
     /** Равные стоимости — по порядку во входе. */
     private const val EPS = 1e-9
 
-    private class Item(val ref: String, val index: Int, val bpm: Double, val key: Int?, val energy: Double)
+    private class Item(val ref: String, val sourceRef: String, val index: Int, val bpm: Double, val key: Int?, val energy: Double)
 
     /** Та же клетка и параллельная — 0, ±1 — 1, дальше — шагов по кругу (+1, если буква другая). null — не знаем. */
     fun camelotDistance(a: Int?, b: Int?): Int? {
@@ -126,12 +128,14 @@ object SetBuilder {
         var worst = 0.0
         var sum = 0.0
         var jumps = 0
+        var repeats = 0
 
         fun add(a: Item, b: Item, target: Double) {
             val value = stepCost(a, b, target)
             worst = maxOf(worst, value)
             sum += value
             if (isJump(a, b)) jumps++
+            if (a.sourceRef == b.sourceRef) repeats++
         }
 
         fun noWorse(other: Cost): Boolean =
@@ -153,13 +157,17 @@ object SetBuilder {
     /** Два прохода в пределах восьми позиций. Старт и хвост без анализа остаются на своих местах.
      * У двух строк меняются только переходы к соседям. Общую границу считаем один раз.
      */
-    private fun refine(seed: List<Item>, targets: DoubleArray): ArrayList<Item> {
+    private fun refine(
+        seed: List<Item>, targets: DoubleArray, preserveLast: Boolean = false,
+        accepts: (Cost, Cost) -> Boolean = { before, after -> after.noWorse(before) && after.preferred(before) },
+    ): ArrayList<Item> {
         val order = ArrayList(seed)
         val n = order.size
+        val last = if (preserveLast) n - 2 else n - 1
         for (pass in 0 until 2) {
             var changed = false
-            for (i in 1 until n - 1) {
-                for (j in (i + 1)..min(n - 1, i + LOOKAHEAD_WIDTH)) {
+            for (i in 1 until last) {
+                for (j in (i + 1)..min(last, i + LOOKAHEAD_WIDTH)) {
                     val before = Cost()
                     val after = Cost()
                     fun swapped(k: Int): Item = order[if (k == i) j else if (k == j) i else k]
@@ -171,7 +179,7 @@ object SetBuilder {
                     edge(i + 1)
                     if (j > i + 1) edge(j)
                     if (j + 1 < n) edge(j + 1)
-                    if (after.noWorse(before) && after.preferred(before)) {
+                    if (accepts(before, after)) {
                         val temp = order[i]
                         order[i] = order[j]
                         order[j] = temp
@@ -185,21 +193,36 @@ object SetBuilder {
     }
 
     /** Не ухудшаем прежнюю цепочку ни по одному критерию. По возможности соблюдаем и границы жадного порядка. */
-    private fun rank(initial: List<Item>, greedy: List<Item>, targets: DoubleArray): ArrayList<Item> {
+    private fun rank(
+        initial: List<Item>, greedy: List<Item>, targets: DoubleArray, preserveLast: Boolean,
+    ): ArrayList<Item> {
         val baseline = cost(initial, targets)
         val current = refine(initial, targets)
         val left = cost(current, targets)
         val candidate = refine(greedy, targets)
         val right = cost(candidate, targets)
-        return if (right.noWorse(baseline) && (right.preferred(left) || !left.noWorse(cost(greedy, targets)))) {
+        val ranked = if (right.noWorse(baseline) && (right.preferred(left) || !left.noWorse(cost(greedy, targets)))) {
             candidate
         } else if (left.noWorse(baseline)) current else ArrayList(initial)
+        // G04. Расставляем только соседние повторы. Пределы цены и худшего стыка
+        // задаёт уже собранная цепочка. Сохраняем границы с закреплёнными строками.
+        val base = cost(ranked, targets)
+        if (base.repeats == 0) return ranked
+        val limit = maxOf(base.sum, min(baseline.sum, cost(greedy, targets).sum))
+        var sum = base.sum
+        return refine(ranked, targets, preserveLast) { before, after ->
+            val next = sum + (after.sum - before.sum)
+            val accepted = after.repeats < before.repeats && after.worst <= base.worst + EPS &&
+                after.jumps <= before.jumps && next <= limit + EPS
+            if (accepted) sum = next
+            accepted
+        }
     }
 
     /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
     fun build(
         input: List<SetInput>, curve: SetCurve, ranking: Ranking = Ranking.CHAIN,
-        targets: ((Int) -> Double)? = null, offset: Int = 0,
+        targets: ((Int) -> Double)? = null, offset: Int = 0, preserveLast: Boolean = false,
     ): SetResult {
         val seen = HashSet<String>()
         val items = ArrayList<Item>()
@@ -212,7 +235,7 @@ object SetBuilder {
                 without.add(SetRow(x.ref, null, null, analyzed = false, jump = false))
                 continue
             }
-            items.add(Item(x.ref, items.size, bpm, x.key, BlendParty.trackEnergy(loudness, bpm)))
+            items.add(Item(x.ref, x.sourceRef ?: x.ref, items.size, bpm, x.key, BlendParty.trackEnergy(loudness, bpm)))
         }
         val n = items.size
         if (n == 0) return SetResult(without, 0, 0)
@@ -280,7 +303,7 @@ object SetBuilder {
                 }
                 greedy.add(pool.removeAt(best))
             }
-            order = if (ranking == Ranking.GREEDY) greedy else rank(order, greedy, DoubleArray(n, ::target))
+            order = if (ranking == Ranking.GREEDY) greedy else rank(order, greedy, DoubleArray(n, ::target), preserveLast)
         }
 
         var jumps = 0

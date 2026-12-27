@@ -21,6 +21,33 @@ import org.junit.Assume.assumeTrue
 // всех местах. Общий пример — `windows/src/player/blend/set-builder.fixture.json`: порядок на Android обязан совпасть с ПК.
 
 class SetBuilderTest {
+    @Test
+    fun repeatedRefsUseTheSameOrderAsDesktopAndPhone() {
+        val file = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "shared/studio/set-repeats.json") }.first { it.isFile }
+        val examples = Json.parseToJsonElement(file.readText()).jsonArray
+        assertTrue(examples.isNotEmpty())
+        for (example in examples) {
+            val row = example.jsonObject
+            val name = row.getValue("name").jsonPrimitive.content
+            val curve = SetCurve.valueOf(row.getValue("curve").jsonPrimitive.content.uppercase())
+            val songs = row.getValue("input").jsonArray.map {
+                val x = it.jsonObject
+                SetInput(
+                    x.getValue("ref").jsonPrimitive.content, number(x["bpm"])?.double,
+                    number(x["key"])?.int, number(x["loudness"])?.double,
+                )
+            }
+            val pins = row.getValue("pins").jsonArray.map { it.jsonPrimitive.int }.toSet()
+            val expected = row.getValue("expected").jsonArray.map { it.jsonPrimitive.int }
+            val slots = songs.indices.toList()
+            val actual = SetSlots.order(songs, slots, pins, curve, rebuild = false)
+            assertEquals(expected, actual, name)
+            assertTrue(SetSlots.fits(slots, actual, pins), name)
+            assertEquals(slots, actual.sorted(), name)
+        }
+    }
+
     private class Fixture(
         val input: List<SetInput>,
         val expected: Map<String, Pair<List<String>, Int>>,
