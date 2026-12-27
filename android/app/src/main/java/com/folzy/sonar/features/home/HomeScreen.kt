@@ -246,6 +246,9 @@ private fun HomeList(
     val currentRef by remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }.collectAsState(null)
     val myWavePlaying = HomeLogic.myWavePlaying(wave, isPlaying)
     val listState = rememberLazyListState()
+    val (layout, save) = rememberHomeLayout()
+    var changing by rememberSaveable { mutableStateOf(false) }
+    if (changing && !offline) HomeSectionsSheet(layout, grid, save) { changing = false }
     PageScrollEffects(listState, env)
 
     LazyColumn(
@@ -253,7 +256,7 @@ private fun HomeList(
         modifier = env.modifier.then(modifier),
         contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
     ) {
-        item(key = "header") { HomeHeader() }
+        item(key = "header") { HomeHeader(if (offline) null else ({ changing = true })) }
         if (!grid) item(key = "field") {
             SonarField(
                 active = env.active && !showModes,
@@ -272,20 +275,19 @@ private fun HomeList(
             )
         }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
-        item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
-        fun suggestions() {
-            item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop)) }
-            item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop)) }
+        for (section in layout.visible(grid)) {
+            item(key = section.name) {
+                when (section) {
+                    HomeSection.recap -> RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter))
+                    HomeSection.friends -> FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop))
+                    HomeSection.community -> CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop))
+                    HomeSection.server -> HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
+                    HomeSection.mixes -> Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop))
+                    HomeSection.recent -> Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop))
+                    HomeSection.releases -> Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop))
+                }
+            }
         }
-        if (grid) suggestions()
-        item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
-        // вход в «Сообщество»: сам прячется без входа и в офлайне
-        item(key = "community") { CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop)) }
-        item(key = "server") {
-            HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
-        }
-        if (!grid) suggestions()
-        item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
     }
 }
 
@@ -305,7 +307,7 @@ private fun WaveFilterNotice(player: PlayerController) {
 // MARK: - Шапка и волна
 
 @Composable
-private fun HomeHeader() {
+private fun HomeHeader(onSections: (() -> Unit)?) {
     val context = LocalContext.current
     val noNotifications = t("Уведомлений пока нет")
     val label = t("Уведомления")
@@ -315,6 +317,10 @@ private fun HomeHeader() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_logo), contentDescription = null, tint = Theme.accent, modifier = Modifier.size(LogoSide))
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (onSections != null) {
+            com.folzy.sonar.ui.components.CircleButton(R.drawable.ic_sort_lines, t("Разделы Главной"), onSections, size = 44.dp)
+        }
         Box(
             Modifier
                 .size(if (LocalTypeGrid.current.enabled) Ctl.l else BellBox)

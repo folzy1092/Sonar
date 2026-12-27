@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru" class="mini-window">
+<meta charset="utf-8">
+<title>Sonar · Мини-окно</title>
+<div id="app"></div>
+<script type="module">
+import '@fontsource-variable/inter/opsz.css'
+import '../../src/app.css'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { listen, emit } from '@tauri-apps/api/event'
+import { mount } from 'svelte'
+
+const commands = [], pins = []
+mockWindows('mini')
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd === 'plugin:window|set_always_on_top') {
+    if (window.failPin) throw new Error('window unavailable')
+    pins.push(args.value)
+  }
+  return null
+}, {shouldMockEvents:true})
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { default: MiniWindow } = await import('../../src/app/MiniWindow.svelte')
+await settings.load()
+theme.init()
+const state = { title:'Линия прилива',artist:'Парус', cover_url:null, playing:true, liked:false, has:true,
+  next:'Дом у воды · Север' }
+const send = () => emit('mini:state', state)
+await listen('mini:hello', send)
+await listen('mini:cmd', e => commands.push(e.payload))
+mount(MiniWindow, {target:document.getElementById('app')})
+window.miniCheck = {commands,pins,state,send}
+</script>
+</html>

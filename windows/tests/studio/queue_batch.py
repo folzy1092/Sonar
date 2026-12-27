@@ -30,6 +30,28 @@ with sync_playwright() as pw:
     button = lambda name: root.get_by_role('button',name=name,exact=True)
     row = lambda n: root.locator(f'[data-queue-entry="{n}"] .row.queue')
     undo = page.locator('.toast .act').filter(has_text='Отменить')
+    clock = root.locator('.remaining')
+    page.evaluate("""() => {
+        const p = fixture.player
+        window.originalContext = p.context
+        window.originalTracks = p.tracks
+        p.context = 'wave'
+    }""")
+    from playwright.sync_api import expect
+    expect(clock).to_have_text('Без ограничения по времени')
+    page.evaluate("""() => {
+        const p = fixture.player
+        p.context = 'favorites'
+        p.tracks = p.tracks.map((t,i)=>i===3 ? {...t, duration_ms:0} : t)
+    }""")
+    expect(clock).to_have_text('Длительность очереди неизвестна')
+    page.evaluate("""() => {
+        const p = fixture.player
+        p.tracks = originalTracks
+        p.context = originalContext
+    }""")
+    expect(clock).to_contain_text('В очереди ≈')
+    root.screenshot(path=out/'remaining.png')
     first = page.evaluate('ordered()')
     def choose():
         button('Выбрать треки').click()

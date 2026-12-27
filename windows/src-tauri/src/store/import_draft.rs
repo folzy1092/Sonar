@@ -85,6 +85,52 @@ mod tests {
   use super::super::stub_track;
 
   #[test]
+  fn process_exit_inside_next_page_keeps_only_committed_rows() {
+    const CHILD: &str = "SONAR_IMPORT_CHILD_TEST_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+      let path = std::path::Path::new(&dir).join("process-exit.db");
+      assert!(!path.exists());
+      let mut store = Store::open(&path).unwrap();
+      store.import_checkpoint("A", Checkpoint::Begin {
+        id: "draft".into(), link: "scpl:1".into(),
+        head: ImportHead { service:"sc".into(), album:false, title:"Импорт".into(), owner:"".into(),
+          cover_url:None, total:135, source:"scpl:1".into() },
+        tracks:(0..135).map(|i| stub_track(&format!("sc:{}", i % 100))).collect(),
+      }).unwrap();
+      for start in [0, 50] {
+        let rows = (start..start+50).map(|index| (
+          ImportStep { index, status: StepStatus::Missing, track:None },
+          (index == 49).then(|| stub_track("yt:chosen")),
+        )).collect();
+        store.import_checkpoint("A", Checkpoint::Page { id:"draft".into(), rows }).unwrap();
+      }
+      let tx = store.db.transaction().unwrap();
+      for index in 100..121 {
+        let step = ImportStep { index, status:StepStatus::Missing, track:None };
+        tx.execute("INSERT INTO import_draft_steps(draft_id,idx,step) VALUES('draft',?1,?2)",
+                   params![index as i64,serde_json::to_string(&step).unwrap()]).unwrap();
+      }
+      // Принудительно выходим без Drop транзакции и закрытия Store. Только дочерний тестовый процесс.
+      std::process::exit(71);
+    }
+    let dir = crate::local::fixtures::temp_dir("interrupted-import");
+    let name = std::thread::current().name().unwrap().to_owned();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", &name]).env(CHILD, &dir).status().unwrap();
+    assert_eq!(status.code(), Some(71));
+    let mut store = Store::open(&dir.join("process-exit.db")).unwrap();
+    let read = || Checkpoint::Read { link: "scpl:1".into() };
+    assert!(store.import_checkpoint("B",read()).unwrap().is_none());
+    let draft = store.import_checkpoint("A",read()).unwrap().unwrap();
+    assert_eq!(draft.rows.len(),100);
+    assert_eq!(draft.tracks.len(),135);
+    assert_eq!(draft.rows[49].1.as_ref().unwrap().ref_,"yt:chosen");
+    for (i,(step,_)) in draft.rows.iter().enumerate() { assert_eq!(step.index,i); }
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn restart_keeps_complete_pages_and_occurrences_isolated() {
     let dir = crate::local::fixtures::temp_dir("import-page");
     let path = dir.join("import.db");

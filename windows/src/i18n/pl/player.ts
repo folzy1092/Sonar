@@ -1,5 +1,11 @@
 // Польский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Поверх других окон': 'Zawsze na wierzchu',
+  'Не удалось изменить закрепление окна': 'Nie udało się zmienić przypięcia okna',
+  'Далее · {track}': 'Następnie · {track}',
+  'В очереди ≈ {time}': 'W kolejce ≈ {time}',
+  'Длительность очереди неизвестна': 'Czas kolejki nieznany',
+  'Без ограничения по времени': 'Bez limitu czasu',
   'Источник звука': 'Źródło dźwięku',
   'Файл на устройстве': 'Plik na urządzeniu',
   'Из кэша': 'Z pamięci podręcznej',

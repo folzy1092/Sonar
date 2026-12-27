@@ -3969,6 +3969,28 @@ extension PlaybackEngine: BlendHost {
     }
 
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.
+    var queueTime: QueueTime {
+        guard let current else { return .unknown }
+        if isWave || walk != nil || loopMode != .off || lyricLoop != nil { return .unbounded }
+        let rest = upNext
+        var entry: (start: Double, skip: Double)?
+        if blendOn, let next = rest.first {
+            let plan: TransitionPlan?
+            if let pair = blend.current, pair.from == current.ref, pair.to == next.ref {
+                plan = pair.plan
+            } else if let pair = blend.next, pair.from == current.ref, pair.to == next.ref {
+                plan = pair.plan
+            } else { plan = nil }
+            if let p = plan, p.bars > 0, (0...p.bars).contains(p.inAtBar) {
+                let delay = (p.endAMs - p.outMs) * Double(p.inAtBar) / Double(p.bars)
+                entry = ((p.outMs + delay) / 1000, p.inMs / 1000)
+            }
+        }
+        let first = duration > 0 ? duration : Double(current.durationMs) / 1000
+        return .estimate([first] + rest.map { Double($0.durationMs) / 1000 }, rate: Double(effectiveRate),
+                         overlap: overlapSec, entry: entry)
+    }
+
     fileprivate var overlapSec: Double {
         crossfade > 0 ? crossfade : (blendOn ? BlendPrefs.crossfadeDefaultSec : 0)
     }

@@ -1,5 +1,11 @@
 // Английский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Поверх других окон': 'Always on top',
+  'Не удалось изменить закрепление окна': 'Couldn’t change window pinning',
+  'Далее · {track}': 'Next · {track}',
+  'В очереди ≈ {time}': 'Queued ≈ {time}',
+  'Длительность очереди неизвестна': 'Queue duration unknown',
+  'Без ограничения по времени': 'No time limit',
   'Источник звука': 'Audio source',
   'Файл на устройстве': 'File on device',
   'Из кэша': 'From cache',

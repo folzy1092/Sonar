@@ -47,6 +47,12 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.playback.QueueTime
+import com.folzy.sonar.playback.RepeatMode
+import com.folzy.sonar.playback.wave.WaveStore
+import com.folzy.sonar.playback.blend.CrossfadeMath
+import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.UpcomingRowTarget
 import com.folzy.sonar.playback.QueueOrigins
 import com.folzy.sonar.ui.components.LocalTrackMenu
@@ -123,6 +129,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
             )
+            if (current != null) RemainingQueueTime(player, state)
             if (!state.isRecap && !RoomContext.isRoom(state.context) && current != null) BatchTools(state, player, edit)
             val marker = Theme.accent
             val firstUpcoming = QueueLogic.currentSectionIndex(history.size) + 3
@@ -285,4 +292,40 @@ private fun queueMenuItems(
     }
     val more = openTrackMenu?.let { opener -> MenuItem(t("Меню трека"), onClick = { close(); opener.open(track, null) }) }
     return if (more != null) items + more else items
+}
+
+
+@Composable
+private fun RemainingQueueTime(player: PlayerController, state: PlaybackState) {
+    val wave by WaveStore.state.collectAsState()
+    val room = roomControls(state.context)
+    val endless = (wave.active && !state.isRecap) || state.lyricsLoop != null ||
+        (!RoomContext.isRoom(state.context) && state.repeat != RepeatMode.Off)
+    val label = if (endless) t("Без ограничения по времени") else {
+        val blend by player.blend.collectAsState()
+        val prefs = rememberBlendPrefs().first
+        val sound by player.sound.collectAsState()
+        val heard by player.heardRate.collectAsState()
+        val rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heard)
+        val overlap = CrossfadeMath.overlapSec(prefs.crossfadeSec, blend.on || blend.active)
+        val first = state.current ?: return
+        val second = state.queue.getOrNull(state.pos + 1)
+        val plan = blend.current?.takeIf { it.from == first.ref && it.to == second?.ref }?.plan
+            ?: blend.next?.takeIf { it.from == first.ref && it.to == second?.ref && blend.on }?.plan
+        val estimate = remember(state.queue, state.pos, state.durationMs, first, plan, rate, overlap) {
+            val entry = plan?.takeIf { it.bars > 0 && it.inAtBar in 0..it.bars }?.let {
+                val delay = (it.endAMs - it.outMs) * it.inAtBar / it.bars
+                QueueTime.Entry((it.outMs + delay) / 1000, it.inMs / 1000)
+            }
+            val duration = if (state.durationMs > 0) state.durationMs else first.durationMs.toLong()
+            val lengths = listOf(duration / 1000.0) + state.upcoming.map { it.durationMs / 1000.0 }
+            QueueTime.estimate(lengths, rate, overlap, entry)
+        }
+        val position by remember(player) { player.state.map { it.positionMs }.distinctUntilChanged() }
+            .collectAsState(player.state.value.positionMs)
+        if (estimate == null) t("Длительность очереди неизвестна")
+        else t("В очереди ≈ {time}", mapOf("time" to estimate.remaining(position)))
+    }
+    Text(label, style = TypeScale.meta.style(mono = true), color = Theme.textSecondary,
+        modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s1))
 }

@@ -123,18 +123,31 @@ class Lrclib(private val transport: LyricsTransport, private val api: String = A
 
         private fun has(text: String?): Boolean = !text.isNullOrBlank()
 
-        /** Лучший результат: сначала с тем же названием (без «(prod. …)»), потом любой подходящий. */
+        // Менять вместе с lrclib.rs и LyricsSources.swift. Первое слово — часть названия.
+        private val separators = Regex("""[^\p{L}\p{N}]+""")
+        private fun version(title: String): Int {
+            val words = title.lowercase().split(separators).filter { it.isNotEmpty() }.drop(1)
+            var bits = 0
+            if ("live" in words || "концертная" in words) bits += 1
+            if ("remix" in words || "ремикс" in words) bits += 2
+            if ("spedup" in words || words.zipWithNext().any { (a,b) -> a == "sped" && b == "up" }) bits += 4
+            return bits
+        }
+
         fun pick(results: List<Record>, duration: Double, title: String): Found {
             val wanted = TrackText.cleanTitle(title).lowercase()
-            val fitting = results.filter { !it.instrumental && fits(it, duration) }
-            fun same(r: Record) = wanted.isNotEmpty() && TrackText.cleanTitle(r.trackName.orEmpty()).lowercase() == wanted
-            // то же название важнее, пословный — важнее построчного (как ПК `lrclib.rs` `pick`)
-            val withSynced = fitting.filter { has(it.synced) }
-            val bestSynced = withSynced.firstOrNull { same(it) && it.wordSynced } ?: withSynced.firstOrNull(::same)
-                ?: withSynced.firstOrNull { it.wordSynced } ?: withSynced.firstOrNull()
-            val withPlain = fitting.filter { has(it.plain) }
-            val bestPlain = withPlain.firstOrNull(::same) ?: withPlain.firstOrNull()
-            return Found(bestSynced?.synced, bestPlain?.plain)
+            val edition = version(title)
+            val fitting = results.filter { !it.instrumental && fits(it, duration) && version(it.trackName.orEmpty()) == edition }
+            fun other(r: Record) = wanted.isEmpty() || TrackText.cleanTitle(r.trackName.orEmpty()).lowercase() != wanted
+            fun delta(r: Record) = if (duration <= 0) 0 else r.duration?.let { (abs(it - duration) * 1000 + 0.5).toInt() } ?: Int.MAX_VALUE
+            val synced = fitting.filter { r ->
+                val text = r.synced ?: return@filter false
+                text.isNotBlank() && (duration <= 0 || LyricsParser.parseLRC(text, duration).none { line ->
+                    line.text.isNotEmpty() && (line.start > duration + 0.5 || line.words.any { it.start > duration + 0.5 })
+                })
+            }.minWithOrNull(compareBy(::other, { delta(it) > 1000 }, { !it.wordSynced }, ::delta))
+            val plain = fitting.filter { has(it.plain) }.minWithOrNull(compareBy(::other, ::delta))
+            return Found(synced?.synced, plain?.plain)
         }
     }
 }

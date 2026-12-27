@@ -46,24 +46,42 @@ fn fits(r: &Record, duration: f64) -> bool {
   duration <= 0.0 || r.duration.is_none_or(|d| (d - duration).abs() <= DURATION_SLACK)
 }
 
-/// Лучший результат: сначала с тем же названием (без «(prod. …)»), потом любой подходящий.
+/// Сравниваем пометки версии в заголовке. Первое слово может быть самим названием («Live»).
+/// Менять вместе с Lrclib.pick в LyricsSources.swift и LyricsSources.kt.
+fn version(name: &str) -> u8 {
+  let title = name.to_lowercase();
+  let words: Vec<_> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).skip(1).collect();
+  let mut bits = 0;
+  if words.contains(&"live") || words.contains(&"концертная") { bits |= 1 }
+  if words.contains(&"remix") || words.contains(&"ремикс") { bits |= 2 }
+  if words.contains(&"spedup") || words.windows(2).any(|w| w == ["sped", "up"]) { bits |= 4 }
+  bits
+}
+
 fn pick(results: &[Record], duration: f64, title: &str) -> Found {
   let wanted = clean_title(title).to_lowercase();
-  let fitting: Vec<&Record> = results.iter().filter(|r| !r.instrumental && fits(r, duration)).collect();
-  let same = |r: &&&Record| !wanted.is_empty() && clean_title(r.track_name.as_deref().unwrap_or("")).to_lowercase() == wanted;
-  let has = |s: &Option<String>| s.as_deref().is_some_and(|t| !t.trim().is_empty());
-  // то же название важнее, пословный — важнее построчного
-  let synced = fitting
-    .iter()
-    .filter_map(|r| r.synced().map(|(text, words)| (!same(&r), !words, text)))
-    .min_by_key(|(other, lines_only, _)| (*other, *lines_only))
-    .map(|(_, _, text)| text);
-  let plain = fitting
-    .iter()
-    .filter(|r| has(&r.plain_lyrics))
-    .find(same)
-    .or_else(|| fitting.iter().find(|r| has(&r.plain_lyrics)))
-    .and_then(|r| r.plain_lyrics.clone());
+  let edition = version(title);
+  let fitting = results.iter().filter(|r| !r.instrumental && fits(r, duration) &&
+    version(r.track_name.as_deref().unwrap_or("")) == edition);
+  let rank = |r: &Record| {
+    let same = !wanted.is_empty() && clean_title(r.track_name.as_deref().unwrap_or("")).to_lowercase() == wanted;
+    let delta = if duration > 0.0 {
+      r.duration.map(|d| ((d - duration).abs() * 1000.0).round() as u32).unwrap_or(u32::MAX)
+    } else { 0 };
+    (!same, delta)
+  };
+  let synced = fitting.clone().filter_map(|r| {
+    let (text, words) = r.synced()?;
+    let (other, delta) = rank(r);
+    // Времена после [offset] важнее наличия пословной разметки. Не выбираем слова за концом записи.
+    if duration > 0.0 && super::parse_lrc(&text, duration).iter().any(|line| !line.text.is_empty() &&
+      (line.time > duration + 0.5 || line.words.iter().flatten().any(|w| w.time > duration + 0.5))) {
+      return None;
+    }
+    Some(((other, delta > 1000, !words, delta), text))
+  }).min_by_key(|(score, _)| *score).map(|(_, text)| text);
+  let plain = fitting.filter(|r| r.plain_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()))
+    .min_by_key(|r| rank(r)).and_then(|r| r.plain_lyrics.clone());
   Found { synced, plain }
 }
 
@@ -136,6 +154,23 @@ mod tests {
   }
 
   const WORDS: &str = "lines:\n- text: hi\n  start_ms: 1000\n  end_ms: 1500\n  words:\n  - text: hi\n    start_ms: 1000\n";
+
+  #[test]
+  fn version_duration_and_offset_are_consistent() {
+    let rows = [
+      rec("North (Live)", 120.0, Some("[00:01.00]A"), None),
+      rec("North - Remix", 120.0, Some("[00:02.00]B"), None),
+      rec("North (Sped Up)", 120.0, Some("[00:03.00]C"), None),
+      rec("North", 120.0, Some("[offset:-2000]\n[01:59.00]D"), None),
+      rec("North", 123.0, Some("[00:04.00]E"), None),
+      rec("North", 120.2, Some("[00:05.00]F"), None),
+    ];
+    for (name, mark) in [("North", "F"), ("North - Live", "A"), ("North (remix)", "B"), ("North sped-up", "C")] {
+      assert!(pick(&rows, 120.0, name).synced.unwrap().ends_with(mark));
+    }
+    assert!(pick(&rows[..3], 120.0, "North").synced.is_none());
+    assert_eq!(version("Live Forever"), 0);
+  }
 
   #[test]
   fn pick_prefers_word_sync_within_same_title() {

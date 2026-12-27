@@ -39,6 +39,7 @@ import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
+import { queueWallMs } from './queue-time'
 import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
@@ -375,6 +376,25 @@ class Player {
   private get repeatMode(): Repeat {
     return repeatIn(this.context, this.repeat)
   }
+
+  get queueUnbounded() {
+    return this.context === 'wave' || this.context === 'artist-walk' || !!this.lyricLoop || this.repeatMode !== 'off'
+  }
+
+  private get overlapMs() {
+    const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
+    return cf > 0 ? cf * 1000 : this.blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
+  }
+
+  // Позиция текущей песни меняется чаще порядка. Суммируем только при изменении входных данных.
+  queueWallTime = $derived.by(() => {
+    if (!this.current || this.queueUnbounded) return null
+    const pair = this.blend.current ?? this.blend.next
+    const plan = this.blendOn && pair && pair.from.ref === this.current.ref && pair.to.ref === this.upNext[0]?.ref
+      ? pair.plan : undefined
+    return queueWallMs([this.durationMs || this.current.duration_ms, ...this.upNext.map(t => t.duration_ms)],
+      this.speedTarget, this.overlapMs, plan)
+  })
 
   get nextTrackPreview(): Track | null {
     if (!this.current || this.lyricLoop || this.repeatMode === 'one') return null
@@ -1739,8 +1759,7 @@ class Player {
       // A still owns playback. A failed late start must use its single normal ended → next path, not load B again here.
       if (next && this.blend.needsStraightHandoff(cur.ref, next.ref)) return
     }
-    const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
-    const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
+    const span = this.overlapMs
     if (!span || p === null || !next) return
     // Prefetch and gain automation are in wall time, even at a manual speed or during a return glide.
     const rate = a.playbackRate

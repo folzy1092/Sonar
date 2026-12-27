@@ -734,6 +734,8 @@ struct ImportScreen: View {
     }
 
     private var missingBlock: some View {
+        let run = model.runID
+        let tracks = model.state.tracks
         let missing = summary.missing
         let page = ImportReport.page(total: missing.count, offset: missingOffset)
         return LazyVStack(alignment: .leading, spacing: Sp.s2) {
@@ -742,18 +744,19 @@ struct ImportScreen: View {
                 .foregroundStyle(Theme.text)
             pager(page, total: missing.count, offset: $missingOffset)
             ForEach(missing[page], id: \.self) { index in
-                let track = model.state.tracks[index]
+                let track = tracks[index]
                 HStack(spacing: Sp.s3) {
                     number(index)
                     CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
                     names(track)
                     if !OfflineMode.shared.isOn {
                         CircleButton(icon: .search, size: Ctl.l, label: t("Искать вручную")) {
+                            guard run == model.runID else { return }
                             searchManually(track)
                         }
                     }
                 }
-                versionChoice(index)
+                if run == model.runID { versionChoice(index) }
             }
         }
         .padding(.top, Sp.s6)
@@ -776,7 +779,10 @@ struct ImportScreen: View {
     }
 
     private func tracksBlock(_ head: ImportHead) -> some View {
-        let total = model.state.tracks.count
+        // LazyVStack может запросить строку уже после сброса модели при отмене импорта.
+        let run = model.runID
+        let tracks = model.state.tracks
+        let total = tracks.count
         let page = ImportReport.page(total: total, offset: sourceOffset)
         return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(head.album ? t("Треки альбома") : t("Треки плейлиста"))
@@ -784,7 +790,7 @@ struct ImportScreen: View {
                 .foregroundStyle(Theme.text)
             pager(page, total: total, offset: $sourceOffset)
             ForEach(page, id: \.self) { index in
-                row(index, model.state.tracks[index])
+                if run == model.runID { row(index, tracks[index]) }
             }
         }
         .padding(.top, Sp.s6)

@@ -2,4 +2,7 @@
     <instrumentation
         android:name="com.folzy.sonar.core.downloads.OfflineDownloadCheck"
         android:targetPackage="com.folzy.sonar" />
+    <instrumentation
+        android:name="com.folzy.sonar.core.importer.ImportRecoveryCheck"
+        android:targetPackage="com.folzy.sonar" />
 </manifest>

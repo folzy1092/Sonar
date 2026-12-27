@@ -1767,6 +1767,16 @@ struct SpeedSheet: View {
 
 /// Очередь (`photo_2, 3`): контекст сверху, разделы Ранее · Сейчас играет · Далее, открыт на текущем.
 /// Вид строк — `queue.view` (обычный — без обложек), свайпы по «Далее» — Профиль → Жесты → Очередь.
+private struct RemainingQueueTime: View {
+    @Environment(PlaybackEngine.self) private var engine
+    let estimate: QueueTime
+    var body: some View {
+        Text(estimate.label(at: engine.position))
+            .sonarFont(.meta, mono: true)
+            .foregroundStyle(Theme.textSecondary)
+    }
+}
+
 struct QueueSheet: View {
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1841,7 +1851,11 @@ struct QueueSheet: View {
                     if let current = engine.current {
                         Section("Сейчас играет") {
                             if boundary == history.count { autoLine }
-                            row(current, playing: true, automatic: engine.isInAuto).id("current").listRowInsets(trackInsets)
+                            VStack(alignment: .leading, spacing: Sp.s1) {
+                                row(current, playing: true, automatic: engine.isInAuto)
+                                RemainingQueueTime(estimate: engine.queueTime)
+                            }
+                            .id("current").listRowInsets(trackInsets)
                         }
                     }
                     if choosing {

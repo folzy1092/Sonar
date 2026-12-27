@@ -1,0 +1,155 @@
+package com.folzy.sonar.core.importer
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.SonarActivity
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServicePlaylist
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.PlaylistContents
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.features.library.ImportScreen
+import com.folzy.sonar.features.library.ImportSession
+import com.folzy.sonar.features.library.ImportUndoDialog
+import com.folzy.sonar.ui.theme.SonarTheme
+import com.folzy.sonar.ui.theme.Theme
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+
+/** Два отдельных запуска instrumentation. Для write дождаться CHECKPOINT и прервать процесс, затем resume.
+ * В режиме preview выбрать повторы, сохранить и подтвердить отмену после изменения второй песни.
+ * Использует только тестовую папку, собственный PlaylistStore и синтетический каталог. */
+class ImportRecoveryCheck : Instrumentation() {
+    private var mode = ""
+    private val ref = "ympl:7:1000"
+    private val tracks = List(135) { Track("ym:$it", "Row $it", "Studio", durationMs = 180_000) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val directory by lazy { File(targetContext.cacheDir, "test-import-recovery").apply { mkdirs() } }
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        mode = arguments?.getString("mode").orEmpty()
+        start()
+    }
+
+    private fun backend(rows: List<Track>) = object : ImportBackend {
+        override suspend fun resolve(raw: String) = error("resolve")
+        override suspend fun album(ref: String) = error("album")
+        override suspend fun playlist(ref: String) =
+            PlaylistContents(ServicePlaylist(ref, "December", "Studio", null, rows.size), rows)
+        override suspend fun order() = listOf(ServiceID.Ym)
+        override suspend fun search(query: String, service: ServiceID) =
+            if (query.contains("Twin")) listOf(Track("ym:900", "Twin", "Studio", durationMs = 180_000)) else emptyList()
+    }
+
+    override fun onStart() {
+        val result = runCatching {
+            runBlocking {
+                withTimeout(120_000) {
+                    when (mode) {
+                        "write" -> write()
+                        "resume" -> resume()
+                        "preview" -> preview()
+                        else -> error("mode")
+                    }
+                }
+            }
+        }
+        scope.cancel()
+        val message = result.fold({ "PASS $it" }, { "FAIL ${it.javaClass.simpleName} ${it.stackTrace.firstOrNull()}" })
+        finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+            Bundle().apply { putString("stream", message) })
+    }
+
+    private suspend fun write(): String {
+        val cp = ImportCheckpoint(directory, "tester")
+        val head = ImportHead(ServiceID.Ym, false, "December", "Studio", null, tracks.size, ref)
+        val state = ImportState(head, tracks, tracks.mapIndexed { i, t ->
+            if (i < 121) ImportStep(i, ImportStatus.Kept, t) else null
+        })
+        cp.record(ImportProgress(state = state, running = true))
+        check(cp.load()?.completedPrefix() == 100)
+        sendStatus(1, Bundle().apply { putString("stream", "CHECKPOINT 100 / 135") })
+        delay(90_000)
+        error("Process was not interrupted")
+    }
+
+    private suspend fun resume(): String {
+        check(ImportCheckpoint(directory, "other").load() == null)
+        val cp = ImportCheckpoint(directory, "tester")
+        val snapshot = checkNotNull(cp.load())
+        check(snapshot.completedPrefix() == 100 && snapshot.steps.drop(100).all { it == null })
+        val changed = tracks.take(55) + tracks[90] + tracks.drop(56).reversed()
+        val source = PlaylistImport.source(ref, backend(changed))
+        check(snapshot.reconcile(source).restored?.completedPrefix() == 50)
+        val importer = PlaylistImporter(backend(changed), scope)
+        runOnMainSync { importer.recover(snapshot) }
+        val result = importer.progress.first { !it.running }
+        check(result.sourceChanged && result.summary.done)
+        check(result.state.rows().tracks == changed.distinctBy { it.ref })
+        check(result.state.rows(true).tracks == changed)
+        cp.clear()
+        check(cp.load() == null)
+        return "100 -> 50, 134 distinct / 135 original order"
+    }
+
+    private suspend fun preview(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val twin = Track("sp:11", "Twin", "Studio", durationMs = 180_000)
+        val rows = listOf(tracks[1], tracks[2], tracks[1], twin, twin.copy(ref = "sp:12"), twin.copy(ref = "sp:13", title = "Missing"))
+        val session = ImportSession(backend(rows), scope)
+        val store = PlaylistStore(File.createTempFile("lists", ".json", directory).apply { delete() })
+        val owner = SonarApp.account.ownerGeneration.value
+        runOnMainSync {
+            session.start("https://music.yandex.ru/users/7/playlists/1000")
+            activity.setContent {
+                SonarTheme {
+                    val env = PageEnv(PaddingValues(vertical = 44.dp), Modifier.fillMaxSize().background(Theme.background), true, 0) {}
+                    ImportScreen(session, owner, store, env, { _, _ -> }, {})
+                }
+            }
+        }
+        val progress = session.importer.progress.first { !it.running }
+        val plan = progress.state.rows(true)
+        check(plan.ambiguous == setOf(4) && plan.repeats.keys == setOf(2,4) && progress.summary.missing == listOf(5))
+        val id = checkNotNull(session.importer.progress.first { it.saved != null }.saved).id
+        val list = checkNotNull(store.playlist(id))
+        check(list.tracks == plan.tracks)
+        val changed = list.tracks[1].copy(title = "Manual edit")
+        val extra = tracks[44]
+        store.applySynced(listOf(list.copy(tracks = list.tracks.toMutableList().apply { set(1, changed) })))
+        store.add(listOf(extra), id, atStart = false)
+        val undo = checkNotNull(store.importUndo(id))
+        check(undo.conflicts == listOf(changed))
+        val confirm = CompletableDeferred<Boolean>()
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme {
+                    ImportUndoDialog(undo, { confirm.complete(false) }, { confirm.complete(store.undoImport(undo)) })
+                }
+            }
+        }
+        check(confirm.await())
+        check(store.playlist(id)?.tracks == listOf(changed, extra))
+        return "4 applied, 1 ambiguity, 1 missing, intentional repeat, edit and manual addition retained"
+    }
+}

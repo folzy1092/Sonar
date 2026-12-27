@@ -3,6 +3,18 @@ import XCTest
 @testable import Sonar
 
 final class QueueOccurrenceTests: XCTestCase {
+    @MainActor
+    func testQueueTimeKeepsRepeatsAndAppliesOneTransitionPerPair() async {
+        XCTAssertEqual(QueueTime.estimate([120, 120, 60], rate: 2, overlap: 6), .estimate(seconds: 138, rate: 2))
+        let plan = QueueTime.estimate([120, 60], rate: 2, overlap: 6, entry: (94, 10))
+        XCTAssertEqual(plan, .estimate(seconds: 72, rate: 2))
+        XCTAssertTrue(plan.label(at: 60).contains("0:42"))
+        XCTAssertTrue(plan.label(at: 360).contains("0:00"))
+        XCTAssertEqual(QueueTime.estimate([120, 0], rate: 1, overlap: 0), .unknown)
+        XCTAssertEqual(QueueTime.estimate([120], rate: .nan, overlap: 0), .unknown)
+        XCTAssertNotEqual(QueueTime.unbounded.label(at: 0), QueueTime.unknown.label(at: 0))
+    }
+
     func testBatchMoveAndUndoAfterCurrentChanges() throws {
         let edit = try XCTUnwrap(QueueBatchEdit(queue: 5, order: [0,1,2,3,4,5], pos: 0, hold: false,
                                                selected: [4,1], action: .before(5)))

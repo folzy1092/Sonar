@@ -30,17 +30,25 @@ class ServiceSnapshotTest {
 
         val events = CopyOnWriteArrayList<String>()
 
-        override fun snapshotPositionMs() = 0L
+        var offset = 0L
+        override fun snapshotPositionMs() = offset
 
         override fun applyRestored(queue: RestoredQueue) {
             tracks = queue.tracks
             order = queue.order
             origins = queue.origins
             pos = queue.pos
+            offset = queue.positionMs
             events += "restored"
         }
 
-        override fun clearQueueForSignOut() = Unit
+        override fun clearQueueForSignOut() {
+            tracks = emptyList()
+            order = emptyList()
+            origins = QueueOrigins()
+            offset = 0
+            pos = 0
+        }
     }
 
     private lateinit var root: File
@@ -80,6 +88,49 @@ class ServiceSnapshotTest {
             done.countDown()
         }
         assertTrue(done.await(5, TimeUnit.SECONDS), "onDone не вызван")
+    }
+
+    @Test
+    fun queuedWriteAndRestoreCannotCrossAnAccountSwitch() {
+        saveSnapshot()
+        var owner = "u1"
+        val session = service(account = { owner })
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val staleReadDone = CountDownLatch(1)
+        store.enqueue {
+            blocked.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            session.restoreAtStart { staleReadDone.countDown() }
+            host.tracks = listOf(Track("sc:1", "First", "A", durationMs = 100_000))
+            host.order = listOf(0)
+            host.offset = 42_000
+            session.flush()
+            session.forgetForSignOut()
+            owner = "u2"
+            // Тот же ref у другого слушателя, другая позиция и порядок.
+            val fresh = Track("sc:1", "Second", "B", durationMs = 100_000)
+            host.tracks = listOf(fresh, fresh)
+            host.order = listOf(1, 0)
+            host.offset = 17_000
+            host.origins = QueueOrigins(manual = setOf(0))
+            session.flush()
+            host.clearQueueForSignOut()
+        } finally {
+            release.countDown()
+        }
+        restore(session)
+        assertTrue(staleReadDone.await(5, TimeUnit.SECONDS))
+        assertEquals(false, store.hasSnapshot("u1"))
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(listOf("Second", "Second"), host.tracks.map { it.title })
+        assertEquals(17_000L, host.offset)
+        assertEquals(listOf(1,0), host.order)
+        assertEquals(setOf(0), host.origins.manual)
+        assertTrue(warnings.isEmpty())
     }
 
     @Test

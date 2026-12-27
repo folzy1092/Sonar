@@ -1,5 +1,11 @@
 // Немецкий словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Поверх других окон': 'Immer im Vordergrund',
+  'Не удалось изменить закрепление окна': 'Fenster konnte nicht umgeschaltet werden',
+  'Далее · {track}': 'Danach · {track}',
+  'В очереди ≈ {time}': 'Warteschlange ≈ {time}',
+  'Длительность очереди неизвестна': 'Dauer der Warteschlange unbekannt',
+  'Без ограничения по времени': 'Ohne Zeitlimit',
   'Источник звука': 'Audioquelle',
   'Файл на устройстве': 'Lokale Datei',
   'Из кэша': 'Aus dem Cache',

@@ -9,6 +9,18 @@ import org.junit.Test
 // Те же случаи, что `windows/src/player/queue.test.ts` и iOS `PlayerSettingsTests` (очередь).
 class QueueTest {
     @Test
+    fun estimatesQueueWithRepeatedTracksSpeedAndDelayedBlendEntry() {
+        assertEquals(QueueTime(138.0, 2.0), QueueTime.estimate(listOf(120.0, 120.0, 60.0), 2.0, 6.0))
+        val time = QueueTime.estimate(listOf(120.0, 60.0), 2.0, 6.0, QueueTime.Entry(94.0, 10.0))
+        assertEquals(QueueTime(72.0, 2.0), time)
+        assertEquals("0:42", time?.remaining(60000))
+        assertEquals("0:00", time?.remaining(360000))
+        assertEquals("1:00:01", QueueTime(3600.1, 1.0).remaining(0))
+        assertNull(QueueTime.estimate(listOf(120.0, 0.0), 1.0, 0.0))
+        assertNull(QueueTime.estimate(listOf(120.0), Double.NaN, 0.0))
+    }
+
+    @Test
     fun naturalEndPreviewFollowsRepeatAndSleepWithoutAdvertisingCurrentTrack() {
         assertEquals(2, QueueMath.nextPreviewPos(1, 3, RepeatMode.Off, stopAtEnd = false))
         assertEquals(0, QueueMath.nextPreviewPos(2, 3, RepeatMode.All, stopAtEnd = false))
