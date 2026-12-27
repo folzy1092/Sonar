@@ -66,6 +66,12 @@ internal class QueueSelection(private val state: PlaybackState, private val play
         close()
     }
 
+    fun pin(on: Boolean) {
+        val batch = QueueBatch(state.queueLayoutEpoch, state.accountGeneration, rows)
+        com.folzy.sonar.playback.PlaybackService.commands.pinUpcoming(batch, on, state.pos)
+        close()
+    }
+
     fun close() {
         choosing = false
         rows = emptySet()
@@ -97,6 +103,11 @@ internal fun BatchTools(state: PlaybackState, player: PlayerController, edit: Qu
                         menu = false
                         edit.rows = if (all) emptySet() else (edit.start until edit.end).toSet()
                     }))
+                    if (edit.rows.isNotEmpty() && !com.folzy.sonar.SonarApp.blendParty.isActive) {
+                        val on = !state.queueOrigins.pinned.containsAll(edit.rows)
+                        add(MenuItem(if (on) t("Закрепить перед перемешиванием") else t("Снять закрепление треков"),
+                            onClick = { menu = false; edit.pin(on) }))
+                    }
                     if (edit.rows.isNotEmpty() && !all) {
                         add(MenuItem(t("Следующими"), onClick = { menu = false; edit.apply(edit.start) }))
                         add(MenuItem(t("В конец очереди"), onClick = { menu = false; edit.apply(edit.end) }))

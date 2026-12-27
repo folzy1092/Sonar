@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.visibleInShelf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,12 +57,19 @@ import kotlinx.coroutines.withContext
 internal fun QueueShelfEntry(state: PlaybackState) {
     val app = LocalContext.current.applicationContext as SonarApp
     val account = SonarApp.account
-    val owner by account.ownerGeneration.collectAsState()
-    val privacy by privateListening.state.collectAsState()
-    if (privacy.active || state.current != null && privacy.mark != state.visibilityMark || SonarApp.blendParty.isActive) return
+    val owner = account.ownerGeneration.collectAsState().value
+    val privacy = privateListening.state.collectAsState().value
+    val visibility = SonarApp.privacy.values.collectAsState().value
+    val playlists = SonarApp.playlists.playlists.collectAsState().value
+    val hidden = remember(visibility, playlists) {
+        playlists.filter { it.hidden }.mapTo(SonarApp.privacy.hiddenPlaylists().toHashSet()) { it.id }
+    }
+    if (privacy.active || state.current != null && privacy.mark != state.visibilityMark || SonarApp.blendParty.isActive ||
+        state.fixedTempoTitle != null || !state.queueOrigins.visibleInShelf(hidden) || PlaybackCommands.forwarder?.isActive == true
+    ) return
     val server = app.apiClient.currentBase()
     val user = account.user?.id
-    var opened by remember(owner, server, privacy) { mutableStateOf(false) }
+    var opened by remember(owner, server, privacy, hidden) { mutableStateOf(false) }
     DialogButton(t("Мои очереди"), { opened = true })
     if (!opened) return
     val shelf = remember(owner, server) { QueueShelf(app.noBackupFilesDir, server, user) }
@@ -72,7 +80,8 @@ internal fun QueueShelfEntry(state: PlaybackState) {
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     fun current() = owner == account.ownerGeneration.value && account.user?.id == user &&
-        server == app.apiClient.currentBase() && privacy == privateListening.state.value
+        server == app.apiClient.currentBase() && privacy == privateListening.state.value &&
+        visibility == SonarApp.privacy.values.value && playlists == SonarApp.playlists.playlists.value
     fun act(message: String, action: suspend () -> Unit) {
         if (busy || !current()) return
         busy = true

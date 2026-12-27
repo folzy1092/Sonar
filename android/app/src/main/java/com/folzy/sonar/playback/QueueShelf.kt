@@ -8,6 +8,9 @@ import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+internal fun QueueOrigins.visibleInShelf(hidden: Set<String>): Boolean =
+    tail?.playlistId !in hidden && playlists.values.none { it.playlistId in hidden }
+
 /** Именованная очередь не участвует в ротации снимков после сбоя. */
 @Serializable
 internal data class QueueLabel(

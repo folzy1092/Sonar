@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.menus
 
+import com.folzy.sonar.playback.QueuePlacement
+import com.folzy.sonar.playback.canPlace
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -179,6 +181,17 @@ fun TrackMenuHost(
             request = null
             if (open.valid()) action() else say(t("Сессия сменилась — повтори"))
         }
+        val choices = remember(playing.queueLayoutEpoch, playing.pos, playing.accountGeneration, playing.isRecap, playing.context) {
+            listOf(QueuePlacement.Album, QueuePlacement.Manual).filter { playing.canPlace(it) }
+        }
+        fun planned(place: QueuePlacement): (() -> Unit)? {
+            if (place !in choices || !track.available || SonarApp.blendParty.isActive ||
+                PlaybackService.commands.forwarder?.isActive == true) return null
+            return closing {
+                if (PlaybackService.commands.planInsertion(playing, track, place, open.origin)) say(t("Добавлено в очередь"))
+                else say(t("Не получилось"))
+            }
+        }
         TrackSheet(
             track = track,
             liked = track.ref in liked,
@@ -205,6 +218,9 @@ fun TrackMenuHost(
                     if (open.origin != null) player.enqueueFromPlaylist(track, false, open.origin) else onAddToQueue(track)
                     say(t("Добавлено в очередь"))
                 },
+                onAfterAlbum = planned(QueuePlacement.Album),
+                onAfterManual = planned(QueuePlacement.Manual),
+                repeatOne = playing.repeat == com.folzy.sonar.playback.RepeatMode.One,
                 onPlayNext = closing {
                     if (open.origin != null) player.enqueueFromPlaylist(track, true, open.origin) else onPlayNext(track)
                     say(t("Сыграет следующим"))

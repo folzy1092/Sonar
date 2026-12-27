@@ -997,7 +997,8 @@ class PlaybackService : MediaLibraryService() {
         if (on == shuffle) return
         val previousId = nextPlaylistId()
         shuffle = on
-        val (newOrder, newPos) = PlaybackPlan.reorder(order, pos, on)
+        if (origins.pinned.isNotEmpty()) origins = origins.copy(pinned = origins.pinned.intersect(order.drop(pos + 1).toSet()))
+        val (newOrder, newPos) = QueueModel(tracks, order, pos, origins).reorderPinned(on, keepWaveHead)
         order = newOrder
         pos = newPos
         if (queueLibrary?.limited == true && previousId != nextPlaylistId()) decks.onLoadCurrent()
@@ -1011,7 +1012,26 @@ class PlaybackService : MediaLibraryService() {
     internal fun enqueue(track: Track, next: Boolean, source: PlaylistOrigin? = null) {
         if (source != null && !liveLibrary().allows(source, track)) return
         if (SonarApp.blendParty.isActive) return addManualToParty(listOf(track), next, source)
-        appendQueueEdit { it.enqueue(track, next, source) }
+        appendQueueEdit {
+            if (next && keepWaveHead && it.current != null) it.planned(track, QueuePlacement.Next, true, source)
+            else it.enqueue(track, next, source)
+        }
+    }
+
+    internal fun planInsertion(shown: PlaybackState, track: Track, placement: QueuePlacement, source: PlaylistOrigin?): Boolean {
+        if (!refreshPlaylist() || inRoom || recap.isActive || SonarApp.blendParty.isActive ||
+            shown.accountGeneration != playbackOwner || playbackOwner != PlaybackCommands.accountGeneration ||
+            shown.timelineEpoch != state.value.timelineEpoch || shown.current?.ref != currentTrack?.ref ||
+            !track.available || SonarApp.removedTracks.isMarked(track.ref) ||
+            OfflineFlag.isOn && !AppLocalSources.isLocal(track.ref) ||
+            source != null && !liveLibrary().allows(source, track)) return false
+        // Порция Mix могла дописаться между открытием меню и выбором. Берём свежую границу и сохраняем её хвост.
+        val before = QueueModel(tracks, order, pos, origins)
+        val next = before.planned(track, placement, keepWaveHead, source)
+        if (next === before) return false
+        touched()
+        installQueue(next, null)
+        return true
     }
 
     internal fun appendTracks(tracks: List<Track>) {
@@ -1070,7 +1090,7 @@ class PlaybackService : MediaLibraryService() {
         touched()
         editQueue { it.droppingUpcoming(hit) }
         val playing = order.getOrNull(pos)
-        if (playing != null && playing !in origins.manual) currentTrack?.takeIf(hit)?.let { next() }
+        if (playing != null && playing !in origins.manual && playing !in origins.pinned) currentTrack?.takeIf(hit)?.let { next() }
         if (!inRoom) waveDriver.topUpIfNeeded()
     }
 
@@ -1117,6 +1137,16 @@ class PlaybackService : MediaLibraryService() {
     private fun acceptsEdit(epoch: Long, owner: Long): Boolean =
         refreshPlaylist() && !inRoom && !recap.isActive && owner == playbackOwner && owner == PlaybackCommands.accountGeneration &&
             PlaybackCommands.forwarder?.isActive != true && queueLayoutEpoch.accepts(epoch)
+
+    internal fun pinUpcoming(batch: QueueBatch, on: Boolean, current: Int) {
+        if (!acceptsEdit(batch.epoch, batch.owner) || current != pos || SonarApp.blendParty.isActive) return
+        val before = QueueModel(tracks, order, pos, origins)
+        val pinned = before.pin(batch.positions, on, keepWaveHead)
+        if (pinned == before) return
+        touched()
+        installQueue(pinned, null)
+        snapshots.flush()
+    }
 
     internal fun editUpcoming(batch: QueueBatch) {
         if (!acceptsEdit(batch.epoch, batch.owner)) return
@@ -2072,10 +2102,17 @@ class PlaybackService : MediaLibraryService() {
         publish()
     }
 
+    private fun shelfVisible(source: QueueOrigins): Boolean {
+        val hidden = SonarApp.privacy.hiddenPlaylists().toHashSet()
+        SonarApp.playlists.playlists.value.filter { it.hidden }.mapTo(hidden) { it.id }
+        return source.visibleInShelf(hidden)
+    }
+
     private fun shelfCurrent(shown: PlaybackState): Boolean =
         SonarApp.buildPlaybackAllowed() && snapshotHost.snapshotAllowed && !privateListening.active &&
             privateListening.publicSince(shown.visibilityMark) && !SonarApp.blendParty.isActive &&
-            !PlaybackCommands.sessionProtected() && shown.accountGeneration == playbackOwner &&
+            PlaybackCommands.forwarder?.isActive != true && scopedFixedTempo == null && !loading && finishing == null &&
+            (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !keepWaveHead && shelfVisible(origins) && shown.accountGeneration == playbackOwner &&
             queueLayoutEpoch.accepts(shown.queueLayoutEpoch) && shown.pos == pos &&
             shown.timelineEpoch == state.value.timelineEpoch && shown.current?.ref == currentTrack?.ref
 
@@ -2085,7 +2122,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun openQueue(shown: PlaybackState, queue: RestoredQueue): Boolean {
-        if (!shelfCurrent(shown) || !privateListening.publicSince(queue.visibilityMark)) return false
+        if (!shelfCurrent(shown) || !privateListening.publicSince(queue.visibilityMark) || !shelfVisible(queue.origins)) return false
         val checked = QueueModel(queue.tracks, queue.order, queue.pos, queue.origins)
             .checked(liveLibrary(), null, queue.shuffle)
         val model = checked.queue

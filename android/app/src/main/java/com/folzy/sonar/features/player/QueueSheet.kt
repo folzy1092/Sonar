@@ -194,6 +194,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                                 track = track,
                                 colors = colors,
                                 offset = index,
+                                pinned = position in origins.pinned,
                                 count = upcoming.size,
                                 keepNext = state.keepPartyHead,
                                 player = player,
@@ -242,6 +243,7 @@ private fun UpcomingRow(
     track: Track,
     colors: TrackRowColors,
     offset: Int,
+    pinned: Boolean,
     count: Int,
     keepNext: Boolean,
     player: PlayerController,
@@ -272,14 +274,19 @@ private fun UpcomingRow(
         },
     ) {
         Box(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape)) {
+            val rank = queuePositionLabel(target.position, pos + 1 + count)
+            val label = if (pinned) rank + " · " + t("Закреплённые треки") else rank
+            if (pinned) Icon(painterResource(R.drawable.ic_pin_fill), contentDescription = null, tint = Theme.accent,
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = Sp.s1).size(16.dp))
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
                 TrackRow(
                     track,
                     colors = colors,
+                    modifier = if (pinned) Modifier.padding(start = 22.dp) else Modifier,
                     dense = LocalTypeGrid.current.enabled,
                     onClick = { player.jumpToQueueRow(target.position, target.epoch) },
                     actionSemantics = Modifier.semantics {
-                        stateDescription = queuePositionLabel(target.position, pos + 1 + count)
+                        stateDescription = label
                         customActions = actions.map { item ->
                             CustomAccessibilityAction(item.label) {
                                 val live = player.state.value

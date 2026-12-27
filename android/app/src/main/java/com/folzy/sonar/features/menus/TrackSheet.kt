@@ -67,6 +67,9 @@ class TrackSheetActions(
     val onDevices: () -> Unit,
     val onBlend: () -> Unit,
     val onTempo: () -> Unit,
+    val onAfterAlbum: (() -> Unit)? = null,
+    val onAfterManual: (() -> Unit)? = null,
+    val repeatOne: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,12 +117,13 @@ fun TrackSheet(
                     )
                     TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
                     TrackMenuAction.AddToQueue -> SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
-                    TrackMenuAction.PlayNext -> SheetMenuRow(
-                        icon = R.drawable.ic_next,
-                        title = t("Следующим"),
-                        subtitle = t("Сыграет после текущего"),
-                        onClick = actions.onPlayNext,
-                    )
+                    TrackMenuAction.PlayNext -> {
+                        val notice = if (actions.repeatOne) t("Повтор трека включён. Для перехода нажми «Далее».") else null
+                        SheetMenuRow(R.drawable.ic_next, t("Следующим"), actions.onPlayNext,
+                            subtitle = notice ?: t("Сыграет после текущего"))
+                        actions.onAfterAlbum?.let { SheetMenuRow(R.drawable.ic_queue, t("После этого альбома"), it) }
+                        actions.onAfterManual?.let { SheetMenuRow(R.drawable.ic_queue, t("После ручных"), it) }
+                    }
                     TrackMenuAction.AudioQuality -> AudioSignalRow(track.ref, audioQuality, audioSignal)
                     TrackMenuAction.Tempo -> TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
                     TrackMenuAction.GoToArtist -> SheetMenuRow(

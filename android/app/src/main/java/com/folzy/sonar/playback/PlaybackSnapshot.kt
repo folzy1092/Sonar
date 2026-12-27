@@ -37,8 +37,11 @@ data class PlaybackSnapshot(
     @SerialName("playlist_origins") val playlistOrigins: Map<Int, PlaylistOrigin> = emptyMap(),
     @SerialName("playlist_tail") val playlistTail: PlaylistTail? = null,
     @SerialName("album_origins") val albumOrigins: Map<Int, AlbumOrigin> = emptyMap(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("pinned_indices") val pinnedIndices: List<Int> = emptyList(),
 ) {
-    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail, albumOrigins)
+    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail, albumOrigins, pinnedIndices.toSet())
 
     companion object {
         const val VERSION = 2
@@ -122,6 +125,7 @@ data class PlaybackSnapshot(
                 context = context,
                 contextTitle = contextTitle,
                 manualIndices = sources.manual,
+                pinnedIndices = kept.drop(pos - start + 1).filter { it in origins.pinned }.map { remap.getValue(it) },
                 autoIndices = sources.automatic,
                 playlistOrigins = sources.playlists,
                 albumOrigins = sources.albums.filter { (i, row) -> row.matches(list[i]) },
@@ -155,10 +159,13 @@ data class PlaybackSnapshot(
             val current = data.tracks[data.order[data.pos]]
             if (data.positionMs < 0 || (current.durationMs > 0 && data.positionMs > current.durationMs)) return null
             // Старые снимки не содержат источников. Не угадываем их по ref или названию списка.
+            val upcoming = data.order.drop(data.pos + 1).toSet()
+            val pins = data.pinnedIndices
             val manual = data.manualIndices.filterTo(hashSetOf()) { it in data.tracks.indices }
             return data.copy(
                 tracks = data.tracks.map(::sanitize),
                 manualIndices = manual,
+                pinnedIndices = pins.takeIf { it.toSet().size == it.size && upcoming.containsAll(it) }.orEmpty(),
                 albumOrigins = data.albumOrigins.filter { (i, row) ->
                     i !in data.playlistOrigins && data.tracks.getOrNull(i)?.let(row::matches) == true
                 },

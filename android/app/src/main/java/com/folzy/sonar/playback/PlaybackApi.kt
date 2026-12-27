@@ -357,8 +357,16 @@ object PlaybackCommands {
         postQueueEdit { it.enqueue(track, next, source) }
     }
 
+    internal fun planInsertion(shown: PlaybackState, track: Track, placement: QueuePlacement, source: PlaylistOrigin?): Boolean {
+        if (!SonarApp.buildPlaybackAllowed() || forwarder?.isActive == true) return false
+        val target = handoffService() ?: return false
+        manualQueueEdits.incrementAndGet()
+        return target.planInsertion(shown, track, placement, source)
+    }
+
     /** Убрать трек «Далее». */
     internal fun editUpcoming(batch: QueueBatch) = postQueueEdit { it.editUpcoming(batch) }
+    internal fun pinUpcoming(batch: QueueBatch, on: Boolean, current: Int) = postQueueEdit { it.pinUpcoming(batch, on, current) }
     internal fun undoUpcoming(epoch: Long, owner: Long) = postQueueEdit { it.undoUpcoming(epoch, owner) }
 
     internal fun removeUpcoming(row: UpcomingRowTarget) = postQueueEdit { it.removeUpcoming(row) }

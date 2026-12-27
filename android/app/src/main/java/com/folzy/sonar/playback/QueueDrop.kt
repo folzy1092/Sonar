@@ -16,7 +16,7 @@ object QueueDrop {
     fun <T> upcomingIndices(queue: QueueModel<T>, hit: (T) -> Boolean): Set<Int> {
         if (queue.pos !in queue.order.indices) return emptySet()
         return queue.order.drop(queue.pos + 1).filterTo(HashSet()) { index ->
-            index !in queue.origins.manual && queue.items.getOrNull(index)?.let(hit) == true
+            index !in queue.origins.manual && index !in queue.origins.pinned && queue.items.getOrNull(index)?.let(hit) == true
         }
     }
 }

@@ -35,11 +35,13 @@ data class QueueOrigins(
     val playlists: Map<Int, PlaylistOrigin> = emptyMap(),
     val tail: PlaylistTail? = null,
     val albums: Map<Int, AlbumOrigin> = emptyMap(),
+    val pinned: Set<Int> = emptySet(),
 ) {
     fun remap(index: (Int) -> Int?): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty()) return this
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty()) return this
         return copy(
             manual = manual.mapNotNullTo(hashSetOf(), index),
+            pinned = pinned.mapNotNullTo(hashSetOf(), index),
             automatic = automatic.mapNotNullTo(hashSetOf(), index),
             albums = albums.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
             playlists = playlists.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
@@ -48,7 +50,7 @@ data class QueueOrigins(
 
     /** Для экрана нужны позиции в порядке игры, а не номера в исходном списке. */
     fun inOrder(order: List<Int>): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty()) return this
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty()) return this
         val positions = HashMap<Int, Int>(order.size)
         order.forEachIndexed { pos, item -> positions[item] = pos }
         return remap(positions::get)
@@ -56,5 +58,5 @@ data class QueueOrigins(
 
     /** При перестроении рекомендаций прошлое и ручные вставки остаются на месте. */
     fun waveTail(order: List<Int>, pos: Int, keep: Int): List<Int> =
-        order.drop(maxOf(pos + 1, keep, 0)).filterNot(manual::contains)
+        order.drop(maxOf(pos + 1, keep, 0)).filterNot { it in manual || it in pinned }
 }
