@@ -7,6 +7,7 @@ struct MiniPlayer: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.coverTransit) private var transit
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var intent = SwipeIntent.undecided
     @GestureState private var touching = false
@@ -62,7 +63,7 @@ struct MiniPlayer: View {
                 .contentShape(Rectangle())
                 .gesture(pan(width: width))
                 .onChange(of: touching) { _, down in
-                    guard !down else { return }
+                    guard !down else { transit?.cancel(); return }
                     intent = .undecided
                     let token = generation
                     Task { @MainActor in
@@ -343,6 +344,8 @@ private struct MiniTrackCard: View {
                 CoverRing(url: track.coverURL, progress: current ? progress : 0, side: 40,
                           ring: indicators.contains(.ring), round: style.cover == .circle,
                           loading: captured?.loading ?? (live && engine.isLoading))
+                    .coverDestination(.mini, ref: live ? track.ref : nil, radius: style.cover == .circle ? 20 : 8,
+                                      inset: indicators.contains(.ring) ? 4.5 : 0)
             } else {
                 Color.clear.frame(width: 6, height: 1)
             }

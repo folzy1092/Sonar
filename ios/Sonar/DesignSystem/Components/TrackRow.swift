@@ -143,6 +143,9 @@ struct TrackRow: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(\.libraryDensity) private var density
+    @Environment(\.coverTransit) private var transit
+    @Environment(\.displayScale) private var scale
+    @State private var coverPosition = CoverPosition()
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var stacked: Bool { textSize.isAccessibilitySize }
@@ -150,7 +153,7 @@ struct TrackRow: View {
 
     var body: some View {
         HStack(alignment: stacked ? .top : .center, spacing: TrackLine.gap(dense: stacked || customSound)) {
-            Button(action: action) {
+            Button(action: playFromRow) {
                 let layout = stacked
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s1))
                     : AnyLayout(HStackLayout(spacing: TrackLine.gap(dense: false)))
@@ -159,6 +162,7 @@ struct TrackRow: View {
                         CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius)
                             .frame(width: Self.coverSide, height: Self.coverSide)
                             .opacity(locked ? 0.3 : 1)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverPosition.move(to: $0) }
                         if stacked { metadata }
                     }
                     labels.frame(maxWidth: .infinity, alignment: .leading)
@@ -186,6 +190,17 @@ struct TrackRow: View {
         .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove, occurrence: occurrence))
         .opacity(track.available ? 1 : 0.4)
         .animation(Motion.spring, value: customSound)
+    }
+
+    private func playFromRow() {
+        let previous = engine.timelineGeneration
+        let frame = coverPosition.rect
+        action()
+        guard let transit, !locked, track.available, !router.playerOpen, engine.current?.ref == track.ref,
+              previous != engine.timelineGeneration else { return }
+        transit.start(track, generation: engine.timelineGeneration, from: .init(rect: frame, radius: TrackLine.coverRadius),
+                      to: .mini, scale: scale)
+        coverPosition.watch(transit)
     }
 
     private var labels: some View {

@@ -29,6 +29,7 @@ struct FullPlayerView: View {
     @State private var coverOnly = false
     @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
+    @Environment(\.coverTransit) private var transit
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
@@ -288,6 +289,7 @@ struct FullPlayerView: View {
         .coordinateSpace(.named(Self.viewportSpace))
         .onChange(of: dragging || headerDragging) { _, now in
             if now {
+                transit?.cancel()
                 cancelCoverTaps()
                 return
             }
@@ -583,6 +585,7 @@ struct FullPlayerView: View {
                 coverPage { url in
                     CoverImage(url: url, cornerRadius: 22)
                         .aspectRatio(1, contentMode: .fit)
+                        .coverDestination(.player, ref: engine.current?.ref, radius: 22)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                         .padding(.horizontal, 10)
                 }
@@ -609,6 +612,7 @@ struct FullPlayerView: View {
                         .frame(width: side, height: side)
                         .clipShape(Circle())
                         .rotationEffect(.degrees(angle))
+                        .coverDestination(.player, ref: engine.current?.ref, radius: side / 2)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -632,6 +636,7 @@ struct FullPlayerView: View {
     }
 
     private func beginCoverTap() {
+        transit?.cancel()
         // Не даем таймеру предыдущего тапа сработать во время новой попытки свайпа или удержания.
         coverTapTask?.cancel()
         coverTapTask = nil
@@ -1038,7 +1043,7 @@ struct FullPlayerView: View {
                 .transition(flip(width: proxy.size.width))
             ZStack {
                 Color.black
-                cover
+                cover.coverDestination(.player, ref: engine.current?.ref, radius: 0)
                 cover
                     .blur(radius: Self.largeBlurRadius)
                     // край размытия не должен светлеть прозрачной каймой
