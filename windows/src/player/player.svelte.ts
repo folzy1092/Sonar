@@ -1684,6 +1684,15 @@ class Player {
     startMs: number; endMs: number; entry: number; ref: string; deck: HTMLAudioElement
   } | null>(null)
 
+  /** Закладки принадлежат фактически звучащей версии и подтверждённому владельцу на этом устройстве. */
+  get bookmarkSource() {
+    const owner = this.setOwner, row = this.current, deck = this.speedDeck
+    const entry = this.entryIds[this.order[this.pos]]
+    if (!owner || !row || !deck || !entry || !this.canLoopLyrics || !this.permits(row) ||
+        this.explicitPreview || this.provisionalRef || this.error || !Number.isFinite(this.durationMs)) return null
+    return {owner,entry,deck,ref:this.via?.ref ?? row.ref,duration:Math.round(this.durationMs)}
+  }
+
   get canLoopLyrics() {
     return !!this.speedDeck && !this.loading && !this.transitioning && !isRoomContext(this.context)
       && !this.installedBuildBlocked && this.mediaPlayingHook?.() == null && this.durationMs > 0
