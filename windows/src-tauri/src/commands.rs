@@ -625,6 +625,19 @@ pub fn record_play(db: State<'_, Db>, play: Play, account: String, scope_token: 
 }
 
 #[tauri::command]
+pub fn collection_folders(db: State<'_, Db>, scope_token: String, expected: Option<HashMap<String, String>>,
+                          changes: Option<HashMap<String, String>>) -> Res<(bool, HashMap<String, String>)> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    let ok = match (expected, changes) {
+      (Some(old), Some(edits)) => store.edit_collection_folders(&old, &edits).map_err(err)?,
+      (None, None) => true,
+      _ => false,
+    };
+    Ok((ok, store.collection_folders().map_err(err)?))
+  })
+}
+
+#[tauri::command]
 pub fn get_setting(db: State<'_, Db>, key: String) -> Res<Option<serde_json::Value>> {
   db.0.lock().unwrap().setting(&key).map_err(err)
 }

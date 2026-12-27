@@ -435,6 +435,7 @@ pub fn run() {
       commands::fill_tracks,
       commands::load_player_state,
       commands::record_play,
+      commands::collection_folders,
       commands::get_setting,
       commands::set_setting,
       commands::offline_state,
