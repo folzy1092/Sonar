@@ -75,7 +75,11 @@ class SocialGraph(
             ApiInbox(api()),
             isOffline = { OfflineFlag.isOn },
             hasSession = hasSession,
-            myUsername = { listOf(baseUrl(), username(), ownerGeneration()).toString() },
+            myUsername = {
+                val server = baseUrl().orEmpty()
+                val name = username().orEmpty()
+                "${ownerGeneration()}:${server.length}:$server:${name.length}:$name"
+            },
             resolveTrack = { ref -> music().sharedTrack(ref) },
         )
     }
