@@ -12,6 +12,24 @@ spec.loader.exec_module(smoke)
 
 
 class StartupProfile(TestCase):
+    def test_webview_requires_runner_port_and_local_browser(self):
+        path = '/devtools/browser/ca4cdd87-ae6a-417f-8fa5-f29ac9b37e15'
+        expected = 'ws://127.0.0.1:45678' + path
+        for name in ('localhost', '127.0.0.1', '[::1]'):
+            self.assertEqual(smoke.webview_ws(45678, f'ws://{name}:45678{path}'), expected)
+        for url in ('ws://other:45678' + path, 'ws://127.0.0.1:45677' + path, expected + '?x',
+                    expected.replace('/browser/', '/page/'), '', 'http://127.0.0.1:45678' + path):
+            with self.assertRaises(RuntimeError):
+                smoke.webview_ws(45678, url)
+
+    def test_reject_wrong_job_before_creating_profile(self):
+        with TemporaryDirectory() as tmp, patch.dict(smoke.os.environ, {}, clear=True):
+            profile = Path(tmp) / 'profile'
+            with self.assertRaises(RuntimeError):
+                with smoke.driven_webview(None, None, profile):
+                    self.fail('unexpected launch')
+            self.assertFalse(profile.exists())
+
     def test_v2_export_must_have_all_fields_once(self):
         keys = smoke.profile_fields()
         self.assertTrue({'appearance.mode', 'lyrics.size', 'audio.eq', 'hotkeys.quick'} <= keys)

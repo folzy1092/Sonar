@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import socket
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection
 from tempfile import TemporaryDirectory
 import time
 import wave
@@ -92,148 +92,84 @@ def attach(pw, profile, app):
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
-def matching_driver(bundled, runtime, root):
-    if not re.fullmatch(r"\d{1,4}(?:\.\d{1,6}){3}", runtime):
-        raise RuntimeError("Unknown WebView2 version")
-
-    def matches(path):
-        line = subprocess.check_output([path, "--version"], timeout=10, text=True)
-        return runtime in line.split()
-
-    if bundled and bundled.is_file() and matches(bundled):
-        report["driver_source"] = "runner"
-        return bundled
-    # Образ runner может обновить Edge раньше, чем Evergreen. Драйвер нужен
-    # только тесту на одноразовой машине, в комплект Sonar он не попадает.
-    url = f"https://msedgedriver.microsoft.com/{runtime}/edgedriver_win64.zip"
-    import shutil
-    import zipfile
-    from urllib.request import urlopen
-    archive = root / "driver.zip"
-    with urlopen(url, timeout=30) as response, archive.open("xb") as out:
-        shutil.copyfileobj(response, out)
-    binary = root / "msedgedriver.exe"
-    with zipfile.ZipFile(archive) as package, package.open(binary.name) as data, binary.open("xb") as out:
-        shutil.copyfileobj(data, out)
-    subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
-        $s = Get-AuthenticodeSignature -LiteralPath $env:SONAR_SMOKE_DRIVER
-        if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
-            exit 1
-        }
-    """], env=dict(os.environ, SONAR_SMOKE_DRIVER=str(binary)), check=True, timeout=30)
-    if not matches(binary):
-        raise RuntimeError("WebView2 and downloaded driver differ")
-    report["driver_source"] = "runtime"
-    return binary
+def webview_ws(port, address):
+    # Не принимаем переадресацию или адрес вне временного локального стенда.
+    match = re.fullmatch(r"ws://(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})(/devtools/browser/[0-9a-fA-F-]{32,36})", address)
+    if match is None or int(match[1]) != port or not 0 < port < 65536:
+        raise RuntimeError("Unexpected WebView2 endpoint")
+    return f"ws://127.0.0.1:{port}{match[2]}"
 
 
-def driver_request(port, method, path, data=None, timeout=5):
-    client = HTTPConnection("127.0.0.1", port, timeout=timeout)
+def webview_child_ready(app, port):
+    # На одноразовой Windows-машине проверяем только своего прямого потомка и назначенный ему порт.
+    result = subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+        $end = [DateTime]::UtcNow.AddSeconds(43)
+        $flags = @{window=$false; responsive=$false; runtime=$false; listener=$false}
+        do {
+            $app = Get-Process -Id $env:SONAR_CHECK_PID -ErrorAction SilentlyContinue
+            if (!$app) { break }
+            $flags.window = $app.MainWindowHandle -ne 0
+            $flags.responsive = $flags.window -and $app.Responding
+            $runtime = @(Get-CimInstance Win32_Process -Filter ("Name='msedgewebview2.exe' AND ParentProcessId=" + $app.Id) -Property ProcessId -ErrorAction SilentlyContinue)
+            if ($runtime.Count) {
+                $flags.runtime = $true
+                $sockets = @(Get-NetTCPConnection -State Listen -LocalPort $env:SONAR_CHECK_PORT -LocalAddress '127.0.0.1' -ErrorAction SilentlyContinue)
+                if ($sockets.Count -eq 1 -and $runtime.ProcessId -contains $sockets[0].OwningProcess) {
+                    $flags.listener = $true
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 350
+        } while ([DateTime]::UtcNow -lt $end)
+        $flags | ConvertTo-Json -Compress
+    """], env=dict(os.environ, SONAR_CHECK_PID=str(app.pid), SONAR_CHECK_PORT=str(port)),
+        timeout=55, text=True, encoding="utf8")
+    flags = json.loads(result)
+    report["startup"] = {k: flags.get(k) is True for k in ("window", "responsive", "runtime", "listener")}
+    if app.poll() is not None or not report["startup"]["listener"]:
+        raise RuntimeError("No local listener owned by the test WebView2 process")
+
+
+def webview_endpoint(port):
+    # Python обращается прямо к локальному адресу. Не используем настройки HTTP-прокси
+    # раннера и не зависим от размещения DevToolsActivePort в профиле EdgeDriver.
+    client = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        body = json.dumps(data).encode() if data is not None else None
-        client.request(method, path, body, {"Content-Type": "application/json"})
+        client.request("GET", "/json/version")
         response = client.getresponse()
-        result = json.load(response)["value"]
         if response.status != 200:
-            raise RuntimeError(f"EdgeDriver {response.status}: {result.get('message', '')[:200]}")
-        return result
+            raise RuntimeError(f"WebView2 metadata HTTP {response.status}")
+        return webview_ws(port, json.loads(response.read(65536)).get("webSocketDebuggerUrl", ""))
     finally:
         client.close()
 
 
-def driver_environment(root, source):
-    # Драйвер должен сам выбрать каталог внутри временного корня. Если
-    # приложению задать другой каталог, драйвер ждёт маркер в пустой папке.
-    env = dict(source, TEMP=str(root), TMP=str(root))
-    env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
-    env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
-    return env
-
-
-def watch_installed_window(exe):
-    # В отчёте только флаги состояния конкретного установленного EXE.
-    # Не читаем заголовки пользовательских окон, аргументы или каталоги профиля.
-    return subprocess.Popen(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
-        $end = [DateTime]::UtcNow.AddSeconds(85)
-        $seen = @{}
-        do {
-            foreach ($p in @(Get-Process -Name sonar -ErrorAction SilentlyContinue)) {
-                if ($p.Path -ne $env:SONAR_CHECK_EXE) { continue }
-                $seen['process'] = $true
-                if ($p.MainWindowHandle -ne 0) {
-                    $seen['window'] = $true
-                    if ($p.Responding) { $seen['responsive'] = $true }
-                }
-                $child = Get-CimInstance -ClassName Win32_Process -Filter ("Name='msedgewebview2.exe' AND ParentProcessId=" + $p.Id) -Property ProcessId -ErrorAction SilentlyContinue
-                if ($child) { $seen['runtime'] = $true }
-            }
-            if ($seen.responsive -and $seen.runtime) { break }
-            Start-Sleep -Milliseconds 500
-        } while ([DateTime]::UtcNow -lt $end)
-        $seen | ConvertTo-Json -Compress
-    """], env=dict(os.environ, SONAR_CHECK_EXE=str(exe)), stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True, encoding="utf8")
-
-
-def driver_address(caps):
-    address = caps.get("ms:edgeOptions", {}).get("debuggerAddress", "")
-    match = re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})", address)
-    if not match or not 0 < int(match[2]) <= 65535:
-        raise RuntimeError("EdgeDriver did not provide a local WebView2 address")
-    return "http://" + address
-
-
 @contextmanager
-def driven_webview(pw, driver, exe, profile):
-    # Launch, а не attach. EdgeDriver сам создаёт процесс и ждёт готовности
-    # WebView2. После старта к тому же окну подключаем существующие сценарии.
+def driven_webview(pw, exe, profile):
+    if (os.name != "nt" or os.getenv("GITHUB_REF") != "refs/heads/dev" or
+            os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"):
+        raise RuntimeError("Requires an isolated Windows dev job")
+    profile.mkdir()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    report["driver"] = subprocess.check_output([driver, "--version"], timeout=10, text=True).strip()[:100]
-    profile.mkdir()
-    env = driver_environment(profile, os.environ)
-    proc = subprocess.Popen([driver, f"--port={port}"], env=env, stdout=subprocess.DEVNULL)
-    sid = None
+    env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile),
+               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}")
+    app = subprocess.Popen([exe], env=env)
     try:
-        for _ in range(80):
-            if proc.poll() is not None:
-                raise RuntimeError("EdgeDriver exited before startup")
-            try:
-                if driver_request(port, "GET", "/status", timeout=1).get("ready"):
-                    break
-            except (OSError, HTTPException):
-                pass
-            time.sleep(.25)
-        else:
-            raise RuntimeError("EdgeDriver did not become ready")
-        caps = {"browserName": "webview2", "ms:edgeOptions": {"binary": str(exe)}}
-        watcher = watch_installed_window(exe)
-        try:
-            session = driver_request(port, "POST", "/session", {"capabilities": {"alwaysMatch": caps}}, timeout=90)
-        finally:
-            try:
-                flags = json.loads(watcher.communicate(timeout=4)[0])
-                report["startup"] = {key: flags.get(key) is True for key in ("process", "window", "responsive", "runtime")}
-            except (ValueError, AttributeError, subprocess.TimeoutExpired):
-                if watcher.poll() is None:
-                    watcher.kill()
-                watcher.communicate()
-                report["startup"] = "incomplete"
-        sid = session["sessionId"]
-        report["driver_started"] = True
-        address = driver_address(session["capabilities"])
-        browser = pw.chromium.connect_over_cdp(address, is_local=True, no_defaults=True, timeout=12000)
+        webview_child_ready(app, port)
+        endpoint = webview_endpoint(port)
+        report["endpoint_ready"] = True
+        browser = pw.chromium.connect_over_cdp(endpoint, is_local=True, no_defaults=True, timeout=15000)
         yield browser
     finally:
-        if sid:
+        # Не завершаем приложение до окончания штатного выхода и записи очереди.
+        if app.poll() is None:
             try:
-                driver_request(port, "DELETE", f"/session/{sid}", timeout=15)
-            except (OSError, HTTPException, RuntimeError):
-                issue("EdgeDriver session cleanup failed")
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait(timeout=10)
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.terminate()
+                app.wait(timeout=10)
 
 
 def connect(browser):
@@ -870,12 +806,10 @@ def run():
         if not exe.is_file():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
         profile = root / "WebView2"
-        driver = Path(os.environ["EDGEWEBDRIVER"]) / "msedgedriver.exe" if os.getenv("EDGEWEBDRIVER") else None
         if os.getenv("GITHUB_REF") == "refs/heads/dev":
             db = fresh_guest_database()
-            driver = matching_driver(driver, report["runtime_after"], root)
             try:
-                with driven_webview(pw, driver, exe, profile) as browser:
+                with driven_webview(pw, exe, profile) as browser:
                     page = connect(browser)
                     inspect_window(page, root)
                     with check(page, "WIN-A04"):
@@ -888,7 +822,7 @@ def run():
                         page.locator(".controls button.close:visible").click(no_wait_after=True)
                 installed_process(exe, "closed")
                 report["initial_startup"] = report.get("startup")
-                with driven_webview(pw, driver, exe, root / "WebView2-T08") as browser:
+                with driven_webview(pw, exe, root / "WebView2-T08") as browser:
                     page = connect(browser)
                     report["checks"]["T08"] = measure_startup(page, db, exe, expected)
                     with check(page, "WIN-A09"):
