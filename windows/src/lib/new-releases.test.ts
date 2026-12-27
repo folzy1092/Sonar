@@ -6,6 +6,7 @@ vi.mock('./api', () => ({ api: { releaseFeed: async () => h.feed } }))
 vi.mock('./taste-auto.svelte', () => ({ tasteAuto: { releaseFilter: async () => null } }))
 vi.mock('./settings.svelte', () => ({
   settings: {
+    primaryLibrary: true,
     load: async () => {},
     get loadFailed() {
       return h.failed
@@ -193,6 +194,20 @@ describe('новинки между запусками', () => {
     r.markSeen()
     expect(h.toasts).toHaveLength(0)
     expect(h.store).toEqual({})
+  })
+
+  it('новая медиатека не наследует отметки первичного профиля из WebView', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => '["a","b"]' })
+    const { settings } = await import('./settings.svelte')
+    settings.primaryLibrary = false
+    try {
+      const r = new NewReleases()
+      await r.check()
+      expect(r.unread).toBe(2)
+      expect(h.toasts).toHaveLength(1)
+    } finally {
+      settings.primaryLibrary = true
+    }
   })
 
   it('память из прежнего localStorage переезжает в базу', async () => {

@@ -405,6 +405,7 @@ function mirrorSplashSound(on: boolean) {
 }
 
 class Settings {
+  primaryLibrary = false
   private values = $state<Record<string, unknown>>({})
   private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
   private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
@@ -436,7 +437,9 @@ class Settings {
       .then((all) => {
         if (revision !== this.readRevision) return
         this.loadFailed = false
-        this.values = { ...migrateSettings(all), ...this.early }
+        const { __primary_library, ...values } = all
+        this.primaryLibrary = __primary_library === true
+        this.values = { ...migrateSettings(values), ...this.early }
         this.early = {}
         this.observeWaveSettings()
         mirrorSplashSound(this.get('audio.splash_sound'))
@@ -577,7 +580,11 @@ class Settings {
     if (!this.loaded) this.early[key] = value
     this.values = { ...this.values, [key]: value }
     if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()
-    void api.setSetting(key, value).catch(() => {})
+    if (key === 'notify.releases_seen' || key === 'notify.releases_toasted') {
+      void api.setSetting(key, value, this.profileScopeToken).catch(() => {})
+    } else {
+      void api.setSetting(key, value).catch(() => {})
+    }
     if (key === 'audio.splash_sound') mirrorSplashSound(value as boolean)
   }
 
@@ -612,6 +619,7 @@ class Settings {
 
   /** Нативная смена медиатеки произошла до события. Не переносим черновики старого владельца в новую. */
   changeLibrary(): Promise<void> {
+    this.primaryLibrary = false
     this.loaded = false
     this.loadFailed = false
     this.values = {}

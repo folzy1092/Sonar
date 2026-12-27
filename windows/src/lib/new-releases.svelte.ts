@@ -107,6 +107,8 @@ export class NewReleases {
     if (this.timer) return
     onLibraryScopeChange(changed => {
       if (!changed) return
+      this.restored = null
+      this.checking = null
       this.fresh = []
       this.seen = this.toasted = []
       this.marked = new Set()
@@ -119,7 +121,9 @@ export class NewReleases {
 
   /** Настройки загружены (и разово прочитано прежнее место в localStorage); до этого ничего не показываем и не затираем. */
   private restore(): Promise<void> {
+    const current = captureLibraryScope()
     this.restored ??= settings.load().then(() => {
+      if (!current() || !settings.primaryLibrary) return
       this.seen = readLegacy(LEGACY_SEEN)
       this.toasted = readLegacy(LEGACY_TOASTED)
     })
@@ -135,8 +139,12 @@ export class NewReleases {
 
   /** Проверить ленту. Вторая проверка, пока идёт первая, ждёт её же: иначе обе решат, что тоста ещё не было. */
   check(): Promise<void> {
-    this.checking ??= this.run().finally(() => (this.checking = null))
-    return this.checking
+    if (this.checking) return this.checking
+    const job = this.run().finally(() => {
+      if (this.checking === job) this.checking = null
+    })
+    this.checking = job
+    return job
   }
 
   private async run() {

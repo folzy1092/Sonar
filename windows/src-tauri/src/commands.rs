@@ -668,7 +668,12 @@ pub fn set_setting(
   db: State<'_, Db>,
   key: String,
   value: serde_json::Value,
+  scope_token: Option<String>,
 ) -> Res<()> {
+  if matches!(key.as_str(), "notify.releases_seen" | "notify.releases_toasted") {
+    return search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, scope_token.as_deref().unwrap_or(""),
+      |store, _| store.set_setting(&key, &value).map_err(err));
+  }
   if key == "sync.server" {
     // Смена origin инвалидирует уже показанное подтверждение и идет под тем же
     // замком, что нативный commit профиля. Обычная запись настроек не меняется.
@@ -2623,7 +2628,11 @@ pub fn stream_port(port: State<'_, StreamPort>) -> u16 {
 
 #[tauri::command]
 pub fn all_settings(db: State<'_, Db>) -> Res<std::collections::HashMap<String, serde_json::Value>> {
-  db.0.lock().unwrap().all_settings().map_err(err)
+  let store = db.0.lock().unwrap();
+  let mut values = store.all_settings().map_err(err)?;
+  // Только исходная медиатека может унаследовать отметки из старого WebView.
+  values.insert("__primary_library".to_owned(), serde_json::json!(store.primary_library_active()));
+  Ok(values)
 }
 
 #[tauri::command]

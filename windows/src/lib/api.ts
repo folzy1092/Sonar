@@ -757,7 +757,7 @@ export const api = {
   deleteSmartPlaylist: (id: string) => call<void>('delete_smart_playlist', { id }),
 
   getSetting: <T>(key: string) => call<T | null>('get_setting', { key }),
-  setSetting: (key: string, value: unknown) => call<void>('set_setting', { key, value }),
+  setSetting: (key: string, value: unknown, scopeToken?: string) => call<void>('set_setting', { key, value, scopeToken }),
 
   lyrics: (track: Track, refresh = false) => call<LyricsSnapshot>('lyrics', { track, refresh }),
   /** Перевод и транслитерация с сервера Sonar (PACK_2 §3); ответ хранится вместе с текстом. */
