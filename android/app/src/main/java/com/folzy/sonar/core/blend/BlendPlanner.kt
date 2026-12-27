@@ -449,6 +449,7 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
         wordsA.ifEmpty { BlendArrangement.acousticSpans(a) },
         wordsB.ifEmpty { BlendArrangement.acousticSpans(b) },
     )
+    val climaxEndBar = BlendSections.climaxEnd(a)
     val lastWordEnd = wordsA.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
     val firstWord = wordsB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.

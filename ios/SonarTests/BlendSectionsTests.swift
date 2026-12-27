@@ -80,6 +80,21 @@ final class BlendSectionsTests: XCTestCase {
         XCTAssertFalse(describe(blocks).contains { $0.role == .chorus })
     }
 
+    func testSingleInstrumentalDropProtectsTwoSustainedBars() throws {
+        var a = BlendFixtures.track("a")
+        a.phrases = [.init(bar: 0, kind: .body), .init(bar: 62, kind: .drop)]
+        a.bars.energy = Array(repeating: 0.3, count: 62) + [0.95, 0.95]
+        let opts = BlendFixtures.opts { $0.timing = .auto; $0.cutSec = 8 }
+        func plans() -> [TransitionPlan] { BlendPlanner.plan(a, BlendFixtures.track("b"), opts: opts) }
+        let top = plans()
+        XCTAssertTrue(top.contains { $0.cutOutMs > 0 })
+        for p in top where p.cutOutMs > 0 { XCTAssertLessThanOrEqual(try XCTUnwrap(p.parts[.cut]), 0.15) }
+        XCTAssertEqual(top.first?.cutOutMs, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(top.first?.parts[.cut]), 0.15)
+        a.bars.energy[63] = 0.3
+        XCTAssertTrue(plans().contains { $0.cutOutMs > 0 && ($0.parts[.cut] ?? 0) > 0.15 })
+    }
+
     func testLastWordChorusAndBreakReduceCutScore() throws {
         var a = BlendFixtures.track("a")
         let b = BlendFixtures.track("b")

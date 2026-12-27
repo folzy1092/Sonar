@@ -75,6 +75,21 @@ class BlendSectionsTest {
         )) assertNull(BlendAnalysis.fromJson(full.copy(sections = bad).toJson()))
     }
 
+    @Test fun singleInstrumentalDropProtectsTwoSustainedBars() {
+        val a = BlendFixtures.track("a")
+        val opts = BlendFixtures.opts.copy(timing = BlendTiming.Auto, cutSec = 8.0)
+        fun plans(last: Double) = BlendPlanner.plan(a.copy(
+            phrases = listOf(BlendPhrase(0, PhraseKind.BODY), BlendPhrase(62, PhraseKind.DROP)),
+            bars = a.bars.copy(energy = List(62) { 0.3 } + listOf(0.95, last))
+        ), BlendFixtures.track("b"), opts)
+        val top = plans(0.95)
+        assertTrue(top.any { it.cutOutMs > 0 })
+        assertTrue(top.filter { it.cutOutMs > 0 }.all { it.parts.getValue(ScorePart.CUT) <= 0.15 })
+        assertEquals(0.0, top.first().cutOutMs)
+        assertTrue(top.first().parts.getValue(ScorePart.CUT) > 0.15)
+        assertTrue(plans(0.3).any { it.cutOutMs > 0 && it.parts.getValue(ScorePart.CUT) > 0.15 })
+    }
+
     @Test fun protectsChorusBreakAndLastWordOnlyInAutoTiming() {
         val opts = BlendFixtures.opts.copy(timing = BlendTiming.Auto)
         val a = BlendFixtures.track("a")

@@ -125,6 +125,12 @@ final class BlendLengthTests: XCTestCase {
             let choices = BlendPlanner.plan(a, b, opts: normal)
             let match = try XCTUnwrap(choices.first { $0.inAtBar == 0 && $0.bars == intro })
             XCTAssertGreaterThanOrEqual(match.parts[.phrases] ?? 0, 0.95)
+            XCTAssertEqual(choices.first, match)
+            XCTAssertTrue(match.sync)
+            XCTAssertEqual(match.outMs, Double(64 - intro) * 2000)
+            XCTAssertEqual(match.inMs, 0)
+            let offset = try XCTUnwrap(choices.first { $0.kind == match.kind && $0.bars != intro })
+            XCTAssertGreaterThan(match.score, offset.score)
         }
     }
 

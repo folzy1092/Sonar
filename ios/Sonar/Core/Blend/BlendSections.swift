@@ -87,6 +87,21 @@ enum BlendSections {
         return out
     }
 
+    /// Два сильных такта после подъёма. Одного удара недостаточно.
+    static func climaxEnd(_ a: BlendAnalysis) -> Int {
+        guard a.gridStable else { return 0 }
+        let energy = a.bars.energy
+        var end = 0
+        for phrase in a.phrases where phrase.kind == .drop {
+            let i = phrase.bar
+            guard i >= 2, i < energy.count - 1 else { continue }
+            let level = min(energy[i], energy[i + 1])
+            let before = (energy[i - 2] + energy[i - 1]) / 2
+            if level >= 0.7 && level >= before + 0.2 { end = max(end, i + 2) }
+        }
+        return end
+    }
+
     /// Даже срез по самому началу подтверждённого припева или паузы теряет баллы.
     static func cutFactor(_ sections: [BlendSection]?, anchor: Int, end: Int) -> Double {
         guard let sections, anchor < end else { return 1 }

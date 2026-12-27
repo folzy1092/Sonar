@@ -636,6 +636,20 @@ describe('Сдвиг тона в самом стыке', () => {
 describe('Защита концовки в «Авто»', () => {
   const opts: PlanOpts = { ...OPTS, timing:{mode:'auto'}, cutSec:8 }
   const outgoing = (a: BlendAnalysis, options: PlanOpts) => plan(a, track('b'), options)
+  it('бережёт одиночную инструментальную кульминацию до конца двух сильных тактов', () => {
+    const a = track('a')
+    a.bars.energy.fill(.3)
+    a.bars.energy.fill(.95, 62)
+    a.phrases = [{bar:0,kind:'body'}, {bar:62,kind:'drop'}]
+    const top = outgoing(a, opts)
+    expect(top.some(p=>p.cutOutMs>0)).toBe(true)
+    for (const p of top.filter(p=>p.cutOutMs>0)) expect(p.parts.cut).toBeLessThanOrEqual(.15)
+    expect(top[0].cutOutMs).toBe(0)
+    expect(top[0].parts.cut).toBeGreaterThan(.15)
+    a.bars.energy[63] = .3
+    expect(outgoing(a, opts).some(p=>p.cutOutMs>0 && p.parts.cut>.15)).toBe(true)
+  })
+
   it('понижает оценку среза припева, паузы и последней строки', () => {
     const a = track('a')
     const baseline = outgoing(a, opts)
@@ -737,6 +751,10 @@ describe('Длина стыка по доступной записи и по г�
       a.phrases = [{bar:0,kind:'body'},{bar:64-intro,kind:'outro'}]
       const choices = plan(a,b,{...opts,lengthSec:10})
       const matched = choices.find(p => p.inAtBar === 0 && p.bars === intro)
+      expect(choices[0]).toMatchObject({bars:intro, outMs:(64-intro)*2000, inMs:0, sync:true})
+      const offset = choices.find(p => p.kind === choices[0].kind && p.bars !== intro)
+      expect(offset).toBeDefined()
+      expect(choices[0].score).toBeGreaterThan(offset!.score)
       expect(matched).toBeDefined()
       expect(matched!.parts.phrases).toBeGreaterThanOrEqual(.95)
     }

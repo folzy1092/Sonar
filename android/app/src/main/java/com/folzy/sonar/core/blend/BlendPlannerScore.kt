@@ -190,7 +190,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     )
     if (auto) {
         parts[ScorePart.CUT] = if (p.lastWordEnd > endAMs) 0.0
-            else parts.getValue(ScorePart.CUT) * BlendSections.cutFactor(a.sections, anchor, nA)
+            else parts.getValue(ScorePart.CUT) * (if (anchor < p.climaxEndBar) 0.15
+                else BlendSections.cutFactor(a.sections, anchor, nA))
     }
     if (length != null) {
         val closes = anchor in p.phrasesA || anchor == nA
@@ -203,9 +204,11 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
             p.opts.lengthSec >= 16 -> 2.0
             else -> 1.0
         }
+        val whole = sync && closes && p.phrasesA[outBar] == PhraseKind.OUTRO &&
+            p.phrasesB[entry] == PhraseKind.INTRO && boundaryB % 1.0 == 0.0 && boundaryB.toInt() in p.phrasesB
         val target = when {
             speech -> 2 * scale
-            facts.calm -> 8 * scale
+            facts.calm -> if (whole) shape.bars.toDouble() else 8 * scale
             else -> p.base.toDouble()
         }
         val fit = 1 / (1 + abs(log2(shape.bars / target)))

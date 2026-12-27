@@ -430,6 +430,7 @@ struct BlendPair {
     let voiceWeight: Double
     let voiceA: BlendPlanner.SpanIndex
     let lastWordEnd: Double
+    let climaxEndBar: Int
     let voiceB: BlendPlanner.SpanIndex
     let firstWord: Double?
     let vocalPickup: Bool
@@ -456,6 +457,7 @@ struct BlendPair {
         voiceWeight = (wordsA.isEmpty ? 0.4 : 1.0) * (wordsB.isEmpty ? 0.4 : 1.0)
         voiceA = .init(wordsA.isEmpty ? BlendPlanner.acousticSpans(a) : wordsA)
         voiceB = .init(wordsB.isEmpty ? BlendPlanner.acousticSpans(b) : wordsB)
+        climaxEndBar = BlendSections.climaxEnd(a)
         lastWordEnd = wordsA.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
         let first = wordsB.first { $0.role == .main }?.startMs
         firstWord = first

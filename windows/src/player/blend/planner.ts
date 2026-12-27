@@ -7,7 +7,7 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
-import { cutFactor } from './sections'
+import { climaxEnd, cutFactor } from './sections'
 import { overlapKey } from './local-key'
 import { localSync } from './pulse'
 import { acousticSpans, bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
@@ -138,6 +138,7 @@ interface Pair {
   voice: ReturnType<typeof voiceContext>
   voiceWeight: number
   lastWordEnd: number
+  climaxEndBar: number
   firstWord?: number
   vocalPickup: boolean
   tempoA: number
@@ -214,6 +215,7 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     opts,
     voice: voiceContext(voicesA.length ? voicesA : acousticSpans(a), voicesB.length ? voicesB : acousticSpans(b)),
     voiceWeight: (voicesA.length ? 1 : 0.4) * (voicesB.length ? 1 : 0.4),
+    climaxEndBar: climaxEnd(a.bars.energy, a.phrases, a.gridStable),
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     firstWord,
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
@@ -420,7 +422,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
   }
   if (auto) {
-    parts.cut *= cutFactor(a.sections, c.anchor, nA)
+    parts.cut *= c.anchor < p.climaxEndBar ? .15 : cutFactor(a.sections, c.anchor, nA)
     if (p.lastWordEnd > endAMs) parts.cut = 0
   }
   if (c.length !== undefined) {
@@ -432,7 +434,10 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     // Три варианта длины в настройках сохраняют порядок. Более плотный участок
     // требует меньше времени, спокойная пара позволяет длинное раскрытие.
     const scale = opts.lengthSec <= 6 ? .5 : opts.lengthSec >= 16 ? 2 : 1
-    const target = speech ? 2 * scale : facts.calm ? 8 * scale : p.base
+    // Для спокойной пары целое вступление поверх целого аутро важнее типовой длины.
+    const whole = sync && closes && p.phrasesA.get(outBar) === 'outro' && p.phrasesB.get(c.entry) === 'intro' &&
+      p.phrasesB.has(c.entry + shape.bars * p.beatRatio)
+    const target = speech ? 2 * scale : facts.calm ? (whole ? shape.bars : 8 * scale) : p.base
     const fit = 1 / (1 + Math.abs(Math.log2(shape.bars / target)))
     const kind = facts.calm && c.kind === 'bass' ? parts.fit * .6 : parts.fit
     parts.fit = kind * .45 + fit * .55

@@ -99,6 +99,20 @@ internal object BlendSections {
         return out
     }
 
+    // В одиночном дропе требуем два сильных такта, чтобы не реагировать на один удар.
+    fun climaxEnd(a: BlendAnalysis): Int {
+        if (!a.gridStable) return 0
+        val energy = a.bars.energy
+        var end = 0
+        for ((bar, kind) in a.phrases) {
+            if (kind != PhraseKind.DROP || bar < 2 || bar >= energy.lastIndex) continue
+            val level = minOf(energy[bar], energy[bar + 1])
+            val before = (energy[bar - 2] + energy[bar - 1]) / 2
+            if (level >= 0.7 && level >= before + 0.2) end = maxOf(end, bar + 2)
+        }
+        return end
+    }
+
     fun cutFactor(sections: List<BlendSection>?, anchor: Int, end: Int): Double {
         if (sections == null || anchor >= end) return 1.0
         for (i in sections.indices.reversed()) {

@@ -192,7 +192,7 @@ extension BlendPlanner {
             .rating: 1 + min(0, rating),
         ]
         if automatic {
-            let factor = BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
+            let factor = anchor < p.climaxEndBar ? 0.15 : BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
             parts[.cut] = p.lastWordEnd > endAMs ? 0 : (parts[.cut] ?? 0) * factor
         }
         if length != nil {
@@ -204,7 +204,12 @@ extension BlendPlanner {
             }
             let speech = p.lastWordEnd > outMs && (p.firstWord.map { $0 < inMs + usedB } ?? false)
             let scale = p.opts.lengthSec <= 6 ? 0.5 : p.opts.lengthSec >= 16 ? 2.0 : 1.0
-            let target = speech ? 2 * scale : facts.calm ? 8 * scale : Double(p.base)
+            let boundary = Int(exactly: Double(entry) + Double(shape.bars) * p.beatRatio)
+            let whole = sync && (p.phrasesA[anchor] != nil || anchor == nA) &&
+                p.phrasesA[outBar] == .outro && p.phrasesB[entry] == .intro &&
+                boundary.flatMap { p.phrasesB[$0] } != nil
+            let calmLength = whole ? Double(shape.bars) : 8 * scale
+            let target = speech ? 2 * scale : facts.calm ? calmLength : Double(p.base)
             let fit = 1 / (1 + abs(log2(Double(shape.bars) / target)))
             let kindFit = (parts[.fit] ?? 0) * (facts.calm && kind == .bass ? 0.6 : 1)
             parts[.fit] = kindFit * 0.45 + fit * 0.55

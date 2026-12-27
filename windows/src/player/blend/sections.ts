@@ -78,6 +78,19 @@ export function sectionsOf(bars: Bars, chroma: Float32Array[], phrases: Phrase[]
   return out
 }
 
+// Разовая кульминация не обязана повторяться, как припев. Одного удара мало.
+export function climaxEnd(energy: number[], phrases: Phrase[], stable: boolean) {
+  if (!stable) return 0
+  let end = 0
+  for (const {bar, kind} of phrases) {
+    if (kind !== 'drop' || bar < 2 || bar + 1 >= energy.length) continue
+    const floor = Math.min(energy[bar], energy[bar+1])
+    const before = (energy[bar-2] + energy[bar-1]) / 2
+    if (floor >= .7 && floor >= before + .2) end = Math.max(end, bar + 2)
+  }
+  return end
+}
+
 /** Неизвестный участок оставляет прежнюю оценку. Уверенный припев или пауза
  * в отрезанной части снижают её и при попадании в самое начало фразы. */
 export function cutFactor(sections: Section[] | undefined, anchor: number, end: number) {
