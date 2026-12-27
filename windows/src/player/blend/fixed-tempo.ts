@@ -11,7 +11,7 @@ const RATE_LIMIT = 0.06
 const RATE_EPS = 1e-9
 
 const reliable = (beat: TempoEvidence): boolean =>
-  beat.gridStable && Number.isFinite(beat.bpm) && beat.bpm > 0 && beat.bpmConf >= 0.6 && beat.bpmConf <= 1
+  beat.gridStable && Number.isFinite(beat.bpm) && beat.bpm >= 60 && beat.bpm <= 200 && beat.bpmConf >= 0.6 && beat.bpmConf <= 1
 
 export function makeFixedTempoTarget(seed: TempoEvidence, effectiveRate: number): FixedTempoTarget | undefined {
   if (!reliable(seed) || !(effectiveRate >= 0.5 && effectiveRate <= 2)) return

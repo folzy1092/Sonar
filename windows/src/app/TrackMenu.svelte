@@ -254,6 +254,7 @@
     else if (status === 'no-matches') toast.show(t('Нет треков, которые подходят по темпу'))
     else if (status === 'unsafe') toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))
     else if (status === 'changed') toast.show(t('Подбор по темпу отменён: сменился трек'))
+    else if (status === 'network') toast.show(t('Не удалось загрузить подборку. Проверь подключение к сети'))
     else if (status === 'failed') toast.show(t('Не удалось запустить подбор по темпу'))
     else if (status === 'active') toast.show(fixedTempoWave.bpm == null ? t('Подбор по звучанию') :
       t('От {bpm} BPM', {bpm: Math.round(fixedTempoWave.bpm)}))

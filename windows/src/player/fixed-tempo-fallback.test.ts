@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
 import { player } from './player.svelte'
+import { tempo } from './tempo.svelte'
 import type { BlendAnalysis } from './blend/analysis'
 import type { DeckChain } from './blend/deck-chain'
 import { makeFixedTempoTarget } from './blend/fixed-tempo'
@@ -86,4 +87,47 @@ it('takes the normal ended → next path once after a failed DJ start instead of
   player['onEnded']()
   expect(load).toHaveBeenCalledExactlyOnceWith(true)
   expect(player.pos).toBe(1)
+})
+
+it.each([
+  { rate: 1, mixed: false }, { rate: 1.2, mixed: false },
+  { rate: 1, mixed: true }, { rate: 0.85, mixed: true },
+])('сохраняет $rate× и независимый тон на десяти переходах, разные сервисы $mixed', ({ rate, mixed }) => {
+  const saved = { rate: tempo.rate, pitch: tempo.pitch, linked: tempo.linked, keep: tempo.keep }
+  vi.useFakeTimers()
+  vi.stubGlobal('window', globalThis)
+  try {
+    Object.assign(tempo, { rate, pitch: 2.5, linked: false, keep: true })
+    const bpms = [145, 151, 155, 149, 143, 148, 152, 146, 150, 141, 147]
+    player.tracks = bpms.map((_, i) => track((mixed && i % 2 ? 'ym:' : 'sc:') + i))
+    player.order = bpms.map((_, i) => i)
+    player.pos = 0
+    player.context = 'tempo:ten'
+    player.blendAnalysisOf = ref => ({ ...analysis(ref), bpm: bpms[Number(ref.slice(3))] })
+    const target = makeFixedTempoTarget(player.blendAnalysisOf('sc:0')!, 1)
+    player['fixedTempo'] = { scope: player.context, target }
+    const before = { rate, pitch: 2.5, linked: false, keep: true }
+    for (let i = 1; i < bpms.length; i++) {
+      expect(tempo).toMatchObject(before)
+      expect(player.speedTarget).toBe(rate)
+      player['blendHost'].hold(true)
+      player.pos = i
+      const next = { playbackRate: rate * 1.035, paused: false } as HTMLAudioElement
+      player['audio'] = next
+      const setUserPitch = vi.fn()
+      player['chains'].set(next, { setUserPitch } as unknown as DeckChain)
+      player['blendHost'].hold(false)
+      expect(next.playbackRate).toBe(rate)
+      expect(next.preservesPitch).toBe(true)
+      expect(setUserPitch).toHaveBeenCalledWith(2 ** (2.5 / 12))
+      vi.advanceTimersByTime(2000)
+      expect(next.playbackRate).toBe(rate)
+      expect(player.fixedTempoPlaying).toBe(145)
+      expect(tempo).toMatchObject(before)
+    }
+  } finally {
+    Object.assign(tempo, saved)
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })

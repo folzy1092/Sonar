@@ -50,7 +50,7 @@ it('does not silently fill or try the whole catalog when no verified candidate f
   expect(await pickFixedTempoTracks(request)).toEqual([])
   expect(analysis).toHaveBeenCalledTimes(12)
   await pickFixedTempoTracks(request)
-  expect(analysis.mock.calls.at(12)).toEqual(['12'])
+  expect(analysis.mock.calls.at(12)).toEqual(['12', expect.any(AbortSignal)])
 })
 
 it.each([0.1, 0.9])('keeps the seed character through ten transitions at energy %s', async energy => {
@@ -89,4 +89,50 @@ it('сверяет вторую рекомендацию с первой, даж
   })
   expect(await choose([98, 148])).toEqual([row('98')])
   expect(await choose([98, 148, 97])).toEqual([row('98'), row('97')])
+})
+
+it.each([0.1, 0.9])('100 переходов без накопления дрейфа и без привязки к личной скорости при уровне %s', async energy => {
+  const sample = (ref: string, bpm: number, level: number) => ({
+    ...data(ref, bpm), bars: { energy: [level], low: [level], mid: [level], onsets: [level] },
+  }) as BlendAnalysis
+  const seed = sample('sc:B', 145, energy)
+  // Настройки звучания могли изменить эффективный темп, ориентир остаётся естественным.
+  const target = makeFixedTempoTarget(seed, 0.7)
+  let current = sample('previous', 151, energy)
+  const seen = new Set<string>()
+  for (let i = 0; i < 100; i++) {
+    const source = i % 2 ? 'sc:' : 'ym:'
+    const close = sample(source + i, 155, energy)
+    const drift = sample('drift' + i, 145, energy < 0.5 ? 0.36 : 0.64)
+    const candidates = [sample('half' + i, 75, energy), drift, close]
+    const accepted = await pickFixedTempoTracks({
+      seed, target, current, items: candidates, seen, canUse: () => true, currentRun: () => true,
+      analysis: async ref => candidates.find(x => x.ref === ref)!,
+    })
+    expect(accepted.map(x => x.ref)).toEqual([close.ref])
+    current = close
+  }
+})
+
+it('не ждёт неотменяемую пробу после первого совпадения', async () => {
+  vi.useFakeTimers()
+  try {
+    const seen = new Set<string>()
+    const pending = pickFixedTempoTracks({
+      seed, items: ['fast', 'stalled'].map(row), seen, canUse: () => true, currentRun: () => true,
+      analysis: async ref => ref === 'fast' ? data(ref) : new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(350)
+    expect(await pending).toEqual([row('fast')])
+    expect([...seen]).toEqual(['fast'])
+  } finally { vi.useRealTimers() }
+})
+
+it('не использует ориентир A в очереди B', async () => {
+  const analysis = vi.fn(async (ref: string) => data(ref))
+  expect(await pickFixedTempoTracks({
+    seed: data('B'), target: makeFixedTempoTarget(data('A'), 1), items: [row('x')], seen: new Set(),
+    canUse: () => true, currentRun: () => true, analysis,
+  })).toEqual([])
+  expect(analysis).not.toHaveBeenCalled()
 })

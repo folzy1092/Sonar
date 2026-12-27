@@ -14,6 +14,8 @@ const deps = vi.hoisted(() => ({
     endFixedTempo: vi.fn(),
     addToQueue: vi.fn(),
   },
+  cache: new Map<string, unknown>(),
+  warm: vi.fn(async (_refs: string[], _current: () => boolean) => {}),
   analysis: vi.fn(async (ref: string, _priority?: string) => ({ ref, bpm: 150, bpmConf: 0.9, gridStable: true,
     bars: { energy: [0.7], low: [0.6], onsets: [0.5], mid: [0.5] } })),
   api: { streamUrl: vi.fn(async () => ({ kind: 'file' })), cacheTracks: vi.fn(async (_item: unknown) => {}) },
@@ -22,7 +24,7 @@ const deps = vi.hoisted(() => ({
 }))
 vi.mock('../player.svelte', () => ({ player: deps.player }))
 vi.mock('../my-wave.svelte', () => ({ wave: { seedCandidates: deps.candidates } }))
-vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: deps.analysis, peek: () => undefined } }))
+vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: deps.analysis, peek: (ref: string) => deps.cache.get(ref), party: deps.warm, failure: () => undefined } }))
 vi.mock('../../lib/offline.svelte', () => ({ offline: deps.offline }))
 vi.mock('../../lib/account.svelte', () => ({ account: deps.account }))
 vi.mock('../../lib/api', () => ({ api: deps.api }))
@@ -40,6 +42,7 @@ beforeEach(() => {
   deps.player.current.ref = 'seed'
   deps.player.order = [0, 1]
   deps.player.upNext = [{ ref: 'old' }]
+  deps.cache.clear()
   vi.clearAllMocks()
   deps.player.launchFixedTempo.mockImplementation(async (_seed, items, scope) => {
     deps.player.context = scope
@@ -182,5 +185,102 @@ it('bounds the seed wait and preserves the previous queue', async () => {
     expect(await pending).toBe('failed')
     expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
     expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+  } finally { vi.useRealTimers() }
+})
+
+it('при играющей A отличает потерю сети, недоступное превью и пустую карту B', async () => {
+  const b = { ref: 'ym:B' } as never
+  deps.api.streamUrl.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  expect(await fixedTempoWave.start(b, 'Tempo')).toBe('network')
+  deps.api.streamUrl.mockResolvedValueOnce({ kind: 'file', preview: true } as { kind: string })
+  expect(await fixedTempoWave.start(b, 'Tempo')).toBe('unavailable')
+  deps.analysis.mockImplementationOnce(async ref => ({
+    ...await deps.analysis(ref), bars: { energy: [], low: [], onsets: [], mid: [] },
+  }))
+  expect(await fixedTempoWave.start(b, 'Tempo')).toBe('no-grid')
+  deps.candidates.mockImplementationOnce(async () => {
+    deps.offline.on = true
+    return [{ ref: 'late' }]
+  })
+  expect(await fixedTempoWave.start(b, 'Tempo')).toBe('offline')
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(deps.player.current.ref).toBe('seed')
+  expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+})
+
+it('читает карты из базы, не тратит анализ на дубли и не ждёт холодный запрос при готовом совпадении', async () => {
+  const hit = await deps.analysis('hit')
+  const other = await deps.analysis('ym:B')
+  deps.cache.set('ym:B', other)
+  deps.analysis.mockClear()
+  deps.candidates.mockResolvedValueOnce(['cold', 'hit', 'hit', 'ym:B'].map(ref => ({ ref })))
+  deps.warm.mockImplementationOnce(async (refs, active) => {
+    expect(refs).toEqual(['cold', 'hit'])
+    expect(active()).toBe(false)
+    deps.cache.set('hit', hit)
+  })
+  expect(await fixedTempoWave.start({ ref: 'ym:B' } as never, 'Tempo')).toBe('active')
+  expect(deps.warm).toHaveBeenCalledTimes(1)
+  expect(deps.analysis).not.toHaveBeenCalled()
+  expect(deps.player.launchFixedTempo.mock.calls[0][1]).toEqual([{ ref: 'hit' }])
+})
+
+it.each([1, 2])('отдаёт %i готовых за 350 мс при зависшем анализе соседней песни', async count => {
+  vi.useFakeTimers()
+  const base = deps.analysis.getMockImplementation()!
+  try {
+    deps.candidates.mockResolvedValueOnce(['a', 'b', 'slow'].slice(2 - count).map(ref => ({ ref })))
+    type Probe = Awaited<ReturnType<typeof base>>
+    let resolve!: (value: Probe) => void
+    const answer = new Promise<Probe>(done => { resolve = done })
+    deps.analysis.mockImplementation(ref => ref === 'slow' ? answer : base(ref))
+    const pending = fixedTempoWave.start(seed, 'Tempo')
+    await vi.advanceTimersByTimeAsync(349)
+    expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toBe('active')
+    expect(deps.player.launchFixedTempo.mock.calls[0][1]).toHaveLength(count)
+    expect(fixedTempoWave['session']?.seen.has('slow')).toBe(false)
+    resolve(await base('slow'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deps.player.launchFixedTempo).toHaveBeenCalledTimes(1)
+    expect(deps.player.addToQueue).not.toHaveBeenCalled()
+  } finally {
+    deps.analysis.mockImplementation(base)
+    vi.useRealTimers()
+  }
+})
+
+it('ограничивает общее ожидание 25 секундами и не запускает четвёртую группу по истечении времени', async () => {
+  vi.useFakeTimers()
+  const base = deps.analysis.getMockImplementation()!
+  try {
+    deps.candidates.mockResolvedValueOnce(Array.from({ length: 12 }, (_, i) => ({ ref: 'sc:' + i })))
+    deps.analysis.mockImplementation(ref => ref === 'seed' ? base(ref) : new Promise(() => {}))
+    const pending = fixedTempoWave.start(seed, 'Tempo')
+    await vi.advanceTimersByTimeAsync(24_999)
+    expect(fixedTempoWave.status).toBe('loading')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toBe('failed')
+    expect(deps.analysis).toHaveBeenCalledTimes(10)
+    expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+  } finally {
+    deps.analysis.mockImplementation(base)
+    vi.useRealTimers()
+  }
+})
+
+it('отмена не ждёт провайдера и снимает таймеры запроса', async () => {
+  vi.useFakeTimers()
+  try {
+    deps.candidates.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = fixedTempoWave.start(seed, 'Tempo')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deps.candidates).toHaveBeenCalledTimes(1)
+    fixedTempoWave.stop()
+    expect(await pending).toBe('idle')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
 })

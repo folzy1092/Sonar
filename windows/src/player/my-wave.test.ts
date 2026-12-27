@@ -87,6 +87,7 @@ vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
 vi.mock('./blend/analyze.svelte', () => ({
   blendAnalysis: {
+    party: async () => {},
     peek: () => undefined,
     request: async (ref: string) => ({ ref, bpm: 150, bpmConf: 0.9, gridStable: true,
       bars: { energy: [0.7], low: [0.6], onsets: [0.5], mid: [0.5] } }),
