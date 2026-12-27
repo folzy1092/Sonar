@@ -1,5 +1,18 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Похож на «{title}»': 'Ähnlich wie „{title}“',
+  'Из твоих Любимых': 'Aus deinen Favoriten',
+  'С него началась волна': 'Damit begann die Welle',
+  'Новый для тебя артист': 'Für dich neuer Künstler',
+  'Меньше такого': 'Weniger davon',
+  'В этом миксе будет меньше треков этого артиста.': 'In diesem Mix hörst du weniger von diesem Künstler.',
+  'Похож на то, что ты слушаешь': 'Ähnlich wie die Musik, die du hörst',
+  'Популярное у знакомого исполнителя': 'Beliebter Titel eines bekannten Künstlers',
+  'По выбранным артистам': 'Nach ausgewählten Künstlern',
+  'Свежий релиз': 'Neuerscheinung',
+  'Любой сервис': 'Alle Dienste',
+  'Источник': 'Quelle',
+  'Мало совпадений. Попробуй другой сервис или сбрось фильтры': 'Wenige Treffer. Wähle einen anderen Dienst oder setze die Filter zurück',
   'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.': 'Räume, Likes, Musikdienste und der Systemplayer funktionieren wie gewohnt. Nach dem Ausschalten zählt Sonar ab dem nächsten Titel wieder mit.',
   'Переключаю устройство…': 'Ausgabe wird gewechselt…',
   'Не удалось сменить устройство вывода': 'Audioausgabe konnte nicht gewechselt werden',

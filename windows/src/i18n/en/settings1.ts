@@ -1,5 +1,18 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Похож на «{title}»': 'Similar to “{title}”',
+  'Из твоих Любимых': 'From your Favorites',
+  'С него началась волна': 'Started this wave',
+  'Новый для тебя артист': 'Artist new to you',
+  'Меньше такого': 'Less like this',
+  'В этом миксе будет меньше треков этого артиста.': 'You’ll hear less of this artist in this mix.',
+  'Похож на то, что ты слушаешь': 'Similar to what you listen to',
+  'Популярное у знакомого исполнителя': 'Popular track by a familiar artist',
+  'По выбранным артистам': 'Based on your chosen artists',
+  'Свежий релиз': 'New release',
+  'Любой сервис': 'Any service',
+  'Источник': 'Source',
+  'Мало совпадений. Попробуй другой сервис или сбрось фильтры': 'Few matches. Try another service or reset the filters',
   'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.': 'Rooms, likes, music services and the system player work as usual. After you turn this off, counting resumes with the next track.',
   'Переключаю устройство…': 'Switching output…',
   'Не удалось сменить устройство вывода': 'Couldn’t switch audio output',

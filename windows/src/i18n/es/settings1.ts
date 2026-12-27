@@ -1,5 +1,18 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Похож на «{title}»': 'Similar a «{title}»',
+  'Из твоих Любимых': 'De tus favoritos',
+  'С него началась волна': 'Con este tema empezó la ola',
+  'Новый для тебя артист': 'Un artista nuevo para ti',
+  'Меньше такого': 'Menos como esto',
+  'В этом миксе будет меньше треков этого артиста.': 'Oirás menos temas de este artista en esta mezcla.',
+  'Похож на то, что ты слушаешь': 'Se parece a lo que escuchas',
+  'Популярное у знакомого исполнителя': 'Un éxito de un artista que conoces',
+  'По выбранным артистам': 'Según los artistas elegidos',
+  'Свежий релиз': 'Nuevo lanzamiento',
+  'Любой сервис': 'Cualquier servicio',
+  'Источник': 'Fuente',
+  'Мало совпадений. Попробуй другой сервис или сбрось фильтры': 'Pocas coincidencias. Prueba otro servicio o restablece los filtros',
   'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.': 'Las salas, los Me gusta, los servicios de música y el reproductor del sistema funcionan como siempre. Al desactivar el modo, el recuento se reanuda con la siguiente pista.',
   'Переключаю устройство…': 'Cambiando la salida…',
   'Не удалось сменить устройство вывода': 'No se pudo cambiar la salida de audio',
