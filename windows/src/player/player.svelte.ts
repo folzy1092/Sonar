@@ -1515,7 +1515,16 @@ class Player {
     this.warmedFor = null
     this.dropUpNextImpl(0, (t) => !offline.allows(t), false)
     const cur = this.current
-    if (!cur || offline.allows(cur)) return
+    if (!cur) return
+    if (offline.allows(cur)) {
+      // Запрос старого источника мог уйти до смены режима. Открываем уже
+      // скачанное по тому же вхождению, сохраняя паузу и последнюю перемотку.
+      const pending = this.pendingLoad
+      if (pending && !pending.issued && !isLocalRef(cur.ref) && !this.streamInfo?.signal?.cached) {
+        void this.load(pending.autoplay, pending.startMs)
+      }
+      return
+    }
     this.blend.abort()
     this.stopLyricLoop()
     if (this.pendingLoad || !this.playing || this.audio?.paused) return this.finishOffline()
@@ -1659,7 +1668,10 @@ class Player {
   async sourceChanged(ref: string) {
     action('source')
     if (this.current?.ref !== ref) return
-    await this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
+    // Пока ищем ссылку, повторный выбор сохраняет последнюю паузу и перемотку.
+    const pending = this.pendingLoad
+    await this.load(!isRoomContext(this.context) && (pending?.autoplay ?? (this.playing || this.loading)),
+      pending?.startMs ?? this.positionMs)
   }
 
   async play(user = true) {

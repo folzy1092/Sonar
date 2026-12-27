@@ -292,3 +292,49 @@ it('TRIAL12. Не выдёргивает заигравшее вхождение
   undo!()
   expect(ids()).toEqual(['k2','k3'])
 })
+
+it.each(['late', 'expired', 'paused', 'seek', 'reselect'])('TRIAL23. Офлайн-копия побеждает незавершённую смену источника (%s)', async scenario => {
+  const { offline } = await import('../lib/offline.svelte')
+  const was = { on: offline.on, refs: offline.refs }
+  const a = deck()
+  let finish!: (s: StreamUrl) => void
+  let reject!: (e: Error) => void
+  try {
+    await player.playList([entry(14)], 0, context)
+    player['audio'] = a
+    player['decks'] = [a]
+    player.playing = true
+    const ref = player.current!.ref
+    const requested = vi.mocked(api.streamUrl).mockClear()
+    requested.mockImplementationOnce(() => new Promise((resolve, fail) => { finish = resolve; reject = fail }))
+    requested.mockResolvedValueOnce({ ...stream('local'), quality: 'AAC · кэш',
+      signal: { cached: true, service: 'ym', container: 'aac', requestedKbps: null, youtubeHigh: null } })
+    const delayed = player.sourceChanged(ref)
+    expect(requested).toHaveBeenCalledTimes(1)
+    if (scenario === 'seek') player.seek(24500)
+    if (scenario === 'paused') player.pause()
+    if (scenario === 'reselect') {
+      player.seek(24500)
+      player.pause()
+      await player.sourceChanged(ref)
+    } else {
+      offline.refs = new Set([ref])
+      offline.on = true
+      player['goOffline']()
+    }
+    await vi.advanceTimersByTimeAsync(1)
+    if (scenario === 'expired') reject(new Error('410'))
+    else finish(stream('old-cdn'))
+    await delayed
+    expect(requested).toHaveBeenCalledTimes(2)
+    expect(a.src).toBe(stream('local').url)
+    expect(player.quality).toBe('AAC · кэш')
+    if (scenario === 'seek' || scenario === 'reselect') expect(player.positionMs).toBe(24500)
+    expect(a.play).toHaveBeenCalledTimes(scenario === 'paused' || scenario === 'reselect' ? 0 : 1)
+    expect(player.current?.ref).toBe(ref)
+    expect(player.error).toBeFalsy()
+  } finally {
+    offline.on = was.on
+    offline.refs = was.refs
+  }
+})
