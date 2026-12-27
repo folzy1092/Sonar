@@ -27,6 +27,7 @@ final class Item {
  func currentTime()->(seconds:Double,valid:Bool){(t,true)}
 }
 final class Player {
+ var isMuted=false
  var currentItem:Item?; var volume:Float=1 {didSet {writes+=1}}
  var defaultRate:Float=1,writes=0
  func items()->[Item] {currentItem.map{[$0]} ?? []}
@@ -36,7 +37,9 @@ protocol BlendDeckControl: AnyObject {}
  let item=Item(),player:Player,dsp=1;var hls=false,baseGain=1.0,hlsGain=1.0,rate=1.0
  init(_ p:Player){player=p;p.currentItem=item}
 }
-struct Track {let ref:String;var durationMs=101000}
+struct Track {let ref:String;var durationMs=101000;var loudness:Double?=nil}
+enum Loudness {static func gain(lufs:Double?,enabled:Bool)->Double{enabled ? 0.8 : 1}}
+struct Frame {let aGain:Double;let bGain:Double}
 struct Via {enum Service:String {case other};var service:Service}
 struct Preloaded {var pos=1, ref="B",preview=false;let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
 enum Lane {case promoted};struct Trace {let id=2}
@@ -63,6 +66,8 @@ enum AudioTap {struct Params{func updateEffects(pitchRatio:Double,reverb:Double,
 struct Sleep {func factor(now:Date,position:Double,duration:Double)->Double{0.25};var isEndOfTrack=false}
 struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
 @MainActor final class Engine {
+ var roomDeck:(output:Player,frame:Frame?,track:Track)?
+ var normalize=true
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
  func settleRender()->Bool{false}
  final class Gain {func store(_ v:Float,ordering:Order){};enum Order{case releasing}}
@@ -124,6 +129,14 @@ for slot in 0...1 {
  check("later preference callback still cannot reconfigure A / slot \(slot)", e.a.item.writes==0)
  check("snapshot has actual position / slot \(slot)",e.snapshots==[21.03] && e.position==21.03)
 }
+let room=Engine()
+room.roomDeck=(room.standby,Frame(aGain:0.6,bGain:0.8),Track(ref:"B"))
+room.player.isMuted=true
+room.applyVolumes()
+check("room gains use their own output and preserve mute",room.player.volume==Float(0.6) && room.standby.volume==Float(0.64) && room.standby.isMuted)
+room.sleep=Sleep()
+room.applyVolumes()
+check("room sleep fade scales both decks",room.player.volume==Float(0.15) && room.standby.volume==Float(0.16))
 let volume=Engine();volume.gain=0.62;volume.handoff()
 check("different normalization writes once",volume.b.player.writes==1 && volume.b.player.volume==Float(0.62))
 volume.updateFades();check("identical recomputation adds no writes",volume.b.player.writes==1)
