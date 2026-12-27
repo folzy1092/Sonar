@@ -61,7 +61,7 @@ struct RemotePlayerView: View {
     private func backdrop(_ track: Track?) -> some View {
         ZStack {
             Theme.background
-            CoverImage(url: track?.coverURL, cornerRadius: 0)
+            CoverImage(url: track?.coverURL, cornerRadius: 0, blurredBackdrop: true)
                 .blur(radius: 60)
                 .opacity(0.55)
                 .id(track?.ref)

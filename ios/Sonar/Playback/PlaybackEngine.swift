@@ -4953,7 +4953,11 @@ final class NowPlaying {
             let data = try? await covers.data(from: url).0
             guard !Task.isCancelled, let self, self.artworkRequest == request,
                   let current = self.engine.current, request.matches(ref: current.ref, url: current.coverURL) else { return }
-            self.artwork = data.flatMap(UIImage.init(data:)).map(Self.artwork)
+            let pixels = CoverDecoder.artworkPixels
+            let image = await CoverDecoder.shared.image(data, px: pixels, maximum: pixels)
+            guard !Task.isCancelled, self.artworkRequest == request, let latest = self.engine.current,
+                  request.matches(ref: latest.ref, url: latest.coverURL) else { return }
+            self.artwork = image.map(Self.artwork)
             self.update()
         }
     }

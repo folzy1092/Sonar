@@ -656,7 +656,7 @@ struct FullPlayerView: View {
                 case .none:
                     EmptyView()
                 case .cover_blur:
-                    CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                    CoverImage(url: engine.current?.coverURL, cornerRadius: 0, blurredBackdrop: true)
                         .frame(width: proxy.size.width * 1.5, height: proxy.size.height * 1.2)
                         .blur(radius: 60)
                         .saturation(1.2)
@@ -685,7 +685,7 @@ struct FullPlayerView: View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
-                CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                CoverImage(url: engine.current?.coverURL, cornerRadius: 0, blurredBackdrop: true)
                     .frame(width: proxy.size.width * 1.6, height: proxy.size.height * 1.2)
                     .blur(radius: 70)
                     .saturation(1.3)

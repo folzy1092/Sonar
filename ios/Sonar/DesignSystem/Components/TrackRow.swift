@@ -5,6 +5,8 @@ import SwiftUI
 struct CoverImage: View {
     let url: String?
     var cornerRadius: CGFloat = 10
+    var blurredBackdrop = false
+    @State private var offscreen = false
     @Environment(\.displayScale) private var displayScale
     @State private var side: CGFloat = 0
     @State private var image: UIImage?
@@ -28,10 +30,11 @@ struct CoverImage: View {
 
     var body: some View {
         let source = Self.source(url)
-        let px = side > 0 ? CoverSize.neededPx(side, scale: displayScale) : 0
+        let requested = side > 0 ? CoverSize.neededPx(side, scale: displayScale) : 0
+        let px = blurredBackdrop ? min(CoverDecoder.backdropPixels, requested) : requested
         // из памяти — в том же кадре, ещё до замера; при смене размера (анимация кольца, раскладка плеера) старая
         // картинка того же источника остаётся, пока не придёт крупнее
-        let shown = (loadedSource == source ? image : nil)
+        let shown = offscreen ? nil : (loadedSource == source ? image : nil)
             ?? source.flatMap { ImageLoader.shared.cached($0, px: px > 0 ? px : Self.rowPx) }
         let reload = source != loadedSource || px > loadedPx + loadedPx / 5
         let cacheOnly = source?.isFileURL == false && OfflineMode.shared.isOn
@@ -46,8 +49,22 @@ struct CoverImage: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { side = $0 }
-            .task(id: "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)|\(cacheOnly)") {
-                guard px > 0, reload || image == nil, let source else { return }
+            .onAppear { offscreen = false }
+            .onDisappear {
+                offscreen = true
+                image = nil
+                loadedSource = nil
+                loadedPx = 0
+            }
+            .task(id: offscreen ? nil : "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)|\(cacheOnly)") {
+                guard !offscreen, !Task.isCancelled else { return }
+                guard let source else {
+                    image = nil
+                    loadedSource = nil
+                    loadedPx = 0
+                    return
+                }
+                guard px > 0, reload || image == nil else { return }
                 if let hit = ImageLoader.shared.cached(source, px: px) {
                     image = hit
                     loadedSource = source
@@ -55,7 +72,7 @@ struct CoverImage: View {
                     return
                 }
                 let loaded = await ImageLoader.shared.image(source, px: px)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !offscreen else { return }
                 withAnimation(.easeOut(duration: 0.12)) {
                     if let loaded { image = loaded } else if loadedSource != source { image = nil }
                     loadedSource = source

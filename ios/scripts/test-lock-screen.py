@@ -24,6 +24,18 @@ struct UIImage {
     let data: Data
     init?(data: Data) { self.data = data }
 }
+@MainActor final class CoverDecoder {
+    static let shared = CoverDecoder()
+    static let artworkPixels = 1024
+    var waiting: CheckedContinuation<Void, Never>?
+    func image(_ data: Data?, px: Int, maximum: Int) async -> UIImage? {
+        precondition(px == 1024 && maximum == 1024)
+        if data == Data("stale decode".utf8) {
+            await withCheckedContinuation { waiting = $0 }
+        }
+        return data.flatMap(UIImage.init(data:))
+    }
+}
 @MainActor final class MPNowPlayingInfoCenter {
     static let instance = MPNowPlayingInfoCenter()
     static func `default`() -> MPNowPlayingInfoCenter { instance }
@@ -101,10 +113,23 @@ enum Net { static func configuration() -> Bool { true } }
         URLSession.answer(1, "stale A")
         await wait { BackgroundHold.shared.count == 0 }
         precondition(art() == "new A")
+        controller.update(artworkFor: a, force: true)
+        await wait { URLSession.pending.count == 5 }
+        URLSession.answer(4, "stale decode")
+        await wait { CoverDecoder.shared.waiting != nil }
+        engine.current = b
+        controller.update(artworkFor: b)
+        await wait { URLSession.pending.count == 6 }
+        URLSession.answer(5, "latest B")
+        await wait { art() == "latest B" }
+        CoverDecoder.shared.waiting?.resume()
+        CoverDecoder.shared.waiting = nil
+        await wait { BackgroundHold.shared.count == 0 }
+        precondition(art() == "latest B")
         engine.current = nil
         controller.update()
         precondition(center.nowPlayingInfo == nil && center.playbackState == .stopped)
-        print("PASS A → B cue, seek, pause, A → B → A delayed artwork, stop")
+        print("PASS A → B cue, seek, pause, A → B → A delayed artwork, A → B late decode, stop")
     }
 }
 """
