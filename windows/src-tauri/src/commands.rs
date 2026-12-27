@@ -191,6 +191,8 @@ pub async fn search(
 
 #[derive(Serialize)]
 pub struct StreamUrl {
+  /// Только сведения о звуке для плеера. Не передаём исходный URL или путь к файлу.
+  signal: StreamSignal,
   preview: bool,
   kind: &'static str,
   url: String,
@@ -201,6 +203,29 @@ pub struct StreamUrl {
   /// Откуда играет — только когда у трека выбран «Играть из» (в «Авто» плашка как раньше): плашка пишет
   /// сервис и у своего. Из кэша — выбранный: при смене выбора копия в кэше удаляется.
   source: Option<ServiceId>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamSignal {
+  cached: bool,
+  service: Option<ServiceId>,
+  container: Option<&'static str>,
+  requested_kbps: Option<u32>,
+  youtube_high: Option<bool>,
+}
+
+fn audio_container(mime: &str) -> Option<&'static str> {
+  match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+    "audio/x-flac" | "audio/flac" => Some("FLAC"),
+    "audio/aac" | "audio/aacp" => Some("AAC"),
+    "audio/mpeg" => Some("MPEG Audio"),
+    "audio/mp4" | "audio/x-m4a" => Some("MP4"),
+    "audio/webm" => Some("WebM"),
+    "audio/ogg" | "application/ogg" => Some("Ogg"),
+    "audio/wav" | "audio/x-wav" => Some("WAV"),
+    _ => None,
+  }
 }
 
 /// Адрес на локальном аудио-сервере для `<audio>` (file) или hls.js (hls). Свой сервис трек не
@@ -238,7 +263,14 @@ pub(crate) fn cached_stream(db: &Db, port: u16, track_ref: &str, offline: bool) 
   // /file читает кэш по одному ref без базы. Исходный ref остаётся в очереди и настройках.
   let url = crate::stream::track_url(port, "file", &cached_ref);
   let source = db.0.lock().unwrap().track_source(track_ref).unwrap_or(None);
-  Some(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source })
+  let service = if cached_ref != track_ref {
+    crate::providers::registry::parse_ref(&cached_ref).map(|(i, _)| i.id)
+  } else {
+    // Кэш под исходным ref мог быть получен из резерва. Без сохранённого источника не угадываем сервис.
+    source
+  };
+  let signal = StreamSignal { cached: true, service, container: audio_container(&mime), requested_kbps: None, youtube_high: None };
+  Some(StreamUrl { signal, preview: false, kind: "file", url, quality: quality.into(), via: None, source })
 }
 
 /// В офлайне проигранная ранее замена может лежать под собственным ref.
@@ -332,6 +364,8 @@ async fn playable_url(
   };
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
+  let ceiling = core.max_kbps.load(Ordering::Relaxed);
+  let high = core.yt_high.load(Ordering::Relaxed);
   let played = match ended_preview {
     Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
     None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
@@ -352,6 +386,11 @@ async fn playable_url(
       }
     }
   }
+  let local_container = match &played.source {
+    Source::File { url, .. } if crate::local::is_local_ref(track_ref) =>
+      audio_container(crate::local::audio_mime(std::path::Path::new(url))),
+    _ => None,
+  };
   let (kind, path, quality) = match played.source {
     Source::File { quality, .. } => ("file", "file", quality),
     Source::Hls { quality, .. } => ("hls", "hls", quality),
@@ -361,7 +400,13 @@ async fn playable_url(
   let mut url = crate::stream::track_url(port, path, track_ref);
   // Под исходным ref уже мог лежать прослушанный отрывок.
   if ended_preview.is_some() { url.push_str("&continuation=true"); }
-  Ok(StreamUrl { preview: played.preview, kind, url, quality, via: played.via, source })
+  let service = played.via.as_ref().map(|v| v.service).or(own);
+  let signal = StreamSignal {
+    cached: false, service, container: local_container,
+    requested_kbps: matches!(service, Some(ServiceId::Ym | ServiceId::Sp)).then_some(ceiling),
+    youtube_high: (service == Some(ServiceId::Yt)).then_some(high),
+  };
+  Ok(StreamUrl { signal, preview: played.preview, kind, url, quality, via: played.via, source })
 }
 
 #[derive(Serialize)]
@@ -2793,6 +2838,19 @@ pub fn set_tray_mode(on: bool) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn signal_uses_only_known_audio_types() {
+    assert_eq!(audio_container("audio/mp4; codecs=mp4a.40.2"), Some("MP4"));
+    assert_eq!(audio_container(" Audio/X-FLAC "), Some("FLAC"));
+    assert_eq!(audio_container("audio/ogg"), Some("Ogg"));
+    assert_eq!(audio_container("application/octet-stream"), None);
+    let signal = StreamSignal { cached: true, service: None, container: None, requested_kbps: None, youtube_high: None };
+    let payload = serde_json::to_value(signal).unwrap();
+    assert!(payload["cached"].as_bool().unwrap());
+    assert!(payload["requestedKbps"].is_null());
+    assert!(payload.get("url").is_none());
+  }
 
   #[test]
   fn home_releases_filters_before_dedup_and_limit() {

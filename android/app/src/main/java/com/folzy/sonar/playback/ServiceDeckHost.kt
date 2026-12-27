@@ -121,7 +121,7 @@ internal class ServiceDeckHost(
         if (stale()) return false
         beforeMount()
         if (stale()) return false
-        player.load(mediaItemOf(track, source, cover), startMs)
+        player.load(service.mediaWithSignal(track, source, cover), startMs)
         return awaitReady(player, stale)
     }
 

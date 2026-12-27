@@ -2,7 +2,7 @@
 // который отдаёт файл кусками (короткий 206), как `serve_cached` в stream.rs.
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mountFile, recoverMse, playEl } from './mse-stream'
+import { decodedHeader, mountFile, recoverMse, playEl } from './mse-stream'
 
 const file = new Uint8Array(readFileSync(new URL('./fixtures/tone.flac', import.meta.url)))
 /** столько байт аудио-сервер отдаёт за один ответ (заголовок файла — 8286 байт, он целиком в первом) */
@@ -150,10 +150,12 @@ it.each([false, true])('при откате MSE повторяет прерва�
   const media = a as unknown as HTMLAudioElement
   const url = `http://127.0.0.1/transport-${active}.flac`
   await mountFile(media, url, 'FLAC', 0, true)
+  expect(decodedHeader(media)).toEqual({ container: 'FLAC', sampleRate: 8000 })
   let reject!: (e: Error) => void
   a.play.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail })).mockResolvedValue(undefined)
   const playing = playEl(media, () => active)
   expect(recoverMse(media)).toBe(true)
+  expect(decodedHeader(media)).toBeNull()
   expect(a.src).toBe(url)
   reject(new DOMException('source changed', 'AbortError'))
   if (active) await playing

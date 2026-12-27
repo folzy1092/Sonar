@@ -77,6 +77,7 @@ export class DeckChain {
   private pitchGain: GainNode
   private pitch: AudioWorkletNode | null = null
   private pitched = false
+  get usingPitch() { return this.pitched }
   private user = 1
   private shift = 1
   /** Номер последнего переключения тона: старый таймер отключения не трогает новое включение. */

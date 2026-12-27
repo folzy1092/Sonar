@@ -64,22 +64,43 @@ struct TrackSheet: View {
     }
 
     /// Это формат текущего потока, а не выбор качества. Строка не нажимается.
+    @State private var showsSignal = false
+    @State private var signalRows = [PlaybackSignalRow]()
+
+    @ViewBuilder
     private func playbackQualityRow(_ quality: String) -> some View {
-        HStack(spacing: 18) {
-            SonarIcon(.waveLine, size: 22)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 32)
-                .accessibilityHidden(true)
-            Text(t("Качество аудио"))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.text)
-            Spacer(minLength: 8)
-            Text(verbatim: quality)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
+        SheetMenuRow(icon: .waveLine, title: t("Качество аудио"), subtitle: quality) {
+            showsSignal.toggle()
         }
-        .padding(.vertical, 9)
-        .accessibilityElement(children: .combine)
+        if showsSignal {
+            VStack(alignment: .leading, spacing: Sp.s3) {
+                if signalRows.isEmpty {
+                    Text(t("Сведения появятся после начала воспроизведения"))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                ForEach(signalRows) { row in
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        Text(t(row.id)).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                        Text(verbatim: row.value).sonarFont(.small).foregroundStyle(Theme.text)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Sp.s4)
+            .padding(.bottom, Sp.s3)
+            .task(id: quality) {
+                signalRows = []
+                while !Task.isCancelled {
+                    let rows = await engine.audioSignalRows(for: track.ref)
+                    guard !Task.isCancelled else { return }
+                    signalRows = rows
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            .onDisappear { signalRows = [] }
+        }
     }
 
     /// Only in the playing track's overflow. Keep the sheet open so a second tap can timestamp
@@ -125,8 +146,8 @@ struct TrackSheet: View {
                             engine.enqueue(track, next: true)
                             done("Сыграет следующим")
                         }
-                        if fromFullPlayer, isCurrent, let quality = PlayerPlaybackQualityLabel.display(engine.quality) {
-                            playbackQualityRow(quality)
+                        if fromFullPlayer, isCurrent, engine.quality != nil {
+                            playbackQualityRow(PlayerPlaybackQualityLabel.display(engine.quality) ?? (engine.isHLS ? "HLS" : t("Что реально играет")))
                         }
                         SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
                             engine.playWave(from: track)

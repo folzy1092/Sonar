@@ -352,7 +352,13 @@
     trackMenu.close()
     await library.createPlaylist(newName.trim(), tracks)
   }
+  import SignalDetails from '../player/SignalDetails.svelte'
+  let audioDetails = $state(false)
 </script>
+
+{#if audioDetails}
+  <SignalDetails onclose={() => audioDetails = false} />
+{/if}
 
 <svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
 
@@ -458,6 +464,9 @@
         {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
       {/if}
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
+      {#if opened.track.ref === player.current?.ref && player.quality}
+        {@render item('equalizer', t('Что реально играет'), () => { audioDetails = true })}
+      {/if}
       {#if showVideo}
         {#if !remoteFlags.off('clips')}
           {@render sub('localVideo', 'video', t('Локальный видеофон'), () => enter('localVideo'))}

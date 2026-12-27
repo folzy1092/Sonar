@@ -45,6 +45,7 @@ data class PlaybackState(
     val fixedTempoTitle: String? = null,
     val timelineEpoch: Long = 0,
     val audioQuality: String? = null,
+    val audioSignal: AudioSignal? = null,
     val nextTrackPreview: Track? = null,
     val waitingForAudio: Boolean = false,
     /** Identity of the ordered queue, independent of automatic playback advancement. */

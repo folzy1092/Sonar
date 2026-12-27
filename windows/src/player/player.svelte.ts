@@ -4,7 +4,7 @@
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
 import { action } from '../lib/actions'
 import Hls from 'hls.js'
-import { mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { decodedHeader, mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
@@ -167,6 +167,25 @@ class Player {
   durationMs = $state(0)
   /** Реальный формат потока для плашки: «AAC 160», «MP3 320», «FLAC». */
   quality = $state<string | null>(null)
+  private streamInfo = $state.raw<Pick<StreamUrl, 'signal' | 'kind' | 'preview'> | null>(null)
+
+  signalSnapshot() {
+    const deck = this.speedDeck
+    if (!deck || deck.error || this.error || !this.streamInfo || !this.quality || !this.current) return null
+    const context = this.ctx && this.chains.has(deck) && this.ctx.state !== 'closed' ? this.ctx : null
+    const sink = (context ?? deck) as { sinkId?: unknown }
+    return {
+      ...this.streamInfo, quality: this.quality, ref: this.current.ref, via: this.via, source: this.source,
+      header: decodedHeader(deck),
+      graphRate: context?.sampleRate ?? null, systemDefault: sink.sinkId == null || sink.sinkId === '',
+      rate: deck.playbackRate,
+      effects: context ? {
+        headphones: headphones.active, eq: eq.enabled && eq.gains.some(gain => Math.abs(gain) > 0.001),
+        leveler: this.leveler?.enabled, pitch: this.chains.get(deck)?.usingPitch,
+        reverb: this.effects?.usingReverb, space: this.effects?.usingSpace, blend: this.blend.started(),
+      } : null,
+    }
+  }
 
   volume = $state(0.8)
   repeat = $state<Repeat>('off')
@@ -903,7 +922,7 @@ class Player {
 
   /** Во время передачи управление второй декой остаётся у Blend. */
   get firstEditable() {
-    return this.pos + (this.crossing || this.blend.phase === 'prerolling' || this.blend.started() ? 2 : 1)
+    return this.pos + (this.crossing || this.blend.phase === 'prerolling' || this.blend.phase === 'running' ? 2 : 1)
   }
 
   get editableEntries() {
@@ -1498,6 +1517,7 @@ class Player {
     this.hls?.destroy()
     this.hls = null
     this.quality = null
+    this.streamInfo = null
     releaseMse(a) // старый MSE не должен привязать свой источник, пока ждем новую ссылку
     a.removeAttribute('src')
     this.updateMedia()
@@ -1587,6 +1607,7 @@ class Player {
   private announce(s: StreamUrl, ref: string) {
     this.explicitPreview = s.preview === true
     this.quality = s.quality
+    this.streamInfo = { signal: s.signal, kind: s.kind, preview: s.preview }
     this.via = s.via
     this.source = s.source ?? null
     const notice = fallbackNotice(s.via, ref, this.fallbackShown)

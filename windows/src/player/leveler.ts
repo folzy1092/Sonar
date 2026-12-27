@@ -65,6 +65,7 @@ export class Leveler {
   private since = 0
   private timer: ReturnType<typeof setInterval> | null = null
   private on = false
+  get enabled() { return this.on }
   private held = false
   /** Быстрое окно открыто концом перехода, а не новым треком: усиление — без резкого догона. */
   private afterHold = false

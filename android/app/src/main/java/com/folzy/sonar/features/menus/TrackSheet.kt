@@ -82,6 +82,7 @@ fun TrackSheet(
     isCurrent: Boolean,
     fromPlayer: Boolean = false,
     audioQuality: String? = null,
+    audioSignal: com.folzy.sonar.playback.AudioSignal? = null,
     tempoPending: Boolean,
     tempoActive: Boolean,
     tempoBpm: Double?,
@@ -98,7 +99,7 @@ fun TrackSheet(
             val menu = TrackMenuLogic.actions(
                 track, canRemove, CoverSaveAction.available(track.coverUrl),
                 sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent,
-                audioQuality = fromPlayer && !audioQuality.isNullOrBlank(), tempo = fromPlayer,
+                audioQuality = fromPlayer && (audioSignal != null || !audioQuality.isNullOrBlank()), tempo = fromPlayer,
             )
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
@@ -118,12 +119,7 @@ fun TrackSheet(
                         subtitle = t("Сыграет после текущего"),
                         onClick = actions.onPlayNext,
                     )
-                    TrackMenuAction.AudioQuality -> SheetMenuRow(
-                        icon = R.drawable.ic_equalizer,
-                        title = t("Качество аудио"),
-                        subtitle = audioQuality,
-                        onClick = null,
-                    )
+                    TrackMenuAction.AudioQuality -> AudioSignalRow(track.ref, audioQuality, audioSignal)
                     TrackMenuAction.Tempo -> TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
                     TrackMenuAction.GoToArtist -> SheetMenuRow(
                         icon = R.drawable.ic_user,

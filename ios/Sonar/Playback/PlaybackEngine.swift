@@ -5322,3 +5322,84 @@ extension PlaybackEngine {
         }
     }
 }
+
+extension PlaybackEngine {
+    /// Смотрим только на уже выбранную дорожку активной деки. Не открываем второй поток ради меню.
+    func audioSignalRows(for ref: String) async -> [PlaybackSignalRow] {
+        guard let item = currentItem, player.currentItem === item, current?.ref == ref,
+              item.status == .readyToPlay else { return [] }
+        let epoch = outputEpoch
+        var measured: Double?
+        if let activeTrack = item.tracks.first(where: { $0.isEnabled && $0.assetTrack?.mediaType == .audio })?.assetTrack {
+            measured = try? await Self.inputSampleRate(activeTrack)
+        }
+        guard !Task.isCancelled, epoch == outputEpoch, currentItem === item, player.currentItem === item,
+              current?.ref == ref, item.status == .readyToPlay else { return [] }
+        let missing = t("Нет данных")
+        var result = [PlaybackSignalRow]()
+        func append(_ label: String, _ value: String?) {
+            result.append(.init(id: label, value: value ?? missing))
+        }
+        func hz(_ value: Double?) -> String? {
+            PlayerPlaybackQualityLabel.frequency(value).map { t("{f} Гц", ["f": String($0)]) }
+        }
+        let session = AVAudioSession.sharedInstance()
+        let location = (item.asset as? AVURLAsset)?.url
+        let file = location?.isFileURL == true
+        let own = ServiceRegistry.service(of: ref)
+        let provider = servedBy ?? own
+        let serviceName = provider.map { t(ServiceRegistry.info($0).name) }
+        append("Источник звука", file ? t("Файл на устройстве") : serviceName)
+        if let own, let servedBy, own != servedBy, let serviceName {
+            append("Резервный сервис", t(ServiceRegistry.info(own).name) + " → " + serviceName)
+        }
+        if !file, let choice = appliedQuality {
+            if provider == .ym {
+                append("Запрошенное качество", choice.kbps == 1411 ? t("Максимальное") : String(choice.kbps) + " kbps")
+            } else if provider == .yt {
+                append("Запрошенное качество", choice.youTubeHigh ? t("Высокое") : t("YouTube::Обычное"))
+            }
+        }
+        var formats = [PlayerPlaybackQualityLabel.display(quality)].compactMap { $0 }
+        if isHLS { formats.append("HLS") }
+        if playingPreview { formats.append(t("Короткий фрагмент")) }
+        append("Формат потока", formats.isEmpty ? nil : formats.joined(separator: " · "))
+        append("Контейнер", PlayerPlaybackQualityLabel.container(location?.pathExtension))
+        append("Частота источника", hz(measured))
+        let speed = player.rate
+        if speed.isFinite && speed > 0 {
+            append("Скорость", String(format: "%.2f×", speed))
+        }
+        var effects = [String]()
+        if item.audioMix != nil && !isHLS {
+            let prefs = SettingsStore.shared
+            let curve = trackEq ?? Equalizer.parse(prefs.string(Equalizer.gainsKey))
+            if prefs.bool(Equalizer.enabledKey) && curve.contains(where: { abs($0) > 0.001 }) {
+                effects.append(t("Эквалайзер"))
+            }
+            if !pitchLinked && pitch != 0 { effects.append(t("Тональность")) }
+            if reverb > 0 { effects.append(t("Реверберация")) }
+            if space > 0 { effects.append(t("Пространство")) }
+        }
+        if normalize && current?.loudness != nil { effects.append(t("Нормализация громкости")) }
+        if blend.phase == .running { effects.append("Blend") }
+        append("Обработка звука", effects.isEmpty ? t("Без эффектов") : effects.joined(separator: " · "))
+        let output: String = switch session.currentRoute.outputs.first?.portType {
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: "Bluetooth"
+        case .airPlay: "AirPlay"
+        case .builtInSpeaker: t("Динамик")
+        case .headphones: t("Наушники")
+        case .usbAudio: "USB"
+        case nil: missing
+        default: t("Системный выход")
+        }
+        append("Устройство вывода", [output, hz(session.sampleRate)].compactMap { $0 }.joined(separator: " · "))
+        return result
+    }
+
+    private nonisolated static func inputSampleRate(_ track: AVAssetTrack) async throws -> Double? {
+        let formats = try await track.load(.formatDescriptions)
+        guard formats.count == 1, let format = formats.first else { return nil }
+        return CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee.mSampleRate
+    }
+}

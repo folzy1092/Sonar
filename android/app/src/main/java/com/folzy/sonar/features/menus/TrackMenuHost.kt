@@ -159,6 +159,7 @@ fun TrackMenuHost(
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
             fromPlayer = open.fromPlayer,
+            audioSignal = playing.audioSignal.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
             audioQuality = playing.audioQuality.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
             tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
             tempoBpm = playing.fixedTempoBpm,

@@ -2,6 +2,7 @@
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
   // Страница «Сейчас играет» обложка слева, справа название
   // по центру, ползунок на всю ширину, волна по звуку, блок кнопок, строка громкости; ниже — очередь.
+  import SignalDetails from '../player/SignalDetails.svelte'
   import Icon from '../components/Icon.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import { pulse } from '../lib/pulse'
@@ -101,6 +102,7 @@
     else if (c.startsWith('album:')) openRef(c.slice(6))
     else if (c.startsWith('artist:')) openRef(c.slice(7))
   }
+  let details = $state(false)
 </script>
 
 <div class="layout q-{settings.get('queue.position')}" class:with-queue={settings.get('queue.show')}>
@@ -172,7 +174,7 @@
           <OwnSoundChip onopen={() => speed?.show()} />
           {#if player.quality}
             {#key qualityLabel(player.quality, player.via, player.source)}
-              <span class="quality" title={player.source ? t('Выбрано в меню трека: «Играть из»') : t('Что реально играет')}>{qualityLabel(player.quality, player.via, player.source)}</span>
+              <button class="quality press" title={t('Что реально играет')} aria-haspopup="dialog" onclick={() => details = true}>{qualityLabel(player.quality, player.via, player.source)}</button>
             {/key}
           {/if}
           <span>{formatTime(duration)}</span>
@@ -287,6 +289,10 @@
 </section>
 {/if}
 </div>
+
+{#if details}
+  <SignalDetails onclose={() => details = false} />
+{/if}
 
 <style>
   /* ---- стиль плеера (Плеер → Вид, player.style) ---- */
@@ -554,6 +560,8 @@
     color: var(--text-3);
   }
   .quality {
+    min-height: var(--ctl-s);
+    background: transparent;
     flex-shrink: 0;
     animation: tab-in var(--normal) var(--ease);
     padding: 0 6px;

@@ -301,7 +301,16 @@ export interface ServiceState {
   premium: boolean | null
 }
 
+export interface StreamSignal {
+  cached: boolean
+  service: ServiceId | null
+  container: string | null
+  requestedKbps: number | null
+  youtubeHigh: boolean | null
+}
+
 export interface StreamUrl {
+  signal?: StreamSignal
   /** Признак звучащего потока. via.reason описывает заменённый источник. */
   preview?: boolean
   kind: 'file' | 'hls'

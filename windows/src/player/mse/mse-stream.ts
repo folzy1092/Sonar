@@ -38,6 +38,8 @@ interface Cut {
 type Cutter = (chunk: Uint8Array | null) => Cut
 
 interface Format {
+  sampleRate: number
+  container: 'FLAC' | 'MP3'
   mime: string
   /** MP3: SourceBuffer сам ставит время подряд, после прыжка время задаёт `timestampOffset` */
   sequence: boolean
@@ -57,6 +59,8 @@ function flacFormat(h: FlacHeader): Format {
   const { info } = h
   let sequence = 1
   return {
+    sampleRate: info.sampleRate,
+    container: 'FLAC',
     mime: FLAC_MP4,
     sequence: false,
     duration: info.totalSamples ? info.totalSamples / info.sampleRate : 0,
@@ -81,6 +85,8 @@ function flacFormat(h: FlacHeader): Format {
 function mp3Format(s: Mp3Start, size: number | null): Format {
   const duration = mp3Duration(s, size)
   return {
+    sampleRate: s.head.sampleRate,
+    container: 'MP3',
     mime: 'audio/mpeg',
     sequence: true,
     duration,
@@ -223,7 +229,17 @@ async function readHead(reader: Reader, size: number | null): Promise<Omit<Probe
 
 // ——— сессия: один файл в одном <audio> ———
 
+/** Первичный файл до упаковки FLAC в fMP4, только пока эта сессия привязана к деке. */
+export function decodedHeader(el: HTMLMediaElement) {
+  return sessions.get(el)?.header ?? null
+}
+
 class Session {
+  get header() {
+    if (this.fellBack || this.life.signal.aborted || this.el.src !== this.blobUrl) return null
+    return { sampleRate: this.fmt.sampleRate, container: this.fmt.container }
+  }
+
   private gen = 0
   private ctrl: AbortController | null = null
   private wakers: (() => void)[] = []

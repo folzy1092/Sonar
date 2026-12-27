@@ -3,6 +3,15 @@ import XCTest
 @testable import Sonar
 
 final class PlayerMatteFooterTests: XCTestCase {
+    func testSignalFrequencyAndContainerAreIndependentOfQuality() {
+        XCTAssertNil(PlayerPlaybackQualityLabel.frequency(.nan))
+        XCTAssertNil(PlayerPlaybackQualityLabel.frequency(0))
+        XCTAssertEqual(PlayerPlaybackQualityLabel.frequency(44_100), 44_100)
+        XCTAssertEqual(PlayerPlaybackQualityLabel.container("M4A"), "MP4")
+        XCTAssertNil(PlayerPlaybackQualityLabel.container("m3u8"))
+        XCTAssertNil(PlayerPlaybackQualityLabel.container("unknown"))
+    }
+
     func testBlendCueTracksOnlyTheUpcomingPair() {
         func time(_ phase: BlendPhase, from: String = "a", to: String = "b", cue: Double = 175000) -> Double? {
             PlayerBlendCue.time(phase: phase, current: "a", next: "b", from: from, to: to, cueMs: cue,

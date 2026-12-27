@@ -34,6 +34,8 @@ import com.folzy.sonar.core.history.ListeningRecorder
 import com.folzy.sonar.core.library.ArtistLevel
 import com.folzy.sonar.core.library.ArtistPrefs
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
@@ -1194,7 +1196,7 @@ class PlaybackService : MediaLibraryService() {
                 shared?.let { finishShared(it.result, false) }
                 return@launch
             }
-            val item = mediaItemOf(track, source, cover)
+            val item = mediaWithSignal(track, source, cover, newAttempt.safe)
             val gate = shared?.takeIf { it.audio === prepared }?.decoder
             exo.setMediaItem(if (gate == null) item else item.buildUpon().setTag(gate.tag).build(), loadStartMs)
             exo.repeatMode = exoRepeatMode()
@@ -1333,7 +1335,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val cover = AppLocalSources.coverOffMain(track)
             if (gen != preloadGen || loading || exo.mediaItemCount != 1) return@launch
-            exo.addMediaItem(mediaItemOf(track, source, cover))
+            exo.addMediaItem(mediaWithSignal(track, source, cover))
         }
     }
 
@@ -1670,11 +1672,34 @@ class PlaybackService : MediaLibraryService() {
             canUndoQueue = queueUndo != null,
             accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
+            audioSignal = actualSignal(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
                 ?.let(queueView::getOrNull),
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
         snapshots.onPublish()
+    }
+
+    // Сведения привязаны к самому MediaItem, включая подгруженный дек. Общие ссылки сохраняют свой тег подтверждения.
+    internal fun mediaWithSignal(track: Track, source: StreamSource, cover: android.net.Uri?, safe: Boolean = false): androidx.media3.common.MediaItem {
+        val item = mediaItemOf(track, source, cover)
+        val local = item.localConfiguration?.uri?.scheme in setOf("file", "content")
+        val core = (application as SonarApp).musicCore
+        val service = if (local) null else core.fallbackState.route(track.ref)?.service ?: ServiceRegistry.serviceOf(track.ref)
+        val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
+        val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
+        return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls)).build()
+    }
+
+    private fun actualSignal(track: Track?): AudioSignal? {
+        if (loading || track == null || exo.playerError != null || exo.playbackState != Player.STATE_READY) return null
+        val item = exo.currentMediaItem?.takeIf { it.mediaId == track.ref } ?: return null
+        val format = exo.audioFormat ?: return null
+        val initial = item.localConfiguration?.tag as? AudioSignal ?: AudioSignal(
+            item.localConfiguration?.uri?.scheme in setOf("file", "content"), null, null, null, false)
+        val sound = heardSound()
+        return initial.decoded(format.sampleRate, format.containerMimeType, exo.playbackParameters.speed,
+            exo.playbackParameters.pitch != 1f, sound.eqEnabled && sound.eqGains.any { it != 0.0 }, decks.blend.isActive)
     }
 
     private fun actualAudioQuality(track: Track?): String? {
