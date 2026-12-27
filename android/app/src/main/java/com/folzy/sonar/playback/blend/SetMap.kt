@@ -68,7 +68,8 @@ private fun SetOccurrence.side(track: Track, analysis: BlendAnalysis) = PairSide
     position, slot, itemId, track.ref, track.title, track.artist, track.durationMs, track.available, track.explicit,
     // Рендеру нужны исходная сетка и длительность. Не сохраняем карту всех тактов целого файла.
     analysis.copy(bars = BlendBars(emptyList(), emptyList(), emptyList(), emptyList(),
-        kicks = if (analysis.version == 1) null else emptyList()), phrases = emptyList(), sections = null),
+        kicks = analysis.bars.kicks?.let { emptyList() },
+        highAttack = analysis.bars.highAttack?.let { emptyList() }), phrases = emptyList(), sections = null),
 )
 
 internal class SetMap(private val privacy: PrivateListening) {

@@ -80,6 +80,11 @@ class SetMapTest {
         files.toggle(pair, true) { true }
         val copy = SetPairFiles(dir, "server", "user").list().single()
         assertEquals(pair, copy)
+        // В карте v3 пустая полоса соответствует пустой сетке. Отсутствие полосы означает обрыв.
+        assertEquals(emptyList<Double>(), copy.from.analysis.bars.highAttack)
+        assertTrue(copy.from.analysis.validFor(a.ref))
+        val corrupt = copy.from.analysis.copy(bars = copy.from.analysis.bars.copy(highAttack = null))
+        assertFalse(corrupt.validFor(a.ref))
         assertFalse(dir.walk().single { it.extension == "pair" }.readText().contains("not-stored"))
         assertEquals(TransitionClip(plan, a, b, curves).points, TransitionClip(copy.plan, copy.from.analysis, copy.to.analysis, copy.curves).points)
         assertTrue(SetPairFiles(dir, "server", null).list().isEmpty())
