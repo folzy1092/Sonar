@@ -1,5 +1,9 @@
 // Немецкий словарь (rooms).
 export default {
+  'В очередь комнаты': 'Zur Raumwarteschlange hinzufügen',
+  'Предложить в комнату': 'Im Raum vorschlagen',
+  'Исключить из комнаты': 'Aus dem Raum entfernen',
+  'Чтобы вернуться, @{name} понадобится новое приглашение': 'Für die Rückkehr braucht @{name} eine neue Einladung',
   'Слишком много попыток. Попробуй через минуту.': 'Zu viele Versuche. Versuche es in einer Minute erneut.',
   'Неверный пароль комнаты': 'Falsches Raumpasswort',
   'Хост приостановил вход в комнату': 'Der Gastgeber hat den Zutritt zum Raum pausiert',

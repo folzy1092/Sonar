@@ -1,5 +1,9 @@
 // Польский словарь (rooms).
 export default {
+  'В очередь комнаты': 'Dodaj do kolejki pokoju',
+  'Предложить в комнату': 'Zaproponuj w pokoju',
+  'Исключить из комнаты': 'Usuń z pokoju',
+  'Чтобы вернуться, @{name} понадобится новое приглашение': 'Aby wrócić, @{name} potrzebuje nowego zaproszenia',
   'Слишком много попыток. Попробуй через минуту.': 'Zbyt wiele prób. Spróbuj za minutę.',
   'Неверный пароль комнаты': 'Nieprawidłowe hasło pokoju',
   'Хост приостановил вход в комнату': 'Gospodarz wstrzymał dostęp do pokoju',

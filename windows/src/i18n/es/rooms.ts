@@ -1,5 +1,9 @@
 // Испанский словарь (rooms).
 export default {
+  'В очередь комнаты': 'Añadir a la cola de la sala',
+  'Предложить в комнату': 'Proponer en la sala',
+  'Исключить из комнаты': 'Expulsar de la sala',
+  'Чтобы вернуться, @{name} понадобится новое приглашение': '@{name} necesitará una nueva invitación para volver',
   'Слишком много попыток. Попробуй через минуту.': 'Demasiados intentos. Inténtalo de nuevo en un minuto.',
   'Неверный пароль комнаты': 'Contraseña de sala incorrecta',
   'Хост приостановил вход в комнату': 'El anfitrión ha pausado el acceso a la sala',

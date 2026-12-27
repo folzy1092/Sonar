@@ -106,7 +106,7 @@ pub fn room_route_ok(method: &str, path: &str) -> bool {
     ("POST", ["rooms", "queue", "part" | "create"]) => true,
     ("GET", ["rooms", id]) => id_ok(id),
     ("GET" | "POST", ["rooms", id, "access"]) => id_ok(id),
-    ("POST", ["rooms", id, "invite" | "enter"]) => id_ok(id),
+    ("POST", ["rooms", id, "invite" | "enter" | "remove"]) => id_ok(id),
     _ => false,
   }
 }
@@ -405,6 +405,9 @@ mod tests {
     assert!(room_route_ok("POST", "rooms"));
     assert!(room_route_ok("GET", "rooms/abc/access"));
     assert!(room_route_ok("POST", "rooms/abc/access"));
+    assert!(room_route_ok("POST", "rooms/abc/remove"));
+    assert!(!room_route_ok("GET", "rooms/abc/remove"));
+    assert!(!room_route_ok("POST", "rooms/abc/remove/extra"));
     assert!(room_route_ok("POST", "rooms/abc/enter"));
     assert!(!room_route_ok("GET", "rooms/abc/enter"));
     assert!(!room_route_ok("POST", "rooms/../access"));

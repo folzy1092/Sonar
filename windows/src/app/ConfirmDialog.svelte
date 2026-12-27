@@ -26,48 +26,46 @@
   })
 </script>
 
-{#if q}
-  <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false)} role="presentation"></div>
-  {#key q.id}
-    <div class="wrap" role="presentation">
-      <div class="card" class:preview={!!q.preview} role="alertdialog" use:focusLayer={{kind:'confirm', back:() => confirm.answer(false), first:'[data-cancel]'}} aria-modal="true" aria-labelledby="confirm-title-{q.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
-        <h2 id="confirm-title-{q.id}">{q.title}</h2>
-        {#if q.text}<p>{q.text}</p>{/if}
-        {#if q.preview}
-          <div class="details">
-            <strong>{q.preview.title}</strong>
-            {#if q.preview.scroll}
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex (список файлов прокручивается и с клавиатуры) -->
-              <div class="files" tabindex="0" role="region" aria-label={q.preview.title}>
-                {#each q.preview.lines as line}<div>{line}</div>{/each}
-              </div>
-            {:else}
-              {#each q.preview.lines as line}<div>{line}</div>{/each}
-            {/if}
-          </div>
-          {#if q.preview.revoke}
-            {@const action = q.preview.revoke}
-            <button class="btn no revoke" onclick={action.choose}>{action.label}</button>
+{#each q ? [q] : [] as request (request.id)}
+  <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false, request.id)} role="presentation"></div>
+  <div class="wrap" role="presentation">
+    <div class="card" class:preview={!!request.preview} role="alertdialog" use:focusLayer={{kind:'confirm', back:() => confirm.answer(false, request.id), first:'[data-cancel]'}} aria-modal="true" aria-labelledby="confirm-title-{request.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
+      <h2 id="confirm-title-{request.id}">{request.title}</h2>
+      {#if request.text}<p>{request.text}</p>{/if}
+      {#if request.preview}
+        <div class="details">
+          <strong>{request.preview.title}</strong>
+          {#if request.preview.scroll}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (список файлов прокручивается и с клавиатуры) -->
+            <div class="files" tabindex="0" role="region" aria-label={request.preview.title}>
+              {#each request.preview.lines as line}<div>{line}</div>{/each}
+            </div>
+          {:else}
+            {#each request.preview.lines as line}<div>{line}</div>{/each}
           {/if}
-        {/if}
-        <div class="actions">
-          <button class="btn no" data-cancel onclick={() => confirm.answer(false)}>{q.no}</button>
-          <button
-            class="btn yes"
-            class:danger={q.danger}
-            disabled={left > 0}
-            style:--wait="{q.delay ?? 0}s"
-            class:waiting={left > 0}
-            onclick={() => confirm.answer(true)}
-          >
-            <span class="drain" aria-hidden="true"></span>
-            <span class="label">{q.yes}{#if left > 0}&nbsp;<span class="count">{#key left}<span class="digit" in:pop={{ y: -6, duration: 220 }}>{left}</span>{/key}</span>{/if}</span>
-          </button>
         </div>
+        {#if request.preview.revoke}
+          {@const action = request.preview.revoke}
+          <button class="btn no revoke" onclick={() => { if (q?.id === request.id) action.choose() }}>{action.label}</button>
+        {/if}
+      {/if}
+      <div class="actions">
+        <button class="btn no" data-cancel onclick={() => confirm.answer(false, request.id)}>{request.no}</button>
+        <button
+          class="btn yes"
+          class:danger={request.danger}
+          disabled={left > 0}
+          style:--wait="{request.delay ?? 0}s"
+          class:waiting={left > 0}
+          onclick={() => confirm.answer(true, request.id)}
+        >
+          <span class="drain" aria-hidden="true"></span>
+          <span class="label">{request.yes}{#if left > 0}&nbsp;<span class="count">{#key left}<span class="digit" in:pop={{ y: -6, duration: 220 }}>{left}</span>{/key}</span>{/if}</span>
+        </button>
       </div>
     </div>
-  {/key}
-{/if}
+  </div>
+{/each}
 
 <style>
   .back {

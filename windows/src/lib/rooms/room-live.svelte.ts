@@ -150,7 +150,7 @@ export function roomLabel(room: Room): string {
   return t('Комната') + ' · ' + (host?.display_name || room.host)
 }
 
-export interface RoomAccess { version: number; paused: boolean; password_required: boolean }
+export interface RoomAccess { version: number; paused: boolean; password_required: boolean; can_remove?: boolean }
 type RoomAccessUpdate = { version: number; paused?: boolean; password?: string | null }
 
 function entryError(e: unknown): string {
@@ -734,6 +734,27 @@ class RoomLive {
 
   // ——— вход, выход, операции ———
 
+  async removeMember(id: string, username: string, rev: number) {
+    const room = this.room
+    if (!this.usable || room?.id !== id || room.closed || room.host !== this.me || username === this.me ||
+        !room.members.some(m => m.username === username)) return false
+    if (room.rev !== rev || this.confirmed?.rev !== rev || this.pending.length) {
+      toast.show(roomErrorText('stale'))
+      return false
+    }
+    const current = this.currentRoom()
+    try {
+      const next = await roomApi<Room>('POST', `rooms/${encodeURIComponent(id)}/remove`, { username, rev })
+      if (!current() || !isRoom(next) || next.id !== id || next.rev !== rev + 1 ||
+          next.members.some(m => m.username === username)) return false
+      this.onState(next)
+      return true
+    } catch (e) {
+      if (current()) toast.show(e === 'room:not_member' ? roomErrorText('no_user') : entryError(e))
+      return false
+    }
+  }
+
   async access(id: string, patch?: RoomAccessUpdate): Promise<RoomAccess | null> {
     if (!this.usable || this.room?.id !== id || this.room.closed || this.room.host !== this.me) return null
     const current = this.currentRoom()
@@ -741,7 +762,8 @@ class RoomLive {
       const state = await roomApi<RoomAccess>(patch ? 'POST' : 'GET', `rooms/${encodeURIComponent(id)}/access`, patch)
       if (!current() || !Number.isSafeInteger(state?.version) || state.version < 0 ||
           typeof state.paused !== 'boolean' || typeof state.password_required !== 'boolean') return null
-      return { version: state.version, paused: state.paused, password_required: state.password_required }
+      return { version: state.version, paused: state.paused, password_required: state.password_required,
+        ...(state.can_remove === true ? { can_remove: true } : {}) }
     } catch (e) {
       if (current() && patch) toast.show(entryError(e))
       return null

@@ -1159,6 +1159,42 @@ describe('пароль комнаты', () => {
     expect(sent()).toHaveLength(1)
   })
 
+  it('ROOM-03. Только хост с актуальной ревизией исключает участника, старый ответ не возвращает комнату', async () => {
+    await roomLive.accept('r1')
+    const start = room({ members: [...room().members, mira] })
+    live({ type: 'room.state', room: start })
+    expect(await roomLive.removeMember('r1', 'me', 1)).toBe(false)
+    expect(await roomLive.removeMember('r1', 'other', 1)).toBe(false)
+    expect(await roomLive.removeMember('r1', 'mira', 2)).toBe(false)
+    h.invoke.mockRejectedValueOnce('room:not_member')
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(false)
+    expect(h.toast).toHaveBeenLastCalledWith('Этого участника уже нет в комнате')
+    expect(roomLive.room?.id).toBe('r1')
+    const updated = room({ rev: 2 })
+    h.invoke.mockResolvedValueOnce(updated)
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(true)
+    expect(h.invoke).toHaveBeenCalledWith('room_api', { method: 'POST', path: 'rooms/r1/remove', body: { username: 'mira', rev: 1 } })
+    live({ type: 'room.state', room: start })
+    expect(roomLive.room?.members).toEqual(updated.members)
+    live({ type: 'room.state', room: { ...start, rev: 3 } })
+    h.invoke.mockResolvedValueOnce(room({ rev: 4 }))
+    const late = roomLive.removeMember('r1', 'mira', 3)
+    h.session.sessionGeneration++
+    expect(await late).toBe(false)
+    expect(roomLive.room?.rev).toBe(3)
+  })
+
+  it('ROOM-03. Гость завершает комнату после исключения на другом устройстве', async () => {
+    await roomLive.accept('r1')
+    const start = room({ host: 'mira', leader: 'mira', members: [...room().members, mira] })
+    live({ type: 'room.state', room: start })
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(false)
+    live({ type: 'room.state', room: { ...start, members: [mira], rev: 2 } })
+    expect(roomLive.room).toBeNull()
+    live({ type: 'room.state', room: start })
+    expect(roomLive.room).toBeNull()
+  })
+
   it('хост меняет вход по отдельной версии, гость не отправляет запрос', async () => {
     expect(await roomLive.access('r1')).toBeNull()
     expect(h.invoke).not.toHaveBeenCalled()

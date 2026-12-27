@@ -1150,15 +1150,56 @@ def test_indexed_edit_requires_the_queue_that_was_shown(client, tok, con, op, re
     quiet(ws)
 
 
+def test_host_removes_leader_on_all_connections_and_reentry_needs_new_invite(client, tok, con):
+    rid = make_room(client, tok, ["kostya"])["id"]
+    path = f"/api/rooms/{rid}/remove"
+    peers = [open_ws(client, tok, "kostya") for _ in range(2)]
+    for peer in peers:
+        before = join(peer, rid)["room"]
+    host = open_ws(client, tok, "mira")
+    assert join(host, rid)["room"] == before
+    request = {"username": "kostya", "rev": before["rev"]}
+    for action in ("dj.set", "leader.set"):
+        send_op(host, rid, type=action, username="kostya", on=True)
+        latest = host.receive_json()["room"]
+        for peer in peers:
+            assert peer.receive_json()["room"] == latest
+    assert latest["leader"] == "kostya" and latest["djs"] == ["kostya"]
+    headers = h(tok["mira"])
+    assert err_code(client.post(path, headers=headers, json=request)) == "stale"
+    request["rev"] = latest["rev"]
+    assert client.post(path, headers=h(tok["kostya"]), json=request).status_code == 404
+    assert err_code(client.post(path, headers=headers, json=dict(request, username="mira"))) == "not_member"
+    response = client.post(path, headers=headers, json=request)
+    assert response.status_code == 200
+    after = response.json()
+    assert after == host.receive_json()["room"]
+    assert after["rev"] == latest["rev"] + 1 and not after["djs"] and after["leader"] == "mira"
+    assert [m["username"] for m in after["members"]] == ["mira"]
+    for peer in peers:
+        assert peer.receive_json()["room"] == after
+        assert join(peer, rid)["code"] == "not_member"
+    send_op(host, rid, type="queue.add", ref="sc:2")
+    assert host.receive_json()["room"]["queue"][0]["ref"] == "sc:2"
+    for peer in peers:
+        quiet(peer)
+    assert err_code(client.post(f"/api/rooms/{rid}/enter", headers=h(tok["kostya"]), json={})) == "not_member"
+    assert rooms.invite_to(con, rid, uid(con, "mira"), "kostya") == uid(con, "kostya")
+    renewed = join(peers[0], rid)["room"]
+    assert not renewed["djs"] and renewed["leader"] == "mira"
+    assert err_code(client.post(path, headers=headers, json=request)) == "stale"
+    assert rooms.load(con, rid) == renewed
+
+
 def test_access_invitation_password_pause_and_reset(client, tok, con):
     rid = make_room(client, tok, ["kostya", "lev", "nik"])["id"]
     access, enter = f"/api/rooms/{rid}/access", f"/api/rooms/{rid}/enter"
     host, guest = h(tok["mira"]), h(tok["kostya"])
     first = {"version": 0, "password": "synthetic first"}
     assert client.post(access, headers=guest, json=first).status_code == 404
-    assert client.get(access, headers=host).json() == {"version": 0, "password_required": False, "paused": False}
+    assert client.get(access, headers=host).json() == {"version": 0, "password_required": False, "paused": False, "can_remove": True}
     locked = client.post(access, headers=host, json=first)
-    assert locked.json() == {"version": 1, "password_required": True, "paused": False}
+    assert locked.json() == {"version": 1, "password_required": True, "paused": False, "can_remove": True}
     assert err_code(client.post(access, headers=host, json=first)) == "stale"
     assert err_code(client.post(enter, headers=h(tok["dasha"]), json=first)) == "not_member"
     ws = open_ws(client, tok, "kostya")

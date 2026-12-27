@@ -1,5 +1,9 @@
 // Английский словарь (rooms).
 export default {
+  'В очередь комнаты': 'Add to room queue',
+  'Предложить в комнату': 'Suggest to room',
+  'Исключить из комнаты': 'Remove from room',
+  'Чтобы вернуться, @{name} понадобится новое приглашение': '@{name} will need a new invitation to return',
   'Слишком много попыток. Попробуй через минуту.': 'Too many attempts. Try again in a minute.',
   'Неверный пароль комнаты': 'Incorrect room password',
   'Хост приостановил вход в комнату': 'The host has paused entry to the room',

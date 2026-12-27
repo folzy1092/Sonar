@@ -12,6 +12,7 @@
   import { confirm } from '../../lib/confirm.svelte'
   import { tracksText } from '../../lib/format'
   import { player } from '../../player/player.svelte'
+  import { account } from '../../lib/account.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
@@ -92,6 +93,7 @@
   const canSetAccess = $derived(host && !room.closed)
   let access = $state<RoomAccess | null>(null)
   let checking = $state(false)
+  let removing = $state(false)
   let editing = $state(false)
   let editButton = $state<HTMLButtonElement>()
   let generation = 0
@@ -100,6 +102,7 @@
     access = null
     editing = false
     checking = false
+    removing = false
     if (canSetAccess) untrack(() => void refreshAccess())
     return () => { generation++ }
   })
@@ -116,6 +119,20 @@
     access = next
     checking = false
     editing = false
+  }
+
+  async function removeMember(username: string) {
+    if (!access?.can_remove || removing || !canSetAccess || username === viewer) return
+    const request = generation, session = account.sessionGeneration, { id, rev } = room
+    const yes = await confirm.ask({
+      title: t('Исключить из комнаты'), text: t('Чтобы вернуться, @{name} понадобится новое приглашение', { name: username }),
+      yes: t('Исключить из комнаты'), no: t('Отмена'), danger: true,
+    })
+    if (!yes || !mounted || request !== generation || removing || room.id !== id || !canSetAccess ||
+        session !== account.sessionGeneration) return
+    removing = true
+    try { await roomLive.removeMember(id, username, rev) }
+    finally { if (request === generation) removing = false }
   }
 
   async function removePassword() {
@@ -250,6 +267,11 @@
                       aria-label={t('Правка очереди для {name}', { name: nameOf(m.username) })}
                       onclick={() => onop({ type: 'queue.editor.set', username: m.username, on: !m.queue_editor })}>
                       {t('Правка очереди')}
+                    </button>
+                  {/if}
+                  {#if canSetAccess && access?.can_remove}
+                    <button class="pill press" disabled={removing} onclick={() => removeMember(m.username)}>
+                      {t('Исключить из комнаты')}
                     </button>
                   {/if}
                 {/if}

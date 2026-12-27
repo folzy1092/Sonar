@@ -41,6 +41,53 @@ with sync_playwright() as pw:
         }""")
 
     start()
+    run("""async () => {
+        const {confirm} = await import('/src/lib/confirm.svelte.ts')
+        const first = confirm.ask({title:'A', yes:'yes', no:'no'})
+        await Promise.resolve()
+        const previous = document.querySelector('.yes')
+        if (!previous) throw Error('no original confirmation')
+        const second = confirm.ask({title:'B', yes:'yes', no:'no', delay:3})
+        await Promise.resolve()
+        previous.click()
+        if (confirm.current?.title !== 'B') throw Error('late answer affected B')
+        confirm.answer(false)
+        if (await first || await second) throw Error('unexpected confirmation')
+    }""")
+    expect(page.get_by_role('alertdialog')).to_have_count(0)
+    run("snapshot({host:'me'})")
+    expect(button("Установить пароль")).to_be_visible()
+    expect(button("Исключить из комнаты")).to_have_count(0)
+    start("&style=sonar")
+    run("""() => {
+        const live = fixture.roomLive
+        const base = live.access
+        live.access = async (...args) => ({...await base(...args), can_remove:true})
+        live.removeMember = async (id, username, rev) => {
+            if (id !== 'test' || username !== 'other' || rev !== live.room.rev) throw Error('stale')
+            changes.push(username)
+            snapshot({leader:'me', members:live.room.members.filter(m=>m.username !== username)})
+        }
+        snapshot({host:'me'})
+    }""")
+    remove = page.locator(".members").get_by_role("button", name="Исключить из комнаты", exact=True)
+    remove.focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("Чтобы вернуться, @other понадобится новое приглашение")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    assert run("changes") == []
+    remove.click()
+    run("async () => { const {account} = await import('/src/lib/account.svelte.ts'); account.sessionGeneration++ }")
+    page.locator(".yes").click()
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    assert run("changes") == []
+    remove.click()
+    page.locator(".yes").click()
+    expect(remove).to_have_count(0)
+    assert run("changes") == ["other"]
+    print("ok removal, older server, keyboard, cancel, new session")
+    start()
     field = page.locator('input[type="password"]')
     expect(page.locator(".access")).to_have_count(0)
     run("snapshot({host:'me'})")
@@ -58,9 +105,11 @@ with sync_playwright() as pw:
     button("Сохранить").click()
     button("Убрать пароль").click()
     page.keyboard.press("Escape")
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
     assert run("changes") == ["set", "set"]
     button("Убрать пароль").click()
     page.locator(".yes").click()
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
     expect(button("Установить пароль")).to_be_visible()
     run("window.stale = true")
     button("Приостановить вход").click()
