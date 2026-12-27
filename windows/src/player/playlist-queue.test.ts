@@ -174,8 +174,8 @@ it('T10. Старый снимок без ID не привязывает нео�
     v: 2, account: 'u1', seq: 2, saved_at: 1, tracks: [entry(50), entry(500), entry(501)].map(t => ({ ...t, item_id: undefined })),
     index: 0, position_ms: 33000, context, context_title: null, repeat: 'off', shuffle: false, manual_indices: [2],
   }, 'queue')
-  expect(player.tracks.map(row => row.ref)).toEqual(['sc:500', 'sc:50'])
-  expect(player.manualIndices).toEqual(new Set([1]))
+  expect(player.tracks.map(row => row.ref)).toEqual(['sc:50'])
+  expect(player.manualIndices).toEqual(new Set([0]))
   expect(player.positionMs).toBe(0)
 })
 

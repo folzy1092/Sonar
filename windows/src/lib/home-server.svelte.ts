@@ -5,6 +5,10 @@ import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { api, type Track } from './api'
 import { assemble, handoffPlan, missingRefs } from './queue-handoff'
+import { myQuotasOn } from './my-subscription.svelte'
+import { ordinaryAccess } from './playlist-access'
+import { ownList, uniqueWindow } from '../player/playlist-queue'
+import { captureLibraryScope } from './library-scope'
 import { batches } from './track-backfill'
 
 export interface ChartTrack {
@@ -60,6 +64,7 @@ export interface Elsewhere {
   state: {
     ref: string
     position_ms?: number
+    context?: string | null
     track?: Partial<Track> | null
     queue?: string[]
     queue_index?: number | null
@@ -106,9 +111,27 @@ const late = (ms: number) => new Promise<null>((done) => setTimeout(() => done(n
 
 /** Очередь с другого устройства: карточки — сначала свои из кэша (там ссылки и исполнители), потом серверные,
  *  недостающие — у сервиса за `waitMs`; ref, который так и не нашёлся, выпадает (правила — `queue-handoff.ts`). */
-export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Promise<{ tracks: Track[]; index: number; more: number }> {
+export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Promise<{ tracks: Track[]; index: number; more: number; blocked?: 'unknown' | 'limit' }> {
   const deadline = Date.now() + waitMs
   const plan = handoffPlan(e.state)
+  const playlist = ownList(e.state.context ?? null)
+  if (playlist && myQuotasOn()) {
+    // Контекст старых устройств общий для окна. До сетевого поиска карточек
+    // нужен единственный непрерывный участок именно этого локального списка.
+    const current = captureLibraryScope()
+    const list = await api.playlist(playlist).catch(() => null)
+    const unknown = { tracks: [], index: 0, more: 0, blocked: 'unknown' as const }
+    const limited = myQuotasOn()
+    if (!current() || offline.on || !list?.tracks || list.id !== playlist || !limited) return unknown
+    const access = ordinaryAccess(list, list.tracks, limited)
+    if (access) {
+      const first = uniqueWindow(plan.refs, list)
+      if (first === null) return unknown
+      const rows = list.tracks.slice(first, first + plan.refs.length)
+      if (!access.allows(rows[plan.index].item_id)) return { ...unknown, blocked: 'limit' }
+      return { tracks: access.queue(rows), index: plan.index, more: plan.more }
+    }
+  }
   const cards = new Map<string, Track>()
   for (const c of e.tracks ?? []) {
     if (c && typeof c.ref === 'string' && c.title) cards.set(c.ref, { ...asTrack(c), album: c.album ?? null })

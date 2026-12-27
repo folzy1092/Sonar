@@ -5,6 +5,9 @@
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
   import { handoffQueue, homeServer, shouldOffer } from '../lib/home-server.svelte'
+  import { ownList } from '../player/playlist-queue'
+  import { captureLibraryScope } from '../lib/library-scope'
+  import { myQuotasOn } from '../lib/my-subscription.svelte'
   import { handoffPlan } from '../lib/queue-handoff'
   import { player } from '../player/player.svelte'
   import { toast } from '../lib/toast.svelte'
@@ -62,12 +65,23 @@
     const e = offer
     const device = deviceName
     const playing = player.current?.ref ?? null
+    const session = captureLibraryScope()
+    const intent = player.intentGeneration
+    const playlist = ownList(e.state.context ?? null)
+    const limited = !!playlist && myQuotasOn()
     busy = true
     try {
       const q = await handoffQueue(e)
       // пока ждали сервисы, включили своё или скрыли плашку — чужая очередь его не перебивает
-      if ((player.current?.ref ?? null) !== playing || homeServer.dismissedAt >= e.updated_at) return
-      await player.playList(q.tracks, q.index, null, t('Продолжено с {device}', { device }), e.state.position_ms ?? 0)
+      if (!session() || !homeServer.usable || intent !== player.intentGeneration || (player.current?.ref ?? null) !== playing ||
+        offer?.updated_at !== e.updated_at || homeServer.dismissedAt >= e.updated_at) return
+      if (q.blocked || (playlist && limited !== myQuotasOn())) {
+        toast.show(q.blocked === 'limit' ? t('За лимитом этого плейлиста') : t('Не удалось проверить порядок плейлиста. Открой его заново.'))
+        return
+      }
+      await player.playList(q.tracks, q.index, playlist ? `playlist:${playlist}` : null,
+        t('Продолжено с {device}', { device }), e.state.position_ms ?? 0)
+      if (!session() || player.current?.ref !== e.state.ref) return
       homeServer.dismissedAt = e.updated_at
       void restoreFocus()
       if (q.more > 0) {

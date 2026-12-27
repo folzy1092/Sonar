@@ -58,16 +58,28 @@ export function restoreOrigins(tracks: Track[], context: string | null, saved: S
   })
 }
 
-/** Для старого снимка без item_id восстанавливаем неоднозначные повторы лишь при совпадении
- *  всего сегмента и сохранённого порядка списка. Остальные источники не переставляем. */
-export function bindLegacySegment(rows: Track[], list: Playlist) {
+/** У прежнего протокола нет ID отдельных вхождений. Проверяем всё окно, включая
+ *  соседей, в исходном порядке. Второе совпадение в закрытом хвосте тоже неоднозначно. */
+export function uniqueWindow(refs: readonly string[], list: Playlist): number | null {
   const source = list.tracks
-  if (!source?.length) return
+  if (!source || refs.length < 2 || source.length < refs.length || source.some(t => !t.item_id) ||
+    new Set(source.map(t => t.item_id)).size !== source.length) return null
+  let found: number | null = null
+  for (let i = 0; i <= source.length - refs.length; i++) {
+    if (source[i].ref !== refs[0] || !refs.every((ref, k) => source[i + k].ref === ref)) continue
+    if (found !== null) return null
+    found = i
+  }
+  return found
+}
+
+export function bindLegacySegment(rows: Track[], list: Playlist) {
   const segment = rows.filter(row => sourceOf(row)?.playlist === list.id)
-  if (segment.length !== source.length || segment.some((row, i) =>
-    sourceOf(row)?.item || sourceOf(row)?.original !== source[i].ref)) return
+  if (segment.some(row => sourceOf(row)?.item)) return
+  const start = uniqueWindow(segment.map(row => row.ref), list)
+  if (start === null) return
   segment.forEach((row, i) => {
-    const key = source[i].item_id
+    const key = list.tracks![start + i].item_id
     const binding = sourceOf(row)!
     binding.item = key
     Object.assign(row, { item_id: key })
@@ -76,21 +88,17 @@ export function bindLegacySegment(rows: Track[], list: Playlist) {
 
 export class PlaylistRank {
   private allowed = new Map<string, string>()
-  private unique = new Map<string, string | null>()
   private shared: boolean
 
   constructor(list: Playlist) {
     this.shared = !!list.owner || list.collaborators.length > 0
     for (const [i, row] of (list.tracks ?? []).entries()) {
       if (i < FREE_ROWS) this.allowed.set(row.item_id, row.ref)
-      this.unique.set(row.ref, this.unique.has(row.ref) ? null : row.item_id)
     }
   }
 
   permits(item: string, ref: string) {
-    // Старый снимок без ID: только однозначная запись во всём списке, включая невидимый хвост.
-    const id = item || this.unique.get(ref)
-    return this.shared || (!!id && this.allowed.get(id) === ref)
+    return this.shared || (!!item && this.allowed.get(item) === ref)
   }
 }
 
