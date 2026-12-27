@@ -38,7 +38,7 @@ internal class ClipEdit private constructor(
             highTrimA = plan.highTrimA.takeIf { d.start == 0.0 && d.end == original.end },
             highTrimB = plan.highTrimB.takeIf { d.start == 0.0 && d.end == original.end })
         val curves = BlendMix.previewCurves(edited, TransitionClip.RATE / 2.0, n)
-        val clip = TransitionClip(edited, a, b, curves, n)
+        val clip = TransitionClip(edited, a, b, curves)
         require(clip.points.last().secondMs <= b.durationMs + 0.1)
         return clip
     }

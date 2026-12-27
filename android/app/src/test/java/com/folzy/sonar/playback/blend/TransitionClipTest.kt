@@ -14,6 +14,36 @@ class TransitionClipTest {
     private val b = BlendFixtures.track("b")
     private val rate = TransitionClip.RATE
 
+    @Test fun outputHoldsThePhoneTempoThenReturnsToBsOwnRate() {
+        val plan = BlendFixtures.planOf(BlendKind.SMOOTH) { it.copy(tempoA = 120.0, endAMs = 92_000.0) }
+        val left = BlendFixtures.track("a", bpm = 120.0)
+        val clip = TransitionClip(plan, left, b)
+        val last = clip.points[clip.lastBarIndex]
+        assertEquals(44 * rate, last.frame)
+        assertEquals(30_000.0, last.secondMs, 0.001)
+        val output = FloatArray(2 * clip.frames)
+        val deck = clip.Deck(false, output)
+        val buffer = FloatArray(2 * 1024)
+        for (i in 0 until 46 * rate step 1024) {
+            buffer.fill(0f)
+            for (j in 0 until 1024) buffer[2 * j + 1] = .2f * sin(2 * Math.PI * 200 * (i + j) / rate).toFloat()
+            if (deck.append(buffer, rate, i * 1000.0 / rate)) break
+        }
+        deck.finish()
+        clip.finish(output)
+        fun crossings(second: Int) = (rate * second until rate * (second + 1)).count {
+            output[2 * it - 1] <= 0 && output[2 * it + 1] > 0
+        }
+        // 200 Гц через выходную пробу B. Удержание 120/128, тихое окно 2 с, затем цель 1×.
+        assertTrue(crossings(40) in 187..188)
+        assertTrue(crossings(45) in 187..188)
+        assertTrue(crossings(47) in 192..199)
+        assertTrue(crossings(49) in 199..201)
+        assertTrue(output.indices.step(2).all { output[it] == 0f })
+        val shifted = TransitionClip(plan.copy(shift = 1.0), left, b)
+        assertEquals(30_000 + 15_000 * 120.0 / 128, shifted.points.last().secondMs, 0.001)
+    }
+
     @Test fun aacFrameAfterSeekCanStartPastTheRequestedSample() {
         val clip = TransitionClip(BlendFixtures.planOf(BlendKind.BASS), a, b)
         val result = FloatArray(2 * clip.frames)

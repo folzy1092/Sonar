@@ -2,19 +2,20 @@ package com.folzy.sonar.playback.blend
 
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendBarMap
+import com.folzy.sonar.core.blend.BlendController
 import com.folzy.sonar.core.blend.BlendDeckProgram
 import com.folzy.sonar.core.blend.BlendMix
 import com.folzy.sonar.core.blend.BlendSide
 import com.folzy.sonar.core.blend.TransitionPlan
+import com.folzy.sonar.playback.BlendRateReturn
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Независимые часы пробы. Шаг 1/64 такта и границы совпадают с preview.ts. */
+/** Независимые часы пробы. Шаг 1/64 такта, на синхронном переходе — удержание темпа A как в BlendController. */
 internal class TransitionClip(
     plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis,
     private val curves: com.folzy.sonar.core.blend.BlendCurves = BlendMix.curvesFor(plan, RATE / 2.0),
-    private val length: Double = plan.bars.toDouble(),
 ) {
     companion object {
         const val RATE = 24_000
@@ -27,35 +28,58 @@ internal class TransitionClip(
     val second = BlendDeckProgram(curves, BlendSide.B, gain, BlendBarMap.b(plan, b))
     data class Point(val frame: Int, val firstMs: Double, val secondMs: Double)
     val points: List<Point>
+    /** Последняя точка огибающих. За ней 15 секунд отдельного проигрывания B. */
+    val lastBarIndex: Int
     val cue: Int
     val frames: Int
 
     init {
         require(a.bpm > 0 && b.bpm > 0 && plan.inMs >= 0 && plan.inAtBar >= 0 &&
             plan.inAtBar <= curves.endBar && curves.endBar in 0.0..128.0)
-        require(length.isFinite() && length > 0)
-        fun tempo(bar: Double) = BlendMix.tempoAt(plan, if (length == plan.bars.toDouble()) bar else bar * plan.bars / length) ?: plan.tempoA
-        fun rateB(bar: Double) = (if (plan.sync) tempo(bar) * plan.beatRatio else plan.tempoB) / b.bpm
+        val rateA = plan.tempoA / a.bpm
+        val targetB = plan.tempoB / b.bpm
+        val rateB = BlendController.heldTempo(plan)?.let { it * plan.beatRatio / b.bpm } ?: targetB
+        require(listOf(rateA, rateB, targetB).all { it.isFinite() && it > 0 })
         var bar = 0.0
         var seconds = BEFORE.toDouble()
         var firstMs = plan.outMs
         var secondMs = plan.inMs
-        val start = firstMs - seconds * 1000 * tempo(0.0) / a.bpm
+        val start = firstMs - seconds * 1000 * rateA
         require(start >= 0)
         val path = mutableListOf(Point(0, start, secondMs), Point(BEFORE * RATE, firstMs, secondMs))
         while (bar < curves.endBar) {
             val next = min(bar + 1.0 / 64, curves.endBar)
-            val dt = (next - bar) * 480 / (tempo(bar) + tempo(next))
+            val dt = (next - bar) * 240 / plan.tempoA
             require(dt > 0 && seconds + dt + AFTER <= 150)
-            firstMs += dt * 500 * (tempo(bar) + tempo(next)) / a.bpm
-            if (bar >= plan.inAtBar) secondMs += dt * 500 * (rateB(bar) + rateB(next))
+            firstMs += dt * 1000 * rateA
+            if (bar >= plan.inAtBar) secondMs += dt * 1000 * rateB
             seconds += dt
             path += Point((seconds * RATE).roundToInt(), firstMs, secondMs)
             bar = next
         }
         cue = path[1 + plan.inAtBar * 64].frame
-        frames = (seconds * RATE).roundToInt() + AFTER * RATE
-        path += Point(frames, firstMs, secondMs + AFTER * 1000 * rateB(bar))
+        lastBarIndex = path.lastIndex
+        val end = path.last().frame
+        frames = end + AFTER * RATE
+        if (rateB == targetB) {
+            path += Point(frames, firstMs, secondMs + AFTER * 1000 * rateB)
+        } else {
+            // Не переносим временный коэффициент на весь хвост. Как у сервиса, пока уходит
+            // сдвиг тона, скорость не трогаем. Затем используем те же часы и шаги возврата.
+            val settle = if (plan.shift == 0.0) 0.0 else BlendController.SHIFT_SETTLE_BARS * 240 / plan.tempoB
+            val glide = BlendRateReturn().apply { begin(rateB, 0.0) }
+            var speed = rateB
+            val duration = AFTER * 1000L
+            var ms = 0L
+            while (ms < duration) {
+                val step = min(BlendRateReturn.STEP_MS, duration - ms)
+                secondMs += step * speed
+                ms += step
+                path += Point(end + (ms * RATE / 1000).toInt(), firstMs, secondMs)
+                val now = ms / 1000.0
+                glide.step(now, targetB, quiet = now >= settle, playing = true)?.let { speed = it }
+            }
+        }
         points = path
     }
     private val endA = plan.endAMs
@@ -65,7 +89,7 @@ internal class TransitionClip(
         private val program = if (isFirst) first else second
         val startMs = if (isFirst) points.first().firstMs else points.first().secondMs
         val decodeFromUs = ((startMs - 500.0).coerceAtLeast(0.0) * 1000).toLong()
-        private val stop = if (isFirst) points[points.lastIndex - 1].frame else frames
+        private val stop = if (isFirst) points[lastBarIndex].frame else frames
         private var frame = if (isFirst) 0 else cue
         private var index = if (isFirst) 0 else points.indexOfFirst { it.frame == cue }
         private var previousTime = Double.NaN

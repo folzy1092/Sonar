@@ -372,12 +372,9 @@ class BlendController(internal val host: BlendHost) {
             rate = fixedRate, linked = false,
             pitch = BlendFixedTempoTarget.userPitch(storedB.linked, storedB.rate, storedB.pitch),
         ) else storedB
-        val opts = PlanOpts(
-            type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
-            tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
+        val opts = settings.playbackOptions(
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
-            ratings = settings.ratings, timing = settings.timing, vocalsA = vocalsA, vocalsB = vocalsB,
-            heldTempo = true, // Телефон держит темп A весь переход (heldTempo).
+            vocalsA = vocalsA, vocalsB = vocalsB,
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"

@@ -26,6 +26,20 @@ class BlendSettingsTest {
     }
 
     @Test
+    fun queueSetAndPartyShareHeldTempoAndManualTimingWithoutChangingSound() {
+        val settings = BlendSettings.defaults.copy(timing = BlendTiming.StartBefore(17.0), cutSec = 4.0)
+        val opts = settings.playbackOptions(0.935, 1.083, linkedA = false, linkedB = true)
+        assertTrue(opts.heldTempo)
+        assertEquals(settings.timing, opts.timing)
+        assertEquals(4.0, opts.cutSec)
+        assertEquals(0.935, opts.rateA)
+        assertEquals(1.083, opts.rateB)
+        assertFalse(opts.linkedA)
+        assertTrue(opts.linkedB)
+        assertFalse(opts == settings.copy(timing = BlendTiming.CutLimit).playbackOptions(0.935, 1.083, false, true))
+    }
+
+    @Test
     fun defaultsMatchSpec() {
         val s = BlendPrefs.blendSettings(keys())
         assertEquals(BlendSettings(BlendType.AUTO, lengthSec = 10.0, cutSec = 16.0, tempoTolPct = 8.0, keyShift = true), s)
