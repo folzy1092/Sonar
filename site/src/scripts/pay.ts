@@ -230,6 +230,10 @@ async function initLive(
   order: string,
 ): Promise<void> {
   if (order) {
+    // Не подставляем в старый заказ цену из формы нового заказа.
+    show(root.querySelector('[data-pay-form]'), false)
+    show(root.querySelector('[data-sum]'), false)
+    show(root.querySelector('[data-pay-return]'), true)
     const retry = root.querySelector<HTMLButtonElement>('[data-pay-recheck]')
     retry?.addEventListener('click', () => void watchOrder(root, strings, order, retry))
     void watchOrder(root, strings, order, retry)
@@ -237,7 +241,8 @@ async function initLive(
   let live: PaymentsLive
   let promoEnabled = false
   try {
-    const config = (await getJson('/api/config')).data
+    const response = await getJson('/api/config')
+    const config = response.ok ? response.data : null
     live = readPayments(config)
     promoEnabled = promosEnabled(config)
   } catch (err) {
@@ -252,7 +257,7 @@ async function initLive(
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection, viewer, promoEnabled)
+  if (!order) enableForm(root, strings, live, selection, viewer, promoEnabled)
 }
 
 function enableForm(
@@ -274,10 +279,13 @@ function enableForm(
   root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
   const radios = [...root.querySelectorAll<HTMLInputElement>('input[name="method"]')].filter((i) => ids.has(i.value))
   // первый доступный способ выбран сразу; ни одного нет — выбора нет, кнопка неактивна
+  radios.forEach(input => { input.disabled = false })
   if (radios[0]) radios[0].checked = true
   show(box, true)
   show(root.querySelector('[data-pay-soon]'), false)
+  if (agree) agree.disabled = false
   show(root.querySelector('[data-pay-agree]'), true)
+  show(root.querySelector('[data-pay-review]'), true)
   if (btnText) btnText.textContent = strings.go
 
   const current = () => radios.find((i) => i.checked)?.value ?? ''
@@ -387,6 +395,12 @@ function enableForm(
     renderPromo()
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
     const method = ids.get(current())
+    const sel = selection()
+    const total = promo.quote?.amount ?? price(findPlan(sel.plan), findPeriod(sel.period))
+    setText(root, '[data-review-total]', rub(total))
+    setText(root, '[data-review-selection]', [strings.plans[sel.plan].name, strings.periods[sel.period].short,
+      strings.methods[current()]].filter(Boolean).join(' · '))
+    setText(root, '[data-review-account]', sel.username ? strings.payTo.replace('{u}', '@' + sel.username) : strings.noUser)
     const reason = reasonOf()
     if (btn) btn.disabled = busy || reason !== null || method === undefined || (!!code() && !promo.quote)
     // причина видна под кнопкой (на телефоне title не показывается); во время отправки её нет
@@ -423,7 +437,7 @@ function enableForm(
     const quote = promo.quote
     const promoCode = code()
     busy = true
-    if (quote) freezeForm()
+    freezeForm()
     show(error, false)
     if (btnText) btnText.textContent = strings.going
     sync()
@@ -491,6 +505,10 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
   const box = root.querySelector<HTMLElement>('[data-pay-result]')
   if (!box || retry?.disabled) return
   if (retry) retry.disabled = true
+  const again = root.querySelector<HTMLElement>('[data-pay-new]')
+  const login = root.querySelector<HTMLElement>('[data-pay-login]')
+  show(again, false)
+  show(login, false)
   show(retry, false)
   showResult(box, 'pending', strings.result.pending)
   try {
@@ -507,11 +525,14 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
       return ok ? readOrder(data) : null
     })
     if (needsLogin) {
+      show(login, true)
       showResult(box, 'support', strings.result.login)
       show(retry, true)
       return
     }
     if (view && view.state !== 'pending') {
+      show(again, view.state !== 'support')
+      show(retry, view.state === 'failed' || view.state === 'support')
       showResult(box, view.state, resultText(strings, view).replace('{order}', order))
       return
     }

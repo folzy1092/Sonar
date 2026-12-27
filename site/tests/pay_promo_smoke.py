@@ -95,12 +95,15 @@ async def test_checkout():
             await expect(status).to_have_text("Promo code applied")
             assert not creates
             assert await page.locator("[data-sum-total]").all_text_contents() == ["125 ₽", "125 ₽"], await page.locator("[data-sum-total]").all_text_contents()
+            await expect(page.locator("[data-review-total]")).to_have_text("125 ₽")
             old_quote.set()
             await page.wait_for_timeout(200)
             assert await page.locator("[data-sum-total]").all_text_contents() == ["125 ₽", "125 ₽"], await page.locator("[data-sum-total]").all_text_contents()
+            await expect(page.locator("[data-review-total]")).to_have_text("125 ₽")
             assert "NEW" not in page.url and "OLD" not in page.url
             # Method change invalidates the displayed price and blocks checkout.
             await page.locator('[data-method="crypto"]').click()
+            await expect(page.locator("[data-review-total]")).to_have_text("150 ₽")
             await expect(pay).to_be_disabled()
             await apply.click()
             await expect(status).to_have_text("Promo code applied")
@@ -111,6 +114,7 @@ async def test_checkout():
             await expect(pay).to_be_disabled()
             await apply.click()
             await expect(status).to_have_text("Promo code applied")
+            await expect(page.locator("[data-review-total]")).to_have_text("130 ₽")
             assert await page.locator("[data-sum-total]").all_text_contents() == ["130 ₽", "130 ₽"], await page.locator("[data-sum-total]").all_text_contents()
             # Pending order discourages duplicate invoice; retries keep same request id.
             state["reject"] = True

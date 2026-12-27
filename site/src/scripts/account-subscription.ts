@@ -121,7 +121,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
 
     for (const input of planInputs) {
       const locked = isPlanLocked(input.value as PlanId, status, now)
-      input.disabled = locked
+      input.disabled = busy || locked
       input.checked = input.value === plan
       const label = input.closest('label')
       if (!label) continue
@@ -130,7 +130,12 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     }
     show(lockedNote, hasLockedPlans(status, now))
 
-    for (const input of periodInputs) input.checked = input.value === period
+    for (const input of periodInputs) {
+      input.checked = input.value === period
+      input.disabled = busy
+    }
+    for (const input of methodInputs) input.disabled = busy || !live.methods.some(method => method.key === input.value)
+    if (agree) agree.disabled = busy
     for (const p of PERIODS) {
       const saved = savedPercent(current, p)
       const set = (selector: string, text: string) => {
@@ -201,6 +206,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     const body = orderBody({ username: session.username, plan, period, method, lang: s.lang })
     try {
       const res = await getJson('/api/pay/orders', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+      if (me !== run) return
       const url = res.ok && res.data && typeof res.data === 'object' ? (res.data as { url?: unknown }).url : null
       if (typeof url === 'string' && url.startsWith('https://')) {
         location.assign(url)
@@ -208,11 +214,11 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       }
       const key = orderErrorKey(errorCode(res.data))
       busy = false
-      if (me !== run) return
       setError(s.errors[key])
       // гонка: подписка поменялась, пока вкладка была открыта — перечитываем, чтобы закрытые тарифы закрылись
       if (key === 'plan_lower') await refreshSession(me)
     } catch (err) {
+      if (me !== run) return
       console.warn('account: заказ не создан', err)
       busy = false
       if (me === run) setError(s.errors.generic)
@@ -251,7 +257,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       const info = meRes.ok ? readAccountSession(meRes.data) : null
       if (!info) throw new Error(`me: ${meRes.status}`)
       session = info
-      live = readPayments(config?.data)
+      live = readPayments(config?.ok ? config.data : null)
       plan = startingPlan(session.deep, Date.now())
       if (draft) {
         if (!isPlanLocked(draft.plan, session.deep, Date.now())) plan = draft.plan
@@ -281,6 +287,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     if (agree) agree.checked = false
     for (const input of [...planInputs, ...periodInputs, ...methodInputs]) input.checked = false
     if (contextEl) contextEl.textContent = ''
+    paytoEl?.replaceChildren()
     if (summaryEl) summaryEl.textContent = ''
     setError('')
     showState('loading')
