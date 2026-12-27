@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 
 from . import shares
-from .db import now_ms
+from .db import now_ms, tx
 
 KINDS = ("playlist", "album")
 TRACKS_MAX = 200
@@ -102,7 +102,37 @@ def source_of(raw) -> str | None:
     return s if isinstance(s, str) and SOURCE_RE.fullmatch(s) else None
 
 
+# Точный статус есть лишь у уже выданного кода. Закрытие необратимо для
+# этого URL. Старые клиенты не могут повторно открыть его фоновым обновлением.
+def unavailable(con: sqlite3.Connection, code: str, now: int | None = None) -> tuple[int, str] | None:
+    if not shares.CODE_RE.fullmatch(code or ""):
+        return 404, "not_found"
+    r = con.execute("SELECT retired, expires_at FROM list_shares WHERE code = ?", (code,)).fetchone()
+    if not r:
+        return 404, "not_found"
+    if r["retired"] == "deleted":
+        return 404, "share_deleted"
+    if r["retired"] == "closed":
+        return 403, "share_closed"
+    if r["expires_at"] is not None and r["expires_at"] <= (now if now is not None else now_ms()):
+        return 410, "share_expired"
+    return None
+
+
+def retire(con: sqlite3.Connection, user_id: str, code: str, reason: str) -> bool:
+    if reason not in ("closed", "deleted") or not shares.CODE_RE.fullmatch(code or ""):
+        return False
+    return con.execute(
+        "UPDATE list_shares SET retired = ?, data_json = '{}' WHERE code = ? AND user_id = ?"
+        " AND (retired IS NULL OR retired = ?)", (reason, code, user_id, reason)).rowcount == 1
+
+
 def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -> str:
+    with tx(con):
+        return _create(con, user_id, raw, now)
+
+
+def _create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -> str:
     """Код снимка: тот же снимок от того же человека — прежний код (в лимит не идёт); новых — `DAILY_NEW` в сутки.
 
     С `source` ссылка живая: пара (user_id, source) — один код навсегда, каждая отправка заменяет состав в той же
@@ -132,17 +162,29 @@ def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -
         return code
 
     code = existing()
+    if raw.get("update") is True and (not code or raw.get("publish") is True or not source):
+        raise shares.ShareError("Нет действующей ссылки")
+    if code and unavailable(con, code, now):
+        if raw.get("publish") is not True:
+            raise shares.ShareError("Ссылка больше не действует")
+        # Ротация в одной транзакции. Код остаётся занятым, новая ссылка учитывается в дневном лимите.
+        con.execute("UPDATE list_shares SET data_json = '{}', snap_key = 'retired:' || code, source = NULL WHERE code = ?", (code,))
+        code = None
     if code:
         return refresh(code)
     made = con.execute("SELECT COUNT(*) FROM list_shares WHERE user_id = ? AND created_at > ?",
                        (user_id, now - DAY_MS)).fetchone()[0]
     if made >= DAILY_NEW:
         raise ListShareLimit()
+    lifetime = raw.get("lifetime_ms")
+    if lifetime is not None and (type(lifetime) is not int or not 1 <= lifetime <= 365 * DAY_MS):
+        raise shares.ShareError("Проверь срок ссылки")
+    expires = now + lifetime if lifetime else None
     for _ in range(8):
         code = "".join(secrets.choice(shares.ALPHABET) for _ in range(shares.CODE_LEN))
         try:
-            con.execute("INSERT INTO list_shares (code, user_id, snap_key, kind, data_json, created_at, source) VALUES (?,?,?,?,?,?,?)",
-                        (code, user_id, key, d["kind"], data, now, source))
+            con.execute("INSERT INTO list_shares (code, user_id, snap_key, kind, data_json, created_at, source, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+                        (code, user_id, key, d["kind"], data, now, source, expires))
             return code
         except sqlite3.IntegrityError:
             # тот же снимок (или тот же source) успел записать параллельный запрос — отдаём его код
@@ -154,7 +196,7 @@ def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -
 
 
 def get(con: sqlite3.Connection, code: str) -> dict | None:
-    if not shares.CODE_RE.fullmatch(code or ""):
+    if unavailable(con, code):
         return None
     r = con.execute("SELECT l.data_json, u.username, u.banned FROM list_shares l JOIN users u ON u.id = l.user_id"
                     " WHERE l.code = ?", (code,)).fetchone()
@@ -217,6 +259,8 @@ def record_open(con: sqlite3.Connection, code: str, who: str, now: int | None = 
     """Открытие снимка `who` (`u:<id>` или `ip:<адрес>`): `opens` растёт не чаще раза в сутки на пару (код, кто);
     владелец своё не накручивает. → True, если засчитано. Строки старше 7 суток стираем: за неделю считаем по ним."""
     now = now or now_ms()
+    if unavailable(con, code, now):
+        return False
     r = con.execute("SELECT user_id FROM list_shares WHERE code = ?", (code,)).fetchone()
     if r is None or who == f"u:{r['user_id']}":
         return False
@@ -230,6 +274,8 @@ def record_open(con: sqlite3.Connection, code: str, who: str, now: int | None = 
 
 def record_save(con: sqlite3.Connection, code: str, user_id: str, now: int | None = None) -> bool | None:
     """«Сохранить к себе»: раз на пользователя, свой снимок не считается. → None, если кода нет; True — засчитано."""
+    if unavailable(con, code, now):
+        return None
     r = con.execute("SELECT user_id FROM list_shares WHERE code = ?", (code,)).fetchone()
     if r is None:
         return None

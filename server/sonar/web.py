@@ -124,17 +124,22 @@ def _short_page(request: Request, directory: Path, lang: str, code: str, ref: st
     if data is None or not page.is_file():
         return _missing_page(directory, lang)
     html = shares.page(page.read_text("utf-8"), data, f"{code}/{ref}" if ref else code, lang)
-    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store" if ref else NO_CACHE})
 
 
 def _list_page(request: Request, directory: Path, lang: str, code: str) -> Response:
     """Страница плейлиста сайта с Open Graph снимка; нет такого — 404 сайта."""
     data = list_shares.get(request.app.state.con, code)
     page = directory / ("p" if lang == "ru" else f"{lang}/p") / "index.html"
-    if data is None or not page.is_file():
+    if not page.is_file():
         return _missing_page(directory, lang)
+    if data is None:
+        reason = list_shares.unavailable(request.app.state.con, code)
+        if not reason or reason[1] == "not_found":
+            return _missing_page(directory, lang)
+        return HTMLResponse(page.read_text("utf-8"), status_code=reason[0], headers={"Cache-Control": "no-store"})
     html = list_shares.page(page.read_text("utf-8"), data, code, lang)
-    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
 
 
 def _profile_page(request: Request, directory: Path, lang: str, username: str) -> Response:

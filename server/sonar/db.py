@@ -940,6 +940,8 @@ COLUMNS = [
     ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),
     # живая ссылка на плейлист: id плейлиста на клиенте (`pl:<id>`), NULL — обычный снимок (list_shares.create)
     ("list_shares", "source", "TEXT"),
+    ("list_shares", "retired", "TEXT"),
+    ("list_shares", "expires_at", "INTEGER"),
     # адрес вебхука (в нём токен Discord) — Fernet, как secret_enc; открытый `url` обнуляется в Webhooks.encrypt_old_urls
     ("webhooks", "url_enc", "TEXT"),
     # обращения с сайта (support_store.py): тема, откуда пришло, код журнала; вложения сообщений

@@ -54,24 +54,49 @@ async def share_create(request: Request, dev: Device = Depends(device)):
 
 
 @router.get("/share/p/{code}/track/{ref}")
-async def list_track_get(code: str, ref: str, request: Request):
+async def list_track_get(code: str, ref: str, request: Request, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
     data = list_shares.track_share(request.app.state.con, code, ref)
     if data is None:
         raise ApiError(404, "not_found", "Такой ссылки нет")
     return data
 
 
+@router.post("/share/p/lookup")
+async def share_list_lookup(body: dict, request: Request, response: Response, s: Session = Depends(session)):
+    response.headers["Cache-Control"] = "private, no-store"
+    source = list_shares.source_of(body)
+    if source is None:
+        return {"code": None}
+    con = request.app.state.con
+    row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND source = ?", (s.user_id, source)).fetchone()
+    return {"code": row["code"] if row and not list_shares.unavailable(con, row["code"]) else None}
+
+
+@router.head("/share/p/{code}")
+async def share_list_head(code: str, request: Request):
+    reason = list_shares.unavailable(request.app.state.con, code)
+    return Response(status_code=reason[0] if reason else 200, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/share/p/{code}")
+async def share_list_retire(code: str, request: Request, reason: str = "closed", s: Session = Depends(session)):
+    if not list_shares.retire(request.app.state.con, s.user_id, code, reason):
+        raise ApiError(404, "not_found", "Такой ссылки нет")
+    return {"ok": True}
+
+
 @router.get("/share/p/{code}")
 async def share_list_get(code: str, request: Request, response: Response):
     data = list_shares.get(request.app.state.con, code)
     if data is None:
-        raise ApiError(404, "not_found", "Такой ссылки нет")
+        status, reason = list_shares.unavailable(request.app.state.con, code) or (404, "not_found")
+        raise ApiError(status, reason, "Ссылка недоступна", headers={"Cache-Control": "no-store"})
     # открытие для «Вместе»: вошедший — по пользователю, гость — по IP; раз в сутки на пару, владелец не считается
     con = request.app.state.con
     who = viewer(request)
     list_shares.record_open(con, code, f"u:{who}" if who else f"ip:{client_ip(request)}")
-    # private: общий кэш прокси не должен съедать открытия (и со входом ответ засчитывается этому пользователю)
-    response.headers["Cache-Control"] = "private, max-age=30"
+    response.headers["Cache-Control"] = "private, no-store"
     return {"v": shares.VERSION, **data}
 
 
