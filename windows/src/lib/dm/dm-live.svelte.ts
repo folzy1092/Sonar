@@ -5,7 +5,7 @@ import { SONAR_REQUEST_FAILED, sonarFailureKey } from '../sonar-connection'
 // вне открытого чата — тост и счётчик `unread`. Нет соединения — опрос раз в `POLL_MS`, пока открыт экран чатов (`SocialPage`);
 // тянем список тредов (с последним сообщением) и ленту только открытого треда.
 // Правила черновика и правки — `dm-core.ts` (те же проверит сервер). Без сквозного шифрования — сервер видит текст.
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { LiveBindings } from '../live-bindings'
 import { invoke } from '@tauri-apps/api/core'
 import { serverApi, nick } from '../server-api'
 import { isTauri } from '../tauri'
@@ -80,7 +80,7 @@ class DMLive {
   hasOlder(id: string): boolean {
     return this.history[id]?.more ?? false
   }
-  private globalOff: UnlistenFn | null = null
+  private readonly liveBindings = new LiveBindings()
   private timer: ReturnType<typeof setInterval> | null = null
 
   get usable(): boolean {
@@ -178,9 +178,15 @@ class DMLive {
 
   /** Живые события — всегда, пока Sonar запущен и вошли (вызывает App): ЛС вне экрана «Сообщество» не теряются. */
   async listenGlobal() {
-    if (!isTauri || this.globalOff) return
-    this.globalOff = await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload))
+    if (!isTauri) return
+    const active = await this.liveBindings.start(event => this.onLive(event))
+    if (!active?.()) return
     if (this.usable) void this.load()
+  }
+
+  stopGlobal() {
+    this.liveBindings.stop()
+    this.stop()
   }
 
   /** Экран «Сообщество» открыт: запасной опрос, пока нет живого соединения или список так и не загрузился. */
@@ -191,7 +197,7 @@ class DMLive {
     if (gen !== this.gen) return // успели уйти со страницы, пока шла загрузка
     this.timer ??= setInterval(async () => {
       const live = await invoke<boolean>('live_connected').catch(() => false)
-      if (!live || !this.loaded) void this.load()
+      if (this.viewing && (!live || !this.loaded)) void this.load()
     }, POLL_MS)
   }
 

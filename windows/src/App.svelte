@@ -219,7 +219,7 @@
     refreshProfileScope = unwatchProfile?.refresh
     let started = false
     startWorkspace = () => {
-      if (started) return
+      if (started || disposed) return
       started = true
       startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
     }
@@ -230,6 +230,12 @@
     } else startWorkspace()
     accessStarted = true
     return () => {
+      if (started) {
+        dmLive.stopGlobal()
+        groups.stopGlobal()
+        inbox.stopGlobal()
+        roomLive.stopGlobal()
+      }
       player.roomCommandHook = null
       disposed = true; refreshProfileScope = undefined; unwatchProfile?.(); buildGate.dispose()
       void nativeUnlisten.then(stop => stop?.())

@@ -20,7 +20,7 @@ import { SONAR_REQUEST_FAILED, sonarFailureKey } from '../sonar-connection'
 //   `rev` и трек); сервер сам треки не листает;
 // - трек доиграл, а следующего нет — плеер стоит на конце, трек не перезагружается; повтор в комнате не работает.
 import { untrack } from 'svelte'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { LiveBindings } from '../live-bindings'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from '../tauri'
 import { account } from '../account.svelte'
@@ -213,7 +213,7 @@ class RoomLive {
   private listRequest = 0
   private rollback: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
-  private offs: UnlistenFn[] = []
+  private readonly liveBindings = new LiveBindings()
   private asking = new Set<string>()
   private playback = new RoomPlayback({ resolve: (ref) => this.track(ref), serverNow: () => this.now() })
 
@@ -304,11 +304,9 @@ class RoomLive {
 
   /** Всегда, пока Sonar запущен и вошли (вызывает App): приглашение приходит и вне экрана «Сообщество». */
   async listenGlobal() {
-    if (!isTauri || this.offs.length) return
-    this.offs = [
-      await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload)),
-      await listen<boolean>('live-state', (e) => e.payload && this.onConnected()),
-    ]
+    if (!isTauri) return
+    const active = await this.liveBindings.start(event => this.onLive(event), () => this.onConnected())
+    if (!active?.()) return
     // вышли из аккаунта или включили офлайн — комнаты у нас больше нет, плеер отпускаем
     this.stopWatch ??= $effect.root(() => {
       $effect(() => {
@@ -325,12 +323,20 @@ class RoomLive {
     if (this.usable) void this.load()
   }
 
+  stopGlobal() {
+    this.liveBindings.stop()
+    this.stop()
+    this.stopWatch?.()
+    this.stopWatch = null
+  }
+
   /** Экран «Сообщество» открыт: запасной опрос, пока живого соединения нет или список так и не загрузился. */
   start() {
     void this.load()
-    this.timer ??= setInterval(async () => {
+    if (this.timer) return
+    const timer = this.timer = setInterval(async () => {
       const live = await invoke<boolean>('live_connected').catch(() => false)
-      if (!live || !this.loaded) void this.load()
+      if (this.timer === timer && (!live || !this.loaded)) void this.load()
     }, POLL_MS)
   }
 

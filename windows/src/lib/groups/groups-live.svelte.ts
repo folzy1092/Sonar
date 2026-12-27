@@ -1,7 +1,7 @@
 // Групповые чаты с сервера (COMMUNITY Э4): список (`GET /groups`), лента открытого чата, отправка с клиентским id,
 // правка, удаление, прочтение; живые `group.*` — из того же `live-event`, что ЛС (подписка — всё время работы Sonar,
 // `listenGlobal` из App). Сообщения — в виде ЛС (`groups-core.ts`), чтобы их показывал тот же `ChatView`.
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { LiveBindings } from '../live-bindings'
 import { serverApi } from '../server-api'
 import { isTauri } from '../tauri'
 import { account } from '../account.svelte'
@@ -18,7 +18,7 @@ class Groups {
   /** Ник → имя и аватар авторов (лента подписывает сообщения именами). */
   authors = $state(new Map<string, GroupAuthor>())
   private owner = ''
-  private off: UnlistenFn | null = null
+  private readonly liveBindings = new LiveBindings()
 
   get usable() {
     return isTauri && account.signedIn && !offline.on
@@ -78,8 +78,12 @@ class Groups {
   }
 
   async listenGlobal() {
-    if (!isTauri || this.off) return
-    this.off = await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload))
+    if (!isTauri) return
+    await this.liveBindings.start(event => this.onLive(event))
+  }
+
+  stopGlobal() {
+    this.liveBindings.stop()
   }
 
   private onLive(ev: Record<string, unknown>) {

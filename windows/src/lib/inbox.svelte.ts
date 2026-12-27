@@ -1,7 +1,7 @@
 // Входящие от друзей (docs/PACK_2.md §12–§13, API.md «Реакции и предложения»): реакции на «сейчас играет» и
 // «Предложить в очередь». Живые события — `live-event` с типом `inbox.item` (live.rs), подписка всё время работы Sonar
 // (`listenGlobal` из App); без живого соединения — опрос `GET /inbox?since=` раз в `POLL_MS`. Правила — `inbox-core.ts`.
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { LiveBindings } from './live-bindings'
 import { serverApi } from './server-api'
 import { isTauri } from './tauri'
 import { account } from './account.svelte'
@@ -34,10 +34,10 @@ class Inbox {
   /** Тикает раз в секунду, пока есть погашенные кнопки — `canReactTo` пересчитается сам. */
   clock = $state(Date.now())
   private owner = $state('')
-  private off: UnlistenFn | null = null
+  private readonly liveBindings = new LiveBindings()
   private timer: ReturnType<typeof setInterval> | null = null
   private ticker: ReturnType<typeof setInterval> | null = null
-  private loading = false
+  private loading?: object
   private pageAfter: InboxItem | undefined
   /** Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю). */
   private primed = false
@@ -67,14 +67,15 @@ class Inbox {
   async load() {
     if (!this.usable || this.loading) return
     this.resetIfOtherAccount()
-    this.loading = true
+    const request = {}
+    this.loading = request
     try {
       const owner = this.owner
       while (true) {
         const query = new URLSearchParams({ since: String(this.pageAfter?.updated_at ?? 0) })
         if (this.pageAfter) query.set('since_id', this.pageAfter.id)
         const r = await serverApi<{ items: InboxItem[] }>('GET', 'inbox?' + query).catch(() => null)
-        if (!r || !this.usable || this.owner !== owner || this.scope() !== owner) return
+        if (request !== this.loading || !r || !this.usable || this.owner !== owner || this.scope() !== owner) return
         const after = r.items.at(-1)
         if (after) this.pageAfter = after
         const fresh = newReactions(this.items, r.items)
@@ -85,24 +86,26 @@ class Inbox {
       }
       this.primed = true
     } finally {
-      this.loading = false
+      if (request === this.loading) this.loading = undefined
     }
   }
 
   /** Живые события и запасной опрос — на всё время работы Sonar (вызывает App). */
   async listenGlobal() {
-    if (!isTauri || this.off) return
-    const offEvent = await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload))
-    // сокет переподключился — пока его не было, события могли пройти мимо
-    const offState = await listen<boolean>('live-state', (e) => {
-      if (e.payload === true) void this.load()
-    })
-    this.off = () => {
-      offEvent()
-      offState()
-    }
+    if (!isTauri) return
+    const active = await this.liveBindings.start(event => this.onLive(event), () => void this.load())
+    if (!active?.()) return
     this.timer = setInterval(() => void this.load(), POLL_MS)
     void this.load()
+  }
+
+  stopGlobal() {
+    this.liveBindings.stop()
+    this.loading = undefined
+    if (this.timer) clearInterval(this.timer)
+    if (this.ticker) clearInterval(this.ticker)
+    this.timer = this.ticker = null
+    this.sent = new Map()
   }
 
   private onLive(ev: Record<string, unknown>) {

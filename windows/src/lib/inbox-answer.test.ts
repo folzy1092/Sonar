@@ -3,10 +3,11 @@ import type { InboxAnswer, InboxItem } from './inbox-core'
 import { inbox } from './inbox.svelte'
 
 const calls = vi.hoisted(() => ({
-  server: vi.fn(), queue: vi.fn(), fill: vi.fn(), resolve: vi.fn(), toast: vi.fn(),
+  listen: vi.fn(), server: vi.fn(), queue: vi.fn(), fill: vi.fn(), resolve: vi.fn(), toast: vi.fn(),
   account: { sessionGeneration: 1, signedIn:true, user:{ id:'id1', username:'fixture' } },
   offline: { on:false }, removed: new Set<string>(),
 }))
+vi.mock('@tauri-apps/api/event', () => ({listen:calls.listen}))
 vi.mock('./account.svelte', () => ({ account:calls.account }))
 vi.mock('./offline.svelte', () => ({ offline:calls.offline }))
 vi.mock('./removed-tracks.svelte', () => ({ removedTracks:{ refs:calls.removed } }))
@@ -97,4 +98,32 @@ describe('R07 · предложение трека', () => {
     expect(inbox.items).toEqual([])
     expect(inbox.waiting).toEqual([])
   })
+})
+
+it('одна пара подписок при повторном открытии, без поздней подписки после закрытия', async () => {
+  vi.useFakeTimers()
+  let count = 0
+  calls.listen.mockImplementation(async () => {
+    ++count
+    return () => --count
+  })
+  calls.server.mockResolvedValue({items:[]})
+  try {
+    for (let i = 0; i < 100; i++) {
+      calls.account.sessionGeneration++
+      await Promise.all([inbox.listenGlobal(), inbox.listenGlobal()])
+      expect(count).toBe(2)
+      expect(vi.getTimerCount()).toBe(1)
+      inbox.stopGlobal()
+      expect(count).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    const connecting = inbox.listenGlobal()
+    inbox.stopGlobal()
+    await connecting
+    expect(count).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })
