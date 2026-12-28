@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { windowButtonsLook } from './window-buttons'
+import { defaultWindowButtons, windowButtonsLook } from './window-buttons'
 
 describe('windowButtonsLook', () => {
+  it('выбирает стиль системы при первом запуске', () => {
+    expect(defaultWindowButtons('MacIntel')).toBe('macos')
+    expect(defaultWindowButtons('MacArm64')).toBe('macos')
+    expect(defaultWindowButtons('Win32')).toBe('windows')
+    expect(defaultWindowButtons('')).toBe('windows')
+  })
+
   it('keeps an explicit choice whatever the platform', () => {
     expect(windowButtonsLook('macos', 'Win32')).toBe('macos')
     expect(windowButtonsLook('windows', 'MacIntel')).toBe('windows')

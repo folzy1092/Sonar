@@ -1,0 +1,24 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sonar",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "backgroundColor": "#08080a"
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["app"],
+    "macOS": { "minimumSystemVersion": "14.0" }
+  },
+  "plugins": { "updater": { "endpoints": [] } }
+}

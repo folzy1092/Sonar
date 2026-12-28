@@ -4,6 +4,7 @@ import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
 import { api } from './api'
+import { defaultWindowButtons } from './window-buttons'
 import { migrateSettings } from './settings-migrate'
 import { WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
 import { preferredLanguages, systemLang, type Lang } from './system-lang'
@@ -122,7 +123,7 @@ export const DEFAULTS = {
   /** Масштаб, когда окно развёрнуто; `0` — «Авто», как в окне. */
   'appearance.scale_fullscreen': 0 as number,
   /** Кнопки окна: `auto` — как в системе (на Windows — Windows), `windows` — значки, `macos` — три кружка. */
-  'appearance.window_buttons': 'windows' as 'auto' | 'windows' | 'macos',
+  'appearance.window_buttons': defaultWindowButtons() as 'auto' | 'windows' | 'macos',
   /** Значок сервиса рядом с длительностью трека в списках («Показывать площадки»). */
   'appearance.show_sources': false,
   /** Шрифт интерфейса; по умолчанию — как в стиле Sonar (theme/style.ts). */

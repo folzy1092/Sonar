@@ -190,6 +190,10 @@ pub(crate) async fn signed_update_reviewed_capability(app: AppHandle) -> Res<boo
 pub(crate) async fn signed_update_check(
   app: AppHandle, state: State<'_, Updates>, channel: String, lang: String, account_id: Option<String>, reviewed: Option<bool>,
 ) -> Res<Option<UpdateDetails>> {
+  // Каналы настольного клиента пока содержат только установщики Windows.
+  if cfg!(target_os = "macos") {
+    return Ok(None);
+  }
   crate::offline::guard()?;
   let mut state = state.0.lock().await;
   crate::offline::guard()?;

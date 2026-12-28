@@ -557,6 +557,11 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(|_app, event| {
+      // Крестик может скрыть окно. Щелчок по значку в Dock должен вернуть его.
+      #[cfg(target_os = "macos")]
+      if matches!(event, tauri::RunEvent::Reopen { .. }) {
+        tray::show_main(_app);
+      }
       // обычный выход приложения — штатное завершение наблюдения запуска (API.md §5ж)
       if matches!(event, tauri::RunEvent::Exit) {
         launch_marker::record_clean();

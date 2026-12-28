@@ -174,15 +174,21 @@ pub fn device(db: &Mutex<Store>) -> Value {
   #[cfg(windows)]
   let build = windows_version::OsVersion::current().build;
   #[cfg(not(windows))]
-  let build = 0; // клиент только под Windows; так крейт собирается для тестов на других системах
-  let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+  let build = 0;
+  // API сессий пока принимает для настольного клиента только платформу windows.
+  let (name, os) = if cfg!(target_os = "macos") {
+    ("Mac".to_owned(), "macOS".to_owned())
+  } else {
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    (device_name(build, &computer), format!("{} (сборка {build})", if build >= 22000 { "Windows 11" } else { "Windows 10" }))
+  };
   let id = db.lock().unwrap().installation_id().unwrap_or_else(|_| "pc".into());
   let version = env!("CARGO_PKG_VERSION");
   json!({
     "id": id,
-    "name": device_name(build, &computer),
+    "name": name,
     "platform": "windows",
-    "os": format!("{} (сборка {build})", if build >= 22000 { "Windows 11" } else { "Windows 10" }),
+    "os": os,
     "app_version": version,
     "build": version.rsplit('.').next().and_then(|p| p.parse::<u32>().ok()),
   })
