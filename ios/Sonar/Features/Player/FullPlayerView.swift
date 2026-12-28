@@ -75,7 +75,7 @@ struct FullPlayerView: View {
     @State private var lyricsPressed = false
     @Environment(ChromeState.self) private var chrome
 
-    private var lyricsStore: LyricsStore { LyricsStore.shared }
+    var lyricsStore: LyricsStore = .shared
     var body: some View {
         Group {
             if RemoteControl.shared.isActive {
@@ -1881,6 +1881,7 @@ struct QueueSheet: View {
             ScrollViewReader { proxy in
                 let history = engine.history
                 let upcoming = engine.upNext
+                let rows = QueueUpcomingSelection.rows(queue: engine.roomQueueGeneration, order: engine.order, pos: engine.pos)
                 // где кончилась твоя очередь и пошли похожие автоплея (в сыгранном и в «Далее»)
                 let boundary = QueueAutoplay.playedBoundary(engine.order.prefix(history.count + 1), automatic: engine.autoIndices)
                 let autoAt = QueueAutoplay.tailStart(engine.order.suffix(upcoming.count), automatic: engine.autoIndices)
@@ -1937,7 +1938,7 @@ struct QueueSheet: View {
                     }
                     if panel.choosing {
                         Section(t("Далее")) {
-                            let entries = upcoming.indices.compactMap { engine.upcomingSelection(at: $0) }
+                            let entries = rows.map(\.id)
                             ForEach(Array(entries.enumerated()), id: \.element) { offset, entry in
                                 if upcoming.indices.contains(offset) {
                                     Button {
@@ -1977,9 +1978,9 @@ struct QueueSheet: View {
                         }
                     } else if autoAt > 0 {
                         Section(t("Далее")) {
-                            ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
-                                upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
-                                    .coverPrefetch(Array(upcoming), from: index)
+                            ForEach(rows[..<autoAt]) { row in
+                                upcomingRow(upcoming[row.offset], entry: row, automatic: engine.autoIndices.contains(row.id.trackIndex))
+                                    .coverPrefetch(upcoming, from: row.offset)
                             }
                         }
                     }
@@ -1996,9 +1997,9 @@ struct QueueSheet: View {
                         .tint(Theme.accent)
                         .listRowBackground(Color.clear)
                         if !panel.choosing {
-                            ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
-                                upcomingRow(track, offset: autoAt + index)
-                                    .coverPrefetch(Array(upcoming), from: autoAt + index)
+                            ForEach(rows[autoAt...]) { row in
+                                upcomingRow(upcoming[row.offset], entry: row)
+                                    .coverPrefetch(upcoming, from: row.offset)
                             }
                         }
                     }
@@ -2031,6 +2032,12 @@ struct QueueSheet: View {
                     guard voiceOver else { panel.requestedFocus = nil; return }
                     await Task.yield()
                     guard !Task.isCancelled, target == panel.requestedFocus else { return }
+                    // Пока List прокручивался, следующий трек мог стать текущим
+                    // или исчезнуть. Не переводим фокус на его старое место.
+                    if case let .row(entry) = target, engine.upcomingOffset(for: entry) == nil {
+                        panel.requestedFocus = .current
+                        return
+                    }
                     focus = target
                     panel.requestedFocus = nil
                 }
@@ -2300,8 +2307,8 @@ struct QueueSheet: View {
         engine.order.indices.contains(position) && engine.autoIndices.contains(engine.order[position])
     }
 
-    private func upcomingRow(_ track: Track, offset: Int, automatic: Bool = false) -> some View {
-        let selection = engine.upcomingSelection(at: offset)
+    private func upcomingRow(_ track: Track, entry: QueueUpcomingSelection.Row, automatic: Bool = false) -> some View {
+        let selection = entry.id, offset = entry.offset
         return Button {
             guard let live = engine.upcomingOffset(for: selection) else { return }
             engine.jump(toUpcoming: live)

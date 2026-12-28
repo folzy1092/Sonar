@@ -7,11 +7,10 @@ import com.folzy.sonar.ui.components.LocalCoverMotion
 import com.folzy.sonar.ui.components.coverEnd
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +32,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +89,7 @@ fun PlayerCover(
     isCurrent: () -> Boolean,
     modifier: Modifier = Modifier,
     showCard: Boolean = true,
+    queueEpoch: Long = 0,
 ) {
     val scope = rememberCoroutineScope()
     val currentCanGo by rememberUpdatedState(canGo)
@@ -101,17 +105,16 @@ fun PlayerCover(
     // сдвиг принадлежит треку, на котором его начали: трек сменился — сдвиг не показываем уже в этом кадре
     var shiftRef by remember { mutableStateOf<String?>(null) }
     var settle by remember { mutableStateOf<Job?>(null) }
-    var dragPx by remember { mutableFloatStateOf(0f) }
-
-    // трек сменился (свайпом или сам): стоящая пружина и сдвиг больше не нужны
-    LaunchedEffect(ref) {
-        settle?.cancel()
-        shiftPx = 0f
-    }
+    val haptics = LocalHapticFeedback.current
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val side: Dp = minOf(maxWidth - SideMargin * 2, maxHeight - VerticalMargin * 2).coerceAtLeast(0.dp)
         val widthPx = with(LocalDensity.current) { side.toPx() }
+
+        LaunchedEffect(ref, playbackEpoch, queueEpoch, widthPx) {
+            settle?.cancel()
+            shiftPx = 0f
+        }
 
         fun springBack(velocity: Float) {
             settle?.cancel()
@@ -125,39 +128,57 @@ fun PlayerCover(
             }
         }
 
-        val dragState = rememberDraggableState { delta ->
-            dragPx += delta
-            val direction = if (dragPx < 0) SwipeDirection.Left else SwipeDirection.Right
-            shiftRef = currentRef
-            shiftPx = CoverSwipe.offset(dragPx, widthPx, currentCanGo(direction))
-        }
         val shape = RoundedCornerShape(CoverRadius)
         Box(
             (if (showCard) Modifier.size(side) else Modifier.fillMaxSize())
-                .draggable(
-                    state = dragState,
-                    orientation = Orientation.Horizontal,
-                    onDragStarted = {
-                        settle?.cancel()
-                        dragPx = 0f
-                    },
-                    onDragStopped = { velocity ->
-                        val total = dragPx
-                        dragPx = 0f
-                        val direction = CoverSwipe.direction(total, CoverSwipe.predicted(total, velocity), widthPx)
-                        if (direction != null && currentCanGo(direction)) {
-                            // трек меняется сразу; обложка стоит, пока плеер не пришлёт новый, — тогда встаёт на место без сдвига
+                .pointerInput(ref, playbackEpoch, queueEpoch, widthPx) {
+                    if (ref == null || widthPx <= 0f) return@pointerInput
+                    // У draggable отмена и отпускание без скорости ведут в один onDragStopped.
+                    // Здесь переключаемся лишь по чистому UP того же указателя и той же строки.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val velocity = VelocityTracker()
+                        velocity.addPosition(down.uptimeMillis, down.position)
+                        var total = 0f
+                        fun move(delta: Float) {
+                            total += delta
+                            val direction = if (total < 0) SwipeDirection.Left else SwipeDirection.Right
+                            shiftRef = ref
+                            shiftPx = CoverSwipe.offset(total, widthPx, currentCanGo(direction))
+                        }
+                        val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, delta ->
+                            settle?.cancel()
+                            move(delta)
+                            velocity.addPosition(change.uptimeMillis, change.position)
+                            change.consume()
+                        } ?: return@awaitEachGesture
+                        var clean = slop.id == down.id && currentEvent.changes.size == 1
+                        val released = horizontalDrag(slop.id) { change ->
+                            if (change.id != down.id || currentEvent.changes.size != 1) clean = false
+                            move(change.positionChange().x)
+                            velocity.addPosition(change.uptimeMillis, change.position)
+                            change.consume()
+                        }
+                        val up = currentEvent.changes.singleOrNull()
+                        if (up == null || up.id != down.id || up.pressed || up.isConsumed) clean = false
+                        else velocity.addPosition(up.uptimeMillis, up.position)
+                        val speed = if (released && clean) velocity.calculateVelocity().x else 0f
+                        val direction = CoverSwipe.direction(total, CoverSwipe.predicted(total, speed), widthPx)
+                        if (released && clean && direction != null && currentRef == ref && currentEpoch == playbackEpoch &&
+                            currentIsCurrent() && currentCanGo(direction)
+                        ) {
                             currentOnSwipe(direction)
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             settle?.cancel()
                             settle = scope.launch {
                                 delay(CHANGE_WAIT_MS)
                                 springBack(0f)
                             }
                         } else {
-                            springBack(velocity)
+                            springBack(speed)
                         }
-                    },
-                )
+                    }
+                }
                 .pointerInput(ref, playbackEpoch, tapEnabled) {
                     if (!tapEnabled || ref == null) return@pointerInput
                     awaitEachGesture {

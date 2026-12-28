@@ -502,7 +502,7 @@ struct EqualizerSheet: View {
     private func adjust(_ index: Int, step: Int) {
         guard Equalizer.supports(Equalizer.frequencies[index], sampleRate: sampleRate),
               let updated = VoiceOverEditing.adjust(gains, band: index, step: step, enabled: enabled,
-                                                   busy: peek != nil || dragging != nil) else { return }
+                                                   busy: peek != nil || dragging != nil || mix != nil) else { return }
         gains = updated
         save()
         Haptics.select()

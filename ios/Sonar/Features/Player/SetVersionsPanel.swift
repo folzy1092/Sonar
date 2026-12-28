@@ -5,15 +5,15 @@ struct SetVersionsPanel: View {
     let session: BlendSetStore.Session
     let currentSource: @MainActor () -> SetVersion.Source
     let dragging: Bool
-    @State private var expanded = false
-    @State private var showPoints = false
+    @State var expanded = false
+    @State var showPoints = false
     @State private var loaded = false
     @State private var versions: [SetVersion] = []
     @State private var selected: UUID?
     @State private var confirmation: SetVersion?
     @State private var status: String?
     @State private var saving: Task<Void, Never>?
-    private var store: BlendSetStore { .shared }
+    var store: BlendSetStore = .shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: Sp.s2) {

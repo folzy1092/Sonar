@@ -5,14 +5,20 @@ struct FriendsScreen: View {
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
-    @State private var store = FriendsStore.shared
-    @State private var inbox = InboxStore.shared
+    let store: FriendsStore
+    let inbox: InboxStore
+
+    init(store: FriendsStore = .shared, inbox: InboxStore = .shared) {
+        self.store = store
+        self.inbox = inbox
+    }
     @State private var query = ""
     @State private var found: [FriendMember] = []
     @State private var searching = false
     @State private var sent: Set<String> = []
     @State private var busy: Set<String> = []
     @State private var unavailable: String?
+    @State private var retry: InboxAnswer?
     @State private var lookup = UUID()
 
     /// Кому «Добавить» уже не нужно: друзья, отправленные заявки, только что отправленные.
@@ -48,16 +54,21 @@ struct FriendsScreen: View {
                         }
                         ForEach(found) { m in
                             row(m) {
-                                if known.contains(m.username) {
+                                if m.blocked == true {
+                                    Text(t("В блокировке")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                                } else if known.contains(m.username) {
                                     Text(t((store.list ?? []).contains { $0.username == m.username } ? "В друзьях" : "Запрос отправлен"))
                                         .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                                 } else {
                                     pill(t("Добавить"), primary: true) {
                                         guard !busy.contains(m.username) else { return }
                                         busy.insert(m.username)
+                                        let current = store.scope
                                         await act({ try await store.send(m.username) }, t("Заявка отправлена"))
                                         busy.remove(m.username)
-                                        sent.insert(m.username)
+                                        if current == store.scope, store.outgoing.contains(where: { $0.user.username == m.username }) {
+                                            sent.insert(m.username)
+                                        }
                                     }
                                 }
                             }
@@ -107,14 +118,26 @@ struct FriendsScreen: View {
         }
         .statusBarBackdrop(page: true)
         .onDisappear { lookup = UUID() }
-        .task { await store.refresh() }
+        .task(id: store.scope) {
+            found = []
+            sent = []
+            busy = []
+            unavailable = nil
+            retry = nil
+            query = ""
+            lookup = UUID()
+            await store.refresh()
+        }
         .task(id: FriendsCore.cleanNick(query)) {
             let q = FriendsCore.cleanNick(query)
-            guard q.count >= 2 else { found = []; return }
+            guard q.count >= 2 else { found = []; searching = false; return }
+            found = []
             searching = true
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            found = await store.search(q)
+            let result = await store.search(q)
+            guard !Task.isCancelled, FriendsCore.cleanNick(query) == q else { return }
+            found = result
             searching = false
         }
     }
@@ -161,11 +184,12 @@ struct FriendsScreen: View {
     }
 
     private func act(_ run: @escaping @MainActor () async throws -> Void, _ done: String? = nil) async {
+        let scope = store.scope
         do {
             try await run()
-            if let done { router.say(done) }
+            if let done, scope == store.scope { router.say(done) }
         } catch {
-            router.say(error.localizedDescription)
+            if scope == store.scope, !(error is CancellationError) { router.say(error.localizedDescription) }
         }
     }
 
@@ -178,6 +202,7 @@ struct FriendsScreen: View {
         let token = UUID()
         lookup = token
         unavailable = nil
+        retry = nil
         guard let card = event.track else { unavailable = event.id; return }
         guard inbox.currentEvent(event) != nil else { return }
         let track = await inbox.resolve(card.ref)
@@ -185,6 +210,25 @@ struct FriendsScreen: View {
               token == lookup, !Task.isCancelled, stamp == AccountStore.shared.sessionStamp else { return }
         guard let track, track.ref == card.ref, track.available else { unavailable = event.id; return }
         router.showMenu(track)
+    }
+
+    private func answer(_ item: InboxItem, _ action: InboxAnswer) async {
+        let scope = store.scope
+        guard inbox.currentEvent(item)?.answer == nil, !inbox.answering.contains(item.id) else { return }
+        do {
+            try await inbox.answer(item, action)
+            if unavailable == item.id && scope == store.scope {
+                unavailable = nil
+                retry = nil
+            }
+        } catch {
+            guard scope == store.scope, inbox.currentEvent(item) != nil else { return }
+            if let api = error as? APIError, api.code == "missing_track" {
+                unavailable = item.id
+                retry = action
+            }
+            else if !(error is CancellationError) { router.say(error.localizedDescription) }
+        }
     }
 
     private func eventRow(_ i: InboxItem) -> some View {
@@ -211,9 +255,15 @@ struct FriendsScreen: View {
             if unavailable == i.id {
                 HStack {
                     note(t("Объект больше недоступен"))
-                    Button(t("Назад")) { unavailable = nil }.frame(minHeight: 44)
-                    if i.track != nil {
-                        Button(t("Повторить")) { Task { await inspect(i) } }.frame(minHeight: 44)
+                    Button(t("Назад")) { unavailable = nil; retry = nil }.frame(minHeight: 44)
+                    if i.track != nil && (retry == nil || i.answer == nil) {
+                        Button(t("Повторить")) {
+                            let action = retry
+                            Task {
+                                if let action { await answer(i, action) }
+                                else { await inspect(i) }
+                            }
+                        }.frame(minHeight: 44).disabled(inbox.answering.contains(i.id))
                     }
                 }
             }
@@ -222,9 +272,9 @@ struct FriendsScreen: View {
                     note(Self.answerText(answer))
                 } else {
                     HStack(spacing: Sp.s2) {
-                        pill(t("Играть следом"), primary: true) { await act({ try await inbox.answer(i, .next) }) }
-                        pill(t("В очередь")) { await act({ try await inbox.answer(i, .queue) }) }
-                        pill(t("Не надо")) { await act({ try await inbox.answer(i, .no) }) }
+                        pill(t("Играть следом"), primary: true) { await answer(i, .next) }
+                        pill(t("В очередь")) { await answer(i, .queue) }
+                        pill(t("Не надо")) { await answer(i, .no) }
                     }.disabled(inbox.answering.contains(i.id))
                 }
             }
@@ -285,7 +335,21 @@ private struct UserProfileContent: View {
     @State private var relation: FriendRelation?
     @State private var profile: FriendProfile?
     @State private var profileOwner: String?
-    @State private var profileReads = 0
+    private struct Request: Equatable {
+        let username: String
+        let scope: FriendsStore.Scope
+        let likes: Audience
+        let stats: Audience
+        let offline: Bool
+    }
+    private var request: Request {
+        Request(username: username, scope: store.scope,
+                likes: Audience.of(SettingsStore.shared.value("privacy.likes")),
+                stats: Audience.of(SettingsStore.shared.value("privacy.stats")), offline: offline.isOn)
+    }
+    @State private var loaded: Request?
+    @State private var displayToken = UUID()
+    @State private var editing: Request?
     @State private var taste: ServerTaste?
     @State private var failed: String?
     @State private var busy = false
@@ -314,8 +378,10 @@ private struct UserProfileContent: View {
                     .padding(.top, 8)
                 if offline.isOn {
                     offlineContent
+                } else if loaded == request {
+                    profileContents
                 } else {
-                    onlineContent
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 100)
                 }
             }
             .padding(.horizontal, Sp.s4)
@@ -329,29 +395,35 @@ private struct UserProfileContent: View {
             }
         }
         .statusBarBackdrop(page: true)
-        .task(id: [username, RemoteLibraryScope.ownerKey, String(offline.isOn)]) { await load() }
+        .task(id: request) {
+            confirmBlock = false
+            confirmRemove = false
+            openedThread = nil
+            busy = false
+            editing = nil
+            await load()
+        }
         .navigationDestination(isPresented: Binding(get: { openedThread != nil }, set: { if !$0 { openedThread = nil } })) {
             if let id = openedThread { ThreadScreen(threadID: id).toolbar(.hidden, for: .navigationBar) }
         }
         .confirmationDialog(t("Убрать @{name} из друзей?", ["name": username]), isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button(t("Убрать"), role: .destructive) { Task { await run { try await store.remove(username) } } }
+            Button(t("Убрать"), role: .destructive) {
+                let approved = editing
+                Task { guard approved == request else { return }; await run { try await store.remove(username) } }
+            }
         }
         .confirmationDialog(t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", ["name": username]),
                             isPresented: $confirmBlock, titleVisibility: .visible) {
-            Button(t("Заблокировать"), role: .destructive) { Task { await run { try await store.block(username) } } }
+            Button(t("Заблокировать"), role: .destructive) {
+                let approved = editing
+                Task { guard approved == request else { return }; await run { try await store.block(username) } }
+            }
+        } message: {
+            Text(t("Если вы в одной комнате, ты выйдешь из неё. Если комнату создал ты, выйдет этот человек."))
         }
     }
 
-    @ViewBuilder private var offlineContent: some View {
-        Text(t("Нет доступа к сети: включён офлайн-режим")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
-        if profileOwner == RemoteLibraryScope.ownerKey, let taste, !taste.artists.isEmpty {
-            Text(t("Общие исполнители")).sonarFont(.sub)
-            artistShelf(Array(taste.artists.prefix(8)))
-        }
-        artistsSection
-    }
-
-    @ViewBuilder private var onlineContent: some View {
+    @ViewBuilder private var profileContents: some View {
         FriendAvatar(member: FriendMember(username: username, displayName: profile?.displayName ?? username,
                                           avatarURL: profile?.avatarURL), size: 96)
         HStack(spacing: 8) {
@@ -402,7 +474,14 @@ private struct UserProfileContent: View {
         if relation?.relation == .friend {
             Button {
                 Task {
-                    do { openedThread = try await DMStore.shared.open(username) } catch { router.say(error.localizedDescription) }
+                    let approved = loaded
+                    guard approved == request else { return }
+                    do {
+                        let id = try await DMStore.shared.open(username)
+                        if request == approved { openedThread = id }
+                    } catch {
+                        if request == approved && !(error is CancellationError) { router.say(error.localizedDescription) }
+                    }
                 }
             } label: {
                 Text(t("Написать")).sonarFont(.body, weight: .semibold)
@@ -410,7 +489,7 @@ private struct UserProfileContent: View {
                     .foregroundStyle(Theme.text).background(Theme.raised, in: Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.96))
-            if !offline.isOn { DuoMixButton(username: username, profile: profile) }
+            if !offline.isOn, let profile { DuoMixButton(username: username, profile: profile) }
         }
         if let mutual = relation?.mutual, mutual > 0 {
             Text(tn(mutual, "{n} общий друг", "{n} общих друга", "{n} общих друзей").replacingOccurrences(of: "{n}", with: "\(mutual)"))
@@ -421,7 +500,18 @@ private struct UserProfileContent: View {
                 Text(t("Схожесть")).sonarFont(.sub)
                 Text("\(taste.percent)%").sonarFont(.display).monospacedDigit()
                 if !taste.artists.isEmpty {
+                    Text(t("Общие исполнители")).sonarFont(.sub)
                     artistShelf(Array(taste.artists.prefix(8)))
+                }
+                if !taste.tracks.isEmpty {
+                    Text(t("Общие треки")).sonarFont(.sub)
+                    let songs = taste.songs
+                    ForEach(songs.indices, id: \.self) { i in
+                        TrackRow(track: songs[i], playing: engine.current?.ref == songs[i].ref) {
+                            guard request == loaded else { return }
+                            engine.play(songs, at: i, context: t("Общие треки"), tapped: true)
+                        }
+                    }
                 }
             }
             .padding(Sp.s4)
@@ -446,10 +536,19 @@ private struct UserProfileContent: View {
         playlistsSection
         artistsSection
         if let r = relation?.relation, r != .blocked, r != .me {
-            Button(t("Заблокировать")) { confirmBlock = true }
+            Button(t("Заблокировать")) { editing = request; confirmBlock = true }
                 .sonarFont(.small)
                 .foregroundStyle(Theme.danger)
         }
+    }
+
+    @ViewBuilder private var offlineContent: some View {
+        Text(t("Нет доступа к сети: включён офлайн-режим")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+        if profileOwner == RemoteLibraryScope.ownerKey, let taste, !taste.artists.isEmpty {
+            Text(t("Общие исполнители")).sonarFont(.sub)
+            artistShelf(Array(taste.artists.prefix(8)))
+        }
+        artistsSection
     }
 
     // MARK: разделы профиля — всё, что видно, нажимается (FIXES Э5в §1, NOT_AI №28)
@@ -556,47 +655,69 @@ private struct UserProfileContent: View {
     }
 
     private func loadMoreLikes() async {
-        guard !loadingLikes else { return }
+        guard !loadingLikes, loaded == request else { return }
+        let token = displayToken
         loadingLikes = true
-        defer { loadingLikes = false }
+        defer { if displayToken == token { loadingLikes = false } }
         do {
             let page = try await store.likes(username, after: nextLikes ?? liked.count)
+            guard loaded == request, token == displayToken else { return }
             let seen = Set(liked.map(\.ref))
             extraLikes += page.tracks.map(\.track).filter { !seen.contains($0.ref) }
             nextLikes = page.next
             likesExhausted = page.next == nil
         } catch {
-            router.say(error.localizedDescription)
+            guard loaded == request, token == displayToken else { return }
+            if let api = error as? APIError, [403, 404].contains(api.status) { await load() }
+            else { router.say(error.localizedDescription) }
         }
     }
 
     private func load() async {
-        profileReads &+= 1
-        let request = profileReads, owner = RemoteLibraryScope.ownerKey
-        @MainActor func current() -> Bool { request == profileReads && owner == RemoteLibraryScope.ownerKey && !Task.isCancelled }
-        guard !offline.isOn else { return }
-        profile = nil; taste = nil; relation = nil; profileOwner = nil; failed = nil
-        extraLikes = []; nextLikes = nil; likesExhausted = false
-        guard FriendsCore.validNick(username) else { failed = t("Такого пользователя нет"); return }
-        let loaded = await store.profile(username)
+        let start = request, token = UUID()
+        displayToken = token
+        loaded = nil
+        guard !start.offline else { return }
+        profileOwner = nil
+        profile = nil
+        failed = nil
+        relation = nil
+        taste = nil
+        extraLikes = []
+        loadingLikes = false
+        nextLikes = nil
+        likesExhausted = false
+        guard FriendsCore.validNick(username) else {
+            failed = t("Такого пользователя нет")
+            loaded = start
+            return
+        }
+        let owner = RemoteLibraryScope.ownerKey
+        func current() -> Bool {
+            !Task.isCancelled && start == request && displayToken == token && owner == RemoteLibraryScope.ownerKey
+        }
+        let result = await store.profile(username)
         guard current() else { return }
         do {
-            let relationship = try await store.relation(username)
+            let state = try await store.relation(username)
             guard current() else { return }
-            relation = relationship
-            if relationship.relation != .blocked { profileOwner = owner; profile = loaded }
-            failed = nil
-            let result = relationship.relation == .friend ? await store.taste(username) : nil
-            guard current() else { return }
-            taste = result
-        } catch {
-            if current() {
-                // Preserve the independently authorized public presentation, but never publish its
-                // artist shelf without a relationship decision or keep it in the offline snapshot.
-                profile = loaded
-                failed = error.localizedDescription
+            if state.relation == .friend, result != nil, start.likes != .nobody || start.stats != .nobody {
+                let match = await store.taste(username)
+                guard current() else { return }
+                taste = match?.visible(likes: start.likes, stats: start.stats)
             }
+            relation = state
+            if state.relation != .blocked {
+                profileOwner = owner
+                profile = result
+            }
+        } catch {
+            guard current() else { return }
+            // Без подтверждения отношений оставляем только разрешённую публичную карточку.
+            profile = result
+            failed = error.localizedDescription
         }
+        loaded = start
     }
 
     private func press(_ button: RelationButton) async {
@@ -604,20 +725,22 @@ private struct UserProfileContent: View {
         case .send?: await run { try await store.send(username) }
         case .cancel?: if let id = relation?.requestID { await run { try await store.decline(id) } }
         case .accept?: if let id = relation?.requestID { await run { try await store.accept(id) } }
-        case .remove?: confirmRemove = true
+        case .remove?: editing = request; confirmRemove = true
         case .unblock?: await run { try await store.unblock(username) }
         case nil: break
         }
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) async {
+        let start = request
+        guard start == loaded, !busy else { return }
         busy = true
-        defer { busy = false }
+        defer { if start == request { busy = false } }
         do {
             try await action()
-            await load()
+            if start == request { await load() }
         } catch {
-            router.say(error.localizedDescription)
+            if start == request, !(error is CancellationError) { router.say(error.localizedDescription) }
         }
     }
 }

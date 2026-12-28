@@ -8,6 +8,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.PartyLook
 import com.folzy.sonar.core.blend.PartyOrder
 import com.folzy.sonar.core.blend.PlanOpts
+import com.folzy.sonar.core.blend.playbackOptions
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.RoomContext
@@ -189,10 +190,8 @@ class BlendPartyStore(
     private fun score(current: String, next: BlendAnalysis): Double {
         val a = hub.peek(current) ?: return UNKNOWN_SCORE
         val s = engine.settings()
-        val opts = PlanOpts(
-            type = s.type, lengthSec = s.lengthSec, cutSec = s.cutSec, tempoTolPct = s.tempoTolPct, keyShift = s.keyShift,
+        val opts = s.playbackOptions(
             rateA = engine.rate, rateB = 1.0, linkedA = engine.pitchLinked, linkedB = engine.pitchLinked,
-            ratings = s.ratings,
         )
         if (opts != scoresFor) {
             scores.clear()

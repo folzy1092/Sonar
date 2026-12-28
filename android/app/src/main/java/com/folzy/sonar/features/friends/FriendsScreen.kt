@@ -381,6 +381,7 @@ private fun EventRow(
     val card = item.track
     val scope = rememberCoroutineScope()
     val menu = LocalTrackMenu.current
+    val missingCards by inbox.missing.collectAsState()
     var missing by rememberSaveable(item.id, card?.ref) { mutableStateOf(false) }
     var showNotice by remember(item.id, card?.ref) { mutableStateOf(false) }
     var looking by remember(item.id) { mutableStateOf(false) }
@@ -443,7 +444,7 @@ private fun EventRow(
                 horizontalArrangement = Arrangement.spacedBy(Sp.s2),
                 verticalArrangement = Arrangement.spacedBy(Sp.s2),
             ) {
-                if (!missing) {
+                if (!missing && item.target !in missingCards) {
                     FriendPill(t("Играть следом"), primary = true, enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Next, ::unavailable) })
                     FriendPill(t("В очередь"), enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Queue, ::unavailable) })
                 }

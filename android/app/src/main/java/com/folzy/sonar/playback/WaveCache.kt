@@ -64,6 +64,9 @@ class WaveCache(
 
     fun localCover(url: String): File? = store.localCover(url)
 
+    /** Дождаться индекса на IO до восстановления локальной очереди. */
+    internal fun load() = store.load()
+
     /** Трек в кэше волны (для фильтров офлайна). */
     fun has(ref: String): Boolean = store.isDownloaded(ref)
 

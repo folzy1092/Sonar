@@ -305,13 +305,16 @@ struct RootView: View {
             }
         }
         .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+            router.clearNotice()
+            FriendsStore.shared.reset()
+            DMStore.shared.resetIfOtherAccount()
             InboxStore.shared.resetIfOtherAccount()
             Task { await InboxStore.shared.load() }
         }
         .onChange(of: InboxStore.shared.toast?.id) { _, _ in
             // реакция друга на мой трек (PACK_2 §12) — тостом; выключается «Реакции друзей на твой трек»
             if let item = InboxStore.shared.toast {
-                router.say(InboxCore.reactionText(item))
+                router.say(InboxCore.reactionText(item), social: item.from.username)
                 InboxStore.shared.toast = nil
             }
         }

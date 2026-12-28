@@ -1,6 +1,7 @@
 // Испанский словарь (free-test): режим «Тестировать как бесплатный пользователь» и основание доступа
 // (`lib/access.ts`, `pages/settings/AccessCard.svelte`, `app/FreeTestChip.svelte`). Ключ — русская строка интерфейса.
 export default {
+  "Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.": "La prueba de Free admite 500 canciones favoritas. Quita algunas o desactiva la prueba.",
   "Оплаченная подписка": "Suscripción pagada",
   "Место в подписке": "Plaza en una suscripción",
   "Режим тестирования Free": "Modo de prueba Free",

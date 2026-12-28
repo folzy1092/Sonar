@@ -15,6 +15,8 @@ import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.blend.BlendVocalSnapshot
 import com.folzy.sonar.core.flags.FeatureFlags
 import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.ServiceRegistry
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.blend.BlendAnalysisHub
@@ -117,11 +119,14 @@ internal class ServiceDeckHost(
     ): Boolean {
         if (!service.canPrepareNext()) return false
         val player = deck as? BlendPlayerDeck ?: return false
+        val pin = SonarApp.library.source(track.ref)
         val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
         val raw = resolveForPreload(resolver, track) ?: return false
+        if (stale() || pin != SonarApp.library.source(track.ref)) return false
         val source = withStitch(track, raw, fresh = false)
         val cover = AppLocalSources.coverOffMain(track)
-        if (stale() || !service.canPrepareNext()) return false
+        if (stale() || !service.canPrepareNext() || pin != SonarApp.library.source(track.ref) ||
+            OfflineFlag.isOn && !source.url.startsWith("file:")) return false
         beforeMount()
         if (stale() || !service.canPrepareNext()) return false
         player.load(service.mediaWithSignal(track, source, cover), startMs)
@@ -143,6 +148,9 @@ internal class ServiceDeckHost(
     /** Со сведением SoundCloud играет склеенный файл (`BlendStitchCache`), если он есть: сеть и локальные файлы — как были. */
     suspend fun withStitch(track: Track, source: StreamSource, fresh: Boolean): StreamSource {
         if (service.inRoom || !blendOn || !source.url.startsWith("http")) return source
+        // Склейка исходного SoundCloud не заменяет явно выбранный другой сервис.
+        val pin = SonarApp.library.source(track.ref)
+        if (pin != null && pin != ServiceRegistry.serviceOf(track.ref)) return source
         val file = withContext(Dispatchers.IO) { stitches.localFile(track.ref, touch = true) }
         return BlendStitchPlan.source(track.ref, blendOn = true, fresh = fresh, stitched = file) ?: source
     }

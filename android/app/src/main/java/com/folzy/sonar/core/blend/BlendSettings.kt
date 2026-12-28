@@ -24,6 +24,16 @@ data class BlendSettings(
     }
 }
 
+/** Телефон держит темп A. Один договор для действующих дек, оценки кандидатов и расчёта времени сета. */
+internal fun BlendSettings.playbackOptions(
+    rateA: Double, rateB: Double, linkedA: Boolean, linkedB: Boolean,
+    vocalsA: BlendVocalTiming? = null, vocalsB: BlendVocalTiming? = null,
+) = PlanOpts(
+    type = type, lengthSec = lengthSec, cutSec = cutSec, tempoTolPct = tempoTolPct, keyShift = keyShift,
+    rateA = rateA, rateB = rateB, linkedA = linkedA, linkedB = linkedB,
+    ratings = ratings, timing = timing, vocalsA = vocalsA, vocalsB = vocalsB, heldTempo = true,
+)
+
 /** Имена ключей настроек (docs/SETTINGS.md). */
 object BlendKeyNames {
     const val ENABLED = "audio.blend"

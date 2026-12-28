@@ -1205,6 +1205,13 @@ pub async fn reupload_view(
   Ok(lyrics::display::reupload_view(&lyrics::rules::current(), &track_ref, &artist, &title))
 }
 
+/// Варианты доступны по запросу пользователя. Сам выбор хранится локально в его профиле.
+#[tauri::command]
+pub async fn lyrics_editions(core: State<'_, Arc<Core>>, track: Track) -> Res<Vec<lyrics::lrclib::Edition>> {
+  crate::offline::guard()?;
+  lyrics::lrclib::alternatives(&core.http(), &lyrics::Meta::of(&track)).await.map_err(err)
+}
+
 /// Аннотации Genius к тексту трека (строки фрагмента + пояснение). Нет на Genius — пустой список.
 #[tauri::command]
 pub async fn lyrics_annotations(core: State<'_, Arc<Core>>, track: Track) -> Res<Vec<lyrics::genius::Annotation>> {

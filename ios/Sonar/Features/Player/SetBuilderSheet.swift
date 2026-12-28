@@ -16,7 +16,7 @@ struct SetBuilderSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
 
-    private var store: BlendSetStore { .shared }
+    var store: BlendSetStore = .shared
     private var inlineActions: Bool { typeSize.isAccessibilitySize || heightClass == .compact }
 
     var body: some View {
@@ -46,7 +46,7 @@ struct SetBuilderSheet: View {
                     .disabled(draggingEnergy)
                     content
                     if session.archive != nil {
-                        SetVersionsPanel(session: session, currentSource: currentSource, dragging: draggingEnergy)
+                        SetVersionsPanel(session: session, currentSource: currentSource, dragging: draggingEnergy, store: store)
                     }
                     if inlineActions { actions }
                     if let result = store.draft.visible, !result.rows.isEmpty { order(result) }

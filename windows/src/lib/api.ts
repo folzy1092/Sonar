@@ -7,6 +7,7 @@ import { importScopeEpoch, libraryStamp } from './import-scope'
 import { settings } from './settings.svelte'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
+import type { Edition } from '../lyrics/core/edition'
 import type { LyricsSnapshot } from '../lyrics/core/types'
 import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
@@ -792,6 +793,7 @@ export const api = {
   lyricsTranslate: (lines: string[], to: string) => call<{ lines: string[]; source: string }>('lyrics_translate', { lines, to }),
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),
+  lyricsEditions: (track: Track) => call<Edition[]>('lyrics_editions', { track }),
   lyricsOffset: (trackRef: string) => call<number>('lyrics_offset', { trackRef }),
   /** Перезалив: настоящий артист и чистое название для показа или `null` (`lyrics/display.rs`). */
   reuploadView: (trackRef: string, artist: string, title: string) =>

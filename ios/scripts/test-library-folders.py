@@ -56,6 +56,7 @@ enum ReleaseMemory {
     var values = [String: SettingValue]()
     var storedValues: [String:SettingValue] { values }
     var serverRevision = 0
+    var roomVisibilityRevision: UInt64? = 0
     init(storage: UserDefaults, owner: @escaping @MainActor () -> String) {
         self.storage = storage
         self.owner = owner

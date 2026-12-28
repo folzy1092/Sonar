@@ -158,13 +158,32 @@ final class InboxStore {
     private var pageAfter: InboxItem?
     /// Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю, без тостов).
     private var primed = false
+    private var checking = Set<String>()
+
+    func clearPeer(_ peer: String) {
+        resetIfOtherAccount()
+        checking.insert(peer)
+        loading = nil
+        pageAfter = nil
+        primed = false
+        let ids = items.filter { FriendsCore.cleanNick($0.from.username) == peer }.map(\.id)
+        answering.subtract(ids)
+        items = items.filter { FriendsCore.cleanNick($0.from.username) != peer }
+        sent = sent.filter { FriendsCore.cleanNick($0.key) != peer }
+        if let toast, FriendsCore.cleanNick(toast.from.username) == peer { self.toast = nil }
+    }
     /// Предложения, на которые ответ уже ушёл: второй тап не ставит трек в очередь ещё раз.
     private(set) var answering: Set<String> = []
     @ObservationIgnored private var poller: Task<Void, Never>?
 
     static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
+    @ObservationIgnored private let overrideClient: APIClient?
+
+    init(client: APIClient? = nil) { overrideClient = client }
+
     private var client: APIClient? {
+        if let overrideClient, !OfflineFlag.isOn { return overrideClient }
         guard !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken else { return nil }
         return APIClient(base: base, token: token)
     }
@@ -217,6 +236,7 @@ final class InboxStore {
         primed = false
         pageAfter = nil
         answering = []
+        checking = []
     }
 
     private struct ListBody: Decodable { var items: [InboxItem] }
@@ -262,6 +282,11 @@ final class InboxStore {
     /// Живое событие `inbox.item` (из WS сообщений).
     func receive(_ item: InboxItem) {
         resetIfOtherAccount()
+        if checking.contains(FriendsCore.cleanNick(item.from.username)) {
+            // Запоздалое событие сокета нельзя принять после смены прав. Проверяем через /inbox.
+            Task { await load() }
+            return
+        }
         let known = items.contains { $0.id == item.id }
         items = InboxCore.merge(items, [item])
         if !known, item.kind == "reaction", item.readAt == nil, SettingsStore.shared.bool(Self.notifyKey) { toast = item }

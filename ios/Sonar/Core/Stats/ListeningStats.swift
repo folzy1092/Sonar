@@ -233,6 +233,9 @@ enum StatsEngine {
 /// обе записи остаются видимыми, а общая часть попадает в длительность один раз.
 enum ListeningCalendar {
     struct Event: Sendable {
+        let index: Int
+        let corrected: Bool
+        let excluded: Bool
         let ref: String
         let start: Date
         let end: Date
@@ -261,6 +264,7 @@ enum ListeningCalendar {
     }
     struct Report: Sendable {
         var month: [Date: Int] = [:]
+        var period: [Date: Int] = [:]
         var sessions: [Session] = []
         var samples: [Sample] = []
         var returns: [Return] = []
@@ -309,6 +313,7 @@ enum ListeningCalendar {
         func shifted(_ date: Date, _ amount: Int) -> Date {
             calendar.startOfDay(for: calendar.date(byAdding: .day, value: amount, to: date) ?? date)
         }
+        let first = shifted(day, 1 - days)
         var report = Report()
         var date = month.start
         while date < month.end {
@@ -319,7 +324,7 @@ enum ListeningCalendar {
         }
         var covered = Date.distantPast
         for item in intervals(rows, estimates: true) {
-            var cursor = max(month.start, item.span.start)
+            var cursor = max(min(first, month.start), item.span.start)
             let end = min(now, month.end, item.span.end)
             while cursor < end {
                 let key = calendar.startOfDay(for: cursor)
@@ -327,7 +332,8 @@ enum ListeningCalendar {
                 guard stop > cursor else { break }
                 let added = ms(stop, after: max(covered, cursor))
                 covered = max(covered, stop)
-                report.month[key, default: 0] += added
+                if key >= month.start { report.month[key, default: 0] += added }
+                if key >= first && key <= day { report.period[key, default: 0] += added }
                 if key == day {
                     if cursor.timeIntervalSince(report.sessions.last?.end ?? .distantPast) >= 1800 {
                         report.sessions.append(Session(start: cursor, end: stop))
@@ -335,7 +341,8 @@ enum ListeningCalendar {
                     let i = report.sessions.count - 1
                     report.sessions[i].end = max(report.sessions[i].end, stop)
                     report.sessions[i].ms += added
-                    let event = Event(ref: rows[item.index].ref, start: cursor, end: stop,
+                    let event = Event(index: item.index, corrected: rows[item.index].correctedMs != nil,
+                                      excluded: rows[item.index].excluded == true, ref: rows[item.index].ref, start: cursor, end: stop,
                                       overlap: ms(stop, after: cursor) - added, estimated: item.estimated)
                     report.sessions[i].events.append(event)
                 }
@@ -343,7 +350,6 @@ enum ListeningCalendar {
             }
         }
 
-        let first = shifted(day, 1 - days)
         let previous = shifted(first, -days)
         report.samples = [Sample(first: previous, last: shifted(first, -1)), Sample(first: first, last: day)]
         var seen = Set<String>()

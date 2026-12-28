@@ -47,7 +47,13 @@ extension RateReturnDeck {
 final class BlendRateReturn {
     /// Через сколько секунд после конца перехода (`hold(false)`) идёт шаг к цели: A уже затих и отпущен
     /// (`BlendController.aRestSec`), момент передачи дека не трогаем.
-    static let delaySec = 2.0
+    nonisolated static let delaySec = 2.0
+    /// На рендере скорость B возвращается в settleRender сразу. У AVPlayer
+    /// при заметной разнице — одним шагом после задержки BlendRateReturn.
+    nonisolated static func returnDelay(held: Double, target: Double, direct: Bool) -> Double {
+        direct || same(Float(held), Float(target)) ? 0 : delaySec
+    }
+
     /// Как часто смотреть, пошёл ли свежий PCM после записи.
     static let pollSec = 0.02
     static let pcmTimeout = 0.6

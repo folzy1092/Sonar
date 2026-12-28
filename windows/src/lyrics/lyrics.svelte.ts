@@ -18,6 +18,7 @@ import { LyricsLookup, sameTexts } from './core/lookup'
 import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
 import { account } from '../lib/account.svelte'
 import { accountKeyOf } from '../player/snapshot'
+import { readEdition, saveEdition, type Edition } from './core/edition'
 import { align, alignmentKey, fit, readAlignment, writeAlignment, type Alignment } from './core/drift'
 import { settings } from '../lib/settings.svelte'
 
@@ -58,6 +59,9 @@ class LyricsStore {
   ref = $state<string | null>(null)
   private original = $state.raw<Lyrics | null>(null)
   private owner = $derived(accountKeyOf(account))
+  private loadedOwner: string | null = null
+  manual = $state.raw<Edition | null>(null)
+  editionOwner = $derived(this.owner && this.ref === player.current?.ref ? this.owner : null)
   private driftRevision = $state(0)
   driftKey = $derived(alignmentKey(this.owner, this.ref, this.original))
   private pair = $derived.by(() => {
@@ -186,6 +190,7 @@ class LyricsStore {
       $effect(() => { this.syncProfileSettings() })
       $effect(() => {
         const t = player.current
+        void this.owner
         untrack(() => void this.loadFor(t))
       })
       $effect(() => {
@@ -196,7 +201,8 @@ class LyricsStore {
         this.nextVocals = undefined
         if (!next || !player.current) return
         let current = true
-        untrack(() => void Promise.all([this.fetch(next), api.lyricsOffset(next.ref).catch(() => 0)])
+        const chosen = readEdition(owner, next.ref)
+        untrack(() => void Promise.all([chosen?.lyrics ?? this.fetch(next), api.lyricsOffset(next.ref).catch(() => 0)])
           .then(([data, offset]) => {
             if (!current) return
             const corrected = data && align(data, readAlignment(alignmentKey(owner, next.ref, data)))
@@ -235,7 +241,7 @@ class LyricsStore {
   private upgrade(ref: string, snapshot: LyricsSnapshot) {
     const l = this.lookup.accept(ref, snapshot)
     const track = player.current
-    if (l && this.ref === ref && track?.ref === ref) this.present(track, l)
+    if (l && !this.manual && this.ref === ref && track?.ref === ref) this.present(track, l)
   }
 
   private clearAttachments() {
@@ -260,12 +266,37 @@ class LyricsStore {
     if (this.translateOn || this.translitOn) void this.translate(true)
   }
 
+  chooseEdition(edition: Edition | null, ref: string, owner: string) {
+    const track = player.current
+    if (!track || track.ref !== ref || this.ref !== ref || this.owner !== owner) return false
+    if (!saveEdition(owner, ref, edition)) {
+      toast.show(t('Не удалось сохранить'))
+      return false
+    }
+    this.loadEpoch++
+    this.resetCheck()
+    this.manual = edition
+    this.loadedOwner = owner
+    this.presented = null
+    if (edition) this.present(track, edition.lyrics)
+    else {
+      this.data = null
+      this.clearAttachments()
+      this.status = 'idle'
+      void this.loadFor(track)
+    }
+    return true
+  }
+
   private async loadFor(track: Track | null, refresh = false) {
     const ref = track?.ref ?? null
-    if (ref === this.ref && !refresh && this.status !== 'idle') return
+    const changed = this.ref !== ref || this.owner !== this.loadedOwner
+    if (!changed && !refresh && this.status !== 'idle') return
     const token = ++this.loadEpoch
     this.lookupFailed = false
-    if (this.ref !== ref) {
+    if (changed) {
+      this.loadedOwner = this.owner
+      this.manual = ref ? readEdition(this.owner, ref) : null
       this.offsetEpoch += 1
       if (!refresh) this.resetCheck()
       this.ref = ref
@@ -283,6 +314,10 @@ class LyricsStore {
     }
     if (!track || ref === null) return
 
+    if (this.manual) {
+      this.present(track, this.manual.lyrics)
+      return
+    }
     const retained = this.lookup.cached(ref)
     if (retained) this.present(track, retained)
     else if (!this.data) this.status = 'loading'
@@ -403,7 +438,7 @@ class LyricsStore {
 
   /** Перевод с сервера Sonar; null — сервер недоступен (не вошли, выключен, сеть), `same` — переводить нечего. */
   private async fromServer(ref: string, to: string, texts: string[]) {
-    if (this.serverOff || !account.signedIn || !isTauri) return null
+    if (this.manual || this.serverOff || !account.signedIn || !isTauri) return null
     const { sent, at } = compact(texts)
     if (!sent.length) return null
     try {
@@ -429,7 +464,7 @@ class LyricsStore {
     this.checkResult = null
   }
 
-  readonly retryDisabled = $derived(!this.canCheck || this.checking ||
+  readonly retryDisabled = $derived(!!this.manual || !this.canCheck || this.checking ||
     (this.hasText && !!this.checkResult && this.checkResult !== 'error'))
 
   async reload() {

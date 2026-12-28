@@ -531,6 +531,31 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun sharedCoversReadOncePerIndexLoadEvenWhenMissing() {
+        val folder = File(directory, DownloadStore.COVERS_DIR).apply { mkdirs() }
+        val albums = List(6) { DownloadStore.coverName("https://covers.invalid/studio-$it.jpg") }
+        val rows = List(2000) { albums[(it % 48) / 8] }
+        albums.forEach { File(folder, it).writeText("cover") }
+        var probes = 0
+        fun exists(name: String) = File(folder, name).exists().also { probes++ }
+        val before = rows.filter(::exists).toSet()
+        assertEquals(2000, probes)
+        probes = 0
+        assertEquals(before, DownloadStore.existingCovers(rows.asSequence(), ::exists))
+        assertEquals(6, probes)
+
+        val lost = File(folder, albums.first())
+        assertTrue(lost.delete())
+        probes = 0
+        assertEquals(before - albums.first(), DownloadStore.existingCovers(rows.asSequence(), ::exists))
+        assertEquals(6, probes)
+        lost.writeText("restored")
+        probes = 0
+        assertEquals(before, DownloadStore.existingCovers(rows.asSequence(), ::exists))
+        assertEquals(6, probes)
+    }
+
+    @Test
     fun coversCanBeOff() {
         val store = store(FakeFetcher(), fetchesCovers = false)
         store.download(track("sc:1", cover = "https://example.com/cover.jpg"))

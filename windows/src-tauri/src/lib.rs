@@ -489,6 +489,7 @@ pub fn run() {
       artist_graph::artist_cluster_tracks,
       artist_graph::follows::artist_graph_refresh,
       commands::lyrics,
+      commands::lyrics_editions,
       commands::lyrics_offset,
       commands::lyrics_annotations,
       commands::reupload_view,

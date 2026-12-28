@@ -8,6 +8,10 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.async
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -31,6 +35,9 @@ import org.junit.Test
 class MusicCoreFallbackTest {
     private lateinit var server: MockWebServer
     private val paths = CopyOnWriteArrayList<String>()
+    private val waiting = CountDownLatch(1)
+    private val release = CountDownLatch(1)
+    @Volatile private var delayLink = false
     private val secrets = InMemorySecretStore()
 
     @Volatile
@@ -54,6 +61,10 @@ class MusicCoreFallbackTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.url.encodedPath
                     paths += path
+                    if (path == "/dl" && delayLink) {
+                        waiting.countDown()
+                        release.await(15, TimeUnit.SECONDS)
+                    }
                     return route(path)
                 }
             }
@@ -63,6 +74,7 @@ class MusicCoreFallbackTest {
 
     @After
     fun stop() {
+        release.countDown()
         server.close()
     }
 
@@ -187,6 +199,30 @@ class MusicCoreFallbackTest {
         scTrackStatus = 500
         val played = core().playable(song)
         assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Failed, YM_77_URL), played.via)
+    }
+
+    @Test
+    fun oldExpiredLinkNeverReplacesNewManualSelection() = runBlocking<Unit> {
+        val player = core()
+        delayLink = true
+        val pin = AtomicReference(ServiceID.Ym)
+        val old = async(Dispatchers.Default) {
+            player.playable(song, fresh = true, pin = ServiceID.Ym, routeCurrent = { pin.get() == ServiceID.Ym })
+        }
+        try {
+            assertTrue(waiting.await(12, TimeUnit.SECONDS))
+            pin.set(ServiceID.Sc)
+            val current = player.playable(song, pin = pin.get())
+            assertNull(current.via)
+            assertEquals("AAC 160 · SoundCloud", current.source.quality)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(ServiceID.Ym, old.await().via?.service)
+        assertNull(player.fallbackState.route(song.ref))
+        assertEquals(ServiceID.Sc, pin.get())
+        assertEquals(1, count("/dl"))
+        assertEquals(1, count("/v2/media/9"))
     }
 
     @Test

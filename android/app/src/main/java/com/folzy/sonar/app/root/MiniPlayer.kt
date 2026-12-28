@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -92,9 +93,11 @@ data class MiniPlayerState(
     val roomReturn: MiniRoomReturn? = null,
     val trackRef: String? = null,
     val nextTitle: String? = null,
+    val showPauseNote: Boolean = false,
 ) {
     internal fun withRoom(controls: RoomControls) = copy(
         artist = controls.pauseNote ?: artist,
+        showPauseNote = controls.pauseNote != null,
         isPlaying = controls.playing,
         toggleLabel = controls.toggleLabel,
         canToggle = controls.canToggle,
@@ -135,6 +138,7 @@ internal fun projectMiniPlayer(
     return MiniPlayerState(
         title = track?.title?.takeIf { it.isNotBlank() } ?: t("Комната"),
         artist = controls.pauseNote.orEmpty(),
+        showPauseNote = true,
         isPlaying = false,
         isLiked = false,
         progress = { 0f },
@@ -216,6 +220,10 @@ fun MiniPlayer(
     }
     BoxWithConstraints(modifier = modifier) {
         val radius = MobileLook.radius(style.corners, maxHeight.value).dp
+        // Высота капсулы задана нижней панелью. Обеим строкам нужно место над полоской прогресса.
+        val oneLine = with(LocalDensity.current) {
+            18.sp.toDp() + 16.sp.toDp() + 1.dp > maxHeight - (ProgressBottom + ProgressHeight) * 2
+        }
         val shape = RoundedCornerShape(radius)
         val padStart = if (compact) PadStartCompact else PadStartExpanded
         val gap = if (compact) GapCompact else GapExpanded
@@ -248,7 +256,13 @@ fun MiniPlayer(
                     }
                     Spacer(Modifier.width(gap))
                 }
-                Column(Modifier.weight(1f)) {
+                if (oneLine) {
+                    val subtitle = state.remoteName?.let { t("Играет на {name}", mapOf("name" to it)) } ?: state.artist
+                    val parts = if (state.remoteName != null || state.showPauseNote) listOf(subtitle, state.title)
+                        else listOf(state.title, subtitle)
+                    Text(parts.filter { it.isNotBlank() }.joinToString(" · "), modifier = Modifier.weight(1f),
+                        style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else Column(Modifier.weight(1f)) {
                     Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (state.remoteName != null) {
                         Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -262,7 +276,7 @@ fun MiniPlayer(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    } else if (state.nextTitle != null && ChromeOption.Preview.observe()) {
+                    } else if (!state.showPauseNote && state.nextTitle != null && ChromeOption.Preview.observe()) {
                         Text(t("Далее") + ": " + state.nextTitle, style = ArtistStyle, color = PlayerMatteSecondary,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     } else {

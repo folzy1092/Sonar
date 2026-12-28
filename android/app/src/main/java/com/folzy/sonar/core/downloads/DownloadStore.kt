@@ -288,7 +288,7 @@ class DownloadStore(
                 val year = entry.releaseYear?.takeIf { it in 1000..9999 }
                 if (year == null) entry else entry.copy(track = entry.track.copy(releaseYear = year))
             }
-            val covers = present.mapNotNull { it.cover }.filter { File(coversDirectory, it).exists() }
+            val covers = existingCovers(present.asSequence().mapNotNull { it.cover }) { File(coversDirectory, it).exists() }
             synchronized(lock) {
                 downloadedList = present.map { it.track }
                 for (entry in present) entries.putIfAbsent(entry.track.ref, entry)
@@ -854,6 +854,10 @@ class DownloadStore(
         private const val PROGRESS_STEP = 0.01
         private val FNV_OFFSET = 0xcbf29ce484222325uL.toLong()
         private const val FNV_PRIME = 0x100000001b3L
+
+        /** В списке часто сотни записей одного альбома. Проверяем каждый путь один раз при чтении индекса. */
+        internal fun existingCovers(names: Sequence<String>, exists: (String) -> Boolean): Set<String> =
+            names.toHashSet().apply { removeAll { !exists(it) } }
 
         /** Имя файла обложки: FNV-1a от адреса без размера — у треков одного альбома совпадает. */
         fun coverName(url: String): String {

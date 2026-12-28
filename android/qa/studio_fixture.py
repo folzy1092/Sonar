@@ -2,8 +2,8 @@
 """Локальная библиотека для нового, изолированного AVD SonarStudio*. Без аккаунта и без сети."""
 import argparse
 import html
-import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess as sp
@@ -89,6 +89,29 @@ def make_fixture(root, *, blend90=False):
                                         '<boolean name="audio.blend" value="true"/></map>', encoding='utf-8')
 
 
+def make_long_fixture(root):
+    """V03/V08. Настоящий длинный список и короткая очередь из тех же локальных записей."""
+    make_fixture(root, blend90=True)
+    folder = root / 'files/Downloads'
+    index = folder / 'downloads.json'
+    originals = json.loads(index.read_text(encoding='utf-8'))
+    entries = originals.copy()
+    for number in range(len(originals) + 1, 2001):
+        source = originals[(number - 1) % len(originals)]
+        filename = f'sc_studio{number}.m4a'
+        # На хосте храним сигнал один раз. На AVD у каждой записи будет отдельный файл.
+        os.link(folder / source['file'], folder / filename)
+        track = dict(source['track'], ref=f'sc:studio{number}', title=f"{number} · {source['track']['title']}")
+        entries.append(dict(source, track=track, file=filename))
+    write_json(index, entries)
+    path = root / 'files/collections.json'
+    library = json.loads(path.read_text(encoding='utf-8'))
+    library['playlists'].append(dict(id='studio-long', name='Studio 2000', tracks=[e['track'] for e in entries],
+                                     created_at=STAMP + 1, updated_at=STAMP + 1))
+    write_json(path, library)
+    return 'Studio 90 + Studio 2000'
+
+
 def studio_emulator(serial, shell):
     if not re.fullmatch('emulator-[0-9]+', serial):
         return False
@@ -100,8 +123,8 @@ def studio_emulator(serial, shell):
 
 
 def install(serial, *, blend90=False, prepare=None):
-    def adb(*args, data=None):
-        return sp.run(['adb', '-s', serial, *args], check=True, input=data, stdout=sp.PIPE).stdout.decode().strip()
+    def adb(*args):
+        return sp.run(['adb', '-s', serial, *args], check=True, stdout=sp.PIPE).stdout.decode().strip()
 
     def check_empty():
         if not studio_emulator(serial, lambda *args: adb('shell', *args)):
@@ -130,13 +153,16 @@ def install(serial, *, blend90=False, prepare=None):
             info.uname = info.gname = ''
             return info
 
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as archive:
-            for directory in ('files', 'shared_prefs'):
-                archive.add(root / directory, arcname=directory, filter=app_owner)
+        # run-as не может создавать жёсткие ссылки. Не держим 2000 сигналов в памяти.
         check_empty()
-        # exec-in завершает процесс на хосте раньше распаковки. shell -T ждёт код возврата tar.
-        adb('shell', '-T', 'run-as', APP, 'tar', 'xf', '-', data=buf.getvalue())
+        with sp.Popen(['adb', '-s', serial, 'shell', '-T', 'run-as', APP, 'tar', 'xf', '-'],
+                      stdin=sp.PIPE) as pipe:
+            with tarfile.open(fileobj=pipe.stdin, mode='w|', format=tarfile.USTAR_FORMAT, dereference=True) as archive:
+                for directory in ('files', 'shared_prefs'):
+                    archive.add(root / directory, arcname=directory, filter=app_owner)
+            pipe.stdin.close()
+            if pipe.wait():
+                raise SystemExit('Не удалось установить тестовые записи')
         installed = adb('shell', 'run-as', APP, 'find', 'files', 'shared_prefs', '-type', 'f')
         expected = {path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()}
         if not expected.issubset(installed.splitlines()):
@@ -148,6 +174,8 @@ def install(serial, *, blend90=False, prepare=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial', help='adb serial, например emulator-5554')
-    parser.add_argument('--blend-90', action='store_true', help='Плейлист из трёх 90-секундных треков для двух переходов Blend')
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument('--long-list', action='store_true', help='2 000 записей на 48 сигналах и короткая очередь для проверки восстановления')
+    kind.add_argument('--blend-90', action='store_true', help='Плейлист из трёх 90-секундных треков для двух переходов Blend')
     args = parser.parse_args()
-    install(args.serial, blend90=args.blend_90)
+    install(args.serial, blend90=args.blend_90, prepare=make_long_fixture if args.long_list else None)

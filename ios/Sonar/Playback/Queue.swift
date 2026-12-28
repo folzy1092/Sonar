@@ -59,6 +59,20 @@ struct QueueUpcomingSelection: Hashable {
         trackIndex = order[pos + 1 + offset]
     }
 
+    /// У List и фокуса один ключ. После вставки или удаления соседей
+    /// меняется только позиция, даже когда у записей одинаковые ref.
+    struct Row: Identifiable {
+        let id: QueueUpcomingSelection
+        let offset: Int
+    }
+
+    static func rows(queue: Int, order: [Int], pos: Int) -> [Row] {
+        guard order.indices.contains(pos) else { return [] }
+        return (0..<(order.count - pos - 1)).compactMap { offset in
+            Self(queue: queue, order: order, pos: pos, offset: offset).map { Row(id: $0, offset: offset) }
+        }
+    }
+
     func offset(queue currentQueue: Int, order: [Int], pos: Int) -> Int? {
         guard queue == currentQueue, order.indices.contains(pos),
               let at = order[(pos + 1)...].firstIndex(of: trackIndex) else { return nil }

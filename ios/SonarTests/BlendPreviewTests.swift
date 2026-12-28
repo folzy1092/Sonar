@@ -233,6 +233,30 @@ extension BlendPreviewTests {
 }
 
 extension BlendPreviewTests {
+    func testSyncUsesHeldTempoThroughLastMarkerThenActualDeckReturn() throws {
+        let value = tool(.bass) { $0.sync = true; $0.tempoB = 126 }
+        let clip = try XCTUnwrap(value.clip(nil))
+        XCTAssertEqual(clip.frames, 43 * TransitionClip.rate)
+        let end = clip.points[clip.points.count - 2]
+        XCTAssertEqual(end.frame, 28 * TransitionClip.rate)
+        XCTAssertEqual(end.firstMs, 100_000, accuracy: 0.001)
+        XCTAssertEqual(end.secondMs, value.plan.inMs + 16_000, accuracy: 0.001)
+        let change = try XCTUnwrap(clip.returnPoint)
+        XCTAssertEqual(change.frame, 30 * TransitionClip.rate)
+        XCTAssertEqual(change.secondMs, end.secondMs + 2000, accuracy: 0.001)
+        XCTAssertEqual(clip.playbackPoints.dropLast().last?.frame, change.frame)
+        XCTAssertEqual(try XCTUnwrap(clip.points.last).secondMs, change.secondMs + 13_650, accuracy: 0.001)
+        let edited = try XCTUnwrap(value.clip(marks))
+        XCTAssertEqual(edited.frames, 42 * TransitionClip.rate)
+        XCTAssertEqual(try XCTUnwrap(BlendPreviewLanes(value, marks: marks, a: nil, b: nil)).seconds, 15)
+        var direct = value
+        direct.directReturn = true
+        let rendered = try XCTUnwrap(direct.clip(nil))
+        XCTAssertNil(rendered.returnPoint)
+        XCTAssertEqual(try XCTUnwrap(rendered.points.last).secondMs, end.secondMs + 15_750, accuracy: 0.001)
+        XCTAssertNil(try XCTUnwrap(tool(.bass) { $0.tempoB = 120.1 }.clip(nil)).returnPoint)
+    }
+
     func testIndependentDeckAtNinetyBpmFinishesAtTheFourthBarOfA() throws {
         let a = BlendFixtures.track("A", bpm: 120)
         let b = BlendFixtures.track("B", bpm: 90)

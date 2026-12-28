@@ -228,11 +228,12 @@ pub fn parse_lrc(text: &str, track_len: f64) -> Vec<Line> {
       _ => (None, value),
     };
     let (body, words) = parse_words(value, shift, line_t);
+    // Первое слово может вступить позже строки, в том числе на повторе.
+    let base = (line_t - shift).max(0.0);
     for t in times {
       let time = (t - shift).max(0.0);
       // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
       let words = words.as_ref().map(|ws| {
-        let base = ws.first().map(|w| w.time).unwrap_or(time);
         ws.iter().map(|w| Word { time: time + (w.time - base).max(0.0), ..w.clone() }).collect::<Vec<_>>()
       });
       lines.push(Line {
@@ -259,9 +260,14 @@ pub fn parse_lrc(text: &str, track_len: f64) -> Vec<Line> {
 
 fn fill_durations(lines: &mut [Line], track_len: f64) {
   let n = lines.len();
+  let mut next_line = 0;
   for i in 0..n {
-    let end = if i + 1 < n {
-      lines[i + 1].time
+    // Одновременные партии заканчиваются на следующей отличающейся метке.
+    while next_line < n && lines[next_line].time == lines[i].time {
+      next_line += 1;
+    }
+    let end = if next_line < n {
+      lines[next_line].time
     } else if track_len > lines[i].time {
       (lines[i].time + LAST_LINE_MAX).min(track_len)
     } else {
@@ -457,6 +463,17 @@ mod tests {
     let times: Vec<f64> = l.iter().map(|x| x.time).collect();
     assert_eq!(times, vec![1.5, 4.5, 9.5]);
     assert!((l[2].duration - 10.0).abs() < 1e-9); // трек неизвестен — 10 с
+  }
+
+  #[test]
+  fn lrc_keeps_delayed_words_on_repeats_and_overlapping_voices() {
+    let l = parse_lrc("[offset:500]\n[00:10.00][00:25.00]v1: <00:14.00>A <00:18.00>B\n[00:10.00]v2: C\n[00:10.00]bg: D\n[00:20.00]E", 40.0);
+    assert_eq!(l.iter().map(|row| row.time).collect::<Vec<_>>(), [9.5, 9.5, 9.5, 19.5, 24.5]);
+    let starts = |i: usize| l[i].words.as_ref().unwrap().iter().map(|w| w.time).collect::<Vec<_>>();
+    assert_eq!(starts(0), [13.5, 17.5]);
+    assert_eq!(starts(4), [28.5, 32.5]);
+    assert!(l[..3].iter().all(|row| row.duration == 10.0));
+    assert_eq!(l[0].words.as_ref().unwrap()[1].duration, 2.0);
   }
 
   #[test]

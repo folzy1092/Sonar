@@ -107,6 +107,16 @@ class Lrclib(private val transport: LyricsTransport, private val api: String = A
         return Found(plain = bestPlain)
     }
 
+    /** Явный выбор версии. В отличие от автопоиска оставляем другие издания с объяснением. */
+    internal suspend fun alternatives(query: LyricsQuery): List<LyricEdition> {
+        if (query.artist.isBlank() || query.title.isBlank() || query.key.startsWith("local:")) return emptyList()
+        val title = TrackText.cleanTitle(query.title).ifBlank { query.title }
+        val results = json("search", listOf("artist_name" to query.artist, "track_name" to title)) ?: return emptyList()
+        return results.items.asSequence().take(50).mapNotNull { row ->
+            LyricEdition.from(Record.from(row), query, row["artistName"].string.orEmpty())
+        }.distinctBy { it.lyrics.lines }.take(12).toList()
+    }
+
     companion object {
         const val API = "https://lrclib.net/api"
         const val USER_AGENT = "Sonar (https://github.com/folzy1092/Sonar)"
@@ -125,7 +135,7 @@ class Lrclib(private val transport: LyricsTransport, private val api: String = A
 
         // Менять вместе с lrclib.rs и LyricsSources.swift. Первое слово — часть названия.
         private val separators = Regex("""[^\p{L}\p{N}]+""")
-        private fun version(title: String): Int {
+        internal fun version(title: String): Int {
             val words = title.lowercase().split(separators).filter { it.isNotEmpty() }.drop(1)
             var bits = 0
             if ("live" in words || "концертная" in words) bits += 1

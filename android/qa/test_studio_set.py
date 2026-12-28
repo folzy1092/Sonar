@@ -68,10 +68,16 @@ class StudioSetTest(unittest.TestCase):
             return 'Вечер'
 
         empty = [b'SonarStudioSet', b'1', b'0', b'cache', b'']
-        replies = [*empty, b'10001', b'10001', *empty, b'', b'files/probe']
+        replies = [*empty, b'10001', b'10001', *empty, b'files/probe']
         with patch.object(studio_fixture.sp, 'run', side_effect=[Mock(stdout=v) for v in replies]) as adb, \
-                patch('builtins.print') as output:
+                patch.object(studio_fixture.sp, 'Popen') as transfer, patch('builtins.print') as output:
+            pipe = transfer.return_value.__enter__.return_value
+            pipe.wait.return_value = 0
             studio_fixture.install('emulator-5582', prepare=prepare)
+        self.assertEqual(['tar', 'xf', '-'], transfer.call_args.args[0][-3:])
+        pipe.stdin.write.assert_called()
+        pipe.stdin.close.assert_called_once()
+        pipe.wait.assert_called_once()
         self.assertIn('Вечер', output.call_args.args[0])
         self.assertEqual(2, sum('airplane_mode_on' in c.args[0] for c in adb.call_args_list))
 

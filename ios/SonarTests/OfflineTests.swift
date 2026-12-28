@@ -39,6 +39,38 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(OfflineFlag.blocked, 0)
     }
 
+    @MainActor private final class DelayedSource {
+        var waiting: CheckedContinuation<Int, Never>?
+        var outcome: Int?
+        func wait() async -> Int { await withCheckedContinuation { waiting = $0 } }
+    }
+
+    func testResolvingDoesNotWaitForProviderAfterOfflineOrNewSelection() async throws {
+        for offline in [true, false] {
+            OfflineFlag.set(false)
+            let old = DelayedSource()
+            let epoch = OfflineFlag.revision
+            let request = Task {
+                do {
+                    old.outcome = try await OfflineFlag.resolve(at: epoch) { await old.wait() }
+                } catch is CancellationError {
+                    old.outcome = -1
+                } catch { old.outcome = -2 }
+            }
+            for _ in 0..<200 where old.waiting == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let reply = try XCTUnwrap(old.waiting)
+            if offline { OfflineFlag.set(true) } else { request.cancel() }
+            for _ in 0..<200 where old.outcome == nil { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(old.outcome, -1, "Плеер не должен ждать просроченную ссылку")
+            OfflineFlag.set(false)
+            let latest = try await OfflineFlag.resolve(at: OfflineFlag.revision) { 2 }
+            reply.resume(returning: 1)
+            await request.value
+            XCTAssertEqual(latest, 2)
+            XCTAssertEqual(old.outcome, -1)
+        }
+    }
+
     // MARK: сторож
 
     func testGuardTakesOnlyWebRequestsWhenOn() throws {

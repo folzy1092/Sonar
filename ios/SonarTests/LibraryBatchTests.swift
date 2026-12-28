@@ -8,6 +8,30 @@ final class LibraryBatchTests: XCTestCase {
     private let b = makeTrack("yt:1000101010102", "B")
     private let local = makeTrack("local:1000101010103", "C")
 
+    func testFreeLikesBoundaryPreservesCopiesAndOrder() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LibraryStore(file: root.appendingPathComponent("library.json"))
+        let seed = (1...499).map { makeTrack("sc:"+String($0), "T") }
+        XCTAssertEqual(store.addLikes(seed + seed), 499)
+        var failures = 0
+        store.testingFree = { true }
+        store.likesFull = { failures += 1 }
+        XCTAssertNil(store.addLikes([a,b]))
+        XCTAssertEqual(store.addLikes([a,a]), 1)
+        store.toggleLike(b)
+        XCTAssertEqual(failures, 2)
+        XCTAssertFalse(store.isLiked(b))
+        store.testingFree = { false }
+        store.toggleLike(b)
+        store.testingFree = { true }
+        store.toggleLike(local)
+        XCTAssertFalse(store.isLiked(local))
+        store.toggleLike(a)
+        XCTAssertTrue(store.isLiked(b))
+        XCTAssertEqual(store.liked.map(\.ref), ([b]+seed).map(\.ref))
+    }
+
     func testEditsPersistOnceAcrossCopiesAndRespectNewerChanges() async throws {
         let root = tempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -182,7 +182,6 @@ private fun LocalFullPlayerScreen(
                 val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
                 val artwork: @Composable (Modifier) -> Unit = { size ->
                     if (lyricsOpen) lyricsContent(size) else {
-                        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
                         val coverEpoch = state.timelineEpoch
                         val left = com.folzy.sonar.features.settings.coverSwipeAction(true)
                         val right = com.folzy.sonar.features.settings.coverSwipeAction(false)
@@ -190,22 +189,23 @@ private fun LocalFullPlayerScreen(
                         PlayerCover(
                             ref = track.ref,
                             coverUrl = track.coverUrl,
-                            canGo = { when (action(it)) {
-                                "next" -> CoverSwipe.hasNeighbor(SwipeDirection.Left, state)
-                                "previous" -> CoverSwipe.hasNeighbor(SwipeDirection.Right, state)
-                                "like" -> room == null && !state.isRecap
-                                else -> false
-                            } },
-                            onSwipe = { direction ->
+                            queueEpoch = state.queueLayoutEpoch,
+                            canGo = { direction ->
                                 val live = player.state.value
-                                if (live.timelineEpoch == coverEpoch && live.current?.ref == track.ref) {
-                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                    when (action(direction)) {
-                                        "next" -> player.next()
-                                        "previous" -> player.jumpTo(live.pos - 1)
-                                        "like" -> player.toggleLike()
-                                        else -> Unit
-                                    }
+                                when (action(direction)) {
+                                    "next" -> room?.canNext ?: CoverSwipe.hasNeighbor(SwipeDirection.Left, live)
+                                    "previous" -> room?.canPrevious ?: CoverSwipe.hasNeighbor(SwipeDirection.Right, live)
+                                    "like" -> room == null && !live.isRecap
+                                    else -> false
+                                }
+                            },
+                            onSwipe = { direction ->
+                                when (action(direction)) {
+                                    "next" -> player.next()
+                                    "previous" -> if (room != null) player.previous()
+                                        else player.jumpToQueueRow(state.pos - 1, state.queueLayoutEpoch)
+                                    "like" -> player.toggleLike()
+                                    else -> Unit
                                 }
                             },
                             playbackEpoch = coverEpoch,
@@ -213,7 +213,9 @@ private fun LocalFullPlayerScreen(
                             onToggle = player::toggleIfCurrent,
                             isCurrent = {
                                 val live = player.state.value
-                                live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
+                                live.current?.ref == track.ref && live.timelineEpoch == coverEpoch &&
+                                    live.pos == state.pos && live.context == state.context &&
+                                    live.queueLayoutEpoch == state.queueLayoutEpoch
                             },
                             modifier = size.padding(top = CoverTopGap),
                             showCard = split || grid,

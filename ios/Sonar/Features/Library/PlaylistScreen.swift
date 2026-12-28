@@ -1130,8 +1130,12 @@ struct PlaylistScreen: View {
                     // Like the trash button, defer removal from this list until Done; × cancels it.
                     removeInEditor(draft.selected)
                 } else {
-                    if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) }
-                    for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
+                    if allLiked {
+                        SyncService.shared.allowMassDelete(removing: chosen.count)
+                        library.removeLiked(Set(chosen.map(\.ref)))
+                    } else {
+                        _ = library.addLikes(Array(chosen))
+                    }
                 }
             }
             panelButton(.trash, label: "Удалить", tint: Theme.danger, enabled: !none) {
@@ -1334,9 +1338,8 @@ struct PlaylistScreen: View {
                         router.say(t("Все треки уже в Любимых"))
                         return
                     }
-                    // toggleLike кладёт сверху — с конца, чтобы порядок списка сохранился
-                    for track in missing.reversed() { library.toggleLike(track) }
-                    router.say(t("В Любимых: {count}", ["count": tracksCount(missing.count)]))
+                    guard let added = library.addLikes(missing) else { return }
+                    router.say(t("В Любимых: {count}", ["count": tracksCount(added)]))
                 })
             }
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {

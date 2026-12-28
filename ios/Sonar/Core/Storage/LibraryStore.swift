@@ -146,12 +146,36 @@ final class LibraryStore {
         likedRefs.contains(track.ref)
     }
 
+    /// Только локальный «Тест Free». Повторный импорт снимка и отмена удаления остаются доступны.
+    @ObservationIgnored var testingFree: () -> Bool = { false }
+    @ObservationIgnored var likesFull: () -> Void = {}
+
+    private func roomForLikes(_ count: Int) -> Bool {
+        guard testingFree(), likedRefs.count + count > 500 else { return true }
+        likesFull()
+        return false
+    }
+
+    /// Сохраняем выборку целиком. Повторный ref не переключает первое вхождение обратно.
+    func addLikes(_ tracks: [Track]) -> Int? {
+        var known = likedRefs
+        let adding = tracks.filter { known.insert($0.ref).inserted }
+        guard !adding.isEmpty else { return 0 }
+        guard roomForLikes(adding.count) else { return nil }
+        for track in adding.reversed() { likedAt[track.ref] = now() }
+        liked = adding + liked
+        likedRefs = known
+        save()
+        return adding.count
+    }
+
     func toggleLike(_ track: Track) {
         if likedRefs.contains(track.ref) {
             liked.removeAll { $0.ref == track.ref }
             likedRefs.remove(track.ref)
             likedAt[track.ref] = nil
         } else {
+            guard roomForLikes(1) else { return }
             liked.insert(track, at: 0)
             likedRefs.insert(track.ref)
             likedAt[track.ref] = now()

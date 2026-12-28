@@ -14,6 +14,8 @@ struct SonarApp: App {
         OfflineMode.bootstrap()
         // Do not create the ordinary playback graph, remote commands or background services in the laboratory.
         guard !outputLab else { return }
+        LibraryStore.shared.testingFree = { SonarDeep.testFreeOn }
+        LibraryStore.shared.likesFull = { DeepAccess.shared.refuse(t("Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.")) }
         // статистика запусков и сбоев (system.reliability_consent, по умолчанию выкл.): наблюдение начинается сразу после журнала
         LaunchTelemetryLive.shared.start()
         // дистанционное отключение функций (сведение; Core/RemoteFlags): сохранённое — сразу, запрос — раз в 30 минут и только онлайн
@@ -54,10 +56,11 @@ private struct SonarMainContent: View {
     /// Приглашение в комнату — тост роутера и переход на экран комнат: хуки нужны с запуска, а не с открытого экрана.
     private func installRoomHooks() {
         let router = router, chrome = chrome
+        FriendsStore.clearToast = { [weak router] peer in router?.clearNotice(for: peer) }
         RoomLive.sayHook = { [weak router] text, actions in
             router?.say(text, seconds: Double(RoomLive.toastMs) / 1000, actions: actions.map { action in
                 Router.ToastAction(label: action.label, run: action.run)
-            })
+            }, social: RoomLive.toastPeer, invitation: RoomLive.toastPeer != nil)
         }
         RoomLive.openHook = { [weak router, weak chrome] in
             guard let router, let chrome else { return }

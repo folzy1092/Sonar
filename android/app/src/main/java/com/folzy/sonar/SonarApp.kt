@@ -155,6 +155,8 @@ import com.folzy.sonar.playback.blend.BlendRatingsFile
 import com.folzy.sonar.playback.blend.BlendSetStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -209,7 +211,10 @@ class SonarApp : Application() {
             legacy = PrefsLegacyLikes(getSharedPreferences(PrefsLegacyLikes.PREFS_NAME, Context.MODE_PRIVATE)),
             backup = FileLibraryBackup(File(filesDir, LibraryDB.BACKUP_FILE_NAME)),
             log = log,
-        )
+        ).also {
+            it.testingFree = { FreeTestMode.activeFor((accountStore.state.value as? AccountState.SignedIn)?.user?.id) }
+            it.likesFull = { showToast(t("Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.")) }
+        }
     }
 
     /**
@@ -1263,8 +1268,12 @@ class SonarApp : Application() {
      */
     private fun connectPlayer() {
         PlaybackService.resolve = { track, fresh, safe, broken ->
-            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = library.source(track.ref))
-            announcer.resolved(track.ref, playable.via)?.let(::showToast)
+            val owner = accountStore.ownerGeneration.value
+            val pin = library.source(track.ref)
+            fun current() = owner == accountStore.ownerGeneration.value && pin == library.source(track.ref) && !OfflineFlag.isOn
+            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = pin, routeCurrent = ::current)
+            currentCoroutineContext().ensureActive()
+            if (current()) announcer.resolved(track.ref, playable.via)?.let(::showToast)
             playable.playbackSource
         }
         // хуки `isLiked` и `resolve` зовут не с IO, а `removedTracks` читает TrackRow на главном потоке: открываем и читаем

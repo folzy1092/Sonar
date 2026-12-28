@@ -18,6 +18,8 @@ import com.folzy.sonar.core.model.string
 import com.folzy.sonar.core.storage.SecretStore
 import com.folzy.sonar.core.storage.SecretStoreException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -689,6 +691,7 @@ class MusicCore(
             "yt" -> youTubeStream(id, fresh = fresh || safe)
             else -> if (safe) soundCloudStream(ref, id, scGeneration) else throw ServiceError("Неизвестный источник в $ref")
         }
+        currentCoroutineContext().ensureActive()
         locked {
             if (parts[0] == "sc" && soundCloudGeneration != scGeneration) throw CancellationException()
             if (parts[0] == "ym" || parts[0] == "yt") streams[ref] = source to clockMs()

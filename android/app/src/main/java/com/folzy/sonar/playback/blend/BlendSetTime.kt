@@ -11,6 +11,7 @@ import com.folzy.sonar.core.blend.BlendTimeline
 import com.folzy.sonar.core.blend.BlendTiming
 import com.folzy.sonar.core.blend.BlendVocalTiming
 import com.folzy.sonar.core.blend.PlanOpts
+import com.folzy.sonar.core.blend.playbackOptions
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.blend.SetEnergy
@@ -210,11 +211,8 @@ internal object BlendSetTime {
         val a = left.analysis ?: return null
         val b = right.analysis ?: return null
         if (a.durationMs < BlendController.MIN_TRACK_MS) return null
-        val opts = PlanOpts(
-            type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
-            tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
+        val opts = settings.playbackOptions(
             rateA = left.rate, rateB = right.rate, linkedA = left.linked, linkedB = right.linked,
-            ratings = settings.ratings, timing = settings.timing, heldTempo = true,
             vocalsA = left.vocals.takeUnless { settings.timing == BlendTiming.CutLimit },
             vocalsB = right.vocals.takeIf { settings.timing == BlendTiming.Auto },
         )

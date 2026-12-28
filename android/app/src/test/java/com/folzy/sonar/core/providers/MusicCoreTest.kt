@@ -706,6 +706,57 @@ class MusicCoreTest {
     }
 
     @Test
+    fun guestCatalogAndStreamRenewOnceWithoutOpeningPersonalLibrary() = runBlocking<Unit> {
+        val ids = AtomicInteger()
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/search/tracks" -> ok(collection(scTrack(9)))
+                "/v2/tracks/9" -> ok(scTrack(9))
+                "/v2/media/9" -> if (hit.clientId == oldId) reply(401, "{}")
+                    else ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core(clients(publicId = { if (ids.getAndIncrement() == 0) oldId else newId }))
+        assertEquals("sc:9", core.search("q", Service.Soundcloud).single().ref)
+        assertFailsWith<ServiceError> { core.playlist("scpl:likes") }
+        assertEquals("https://cdn.example/9.m3u8", core.stream("sc:9").url)
+        assertEquals(listOf(oldId, newId), hits.filter { it.path == "/v2/media/9" }.map { it.clientId })
+        assertEquals(listOf(oldId, newId), hits.filter { it.path == "/v2/tracks/9" }.map { it.clientId })
+        assertEquals(2, ids.get())
+        assertTrue(hits.none { it.auth != null || it.path.startsWith("/v2/users/") })
+        assertNull(secrets.get("service.soundcloud"))
+    }
+
+    @Test
+    fun libraryRetriesWithSameAccountAndLeavesPublicCatalogAndPlaybackAnonymous() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "fixture"))
+        val likes = "/v2/users/42/track_likes"
+        handler = { hit ->
+            when (hit.path) {
+                likes -> if (hit.clientId == oldId) reply(401, "{}")
+                    else ok("""{"collection": [{"track": ${scTrack(9)}}]}""")
+                "/v2/me" -> if (hit.clientId == oldId) reply(401, "{}") else ok(me)
+                "/v2/search/tracks" -> ok(collection(scTrack(9)))
+                "/v2/tracks/9" -> ok(scTrack(9))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core()
+        val track = core.playlist("scpl:likes").tracks.single()
+        assertEquals("sc:9", track.ref)
+        assertEquals(track.ref, core.search("q", Service.Soundcloud).single().ref)
+        assertEquals("https://cdn.example/9.m3u8", core.stream(track.ref).url)
+        val personal = hits.filter { it.path == likes || it.path == "/v2/me" }
+        assertEquals(listOf(oldId, newId), personal.filter { it.path == likes }.map { it.clientId })
+        assertTrue(personal.all { it.auth == "OAuth fixture" })
+        assertTrue((hits - personal.toSet()).all { it.auth == null })
+        assertEquals("42", storedSoundCloud().account.uid)
+        assertEquals(SoundCloudCreds(newId, "fixture"), storedSoundCloud().creds)
+    }
+
+    @Test
     fun soundCloudLikesNeedAToken() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, null))
         val error = assertFailsWith<ServiceError> { core().playlist("scpl:likes") }

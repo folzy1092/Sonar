@@ -1431,6 +1431,29 @@ mod playlist_apply_tests {
   }
 
   #[test]
+  fn q18_free_boundary_after_reconnect() {
+    let Some(folder) = std::env::var_os("SONAR_Q18_DIR").map(std::path::PathBuf::from) else { return };
+    let dir = crate::local::fixtures::temp_dir("q18-pc");
+    let path = dir.join("library.db");
+    for phase in ["before", "after"] {
+      let read = |name| std::fs::read(folder.join(format!("{phase}-{name}.json"))).unwrap();
+      let changes: Vec<Change> = serde_json::from_slice(&read("rows")).unwrap();
+      let expected: Vec<String> = serde_json::from_slice(&read("ids")).unwrap();
+      Store::open(&path).unwrap().apply_changes(&changes).unwrap();
+      let pc = Store::open(&path).unwrap();
+      let rows = pc.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
+      assert_eq!(rows.len(), expected.len());
+      for (row, id) in rows.iter().zip(&expected) {
+        assert_eq!(&row.item_id, id);
+      }
+      assert!(!pc.has_unpushed().unwrap());
+      let actual: Vec<_> = rows.iter().map(|row| &row.item_id).collect();
+      std::fs::write(folder.join(format!("{phase}-pc.json")), serde_json::to_vec(&actual).unwrap()).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn trial15_reorder_survives_restart_and_exchange() {
     let original: Vec<Change> = serde_json::from_str(include_str!("../../../../docs/fixtures/trial15.json")).unwrap();
     let folder = std::env::var_os("SONAR_TRIAL15_DIR").map(std::path::PathBuf::from);

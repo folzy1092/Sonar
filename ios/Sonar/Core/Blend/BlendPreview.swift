@@ -61,6 +61,7 @@ struct BlendPreview: Sendable, Hashable {
     let plan: TransitionPlan
     let bpmA, bpmB, durationA, durationB: Double
     let stableA, stableB: Bool
+    var directReturn = false
 
     var beat: Double { 60_000 / bpmA }
     var markers: [Marker] { plan.kind == .bass ? [.start, .end, .swap] : [.start, .end] }
@@ -122,7 +123,7 @@ struct BlendPreview: Sendable, Hashable {
         }
         let curves = BlendMix.curvesFor(variant, nyquist: 12000, previewBars: bars)
         guard let result = try? TransitionClip(variant, curves: curves, bpmA: bpmA, bpmB: bpmB,
-                                               barA: beat * 4, barB: 240000 / bpmB, previewBars: bars),
+                                               barA: beat * 4, barB: 240000 / bpmB, directReturn: directReturn),
               marks == nil || (result.points.last?.secondMs ?? .infinity) <= durationB + 0.000_001 else { return nil }
         return result
     }

@@ -15,6 +15,21 @@ class LyricsParserTest {
         assertEquals(listOf("A", "B", "C", "X: D", "A"), rows.map { it.text })
     }
 
+    @Test
+    fun simultaneousVoicesShareIntervalAndDelayedWordsRepeatAtSameOffset() {
+        val rows = LyricsParser.parseLRC(
+            "[offset:+500]\n[00:01][00:11]v1: <00:02>A <00:03>B\n" +
+                "[00:01]v2: C\n[00:01]bg: D\n[00:06]E", 15.0,
+        )
+        assertEquals(listOf("A B", "C", "D", "E", "A B"), rows.map { it.text })
+        assertEquals(listOf(5.5, 5.5, 5.5), rows.take(3).map { it.end })
+        assertEquals(listOf(1.5, 2.5), rows.first().words.map { it.start })
+        assertEquals(listOf(11.5, 12.5), rows.last().words.map { it.start })
+        val zero = LyricsParser.parseLRC("[offset:+1500]\n[00:01]<00:01>A <00:04>B", 6.0).single()
+        assertEquals(0.0, zero.start)
+        assertEquals(listOf(0.0, 2.5), zero.words.map { it.start })
+    }
+
     private val delta = 1e-9
 
     @Test

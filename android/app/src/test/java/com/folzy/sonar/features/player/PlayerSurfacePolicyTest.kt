@@ -43,6 +43,22 @@ class PlayerSurfacePolicyTest {
         assertEquals(PlayerSurfaceRender.Solid, PlayerSurfaceSpec.read("matte", 5).renderer(37, true, PlayerBackdropKind.Artwork))
     }
 
+    @Test fun oldAndroidNeverNeedsBlurAcrossSavedOpacityRange() {
+        for (opacity in 5..100) {
+            val glass = PlayerSurfaceSpec.read("glass", opacity)
+            assertEquals(opacity, glass.opacity)
+            for (sdk in 26..30) {
+                for (backdrop in PlayerBackdropKind.entries) {
+                    val fallback = if (backdrop == PlayerBackdropKind.Unknown) PlayerSurfaceRender.Solid
+                        else PlayerSurfaceRender.Translucent
+                    assertEquals(fallback, glass.renderer(sdk, true, backdrop))
+                    assertEquals(fallback, glass.renderer(sdk, false, backdrop))
+                }
+            }
+            assertEquals(PlayerSurfaceRender.BlurredArtwork, glass.renderer(31, true, PlayerBackdropKind.Artwork))
+        }
+    }
+
     @Test fun knownGradientAndDynamicListShowRealBackgroundAtOpacityStops() {
         val current = ThemeTokens.dark
         val gradient = listOf(Rgb.ofPixel(current.bg.toArgb()), Rgb.ofPixel(current.tint.toArgb()))

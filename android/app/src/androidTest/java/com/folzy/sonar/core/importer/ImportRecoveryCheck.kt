@@ -147,6 +147,16 @@ class ImportRecoveryCheck : Instrumentation() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                         "social" -> checkSocial(directory)
                         "artist-portraits" -> checkFriendPortraits()
+                        "lyrics-clock", "lyrics-text" -> checkLyricsScreen(
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)), mode == "lyrics-clock", directory,
+                        )
+                        "isolated-update" -> checkIsolatedUpdate(targetContext)
+                        "source" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkSourceSwitch(targetContext)
+                        }
                         "room-blend" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

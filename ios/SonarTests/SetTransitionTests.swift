@@ -35,6 +35,19 @@ final class SetTransitionTests: XCTestCase {
         }
     }
 
+    func testReplayPreservesPlaybackPathIncludingOlderArchives() throws {
+        let a = BlendFixtures.track("sc:1"), b = BlendFixtures.track("sc:2")
+        var run = SetTransitionRun(source: nil, slots: [slot(a.ref, 0), slot(b.ref, 1)])
+        let plan = BlendFixtures.planOf(.bass)
+        let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+        for route: Bool? in [nil, true, false] {
+            run.accepted(from: 0, to: 1, a: a, b: b, plan: plan, curves: curves, directReturn: route)
+            let pair = try XCTUnwrap(run.pairs.first)
+            let saved = try JSONEncoder().encode(pair)
+            XCTAssertEqual(try JSONDecoder().decode(SetTransition.self, from: saved).directReturn, route)
+        }
+    }
+
     func testMapOnlyAfterActualPairAndLastOriginalOccurrence() {
         let a = BlendFixtures.track("sc:1"), b = BlendFixtures.track("sc:2")
         let plan = BlendFixtures.planOf(.bass)

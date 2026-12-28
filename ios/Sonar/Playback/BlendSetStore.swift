@@ -10,15 +10,39 @@ import Observation
 final class BlendSetStore {
     static let shared = BlendSetStore()
 
+    // У каждого окна редактора один источник карт и снимков файлов. Сами
+    // снимки читаем заново перед заменой и перед восстановлением версии.
+    private let ownerRoot: URL
+    private let mapsDirectory: URL
+    private let files: @MainActor () -> [DownloadStore.FileSnapshot]
+    private let request: @MainActor (String, @escaping @MainActor (BlendAnalysis?) -> Void) -> Void
+    private let cancel: @MainActor ([String]) -> Void
+
+    init(ownerRoot: URL = ListeningOwner.root, maps: URL = BlendAnalysisFiles.directory,
+         files: @escaping @MainActor () -> [DownloadStore.FileSnapshot] = {
+             [DownloadStore.shared.fileSnapshot, WaveCache.shared.fileSnapshot]
+         },
+         request: @escaping @MainActor (String, @escaping @MainActor (BlendAnalysis?) -> Void) -> Void = {
+             BlendAnalysisHub.shared.requestLow($0, done: $1)
+         },
+         cancel: @escaping @MainActor ([String]) -> Void = { BlendAnalysisHub.shared.cancel($0) }) {
+        self.ownerRoot = ownerRoot
+        mapsDirectory = maps
+        self.files = files
+        self.request = request
+        self.cancel = cancel
+    }
+
     /// Два одинаковых списка в разных открытиях шторки не делят ответы и действия.
     struct Session: Identifiable, Equatable {
         let id = UUID()
         let owner: ListeningSession
         let service: RemoteLibraryScope?
         let source: SetVersion.Source
+        let ownerRoot: URL
 
         var archive: SetVersionArchive? {
-            owner.owner.directory(in: ListeningOwner.root).map { SetVersionArchive(ownerDirectory: $0, sourceKey: source.key) }
+            owner.owner.directory(in: ownerRoot).map { SetVersionArchive(ownerDirectory: $0, sourceKey: source.key) }
         }
 
         @MainActor var current: Bool {
@@ -44,7 +68,6 @@ final class BlendSetStore {
     private(set) var checkFailure: CheckFailure?
     /// Общий анализ для всех вхождений. Внутренний nil означает неудачную попытку.
     private var found: [String: BlendAnalysis?] = [:]
-    private var hub: BlendAnalysisHub { .shared }
 
     func isCurrent(_ token: Session) -> Bool { session == token && token.current }
 
@@ -84,7 +107,7 @@ final class BlendSetStore {
 
     func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?,
                source: SetVersion.Source) -> Session? {
-        let token = Session(owner: owner, service: service, source: source)
+        let token = Session(owner: owner, service: service, source: source, ownerRoot: ownerRoot)
         guard !list.isEmpty, token.current else { return nil }
         if let session { close(session) }
         session = token
@@ -97,7 +120,7 @@ final class BlendSetStore {
         let refs = tracks.map(\.ref).filter { seen.insert($0).inserted }
         total = refs.count
         for ref in refs {
-            hub.requestLow(ref) { [weak self] a in
+            request(ref) { [weak self] a in
                 guard let self, self.isCurrent(token), self.found[ref] == nil else { return }
                 self.found[ref] = .some(a)
                 self.done += 1
@@ -162,12 +185,13 @@ final class BlendSetStore {
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
         let crossfadeMs = 1000 * (configured > 0 ? configured : BlendPrefs.crossfadeDefaultSec)
+        let direct = engine.predictsRender(list)
         let input = list.map { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?) in
             let map = replacement?.track.ref == track.ref ? replacement?.analysis : found[track.ref] ?? nil
             let sound = engine.sound(track.ref)
             let source = settings.timing == .cutLimit || map == nil || !track.available ? nil : LyricsStore.shared.loadedVocals(track.ref)
             let item = SetTimeTrack(ref: track.ref, durationMs: Double(track.durationMs), analysis: map,
-                                    rate: sound.rate, linked: sound.linked, available: track.available)
+                                    rate: sound.rate, linked: sound.linked, available: track.available, directReturn: direct)
             return (item, source)
         }
         return Timing(input: input, settings: settings, crossfadeMs: crossfadeMs)
@@ -204,9 +228,7 @@ final class BlendSetStore {
         report = nil
     }
 
-    private var localFiles: [DownloadStore.FileSnapshot] {
-        [DownloadStore.shared.fileSnapshot, WaveCache.shared.fileSnapshot]
-    }
+    private var localFiles: [DownloadStore.FileSnapshot] { files() }
 
     func checkOffline(_ token: Session) {
         guard isCurrent(token), let result, !result.rows.isEmpty else { return }
@@ -214,7 +236,7 @@ final class BlendSetStore {
         checking = true
         let list = applying(replacement, to: tracks)
         let slots = result.rows.compactMap(\.slot)
-        let files = localFiles, maps = BlendAnalysisFiles.directory
+        let files = localFiles, maps = mapsDirectory
         let excluded = originalRefs, suggest = replacement == nil
         checkTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -299,7 +321,7 @@ final class BlendSetStore {
         let order = result.rows.compactMap(\.slot)
         let points = before.restoredTransitions ?? before.timed?.transitions
         let snapshot = points == nil ? timing(applying(previous, to: tracks), replacement: previous) : nil
-        let files = localFiles, maps = BlendAnalysisFiles.directory
+        let files = localFiles, maps = mapsDirectory
         let worker = Task.detached(priority: .userInitiated) { () throws -> (SetVersion, SetOffline.Choice?) in
             if let target {
                 guard try archive.read(target.id) == target else { throw VersionFailure.changed }
@@ -357,7 +379,7 @@ final class BlendSetStore {
         originalRefs = []
         draft = SetDraft()
         // Общие с плеером запросы доработают даже после закрытия сета.
-        if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
+        if !tracks.isEmpty { cancel(tracks.map(\.ref)) }
         tracks = []
         name = ""
         found = [:]

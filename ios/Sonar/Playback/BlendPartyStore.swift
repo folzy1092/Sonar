@@ -28,8 +28,13 @@ final class BlendPartyStore {
     @ObservationIgnored private var roomReservation: PartyReservation?
     @ObservationIgnored private var elapsedMs = 0.0
     @ObservationIgnored private var last: (ref: String, posMs: Double)?
-    @ObservationIgnored private var scores: [String: Double] = [:]
-    @ObservationIgnored private var scoresFor: PlanOpts?
+    private struct Score {
+        let options: PlanOpts
+        let version: Int
+        let value: Double
+    }
+    @ObservationIgnored private var scores: [String: Score] = [:]
+    @ObservationIgnored private var scoresFor: String?
 
     private var engine: PlaybackEngine { .shared }
     private var hub: BlendAnalysisHub { .shared }
@@ -174,19 +179,24 @@ final class BlendPartyStore {
     private func score(_ current: String, _ next: BlendAnalysis) -> Double {
         guard let a = hub.peek(current) else { return Self.unknownScore }
         let s = engine.settings()
+        let incoming = engine.sound(next.ref)
+        let vocalsA = s.timing == .cutLimit ? nil : engine.vocals(current, durationMs: a.durationMs)?.timing
+        let vocalsB = s.timing == .auto ? engine.vocals(next.ref, durationMs: next.durationMs)?.timing : nil
         let opts = PlanOpts(
             type: s.type, lengthSec: s.lengthSec, cutSec: s.cutSec, tempoTolPct: s.tempoTolPct, keyShift: s.keyShift,
-            rateA: Double(engine.rate), rateB: 1, linkedA: engine.pitchLinked, linkedB: engine.pitchLinked,
-            ratings: s.ratings
+            rateA: Double(engine.rate), rateB: incoming.rate, linkedA: engine.pitchLinked, linkedB: incoming.linked,
+            ratings: s.ratings, timing: s.timing, vocalsA: vocalsA, vocalsB: vocalsB, heldTempo: true
         )
-        if opts != scoresFor {
+        // На каждом кандидате свой звук B и снимок вокала. Один общий ключ
+        // сбрасывал бы весь кэш при каждом чередовании двух таких записей.
+        let origin = "\(current)#\(a.version)"
+        if origin != scoresFor {
             scores = [:]
-            scoresFor = opts
+            scoresFor = origin
         }
-        let key = "\(current)>\(next.ref)"
-        if let cached = scores[key] { return cached }
+        if let cached = scores[next.ref], cached.options == opts, cached.version == next.version { return cached.value }
         let value = BlendPlanner.plan(a, next, opts: opts).first?.score ?? 0
-        scores[key] = value
+        scores[next.ref] = Score(options: opts, version: next.version, value: value)
         return value
     }
 }

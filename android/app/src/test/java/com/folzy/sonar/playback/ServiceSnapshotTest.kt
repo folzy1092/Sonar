@@ -96,6 +96,44 @@ class ServiceSnapshotTest {
     }
 
     @Test
+    fun offlineRestoreDoesNotPruneBeforeBothIndexesAreReady() {
+        saveSnapshot()
+        var loaded = false
+        val session = ServiceSnapshot(
+            host, store, CoroutineScope(Dispatchers.Unconfined), { "u1" }, { RestoreMode.QUEUE },
+            { check(loaded); it == "sc:2" }, { true },
+            awaitLocalIndexes = { loaded = true },
+        ).also { created += it }
+        restore(session)
+        assertTrue(loaded)
+        assertEquals(listOf(1), host.order)
+        assertEquals(5_000L, host.offset)
+    }
+
+    @Test
+    fun currentOwnerIsCheckedAgainAfterColdIndexRead() {
+        saveSnapshot()
+        var owner = "u1"
+        val session = ServiceSnapshot(
+            host, store, CoroutineScope(Dispatchers.Unconfined), { owner }, { RestoreMode.QUEUE },
+            { true }, { true }, awaitLocalIndexes = { owner = "u2" },
+        ).also { created += it }
+        restore(session)
+        assertEquals(listOf("attach"), host.events)
+    }
+
+    @Test
+    fun onlineRestoreDoesNotWaitForLargeDownloadIndexes() {
+        saveSnapshot()
+        val session = ServiceSnapshot(
+            host, store, CoroutineScope(Dispatchers.Unconfined), { "u1" }, { RestoreMode.QUEUE },
+            { false }, { false }, awaitLocalIndexes = { error("No offline filter") },
+        ).also { created += it }
+        restore(session)
+        assertEquals(listOf(0, 1), host.order)
+    }
+
+    @Test
     fun restartInsideRoomRestoresPersonalOccurrenceAndTimeOnly() {
         val personal = listOf("sc:1", "sc:2", "sc:1").map { Track(it, "A", "B", durationMs = 100_000) }
         host.tracks = personal

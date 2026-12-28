@@ -13,36 +13,49 @@ struct TransitionClip: Sendable {
     let first: BlendDeckProgram
     let second: BlendDeckProgram
     let points: [Point]
+    /// Только в старом тракте возврат к цели отложен. Редактору нужны точки
+    /// самого перехода, декодеру ещё и граница возврата после него.
+    let returnPoint: Point?
+    var playbackPoints: [Point] {
+        guard let returnPoint else { return points }
+        var path = points
+        path.insert(returnPoint, at: path.count - 1)
+        return path
+    }
     let cue: Int
     let frames: Int
     let endA: Double
 
-    init(_ plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis) throws {
+    init(_ plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis, directReturn: Bool = false) throws {
         try self.init(plan, curves: BlendMix.curvesFor(plan, nyquist: 12_000),
-                      bpmA: a.bpm, bpmB: b.bpm, barA: BlendPlanner.barMs(a), barB: BlendPlanner.barMs(b))
+                      bpmA: a.bpm, bpmB: b.bpm, barA: BlendPlanner.barMs(a), barB: BlendPlanner.barMs(b), directReturn: directReturn)
     }
 
     init(_ plan: TransitionPlan, curves: BlendCurves, bpmA: Double, bpmB: Double, barA: Double, barB: Double,
-         previewBars: Double? = nil) throws {
+         directReturn: Bool = false) throws {
         guard bpmA > 0, bpmB > 0, barA > 0, barB > 0, plan.inMs >= 0, plan.inAtBar >= 0,
               Double(plan.inAtBar) <= curves.endBar, (0...128).contains(curves.endBar) else { throw Failure.length }
         let gain = pow(10, plan.gainDb / 20)
         first = BlendDeckProgram(curves: curves, side: .a, gainMul: gain, map: .init(bar0: 0, ms0: plan.outMs, msPerBar: barA))
         second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .init(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: BlendTimeline.fileBarB(plan, barMs: barB)))
         endA = plan.endAMs
-        func tempo(_ bar: Double) -> Double { BlendMix.tempoAt(plan, bar: bar, previewBars: previewBars) ?? plan.tempoA }
-        func rateB(_ bar: Double) -> Double { (plan.sync ? tempo(bar) * plan.beatRatio : plan.tempoB) / bpmB }
+        // На iPhone скорость A не меняется до конца перехода. При Sync и
+        // удвоении/делении темпа B работает в той же сетке, что и контроллер.
+        let rateA = plan.tempoA / bpmA
+        let rateB = (plan.sync ? plan.tempoA * plan.beatRatio : plan.tempoB) / bpmB
+        let goal = plan.tempoB / bpmB
+        guard [rateA, rateB, goal].allSatisfy({ $0.isFinite && $0 > 0 }) else { throw Failure.length }
         var bar = 0.0, seconds = 12.0, x = plan.outMs, y = plan.inMs
-        let start = x - seconds * 1000 * tempo(0) / bpmA
+        let start = x - seconds * 1000 * rateA
         guard start >= 0, start.isFinite else { throw Failure.length }
         var path = [Point(frame: 0, firstMs: start, secondMs: y),
                     Point(frame: 12 * Self.rate, firstMs: x, secondMs: y)]
         while bar < curves.endBar {
             let next = min(bar + 1.0 / 64, curves.endBar)
-            let dt = (next - bar) * 480 / (tempo(bar) + tempo(next))
+            let dt = (next - bar) * 240 / plan.tempoA
             guard dt > 0, seconds + dt + 15 <= 150 else { throw Failure.length }
-            x += dt * 500 * (tempo(bar) + tempo(next)) / bpmA
-            if bar >= Double(plan.inAtBar) { y += dt * 500 * (rateB(bar) + rateB(next)) }
+            x += dt * 1000 * rateA
+            if bar >= Double(plan.inAtBar) { y += dt * 1000 * rateB }
             seconds += dt
             path.append(Point(frame: Int((seconds * Double(Self.rate)).rounded()), firstMs: x, secondMs: y))
             bar = next
@@ -50,7 +63,11 @@ struct TransitionClip: Sendable {
         guard path.indices.contains(1 + plan.inAtBar * 64) else { throw Failure.length }
         cue = path[1 + plan.inAtBar * 64].frame
         frames = path.last!.frame + 15 * Self.rate
-        path.append(Point(frame: frames, firstMs: x, secondMs: y + 15_000 * rateB(bar)))
+        let delay = BlendRateReturn.returnDelay(held: rateB, target: goal, direct: directReturn)
+        returnPoint = delay > 0 ? Point(frame: path.last!.frame + Int(delay * Double(Self.rate)), firstMs: x,
+                                         secondMs: y + delay * 1000 * rateB) : nil
+        let tail = (delay * rateB + (15 - delay) * goal) * 1000
+        path.append(Point(frame: frames, firstMs: x, secondMs: y + tail))
         points = path
     }
 
@@ -75,6 +92,7 @@ struct TransitionClip: Sendable {
         let decoder = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: file.url, expectedBytes: file.bytes)
         let program = firstDeck ? first : second
         let stop = firstDeck ? points[points.count - 2].frame : frames
+        let points = firstDeck ? self.points : playbackPoints
         var frame = firstDeck ? 0 : cue
         var index = firstDeck ? 0 : points.firstIndex { $0.frame == cue }!
         func time(_ point: Point) -> Double { firstDeck ? point.firstMs : point.secondMs }
@@ -199,9 +217,9 @@ final class TransitionClipSession {
         failed = false
     }
 
-    func start(_ next: BlendNext, alternate: TransitionPlan?, index: Int, a: BlendAnalysis, b: BlendAnalysis, valid: @escaping @MainActor () -> Bool) {
+    func start(_ next: BlendNext, alternate: TransitionPlan?, index: Int, a: BlendAnalysis, b: BlendAnalysis, directReturn: Bool = false, valid: @escaping @MainActor () -> Bool) {
         start(from: next.from, to: next.to, index: index, volume: 1, alternate: alternate,
-              clip: { try TransitionClip($0 ?? next.plan, a: a, b: b) }, valid: valid)
+              clip: { try TransitionClip($0 ?? next.plan, a: a, b: b, directReturn: directReturn) }, valid: valid)
     }
 
     func start(from: String, to: String, index: Int = 0, volume: Float, alternate: TransitionPlan? = nil,

@@ -5,6 +5,7 @@ import com.folzy.sonar.core.lyrics.Lyrics
 import com.folzy.sonar.core.lyrics.LyricsClock
 import com.folzy.sonar.core.lyrics.LyricsPlaybackClock
 import com.folzy.sonar.playback.SoundMath
+import com.folzy.sonar.playback.PlaybackState
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -25,7 +26,30 @@ data class KaraokeWord(val text: String, val alpha: Float)
 /** Что плеер сообщил тексту: позиция и длина (мс), играет ли, скорость. Часам текста нужны только они. */
 data class LyricsPlayerSnapshot(val positionMs: Long, val durationMs: Long, val playing: Boolean, val rate: Double)
 
+/** До готовности декодера время — последнее намерение перемотки. При передаче B берём её живую
+ * позицию, поскольку к моменту появления текста опубликованное значение уже могло устареть. */
+internal fun PlaybackState.lyricSample(rate: Double, livePosition: () -> Long?): LyricsPlayerSnapshot {
+    val running = isPlaying && !fromSnapshot && !isLoading
+    val position = if (running) livePosition() ?: positionMs else positionMs
+    return LyricsPlayerSnapshot(position, durationMs, running, rate)
+}
+
 object LyricsPaneLogic {
+    /** Партия размечена поставщиком. Направление письма саму сторону партии не определяет. */
+    fun reply(line: LyricLine): Boolean = line.agent == "v2" || line.isBackground && line.agent != "v1"
+
+    /** Обычная ширина сохраняет прежние 32 sp. Пользовательский масштаб применит сам Text. */
+    fun fontSize(contentWidthDp: Float): Float = when {
+        contentWidthDp < 310f -> (FONT_SP * contentWidthDp / 310f).coerceAtLeast(25f)
+        contentWidthDp > 520f -> (FONT_SP + (contentWidthDp - 520f) / 34f).coerceAtMost(38f)
+        else -> FONT_SP
+    }
+
+    fun firstVisible(lyrics: Lyrics, positionSec: Double, offsetSec: Double): Int {
+        val active = activeLine(lyrics, positionSec, offsetSec) ?: return 0
+        return listIndex(active, LyricsClock.hasIntro(lyrics.lines))
+    }
+
     /** Текущая строка встаёт на 32 % высоты экрана текста (`LyricsMotion.anchor`). */
     const val ANCHOR = 0.32f
 
@@ -53,8 +77,21 @@ object LyricsPaneLogic {
     fun listIndex(lineIndex: Int, hasIntro: Boolean): Int = lineIndex + if (hasIntro) 1 else 0
 
     /** Текущая строка с учётом сдвига; у обычного текста (без времени) её нет. */
-    fun activeLine(lyrics: Lyrics, positionSec: Double, offsetSec: Double): Int? =
-        if (lyrics.synced) LyricsClock.activeLine(lyrics.lines, positionSec + offsetSec) else null
+    fun activeLine(lyrics: Lyrics, positionSec: Double, offsetSec: Double): Int? {
+        if (!lyrics.synced) return null
+        val index = LyricsClock.activeLine(lyrics.lines, positionSec + offsetSec) ?: return null
+        val row = lyrics.lines[index]
+        if (!marked(row)) return index
+        var first = index
+        while (first > 0 && samePartTime(lyrics.lines[first - 1], row)) first--
+        return first
+    }
+
+    fun samePartTime(line: LyricLine, active: LyricLine): Boolean =
+        line.start == active.start && marked(line) && marked(active)
+
+    private fun marked(line: LyricLine) = !line.isPause &&
+        (line.agent == "v1" || line.agent == "v2" || line.isBackground)
 
     /** Индекс строки минус индекс текущей; до первой строки считается от неё; у обычного текста — 0. */
     fun delta(index: Int, active: Int?, synced: Boolean): Int = when {
@@ -145,6 +182,9 @@ class LyricsTimeline(private val now: () -> Double = { System.nanoTime() / NANOS
     private val clock = LyricsPlaybackClock()
     private var playing = false
     private var rate = 1.0
+
+    fun update(snapshot: LyricsPlayerSnapshot) =
+        update(snapshot.positionMs, snapshot.durationMs, snapshot.playing, snapshot.rate)
 
     /** Новая позиция, длина, состояние или скорость плеера. */
     fun update(positionMs: Long, durationMs: Long, playing: Boolean, rate: Double) {

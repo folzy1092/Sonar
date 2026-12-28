@@ -76,6 +76,20 @@ class StudioFixtureTest(unittest.TestCase):
             settings = ElementTree.parse(root / "shared_prefs/settings.xml")
             self.assertEqual("true", settings.find("boolean[@name='audio.blend']").get("value"))
 
+    def test_long_library_keeps_short_queue_and_unique_refs(self):
+        with TemporaryDirectory() as tmp, patch.object(studio.sp, "run",
+                side_effect=lambda argv, **kw: Path(argv[-1]).write_bytes(b"signal")):
+            root = Path(tmp)
+            studio.make_long_fixture(root)
+            folder = root / "files/Downloads"
+            entries = json.loads((folder / "downloads.json").read_text())
+            small, long = json.loads((root / "files/collections.json").read_text())["playlists"]
+            self.assertEqual([90_000] * 3, [t["duration_ms"] for t in small["tracks"]])
+            self.assertEqual([e["track"] for e in entries], long["tracks"])
+            self.assertEqual(2000, len({t["ref"] for t in long["tracks"]}))
+            self.assertEqual(2000, len({e["file"] for e in entries}))
+            self.assertEqual(48, len({(folder / e["file"]).stat().st_ino for e in entries}))
+
     def test_profile_links(self):
         def write_stub(argv, **kw):
             self.assertTrue(kw["check"])

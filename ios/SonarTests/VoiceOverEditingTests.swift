@@ -48,6 +48,27 @@ final class VoiceOverEditingTests: XCTestCase {
         XCTAssertNil(updated(3, 1))
     }
 
+    func testQueueAccessibilityIdentitySurvivesRemovalAndHandoff() throws {
+        let before = [0, 4, 1, 3, 2]
+        let rows = QueueUpcomingSelection.rows(queue: 9, order: before, pos: 0)
+        let moved = try XCTUnwrap(QueueBatchEdit(queue: 9, order: before, pos: 0, hold: true,
+                                                selected: [3], action: .first))
+        let now = QueueUpcomingSelection.rows(queue: 9, order: moved.updated, pos: 0)
+        XCTAssertEqual(now[1].id, rows[2].id)
+        XCTAssertEqual(now[1].offset, 1)
+        let deleted = try XCTUnwrap(QueueBatchEdit(queue: 9, order: moved.updated, pos: 0, hold: true,
+                                                  selected: [3], action: .remove))
+        let next = VoiceOverEditing.afterRemoval(deleted.original, removing: deleted.deleted, focused: 3)
+        let after = QueueUpcomingSelection.rows(queue: 9, order: deleted.updated, pos: 1)
+        XCTAssertEqual(next, after[0].id.trackIndex)
+        XCTAssertEqual(after[0].id, rows[1].id)
+        XCTAssertNil(rows[0].id.offset(queue: 9, order: deleted.updated, pos: 1))
+        XCTAssertNil(rows[2].id.offset(queue: 9, order: deleted.updated, pos: 1))
+        XCTAssertNotEqual(QueueUpcomingSelection.rows(queue: 10, order: deleted.updated, pos: 1)[0].id, after[0].id)
+        XCTAssertTrue(QueueUpcomingSelection.rows(queue: 9, order: [], pos: 0).isEmpty)
+        XCTAssertTrue(QueueUpcomingSelection.rows(queue: 9, order: deleted.updated, pos: 3).isEmpty)
+    }
+
     func testPrecisionAcrossAllBandsAndDisabledPreviewAndLimit() throws {
         for i in Equalizer.frequencies.indices {
             let raised = try XCTUnwrap(VoiceOverEditing.adjust(Equalizer.flat, band: i, step: 1, enabled: true, busy: false))

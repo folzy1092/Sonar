@@ -29,3 +29,11 @@ export function findLine(lines: Line[], t: number, prev = -1): number {
   }
   return binary(lines, t)
 }
+
+/** findLine возвращает последний голос группы. Общая подсветка начинается с первого. */
+export function firstVoice(lines: Line[], last: number): number {
+  if (last < 0 || last >= lines.length) return -1
+  let first = last
+  while (first > 0 && lines[first - 1].time === lines[last].time) first--
+  return first
+}

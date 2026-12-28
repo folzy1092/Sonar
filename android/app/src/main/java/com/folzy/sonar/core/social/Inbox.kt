@@ -65,7 +65,11 @@ data class InboxItem(
     data class From(val username: String, @SerialName("display_name") val displayName: String = "")
 
     val name: String get() = from.displayName.ifEmpty { from.username }
+    internal val target: InboxTarget get() = InboxTarget(id, from.username, track?.ref, createdAt)
 }
+
+/** Прочтение меняет updatedAt, но событие и его трек остаются теми же. */
+internal data class InboxTarget(val id: String, val sender: String, val ref: String?, val createdAt: Long)
 
 enum class InboxAnswer(val raw: String) { Next("next"), Queue("queue"), No("no") }
 
@@ -196,6 +200,7 @@ class InboxStore(
     private val itemsFlow = MutableStateFlow<List<InboxItem>>(emptyList())
     private val sentFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val toastFlow = MutableStateFlow<InboxItem?>(null)
+    private val missingFlow = MutableStateFlow<Set<InboxTarget>>(emptySet())
     private val answeringFlow = MutableStateFlow<Set<String>>(emptySet())
     private val loading = AtomicBoolean(false)
     private var owner = ""
@@ -218,6 +223,9 @@ class InboxStore(
 
     /** Предложения, на которые ответ уже ушёл: второй тап не ставит трек в очередь ещё раз. */
     val answering: StateFlow<Set<String>> = answeringFlow.asStateFlow()
+
+    /** Недоступность касается одного предложения, не скрывает его из истории и не означает ответ. */
+    internal val missing = missingFlow.asStateFlow()
 
     val available: Boolean get() = !isOffline() && hasSession()
 
@@ -272,6 +280,7 @@ class InboxStore(
         revision++
         reloadAfterPage = false
         waitingForList = emptySet()
+        missingFlow.value = emptySet()
         itemsFlow.value = emptyList()
         sentFlow.value = emptyMap()
         toastFlow.value = null
@@ -286,6 +295,7 @@ class InboxStore(
         val ids = itemsFlow.value.filter { it.from.username == peer }.mapTo(mutableSetOf()) { it.id }
         itemsFlow.value = itemsFlow.value.filterNot { it.id in ids }
         answeringFlow.value -= ids
+        missingFlow.value = missingFlow.value.filterNotTo(hashSetOf()) { it.sender == peer }
         sentFlow.value -= peer
         if (toastFlow.value?.from?.username == peer) toastFlow.value = null
         pageAfter = null
@@ -392,10 +402,18 @@ class InboxStore(
         } catch (_: Exception) {
             null
         }
-        if (who != myUsername() || synchronized(lock) { source != revision || !belongsToOwner(item) }) return null
-        requireClient()
-        return found?.takeIf { it.ref == ref && it.available }
-            ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
+        val track = found?.takeIf { it.ref == ref && it.available }
+        synchronized(lock) {
+            if (who != myUsername() || source != revision || !belongsToOwner(item)) return null
+            requireClient()
+            if (item.kind == "suggestion" && item.answer == null) {
+                if (track == null) {
+                    val pending = waiting().mapTo(hashSetOf()) { it.target }
+                    missingFlow.value = missingFlow.value.intersect(pending) + item.target
+                } else missingFlow.value -= item.target
+            }
+        }
+        return track ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
     }
 
     /**

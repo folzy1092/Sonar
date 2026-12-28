@@ -57,6 +57,7 @@ internal class ServiceSnapshot(
     private val now: () -> Long = System::currentTimeMillis,
     private val warn: (String) -> Unit = { Log.w(TAG, it) },
     private val previousExit: (Long) -> PlaybackExit = { PlaybackExit.Unknown },
+    private val awaitLocalIndexes: suspend () -> Unit = {},
 ) {
     private class Pending(
         val generation: Int,
@@ -176,10 +177,22 @@ internal class ServiceSnapshot(
                 val picked = snapshot
                 main.launch {
                     try {
-                        if (picked != null && current() &&
+                        fun canApply() = current() &&
                             RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty) && current()
-                        ) {
-                            apply(picked, restoreMode, exit)
+                        if (picked != null && canApply()) {
+                            // При холодном запуске пустой индекс ещё не означает, что трек недоступен.
+                            // Только в офлайне ждём чтение до фильтра. За это время могли сменить
+                            // профиль или выбрать другую очередь — право восстановить проверяем заново.
+                            val ready = try {
+                                if (offline()) awaitLocalIndexes()
+                                true
+                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                warn("снимок очереди: индекс не прочитан (${error.javaClass.simpleName})")
+                                false
+                            }
+                            if (ready && canApply()) apply(picked, restoreMode, exit)
                         }
                     } finally {
                         onDone()

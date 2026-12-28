@@ -69,7 +69,7 @@ fun ConvertSheet(
     tracks: List<Track>,
     core: MusicCore,
     isLiked: (Track) -> Boolean,
-    onLike: (Track) -> Unit,
+    onLike: (List<Track>) -> Int?,
     onPlay: (List<Track>, String) -> Unit,
     onSay: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -172,7 +172,7 @@ private fun Summary(
     title: String,
     target: Service,
     isLiked: (Track) -> Boolean,
-    onLike: (Track) -> Unit,
+    onLike: (List<Track>) -> Int?,
     onPlay: (List<Track>, String) -> Unit,
     onSay: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -197,9 +197,7 @@ private fun Summary(
                     onClick = {
                         if (result.found.isEmpty()) return@CircleButton
                         val added = ConvertLogic.newLikes(result.found, isLiked)
-                        // новый лайк встаёт наверх — кладём с конца, чтобы порядок списка сохранился
-                        for (track in added.asReversed()) onLike(track)
-                        onSay(ConvertLogic.likedToast(added.size))
+                        onLike(added)?.let { onSay(ConvertLogic.likedToast(it)) }
                     },
                     size = Ctl.l,
                 )

@@ -79,3 +79,61 @@ final class PlayerWakeTests: XCTestCase {
         XCTAssertEqual(clock.time(at: active.addingTimeInterval(2)), 5)
     }
 }
+
+#if os(iOS)
+/// Замер всего процесса на одной и той же сцене. Меняем SwiftUI scenePhase,
+/// не симулируем расход батареи и аппаратную блокировку дисплея.
+@MainActor
+final class PlayerWakeProfileTests: XCTestCase {
+    @MainActor private final class Probe {
+        var ticks = 0
+    }
+
+    private struct Player: View {
+        let probe: Probe
+        @Environment(\.scenePhase) private var phase
+
+        var body: some View {
+            VStack {
+                MarqueeText(text: String(repeating: "Длинное название записи ", count: 5), initialPause: 0)
+                PlayerSlider(style: .wavy, fraction: 0.81, playing: true)
+                TimelineView(ScreenTicks(active: phase == .active, interval: 0.5)) { value in
+                    Text(value.date.formatted(date: .omitted, time: .standard))
+                        .onChange(of: value.date) { _, _ in probe.ticks += 1 }
+                }
+            }.frame(width: 314)
+        }
+    }
+
+    func testPlayingScreenCPUAndClockAtRestAndOnResume() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let probe = Probe()
+        func view(_ phase: ScenePhase) -> some View {
+            Player(probe: probe).environment(\.scenePhase, phase)
+        }
+        let host = UIHostingController(rootView: view(.active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for phase in [ScenePhase.active, .background, .active, .background] {
+            host.rootView = view(phase)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(500))
+            probe.ticks = 0
+            let start = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+            let cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            try await Task.sleep(for: .seconds(3))
+            let used = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu
+            let elapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC) - start
+            print("U06 phase=\(phase) ticks=\(probe.ticks) process_cpu_ns=\(used) elapsed_ns=\(elapsed)")
+            XCTAssertGreaterThan(used, 0)
+            if phase == .active {
+                XCTAssertGreaterThan(probe.ticks, 0)
+            } else {
+                XCTAssertEqual(probe.ticks, 0)
+            }
+        }
+    }
+}
+#endif

@@ -1259,6 +1259,33 @@ final class PlaybackEngine {
     @ObservationIgnored fileprivate var traceTail = BlendRenderTail()
     @ObservationIgnored fileprivate var traceTailTask: Task<Void, Never>?
 
+    private func observeItemEnd(_ center: NotificationCenter) {
+        observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            // сам элемент через границу актора не передаём — только его идентичность
+            let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                if self?.failedBlendPeer(id) == true { return }
+                self?.itemEnded(id)
+            }
+        })
+    }
+
+    #if DEBUG
+    /// Изолированная сцена для проверки карты сета. Последний элемент
+    /// уже отсоединён от транспорта, как после естественного конца очереди.
+    /// Не открываем сохранённый снимок и не меняем обработчики аккаунта.
+    init(previewingSet list: [Track], run: SetTransitionRun, last: AVPlayerItem, events: NotificationCenter) {
+        tracks = list
+        order = Array(list.indices)
+        pos = max(0, list.count - 1)
+        contextTitle = t("Сет · {name}", ["name": list.first?.title ?? ""])
+        currentItem = last
+        loadIntent = .play
+        bindPlayedSet(run, owner: .current, service: nil)
+        observeItemEnd(events)
+    }
+    #endif
+
     init() {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
         restore()
@@ -1298,14 +1325,7 @@ final class PlaybackEngine {
                     Journal.shared.trace(trace, "session.media_lost")
                 }
             })
-        observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
-            // сам элемент через границу актора не передаём — только его идентичность
-            let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
-            MainActor.assumeIsolated {
-                if self?.failedBlendPeer(id) == true { return }
-                self?.itemEnded(id)
-            }
-        })
+        observeItemEnd(center)
         // A terminal stream error can arrive as a notification rather than an item status change.
         // Ordinary playbackStalled is not terminal: leave AVPlayer's own rebuffering intact.
         observers.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification,
@@ -2443,7 +2463,7 @@ final class PlaybackEngine {
     func sourceChanged(_ ref: String) {
         Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
-        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
+        pendingLegacySeek = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
@@ -2903,7 +2923,7 @@ final class PlaybackEngine {
         let response: Result<MusicCore.Playable, Error>
         do {
             let resolved = try await HTTP.$playbackObserver.withValue(observer) {
-                try await OfflineFlag.online(at: epoch) {
+                try await OfflineFlag.resolve(at: epoch) {
                     try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken, pin: pin)
                 }
             }
@@ -3059,7 +3079,8 @@ final class PlaybackEngine {
         loadHold = BackgroundHold.shared.begin("track")
         currentItem = nil
         itemStatus = nil
-        position = 0
+        // Повторная смена источника во время запроса наследует позицию выбранного вхождения.
+        position = start
         duration = Double(track.durationMs) / 1000
         endCap = nil
         endCapHit = false
@@ -3160,7 +3181,8 @@ final class PlaybackEngine {
                 self.isLoading = false
                 self.player.removeAllItems()
                 BackgroundHold.shared.end(&self.loadHold)
-                self.failed(track, error, retryPosition: start)
+                let retry = self.pendingLegacySeek?.target(for: self.legacySelection) ?? start
+                self.failed(track, error, retryPosition: retry)
             }
         }
     }
@@ -3279,7 +3301,7 @@ final class PlaybackEngine {
         guard let track = current, track.ref == returnRef else { return }
         returnRef = nil
         fallbackShown = nil
-        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
+        pendingLegacySeek = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
@@ -5528,22 +5550,29 @@ final class NowPlaying {
         // скорость — по тому, идёт ли звук у слышимого дека, а не по нажатой кнопке: иначе iOS двигает полосу,
         // пока трек ещё грузится (FIXES Э5б §4)
         let observation = engine.playbackPresentation
+        if artworkRequest?.matches(ref: track.ref, url: track.coverURL) != true { resetArtwork() }
+        Self.publish(track, duration: engine.duration, position: engine.position, observation: observation,
+                     defaultRate: engine.inRoom ? engine.displayRate : observation.targetRate,
+                     artwork: artwork, to: .default())
+    }
+
+    static func publish(_ track: Track, duration: Double, position: Double, observation: PlaybackPresentationSnapshot,
+                        defaultRate: Float, artwork: MPMediaItemArtwork?, to center: MPNowPlayingInfoCenter) {
         let clock = LockScreenClock.state(observation: observation)
-        let elapsed = observation.displayPosition(fallback: engine.position)
-        MPNowPlayingInfoCenter.default().playbackState = clock.playbackState
+        let elapsed = observation.displayPosition(fallback: position)
+        center.playbackState = clock.playbackState
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyPlaybackDuration: engine.duration,
+            MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
             // «по умолчанию» — цель трека, а не временный коэффициент сведения: после возврата скорость там же
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.inRoom ? engine.displayRate : observation.targetRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(defaultRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
-        if artworkRequest?.matches(ref: track.ref, url: track.coverURL) != true { resetArtwork() }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
     }
 
     /// Обложка для экрана блокировки — качается один раз на трек, под фоновой задачей: в фоне без неё iOS заморозит
@@ -5586,7 +5615,7 @@ final class NowPlaying {
 
     /// Вне главного актора: iOS просит картинку с любого потока, а замыкание с главного актора упало бы
     /// на проверке изоляции.
-    nonisolated private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+    nonisolated static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 }
@@ -5650,6 +5679,10 @@ private extension PlaybackEngine {
             guard tracks.indices.contains(index) else { return false }
             refs.insert(tracks[index].ref)
         }
+        return Self.renderIndexContains(refs)
+    }
+
+    private static func renderIndexContains(_ refs: Set<String>) -> Bool {
         var rest = refs.subtracting(DownloadStore.shared.downloaded.map(\.ref))
         if !rest.isEmpty { rest.subtract(WaveCache.shared.renderRefs) }
         if !rest.isEmpty { rest.subtract(RecentCache.shared.renderRefs) }
@@ -6548,11 +6581,23 @@ extension PlaybackEngine {
         playedSet = PlayedSet(owner: owner, service: service, privacy: PrivateSession.shared.mark, run: run)
     }
 
+    var directBlendReturn: Bool { rendered != nil }
+
+    /// Оценка до запуска. Фактический путь для повтора запоминаем отдельно
+    /// при передаче дека, поскольку файл может исчезнуть во время подготовки.
+    func predictsRender(_ list: [Track]) -> Bool {
+        let access = renderAccess
+        guard list.count > 1, let account = access.accountID, access.permits(account: account) else { return false }
+        // Прогноз опирается на индекс. Не открываем все файлы списка в главном потоке.
+        return Self.renderIndexContains(Set(list.map(\.ref)))
+    }
+
     private func rememberSetTransition(_ plan: TransitionPlan, _ curves: BlendCurves, _ a: BlendAnalysis, _ b: BlendAnalysis) {
         guard playedSet?.current == true, visiblePlayback, !playingPreview, !inRoom,
               order.indices.contains(pos),
               let next = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) else { return }
-        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves)
+        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves,
+                                directReturn: directBlendReturn)
     }
 
     var playedTransitions: [SetTransition] {

@@ -5,7 +5,7 @@ import kotlin.math.ceil
 
 /** X — время вывода обеих дек, не линейная доля файла. */
 internal class ClipLanes(clip: TransitionClip, private val marks: ClipMarkers, bass: Boolean) {
-    private val path = clip.points.subList(1, clip.points.lastIndex)
+    private val path = clip.points.subList(1, clip.lastBarIndex + 1)
     private val span: Float = (path.last().frame - path.first().frame).toFloat()
     private fun x(p: TransitionClip.Point): Float = (p.frame - path.first().frame) / span
     private fun ms(p: TransitionClip.Point, left: Boolean) = if (left) p.firstMs else p.secondMs

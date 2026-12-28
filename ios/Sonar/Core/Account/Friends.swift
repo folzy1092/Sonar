@@ -8,10 +8,11 @@ struct FriendMember: Codable, Hashable, Sendable, Identifiable {
     var username: String
     var displayName: String
     var avatarURL: String?
+    var blocked: Bool? = nil
     var id: String { username }
 
     enum CodingKeys: String, CodingKey {
-        case username
+        case username, blocked
         case displayName = "display_name"
         case avatarURL = "avatar_url"
     }
@@ -136,18 +137,64 @@ enum FriendsCore {
 @MainActor
 @Observable
 final class FriendsStore {
-    static let shared = FriendsStore()
+    static let shared: FriendsStore = makeLive()
+
+    private static func makeLive() -> FriendsStore {
+        let store = FriendsStore()
+        store.invalidatePeer = { name in
+            DMStore.shared.clearPeer(name)
+            InboxStore.shared.clearPeer(name)
+            RoomLive.shared.clearPeer(name)
+            FriendsStore.clearToast?(name)
+        }
+        store.reloadSocial = reload
+        return store
+    }
+
+    private static func reload() async {
+        async let dm: Void = DMStore.shared.load()
+        async let rooms: Void = RoomLive.shared.load()
+        async let inbox: Void = InboxStore.shared.load()
+        _ = await (dm, rooms, inbox)
+    }
+    static var clearToast: (@MainActor (String) -> Void)?
+    @ObservationIgnored var invalidatePeer: (@MainActor (String) -> Void)?
+    @ObservationIgnored var reloadSocial: (@MainActor () async -> Void)?
     static let nowEvery: TimeInterval = 30
 
     private(set) var visibilityRevision = 0
-    private(set) var list: [FriendMember]?
-    private(set) var incoming: [FriendRequest] = []
-    private(set) var outgoing: [FriendRequest] = []
-    private(set) var now: [FriendNow] = []
-    private(set) var serverNow: Int64 = 0
-    private(set) var receivedAt = Date()
+    struct Scope: Equatable, Sendable {
+        let session: AccountStore.SessionStamp
+        let revision: UInt64
+    }
+    @ObservationIgnored private let overrideClient: APIClient?
+    @ObservationIgnored private let session: @MainActor () -> AccountStore.SessionStamp
+    private(set) var revision: UInt64 = 0
+    private var owner: AccountStore.SessionStamp?
+    private var socialTicket = UUID()
+    private var nowTicket = UUID()
+    private var people: [FriendMember]?
+    private var received: [FriendRequest] = []
+    private var sent: [FriendRequest] = []
+    private var playing: [FriendNow] = []
+    private var clock: Int64 = 0
+    private var timestamp = Date.distantPast
+
+    init(client: APIClient? = nil, session: @escaping @MainActor () -> AccountStore.SessionStamp = { AccountStore.shared.sessionStamp }) {
+        overrideClient = client
+        self.session = session
+    }
+
+    var scope: Scope { Scope(session: session(), revision: revision) }
+    var list: [FriendMember]? { owner == session() ? people : nil }
+    var incoming: [FriendRequest] { owner == session() ? received : [] }
+    var outgoing: [FriendRequest] { owner == session() ? sent : [] }
+    var now: [FriendNow] { owner == session() ? playing : [] }
+    var serverNow: Int64 { owner == session() ? clock : 0 }
+    var receivedAt: Date { owner == session() ? timestamp : .distantPast }
 
     private var client: APIClient? {
+        if let overrideClient, !OfflineFlag.isOn { return overrideClient }
         guard !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken else { return nil }
         return APIClient(base: base, token: token)
     }
@@ -164,7 +211,10 @@ final class FriendsStore {
     /// Шапка публичного профиля глазами меня (`GET /public/users/{u}`): имя, аватар, что играет, лица друзей.
     func profile(_ username: String) async -> FriendProfile? {
         guard let client else { return nil }
-        return try? await client.send("GET", "public/users/\(FriendsCore.pathNick(username))", as: FriendProfile.self)
+        let start = scope
+        let result = try? await client.send("GET", "public/users/\(FriendsCore.pathNick(username))", as: FriendProfile.self)
+        guard current(start), let result, FriendsCore.cleanNick(result.username) == FriendsCore.cleanNick(username) else { return nil }
+        return result
     }
 
     /// Любимые профиля страницами («и ещё N», FIXES Э5в §1): `after` — сколько уже показано.
@@ -176,16 +226,34 @@ final class FriendsStore {
 
     func likes(_ username: String, after: Int) async throws -> LikesPage {
         guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
-        return try await client.send("GET", "public/users/\(FriendsCore.pathNick(username))/likes",
+        let start = scope
+        let result = try await client.send("GET", "public/users/\(FriendsCore.pathNick(username))/likes",
                                      query: [("after", "\(max(0, after))"), ("limit", "50")], as: LikesPage.self)
+        guard current(start) else { throw CancellationError() }
+        return result
     }
 
     /// Офлайн или выход: старые друзья и их треки не висят на экране.
     func reset() {
-        list = nil
-        incoming = []
-        outgoing = []
-        now = []
+        owner = session()
+        revision &+= 1
+        visibilityRevision &+= 1
+        people = nil
+        received = []
+        sent = []
+        playing = []
+        clock = 0
+        timestamp = .distantPast
+    }
+
+    private func prepare() {
+        if owner != session() {
+            if owner == nil { owner = session() } else { reset() }
+        }
+    }
+
+    private func current(_ start: Scope) -> Bool {
+        !Task.isCancelled && scope == start && available
     }
 
     private struct ListBody: Decodable { var friends: [FriendMember] }
@@ -196,77 +264,152 @@ final class FriendsStore {
 
     func refresh() async {
         guard let client else { return }
-        if let r = try? await client.send("GET", "friends", as: ListBody.self) {
-            if let list, Set(list.map(\.username)) != Set(r.friends.map(\.username)) { visibilityRevision &+= 1 }
-            list = r.friends
+        prepare()
+        let start = scope, ticket = UUID()
+        socialTicket = ticket
+        let friends = try? await client.send("GET", "friends", as: ListBody.self)
+        guard current(start), socialTicket == ticket else { return }
+        if let friends {
+            if let people, Set(people.map(\.username)) != Set(friends.friends.map(\.username)) {
+                visibilityRevision &+= 1
+            }
+            people = friends.friends
         }
-        if let r = try? await client.send("GET", "friends/requests", as: RequestsBody.self) {
-            incoming = r.incoming
-            outgoing = r.outgoing
+        if let r = try? await client.send("GET", "friends/requests", as: RequestsBody.self), current(start), socialTicket == ticket {
+            received = r.incoming
+            sent = r.outgoing
         }
     }
 
     func loadNow() async {
-        guard client != nil else { reset(); return }
-        guard let client, let r = try? await client.send("GET", "friends/now", as: NowBody.self) else { return }
-        now = r.friends
-        serverNow = r.now
-        receivedAt = Date()
+        guard let client else { reset(); return }
+        prepare()
+        let start = scope, ticket = UUID()
+        nowTicket = ticket
+        guard let r = try? await client.send("GET", "friends/now", as: NowBody.self),
+              current(start), nowTicket == ticket else { return }
+        playing = r.friends
+        clock = r.now
+        timestamp = Date()
     }
 
     func search(_ q: String) async -> [FriendMember] {
         guard let client else { return [] }
-        return (try? await client.send("GET", "users/search", query: [("q", q)], as: UsersBody.self))?.users ?? []
+        let start = scope
+        let result = try? await client.send("GET", "users/search", query: [("q", q)], as: UsersBody.self)
+        return current(start) ? result?.users ?? [] : []
     }
 
     func relation(_ username: String) async throws -> FriendRelation {
-        guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
-        return try await client.send("GET", "users/\(FriendsCore.pathNick(username))/relation", as: FriendRelation.self)
+        let start = scope
+        let result = try await needClient().send("GET", "users/\(FriendsCore.pathNick(username))/relation", as: FriendRelation.self)
+        guard current(start) else { throw CancellationError() }
+        return result
+    }
+
+    enum Viewer: String, CaseIterable, Sendable {
+        case guest, friend, blocked
+        var title: String {
+            switch self {
+            case .guest: "Гость"
+            case .friend: "Друг"
+            case .blocked: "В блокировке"
+            }
+        }
+    }
+
+    private struct Hidden: Decodable { let visible: Bool }
+
+    /// Отсутствие проекции допустимо только для явного ответа visible=false.
+    func preview(_ viewer: Viewer) async throws -> FriendProfile? {
+        let start = scope, client = try needClient()
+        let route = "friends/preview/" + viewer.rawValue
+        if viewer == .blocked {
+            let result = try await client.send("GET", route, as: Hidden.self)
+            guard current(start), !result.visible else { throw CancellationError() }
+            return nil
+        }
+        let result = try await client.send("GET", route, as: FriendProfile.self)
+        guard current(start) else { throw CancellationError() }
+        return result
+    }
+
+    func previewLikes(_ viewer: Viewer, after: Int) async throws -> LikesPage {
+        guard viewer != .blocked else { throw CancellationError() }
+        let start = scope
+        let page = try await needClient().send("GET", "friends/preview/" + viewer.rawValue + "/likes",
+                                               query: [("after", "\(max(0, after))")], as: LikesPage.self)
+        guard current(start) else { throw CancellationError() }
+        return page
     }
 
     func send(_ username: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("POST", "friends/requests", body: SendBody(username: FriendsCore.cleanNick(username)))
+        guard current(start) else { throw CancellationError() }
         await refresh()
     }
 
     func accept(_ id: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("POST", "friends/requests/\(id)/accept")
+        guard current(start) else { throw CancellationError() }
         visibilityRevision &+= 1
         await refresh()
     }
 
     func decline(_ id: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("POST", "friends/requests/\(id)/decline")
+        guard current(start) else { throw CancellationError() }
         await refresh()
     }
 
+    /// Сервер не сообщает причину изменения. Сначала убираем относящиеся к
+    /// собеседнику строки, затем перечитываем разрешённое для обеих сторон.
+    func socialChanged(_ username: String) {
+        let peer = FriendsCore.cleanNick(username)
+        guard FriendsCore.validNick(peer) else { return }
+        reset()
+        invalidatePeer?(peer)
+        let expected = scope
+        Task { [weak self] in
+            guard let self, self.current(expected) else { return }
+            async let contacts: Void = self.refresh()
+            async let playing: Void = self.loadNow()
+            await self.reloadSocial?()
+            _ = await (contacts, playing)
+        }
+    }
+
     func remove(_ username: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("DELETE", "friends/\(FriendsCore.pathNick(username))")
-        visibilityRevision &+= 1
+        guard current(start) else { throw CancellationError() }
+        reset()
         await refresh()
     }
 
     func block(_ username: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("POST", "users/\(FriendsCore.pathNick(username))/block")
-        visibilityRevision &+= 1
-        await refresh()
+        guard start.session == session() else { throw CancellationError() }
+        socialChanged(username)
     }
 
     func unblock(_ username: String) async throws {
-        let client = try needClient()
+        let start = scope, client = try needClient()
         try await client.call("DELETE", "users/\(FriendsCore.pathNick(username))/block")
-        visibilityRevision &+= 1
+        guard start.session == session() else { throw CancellationError() }
+        socialChanged(username)
     }
 
     /// «Схожесть» (только друзьям); `nil` — сравнивать не с чем или не друг.
     func taste(_ username: String) async -> ServerTaste? {
         guard let client else { return nil }
-        return try? await client.send("GET", "users/\(FriendsCore.pathNick(username))/taste", as: ServerTaste.self)
+        let start = scope
+        let result = try? await client.send("GET", "users/\(FriendsCore.pathNick(username))/taste", as: ServerTaste.self)
+        return current(start) ? result : nil
     }
 }
 
@@ -278,6 +421,18 @@ struct ServerTaste: Decodable, Sendable {
     var level: String
     var artists: [Artist]
     var tracks: [TrackRow]
+
+    /// Если локально уже скрыли раздел, не показываем даже процент, который
+    /// предыдущая версия сервера могла посчитать по прежнему составу.
+    func visible(likes: Audience, stats: Audience) -> Self? {
+        guard likes != .nobody || stats != .nobody,
+              likes != .nobody || tracks.isEmpty, stats != .nobody || artists.isEmpty else { return nil }
+        return self
+    }
+
+    var songs: [Track] {
+        tracks.map { InboxCard(ref: $0.ref, title: $0.title, artist: $0.artist, coverURL: nil, durationMs: nil).track }
+    }
 }
 
 /// Совместные плейлисты (API.md «Совместные плейлисты», как ПК `lib/collab.ts`): позвать друга, выйти — запросом,
@@ -371,6 +526,20 @@ struct FriendProfile: Decodable, Sendable {
     var username: String
     var displayName: String
     var avatarURL: String?
+    struct Summary: Decodable, Sendable {
+        let plays: Int
+        let totalMs: Int
+        let tracks: Int
+        let artists: Int
+        enum CodingKeys: String, CodingKey {
+            case plays, tracks, artists
+            case totalMs = "total_ms"
+        }
+    }
+    var stats: Summary?
+    var topTracks: [InboxCard]?
+    struct Last: Decodable, Sendable { let track: Now }
+    var lastPlayed: Last?
     var nowPlaying: Now?
     var friends: Friends?
     var topArtists: [TopArtist]?
@@ -384,7 +553,9 @@ struct FriendProfile: Decodable, Sendable {
     var deep: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case username, friends, likes, playlists, deep
+        case username, friends, likes, playlists, deep, stats
+        case topTracks = "top_tracks"
+        case lastPlayed = "last_played"
         case playlistCount = "playlist_count"
         case displayName = "display_name"
         case avatarURL = "avatar_url"

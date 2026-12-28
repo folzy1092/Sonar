@@ -7,6 +7,20 @@ import { additionRoom, PlaylistAccess, playableEntries } from './playlist-access
 const cases = readFileSync('../docs/fixtures/playlist-access.tsv', 'utf8').trim().split(/\r?\n/).filter(line => !line.startsWith('#'))
 const ids = (text: string) => text === '-' ? [] : text.split(',').map(x => 'row-' + x)
 
+const exportDir = process.env.SONAR_Q18_DIR
+it.runIf(exportDir)('SVC-02, T18. Сохранённый порядок ПК после синхронизации и удаления с iPhone', () => {
+  const read = (name: string): string[] => JSON.parse(readFileSync(`${exportDir}/${name}.json`, 'utf8'))
+  for (const phase of ['before', 'after']) {
+    const actual = read(phase + '-pc')
+    const expected = read(phase + '-ids')
+    const access = new PlaylistAccess(actual, 500)
+    expect(actual).toEqual(expected)
+    const visible = actual.map(item_id => ({ item_id })).reverse()
+    expect(access.queue(visible).map(row => row.item_id)).toEqual(expected.slice(0, 500).reverse())
+    expect(access.allows(read('before-ids')[500])).toEqual(phase === 'after')
+  }
+})
+
 describe('Ранг сохранённого вхождения', () => {
   it.each(cases)('%s', line => {
     const [mode, count, deleted, shown, result, active, space] = line.split('\t')

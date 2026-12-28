@@ -100,6 +100,11 @@ object PlaybackCommands {
     private var service: PlaybackService? = null
 
     internal fun handoffService(): PlaybackService? = service.takeIf { onMain() }
+
+    /** Меню меняет источник на этом телефоне. Сервис не запускаем и команду в пульт не шлём. */
+    internal fun sourceChanged(ref: String) {
+        if (onMain() && forwarder?.isActive != true) service?.sourceChanged(ref)
+    }
     private val accountEpoch = AtomicLong()
     private val personalEpoch = AtomicLong()
     internal val accountGeneration: Long get() = accountEpoch.get()

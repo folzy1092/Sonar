@@ -65,6 +65,30 @@ enum OfflineFlag {
         } onCancel: { work.cancel() }
     }
 
+    /// Чтение ссылки в плеере не владеет файлами. Если провайдер не реагирует на отмену,
+    /// возвращаем управление сразу, чтобы открыть уже скачанную запись. Для операций с
+    /// временными файлами остаётся online(at:), который дожидается их очистки.
+    static func resolve<Value: Sendable>(at revision: UInt64, _ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await online(at: revision) {
+            let (responses, sender) = AsyncStream<Result<Value, Error>>.makeStream()
+            let request = Task {
+                defer { sender.finish() }
+                do {
+                    try check(revision)
+                    sender.yield(.success(try await operation()))
+                } catch {
+                    sender.yield(.failure(error))
+                }
+            }
+            defer { request.cancel() }
+            // При отмене next() завершается независимо от старого запроса.
+            var replies = responses.makeAsyncIterator()
+            guard let reply = await replies.next() else { throw CancellationError() }
+            try check(revision)
+            return try reply.get()
+        }
+    }
+
     static func noteBlocked() {
         state.withLock { $0.blocked += 1 }
     }

@@ -58,6 +58,57 @@ fn version(name: &str) -> u8 {
   bits
 }
 
+fn outside(lines: &[super::Line], duration: f64) -> bool {
+  duration > 0.0 && lines.iter().any(|line| !line.text.is_empty() &&
+    (line.time > duration + 0.5 || line.words.iter().flatten().any(|w| w.time > duration + 0.5)))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edition {
+  title: String,
+  duration: Option<f64>,
+  warnings: Vec<&'static str>,
+  lyrics: super::Lyrics,
+}
+
+// Оставляем сомнительные варианты только для явного выбора. Исходный кеш не меняется.
+fn editions(records: &[Record], meta: &super::Meta) -> Vec<Edition> {
+  let mut out = Vec::<Edition>::new();
+  for r in records.iter().take(50).filter(|r| !r.instrumental) {
+    let title = r.track_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&meta.title);
+    let mut warnings = Vec::new();
+    if version(title) != version(&meta.title) { warnings.push("version"); }
+    if !fits(r, meta.duration) { warnings.push("duration"); }
+    let mut lines = r.synced().filter(|(text, _)| text.len() <= 128 * 1024)
+      .map(|(text, _)| super::parse_lrc(&text, meta.duration)).unwrap_or_default();
+    let is_synced = lines.iter().any(|l| !l.text.trim().is_empty());
+    if !is_synced {
+      let Some(text) = r.plain_lyrics.as_deref().filter(|s| s.len() <= 128 * 1024) else { continue };
+      lines = super::plain_lines(text);
+      warnings.push("plain");
+    } else if outside(&lines, meta.duration) {
+      warnings.push("late");
+    }
+    if lines.len() > 2000 || !lines.iter().any(|l| !l.text.trim().is_empty()) { continue }
+    let lyrics = super::Lyrics { is_synced, source: "lrclib".into(), lines };
+    if out.iter().any(|e| e.lyrics == lyrics) { continue }
+    out.push(Edition { title: title.chars().take(180).collect(), duration: r.duration, warnings, lyrics });
+  }
+  out.sort_by_key(|e| (e.warnings.len(), e.duration.map(|d| ((d-meta.duration).abs()*1000.0) as u64).unwrap_or(u64::MAX)));
+  out.truncate(8);
+  out
+}
+
+pub async fn alternatives(http: &reqwest::Client, m: &super::Meta) -> Result<Vec<Edition>> {
+  let clean = clean_title(&m.title);
+  let title = if clean.is_empty() { m.title.clone() } else { clean };
+  if title.trim().is_empty() || m.artist.trim().is_empty() { return Ok(Vec::new()) }
+  let q = [("artist_name", m.artist.clone()), ("track_name", title)];
+  let records = get_json::<Vec<Record>>(http, "search", &q).await?.unwrap_or_default();
+  Ok(editions(&records, m))
+}
+
 fn pick(results: &[Record], duration: f64, title: &str) -> Found {
   let wanted = clean_title(title).to_lowercase();
   let edition = version(title);
@@ -74,8 +125,8 @@ fn pick(results: &[Record], duration: f64, title: &str) -> Found {
     let (text, words) = r.synced()?;
     let (other, delta) = rank(r);
     // Времена после [offset] важнее наличия пословной разметки. Не выбираем слова за концом записи.
-    if duration > 0.0 && super::parse_lrc(&text, duration).iter().any(|line| !line.text.is_empty() &&
-      (line.time > duration + 0.5 || line.words.iter().flatten().any(|w| w.time > duration + 0.5))) {
+    let lines = super::parse_lrc(&text, duration);
+    if !lines.iter().any(|line| !line.text.trim().is_empty()) || outside(&lines, duration) {
       return None;
     }
     Some(((other, delta > 1000, !words, delta), text))
@@ -169,7 +220,27 @@ mod tests {
       assert!(pick(&rows, 120.0, name).synced.unwrap().ends_with(mark));
     }
     assert!(pick(&rows[..3], 120.0, "North").synced.is_none());
+    let late = rec("North", 15.0, Some("[00:10.00]<00:14.00>A <00:18.00>B"), None);
+    assert!(pick(&[late], 15.0, "North").synced.is_none());
     assert_eq!(version("Live Forever"), 0);
+  }
+
+  #[test]
+  fn alternatives_keep_reasons_without_overriding_the_auto_choice() {
+    let m = super::super::Meta { artist: "Test".into(), title: "North".into(), duration: 120.0 };
+    let good = rec("North", 120.0, Some("[00:05.00]F"), None);
+    let mut instrumental = rec("North", 120.0, Some("[00:01.00]X"), None);
+    instrumental.instrumental = true;
+    let rs = [rec("North (Live)", 131.0, Some("[offset:-2000]\n[01:59.00]A"), None),
+      rec("North", 120.0, Some("bad"), Some("B")), good.clone(), good, instrumental,
+      rec("North", 121.0, None, Some("   "))];
+    let result = editions(&rs, &m);
+    assert_eq!(result.len(), 3);
+    assert!(result[0].warnings.is_empty());
+    assert_eq!(result[1].warnings, ["plain"]);
+    assert!(!result[1].lyrics.is_synced);
+    assert_eq!(result[2].warnings, ["version", "duration", "late"]);
+    assert_eq!(pick(&rs, m.duration, &m.title).synced.as_deref(), Some("[00:05.00]F"));
   }
 
   #[test]

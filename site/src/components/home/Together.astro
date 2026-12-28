@@ -1,115 +1,136 @@
 ---
-// «Сервисы те же, плеер один»: таблица, что есть у Sonar и у самих сервисов. Про чужие сервисы здесь только то, что
-// вписано в `data/together.ts` и проверено по их справкам (2026-12-15); где Sonar проигрывает или всё поровну, строки
-// остаются. Якорь секции прежний, `#compare`.
-import { COMPARE_ROWS, type CompareColumn } from '../../data/together'
+import { COMPARE_ROWS, COMPARE_COLUMNS, PROVIDERS, STATES, CHECKED, type Provider } from '../../data/together'
 import { useT, type Lang } from '../../i18n'
-import Icon from '../Icon.astro'
 import Logo from '../Logo.astro'
 import { SERVICE_NAMES } from '../../lib/services'
-import ServiceIcon, { type ServiceId } from '../ServiceIcon.astro'
+import ServiceIcon from '../ServiceIcon.astro'
 
-interface Props {
-  lang: Lang
-}
-
+interface Props { lang: Lang }
 const { lang } = Astro.props
 const { t } = useT(lang)
-
-const SERVICES: readonly Exclude<ServiceId, 'am'>[] = ['sc', 'ym', 'yt', 'sp']
-const COLUMNS: readonly CompareColumn[] = ['sonar', ...SERVICES]
+const name = (id:Provider) => id === 'dz' ? 'Deezer' : t(SERVICE_NAMES[id])
+const date = new Intl.DateTimeFormat(lang,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(CHECKED))
 ---
 
 <section id="compare" class="section together" aria-labelledby="together-title">
   <div class="wrap">
-    <div class="together__head" data-reveal>
+    <div class="together__head">
       <p class="eyebrow">{t('Как это работает')}</p>
       <h2 id="together-title" class="h2">{t('Сервисы те же, плеер один')}</h2>
-      <p class="lead">
-        {t('Каталог, права на музыку и подписки остаются у сервисов. Sonar подключается к твоим аккаунтам и собирает всё в одном плеере.')}
-      </p>
+      <p class="lead">{t('В одной очереди Sonar трек из SoundCloud может идти сразу за треком из Яндекс Музыки.')}</p>
     </div>
-
-    <div class="cmp" data-reveal style="--i: 1">
-      <table class="cmp__table" aria-labelledby="together-title">
-        <thead>
-          <tr>
-            <th scope="col" class="cmp__what"><span class="sr-only">{t('Возможность')}</span></th>
-            <th scope="col" class="cmp__col cmp__col--sonar">
-              <Logo size={22} />
-              <span class="cmp__name">Sonar</span>
-            </th>
-            {
-              SERVICES.map((id) => (
-                <th scope="col" class="cmp__col">
-                  <ServiceIcon id={id} size={22} />
-                  <span class="cmp__name">{t(SERVICE_NAMES[id])}</span>
-                </th>
-              ))
-            }
-          </tr>
-        </thead>
-        <tbody>
-          {
-            COMPARE_ROWS.map((row) => (
-              <tr>
-                <th scope="row" class="cmp__what">{t(row.text)}</th>
-                {
-                  COLUMNS.map((c) => (
-                    <td class={`cmp__cell${c === 'sonar' ? ' cmp__cell--sonar' : ''}`}>
-                      {row.has[c] ? (
-                        <span class="cmp__yes">
-                          <Icon name="mc:check-line" size={20} />
-                          <span class="sr-only">{t('Есть')}</span>
-                        </span>
-                      ) : (
-                        <span class="cmp__no">
-                          <Icon name="mc:close-line" size={16} />
-                          <span class="sr-only">{t('Нет')}</span>
-                        </span>
-                      )}
-                    </td>
-                  ))
-                }
-              </tr>
-            ))
-          }
-        </tbody>
-      </table>
-    </div>
-
+    <fieldset>
+      <legend>{t('Сравнить Sonar с')}</legend>
+      {PROVIDERS.map((id,i) => <label>
+        <input type="radio" name="compare-service" id={'compare-'+id} checked={i===0} />
+        <span>{name(id)}</span>
+      </label>)}
+    </fieldset>
+    <p class="hint" id="compare-legend">{t('Нажми на название функции, чтобы увидеть условия и источники. Прочерк означает, что подтверждения нет.')}</p>
+    <table aria-labelledby="together-title" aria-describedby="compare-legend">
+      <thead>
+        <tr>
+          <th scope="col">{t('Возможность')}</th>
+          <th scope="col" data-col="sonar"><Logo size={22} />Sonar</th>
+          {PROVIDERS.map(id => <th scope="col" data-col={id}>
+            {id !== 'dz' && <ServiceIcon id={id} size={22} />}
+            {name(id)}
+          </th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {COMPARE_ROWS.map((row,i) => (
+          <>
+            <tr class="feature">
+              <th scope="row">
+                <details>
+                  <summary aria-controls={'conditions-'+i}>{t(row.text)}</summary>
+                </details>
+              </th>
+              {COMPARE_COLUMNS.map(id => {
+                const cell = row.cells[id]
+                return <td data-col={id} data-state={cell.status}>
+                  {cell.status==='unknown' ? <><span aria-hidden="true">—</span><span class="sr-only">{t(STATES.unknown)}</span></> : t(STATES[cell.status])}
+                </td>
+              })}
+            </tr>
+            <tr class="conditions" id={'conditions-'+i}>
+              <td colspan={8}>
+                <div class="explanation">
+                  <p><b>Sonar</b> · {t(row.detail)}</p>
+                  <div class="links">
+                    {PROVIDERS.map(id => {
+                      const cell = row.cells[id]
+                      return cell.source && <a data-col={id} href={cell.source} target="_blank" rel="noopener noreferrer">
+                        {name(id)}{cell.note && <> · {cell.note}</>} <span aria-hidden="true">↗</span>
+                      </a>
+                    })}
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </>
+        ))}
+      </tbody>
+    </table>
+    <footer>
+      <p>{t('Сравниваем сами приложения. Из Apple Music в Sonar можно перенести плейлист по ссылке. Deezer пока не подключается.')}</p>
+      <p>{t('Перенос копирует список. Доступ к полной записи зависит от сервиса, тарифа и страны.')}</p>
+      <p>{t('Проверено')} <time datetime={CHECKED}>{date}</time></p>
+    </footer>
   </div>
 </section>
-
 <style>
-  .together__head { display: grid; gap: 12px; margin-bottom: clamp(28px, 4vw, 48px); }
-
-  .cmp { position: relative; overflow-x: auto; }
-  .cmp__table { width: 100%; min-width: 340px; border-collapse: collapse; table-layout: fixed; }
-
-  .cmp__what { text-align: left; font-weight: 500; font-size: 15px; line-height: 1.4; color: var(--text); padding: 14px 12px 14px 0; }
-  thead .cmp__what { padding: 0; }
-  tbody tr { border-top: 1px solid var(--border); }
-  tbody tr:last-child { border-bottom: 1px solid var(--border); }
-
-  .cmp__col { width: 44px; padding: 0 0 14px; vertical-align: bottom; text-align: center; font-weight: 500; }
-  .cmp__col :global(img),
-  .cmp__col :global(svg) { display: block; margin: 0 auto; }
-  .cmp__name { display: none; margin-top: 6px; font-size: 12px; line-height: 1.2; color: var(--text-2); }
-  .cmp__col--sonar .cmp__name { color: var(--text); }
-
-  .cmp__cell { text-align: center; padding: 0; height: 52px; }
-  .cmp__cell--sonar { background: var(--surface-0); }
-  .cmp__col--sonar { background: var(--surface-0); border-radius: var(--r-m) var(--r-m) 0 0; padding-top: 12px; }
-  .cmp__yes, .cmp__no { display: inline-flex; align-items: center; justify-content: center; }
-  .cmp__yes { color: var(--text); }
-  .cmp__no { color: var(--text-3); }
-
-
-  @media (min-width: 640px) {
-    .cmp__col { width: 104px; }
-    .cmp__name { display: block; }
-    .cmp__what { font-size: 16px; padding-right: 24px; }
-    .cmp__cell { height: 56px; }
+  .together__head { display:grid; gap:12px; margin-bottom:clamp(24px,4vw,44px); }
+  fieldset { display:none; border:0; min-width:0; padding:0; margin:0 0 18px; }
+  .hint, footer, legend { font-size:14px; line-height:1.5; color:var(--text-2); }
+  .hint { margin-bottom:16px; }
+  footer { margin-top:20px; display:grid; gap:5px; max-width:82ch; }
+  footer p:last-child { margin-top:7px; }
+  table { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; font-size:14px; line-height:1.35; }
+  td,th { text-align:center; font-weight:450; overflow-wrap:anywhere; }
+  th:first-child { text-align:left; width:25%; }
+  thead th { position:sticky; top:var(--header-h); z-index:1; font-weight:580; padding:14px 4px; vertical-align:bottom; background:var(--bg); }
+  thead th:first-child { color:var(--text-2); padding-left:0; }
+  thead :global(img), thead :global(svg) { display:block; margin:0 auto 7px; }
+  [data-col="sonar"] { background:var(--surface-1); }
+  th[data-col="sonar"] { border-radius:var(--r-m) var(--r-m) 0 0; }
+  .feature td { padding:12px 5px; color:var(--text-2); }
+  .feature [data-state="yes"], .feature [data-col="sonar"] { color:var(--text); font-weight:550; }
+  .feature [data-state="unknown"] { color:var(--text-3); }
+  .feature th, .feature td { border-top:1px solid var(--border); }
+  summary { position:relative; display:flex; align-items:center; padding:15px 12px 15px 23px; min-height:54px; cursor:pointer; list-style:none; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:''; position:absolute; left:3px; width:7px; height:7px; border:solid var(--text-2); border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+  details[open] summary::before { transform:translateY(-2px) rotate(45deg); }
+  .feature:has(details[open]), .feature:has(summary:hover) { background:var(--surface-0); }
+  .conditions { display:none; }
+  .feature:has(details[open]) + .conditions { display:table-row; }
+  .explanation { text-align:left; padding:10px 24px 18px; background:var(--surface-0); color:var(--text-2); line-height:1.5; }
+  .links { display:flex; flex-wrap:wrap; column-gap:20px; }
+  .links a { color:var(--text); padding-block:10px; text-decoration:underline; text-underline-offset:4px; }
+  table { border-bottom:1px solid var(--border); }
+  @media (max-width: 1040px) {
+    fieldset { display:flex; flex-wrap:wrap; gap:6px; }
+    legend { padding:0 0 9px; }
+    label { position:relative; cursor:pointer; font-size:14px; }
+    input { position:absolute; margin:0; opacity:0; width:100%; height:100%; inset:0; cursor:pointer; }
+    label span { background:var(--surface-2); min-height:40px; display:flex; align-items:center; padding:8px 13px; border-radius:30px; }
+    input:checked + span { background:var(--text); color:var(--bg); }
+    input:focus-visible + span { outline:2px solid var(--text); outline-offset:3px; }
+    th:first-child { width:44%; }
+    .wrap:has(#compare-sc:checked) [data-col]:not([data-col="sonar"],[data-col="sc"]),
+    .wrap:has(#compare-ym:checked) [data-col]:not([data-col="sonar"],[data-col="ym"]),
+    .wrap:has(#compare-yt:checked) [data-col]:not([data-col="sonar"],[data-col="yt"]),
+    .wrap:has(#compare-sp:checked) [data-col]:not([data-col="sonar"],[data-col="sp"]),
+    .wrap:has(#compare-am:checked) [data-col]:not([data-col="sonar"],[data-col="am"]),
+    .wrap:has(#compare-dz:checked) [data-col]:not([data-col="sonar"],[data-col="dz"]) { display:none; }
+    .explanation { padding:9px 12px 13px; }
+  }
+  @media (max-width: 550px) {
+    table { font-size:13px; hyphens:auto; }
+    summary { padding:13px 6px 13px 17px; }
+    .feature td, thead th { padding-inline:3px; }
+    thead th { font-size:12px; }
   }
 </style>

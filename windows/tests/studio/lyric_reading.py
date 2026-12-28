@@ -64,6 +64,32 @@ with sync_playwright() as pw:
         assert viewport['y']<=line['y']<viewport['y']+viewport['height']-line['height'],(line,viewport)
     full.locator('.active[data-line="4"]').wait_for()
     shot('both')
+    run('''() => {
+      const l = fixture.lyrics
+      l.mode='words'
+      l.animation='normal'
+      l.data={source:'sonar',isSynced:true,lines:['A','B','C','D'].map((text,i)=>({
+        time:i===3?16:10,duration:6,text,agent:['v1','v2'][i],isBackground:i===2,
+        words:[{text,time:i===0?13:10,duration:i===0?3:6,hasSpaceAfter:false,isBackground:i===2}]
+      }))}
+    }''')
+    settle()
+    def voices():
+        return full.locator('.line.active[data-line]').evaluate_all(
+            "rows=>rows.map(el=>el.querySelector('.w').style.getPropertyValue('--p'))")
+    assert voices()==['0.0000','0.3333','0.3333'],voices()
+    run('jump(14.5)')
+    settle()
+    assert voices()==['0.5000','0.7500','0.7500'],voices()
+    shot('voices')
+    for target in (16, 11, 0):
+        run('t=>jump(t)',target)
+        settle()
+        assert len(voices())=={16:1,11:3,0:0}[target]
+        stale = full.locator('.line:not(.active) .w[style]').evaluate_all("nodes=>nodes.filter(n=>n.style.length).map(n=>n.outerHTML)")
+        assert not stale,(target,stale)
+    run('showLines(true);jump(12)')
+    full.locator('.active[data-line="4"]').wait_for()
     button('Найти в тексте').click()
     field = bar.get_by_role('searchbox')
     field.fill('припев')
@@ -134,4 +160,4 @@ with sync_playwright() as pw:
         run("fixture.settings.set('appearance.font_size',16)")
     assert not errors, errors
     browser.close()
-print('L04–06 OK')
+print('L03–06 OK')

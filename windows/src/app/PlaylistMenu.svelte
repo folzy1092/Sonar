@@ -441,6 +441,7 @@
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {
             const n = await library.likeAll(list)
+            if (n === null) return
             return n ? t('Добавлено в Любимые: {tracks}', { tracks: tracksText(n) }) : t('Все треки уже в Любимых')
           }),
         )}

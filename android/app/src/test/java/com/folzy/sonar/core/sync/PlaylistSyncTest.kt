@@ -247,6 +247,28 @@ class PlaylistSyncTest {
         assertEquals(0, b.engine.pendingCount)
     }
 
+    @Test fun q18FreeBoundaryAfterReconnect() {
+        val folder = System.getenv("SONAR_Q18_DIR")
+        org.junit.Assume.assumeNotNull(folder)
+        val dir = tempDir()
+        for (phase in listOf("before", "after")) {
+            val changes = SonarJson.decodeFromString<List<SyncChange>>(File(folder, "$phase-rows.json").readText())
+            val expected = SonarJson.decodeFromString<List<String>>(File(folder, "$phase-ids.json").readText())
+            StoreDevice("android", dir).engine.apply(changes)
+            val phone = StoreDevice("android", dir)
+            phone.playlists.limited = { true }
+            val list = assertNotNull(phone.playlists.playlist("pl_1"))
+            val access = phone.playlists.selection(list, 0, false).access
+            assertEquals(expected.size, access.ids.size)
+            assertNull(expected.indices.firstOrNull { expected[it] != access.ids[it] }, phase)
+            val reversed = expected.indices.reversed().toList()
+            assertEquals(expected.take(500).reversed(), access.queue(reversed).map { access.ids[it] })
+            assertTrue(access.ids[if (phase == "before") 500 else 499].endsWith("_r2"))
+            assertEquals(0, phone.engine.scan())
+            assertEquals(0, phone.engine.pendingCount)
+        }
+    }
+
     @Test fun trial15OfflineAdditionSurvivesRestartAndExchange() {
         val original = SonarJson.decodeFromString<List<SyncChange>>(File("../../docs/fixtures/trial15.json").readText())
         val folder = System.getenv("SONAR_TRIAL15_DIR")?.let { File(it) }

@@ -201,3 +201,24 @@ def test_mix_note_from_legacy_120_uses_common_wording_on_windows():
     assert out["ru"].endswith("- Уникальная заметка этой сборки")
     assert out["en"].startswith("Added:\n- In Sonar Mix, you can choose")
     assert release_notes.private_notes("ios", "1.2.0", "ios-build-2030", notes) == notes
+
+
+def test_120_candidate_notes_follow_the_exact_build_and_platform(client, con, tmp_path, gh):
+    tags = {"windows": ("windows-v1.2.0+569", win_release, "значка приложения", "icon picker"),
+            "ios": ("ios-build-2572", ios_release, "Собрать сет", "Build a set"),
+            "android": ("android-build-2572", android_release, "неверную раскладку", "keyboard layout")}
+    for platform, (tag, make, ru, en) in tags.items():
+        gh.by_tag[tag] = make(tag) if platform == "windows" else make(tag, "1.2.0")
+        pub(con, tmp_path, gh, tag)
+        previous = tag[:-1] + str(int(tag[-1]) - 1)
+        older = release_notes.curated_notes(platform, "1.2.0", previous)
+        exact = release_notes.curated_notes(platform, "1.2.0", tag)
+        for lang, phrase in (("ru", ru), ("en", en)):
+            body = client.get(f"/api/updates/{platform}/release.json?lang={lang}").json()
+            # У соседней сборки могут совпасть отдельные пункты карточки версии.
+            assert body["notes"] == exact[lang] != older[lang]
+            assert phrase in body["notes"]
+            assert ("removed" in body["sections"]) == (platform == "windows")
+            for other, (_, _, other_ru, other_en) in tags.items():
+                if other != platform:
+                    assert (other_ru if lang == "ru" else other_en) not in body["notes"]

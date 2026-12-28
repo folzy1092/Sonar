@@ -114,7 +114,7 @@ struct SetTransitionSheet: View {
         let generation = engine.roomQueueGeneration, position = engine.position, revision = PlaylistStore.shared.playbackRevision
         clip.start(from: pair.a.ref, to: pair.b.ref, volume: level, clip: { _ in
             try TransitionClip(pair.plan, curves: pair.curves, bpmA: pair.first.bpm, bpmB: pair.second.bpm,
-                               barA: pair.first.barMs, barB: pair.second.barMs)
+                               barA: pair.first.barMs, barB: pair.second.barMs, directReturn: pair.directReturn == true)
         }, valid: {
             current && scene == .active && engine.roomQueueGeneration == generation && engine.position == position &&
                 PlaylistStore.shared.playbackRevision == revision && (engine.transitionReplayVolume ?? 0) >= level

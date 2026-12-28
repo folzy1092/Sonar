@@ -281,10 +281,32 @@ class LibraryStore(
 
     fun isLiked(track: Track): Boolean = isLiked(track.ref)
 
+    /** Локальная проверка числа разных треков. Синхронизация и отмена сохраняют исходные записи. */
+    internal var testingFree: () -> Boolean = { false }
+    internal var likesFull: () -> Unit = {}
+
+    private fun roomForLikes(count: Int): Boolean {
+        if (!testingFree() || likedRefsFlow.value.size + count <= 500) return true
+        likesFull()
+        return false
+    }
+
+    internal fun addLikes(tracks: List<Track>): Int? = mutating {
+        val known = likedRefsFlow.value.toMutableSet()
+        val adding = tracks.filter { known.add(it.ref) }
+        if (adding.isEmpty()) return@mutating 0
+        if (!roomForLikes(adding.size)) return@mutating null
+        val dates = state.likedAt.toMutableMap()
+        for (track in adding.asReversed()) dates[track.ref] = clock()
+        commit(state.copy(liked = adding + state.liked, likedAt = dates))
+        adding.size
+    }
+
     /** Переключает; true — теперь в Любимых. Новый лайк встаёт наверх. */
     fun toggleLike(track: Track): Boolean = mutating {
         val s = state
         val now = s.liked.none { it.ref == track.ref }
+        if (now && !roomForLikes(1)) return@mutating false
         commit(
             if (now) {
                 s.copy(liked = listOf(track) + s.liked, likedAt = s.likedAt + (track.ref to clock()))

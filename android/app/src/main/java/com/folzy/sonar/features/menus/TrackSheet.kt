@@ -74,6 +74,7 @@ class TrackSheetActions(
     val roomPlaying: Boolean = false,
     val roomEdit: Boolean = false,
     val onRoom: (() -> Unit)? = null,
+    val sourceRow: (@Composable () -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,7 +121,10 @@ fun TrackSheet(
                         iconTint = if (liked) Theme.accent else Theme.text,
                         onClick = actions.onToggleLike,
                     )
-                    TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
+                    TrackMenuAction.AddToPlaylist -> {
+                        SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
+                        actions.sourceRow?.invoke()
+                    }
                     TrackMenuAction.AddToQueue -> {
                         actions.onRoom?.let { action ->
                             SheetMenuRow(R.drawable.ic_queue,
@@ -302,6 +306,7 @@ internal fun SheetMenuRow(
     tint: Color = Theme.text,
     iconTint: Color = tint,
     enabled: Boolean = true,
+    subtitleLines: Int = 1,
 ) {
     Row(
         modifier
@@ -329,7 +334,7 @@ internal fun SheetMenuRow(
                     text = subtitle,
                     style = TypeScale.small.style(),
                     color = Theme.textSecondary,
-                    maxLines = 1,
+                    maxLines = subtitleLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
