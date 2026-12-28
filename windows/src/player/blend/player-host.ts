@@ -2,6 +2,7 @@
 // громкости, держит его hls.js, освобождает деки и отдаёт плееру «играющий дек» без `load()`.
 // Сам плеер — через узкий `HostSide`, чтобы player.svelte.ts не разрастался.
 
+import { nativeMacAudio } from '../mac-output'
 import { privateSession } from '../../lib/private-session.svelte'
 import Hls from 'hls.js'
 import { releaseMse } from '../mse/mse-stream'
@@ -211,6 +212,7 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
 
   return {
     now: () => side.ctx()?.currentTime ?? 0,
+    get backgroundClock() { return nativeMacAudio && document.hidden ? side.ctx() : null },
     get nyquist() {
       return (side.ctx()?.sampleRate ?? 48_000) / 2
     },

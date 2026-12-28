@@ -3,6 +3,7 @@
 // Плеер знает о нём только через `BlendHost`, поэтому всё ядро гоняется в тестах на поддельных деках.
 
 import type { TrackSound } from '../../lib/api'
+import { scheduleBlendTick } from './tick'
 import { GLIDE_MS, glideRate } from '../rate-glide'
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
@@ -64,6 +65,7 @@ export interface BlendVocalSnapshot {
 export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   /** Время аудиоконтекста, с. */
   now(): number
+  readonly backgroundClock?: AudioContext | null
   nyquist: number
   settings(): BlendSettings
   feedback?(a: BlendAnalysis, b: BlendAnalysis): Promise<PairBinding | undefined>
@@ -278,7 +280,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Момент, выбранный «Другим моментом»: переживает перемотку и пересчёт пары. */
   private prefer: { pairKey: string; plan: TransitionPlan } | null = null
   private token = 0
-  private timer: ReturnType<typeof setTimeout> | null = null
+  private cancelTick: (() => void) | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
   private pending = new Set<{ run: () => void; timer: ReturnType<typeof setTimeout> }>()
 
@@ -672,16 +674,16 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private loop() {
     this.stopTimer()
-    this.timer = setTimeout(() => {
-      this.timer = null
+    this.cancelTick = scheduleBlendTick(() => {
+      this.cancelTick = null
       this.tick()
       if (this.live && !this.live.paused) this.loop()
-    }, TICK_MS)
+    }, TICK_MS, this.host.backgroundClock)
   }
 
   private stopTimer() {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+    this.cancelTick?.()
+    this.cancelTick = null
   }
 
   private tick() {
@@ -1034,7 +1036,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.host.hold(false)
     live.settleFrom = t
     live.paused = false
-    if (!this.timer) this.loop()
+    if (!this.cancelTick) this.loop()
   }
 
   /** Сдвиг тона B уходит в 0 плавно за 8 тактов (§6.3). */

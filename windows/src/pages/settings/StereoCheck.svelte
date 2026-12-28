@@ -64,6 +64,7 @@
     document.addEventListener('visibilitychange', stop, { signal })
     navigator.mediaDevices?.addEventListener?.('devicechange', stop, { signal })
     try {
+      player.holdPreview(signal)
       if (ctx.state === 'suspended') await ctx.resume()
       if (signal.aborted) return
       if (ctx.state !== 'running' || player.previewBus !== bus || player.media !== media || !media.volume || media.muted) return stop()

@@ -4,6 +4,7 @@ import { eq, EQ_FREQS } from '../../src/player/eq.svelte'
 import { Effects } from '../../src/player/effects'
 import { Leveler } from '../../src/player/leveler'
 import { HeadphoneStage } from '../../src/player/headphones'
+import { scheduleBlendTick } from '../../src/player/blend/tick'
 import { DeckChain } from '../../src/player/blend/deck-chain'
 import { addLowCorrection } from '../../src/player/blend/low-mix'
 import { syncSpeedFlags } from '../../src/player/rate-glide'
@@ -113,6 +114,11 @@ async function run() {
   log('resumed ' + ctx.state)
   await wait(250)
   check(rms() > .01 && packets > before, 'resume')
+  const started = ctx.currentTime
+  for (let i = 0; i < 16; i++) await new Promise<void>(done => scheduleBlendTick(done, 50, ctx))
+  const elapsed = ctx.currentTime - started
+  check(elapsed > .65 && elapsed < 3, 'blend timer ' + elapsed)
+  log('blend timer PASS, 16 × 50 ms in ' + elapsed)
   wave.stop()
   other.stop()
   await ctx.close()

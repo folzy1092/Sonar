@@ -79,6 +79,7 @@ export class ListeningSession {
       await previous
       if (stale()) return
       const ctx = bus.context as AudioContext
+      player.holdPreview(signal)
       if (ctx.state === 'suspended') {
         await Promise.race([ctx.resume(), new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
         if (stale()) return

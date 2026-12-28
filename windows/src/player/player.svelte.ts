@@ -30,6 +30,7 @@ import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { OutputDevice } from './output-device.svelte'
+import { MacIdleAudio } from './mac-idle'
 import { MacOutput, nativeMacAudio } from './mac-output'
 import { sleep } from './sleep.svelte'
 import { albumRow } from './continue-context'
@@ -538,6 +539,10 @@ class Player {
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
   private macOutput?: MacOutput
+  private idleAudio?: MacIdleAudio
+
+  holdPreview(signal: AbortSignal) { this.idleAudio?.preview(signal) }
+
   private afterWake?: () => void
 
   get testDestination() { return this.macOutput?.input ?? this.ctx?.destination }
@@ -860,6 +865,10 @@ class Player {
     a.addEventListener('waiting', () => this.waitReason.set(a, 'waiting'))
     a.addEventListener('stalled', () => this.waitReason.set(a, 'stalled'))
     a.addEventListener('play', () => { if (this.installedBuildBlocked) a.pause() })
+    if (nativeMacAudio) {
+      for (const event of ['play', 'pause', 'ended', 'emptied'])
+        a.addEventListener(event, () => this.idleAudio?.refresh())
+    }
     for (const type of ['playing', 'pause', 'emptied']) a.addEventListener(type, () => this.waitReason.delete(a))
 
     addEventListener('play', () => this.setPlaying(true))
@@ -1044,6 +1053,8 @@ class Player {
     this.afterWake = undefined
     clearTimeout(this.duckRaf)
     this.output.detach()
+    this.idleAudio?.dispose()
+    this.idleAudio = undefined
     this.macOutput?.dispose()
     this.macOutput = undefined
     this.masterVolume = null
@@ -1083,6 +1094,7 @@ class Player {
       effects.output.connect(analyser)
       this.effects = effects
       if (nativeMacAudio) {
+        this.idleAudio = new MacIdleAudio(ctx, () => this.decks.some(deck => !deck.paused && !deck.ended))
         this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
         this.callVolume = ctx.createGain()
         this.callVolume.connect(this.macOutput.input)
@@ -1767,6 +1779,7 @@ class Player {
     const epoch = ++this.playEpoch, token = this.loadToken
     const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
+      if (nativeMacAudio) this.resumeContext()
       await playEl(a, owns)
       if (owns()) this.blend.resume()
     } catch (e) {
@@ -2247,6 +2260,7 @@ class Player {
       const epoch = ++this.playEpoch
       const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent && this.permits(this.current)
       try {
+        if (nativeMacAudio) this.resumeContext()
         await playEl(a, owns)
       } catch (e) {
         if (owns()) throw e

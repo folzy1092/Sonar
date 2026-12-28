@@ -29,11 +29,12 @@ plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == "$MACOSX_DEPLOYMENT_TARGET" ]]
 version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
 binary="Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
-if [[ "$arch" == universal ]]; then
-  lipo -verify_arch arm64 x86_64 "$app/$binary"
-else
-  lipo -verify_arch "$arch" "$app/$binary"
-fi
+# В разных версиях Xcode lipo по-разному разбирает список после -verify_arch.
+targets=("$arch")
+if [[ "$arch" == universal ]]; then targets=(arm64 x86_64); fi
+for cpu in "${targets[@]}"; do
+  lipo "$app/$binary" -verify_arch "$cpu"
+done
 lipo -archs "$app/$binary"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
