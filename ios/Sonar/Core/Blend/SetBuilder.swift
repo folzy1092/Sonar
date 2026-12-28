@@ -5,7 +5,7 @@ import Foundation
 // Порядок выбранных треков для DJ-сета: сравнение двух цепочек с локальными перестановками, стоимость перехода = расстояние
 // Camelot + разница темпа в % (с учётом ×2 / ×0,5) + отклонение энергии от кривой. Без анализа — в конец, как были.
 
-enum SetCurve: String, Hashable, Sendable {
+enum SetCurve: String, CaseIterable, Hashable, Sendable {
     case flat, rise, wave, fall
 
 }
