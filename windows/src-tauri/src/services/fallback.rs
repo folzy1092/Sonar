@@ -175,11 +175,17 @@ pub fn default_order() -> Vec<ServiceId> {
   REGISTRY.iter().map(|i| i.id).filter(|id| can_back_up(*id)).collect()
 }
 
-/// `audio.fallback_order` (массив id или ключей) → порядок: неизвестные и повторы — прочь,
-/// забытые сервисы — в конец в порядке реестра (новый сервис сам встаёт в очередь).
+/// `audio.fallback_order` (массив id или ключей; телефон прежней версии присылал строку через запятую) →
+/// порядок: неизвестные и повторы — прочь, забытые сервисы — в конец в порядке реестра (новый сервис сам
+/// встаёт в очередь).
 pub fn parse_order(v: Option<&serde_json::Value>) -> Vec<ServiceId> {
   let mut out: Vec<ServiceId> = Vec::new();
-  for s in v.and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+  let saved: Vec<&str> = match v {
+    Some(serde_json::Value::Array(items)) => items.iter().filter_map(|x| x.as_str()).collect(),
+    Some(serde_json::Value::String(line)) => line.split(',').map(str::trim).collect(),
+    _ => Vec::new(),
+  };
+  for s in saved {
     if let Some(i) = by_key(s).filter(|i| can_back_up(i.id) && !out.contains(&i.id)) {
       out.push(i.id);
     }
@@ -558,6 +564,8 @@ mod tests {
     assert_eq!(parse_order(Some(&v)), vec![ServiceId::Yt, ServiceId::Ym, ServiceId::Sc]);
     assert_eq!(parse_order(None), default_order());
     assert_eq!(parse_order(Some(&serde_json::json!("sc"))), default_order());
+    // телефон прежней версии присылает порядок строкой через запятую
+    assert_eq!(parse_order(Some(&serde_json::json!("yt, yandex,sc"))), vec![ServiceId::Yt, ServiceId::Ym, ServiceId::Sc]);
   }
 
   #[test]

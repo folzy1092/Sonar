@@ -315,7 +315,8 @@ extension ReleaseMemory {
 /// Настройки (`setting`) — только синхронизируемые ключи (`SyncPolicy`). Значения-объекты ПК
 /// (`player.tempo` и т.п.) телефон не хранит — они остаются «чужими» строками журнала. Исключение —
 /// `wave.artist_prefs` (объект), `appearance.custom_styles`, `notify.releases_seen` / `_toasted` и `privacy.hidden_playlists` (массивы): у телефона
-/// это тот же JSON строкой, здесь он переводится туда и обратно.
+/// это тот же JSON строкой, здесь он переводится туда и обратно. `audio.fallback_order` на ПК — массив id, у телефона
+/// строка через запятую (`FallbackPlan`).
 @MainActor
 final class SettingsSyncAdapter: SyncAdapter {
     let types: Set<String> = ["setting"]
@@ -374,6 +375,10 @@ final class SettingsSyncAdapter: SyncAdapter {
                 out[SyncKey("setting", key)] = HiddenPlaylists.json(HiddenPlaylists.decode(raw))
                 continue
             }
+            if key == FallbackPlan.orderKey, case let .string(raw) = value {
+                out[SyncKey("setting", key)] = FallbackPlan.json(raw)
+                continue
+            }
             out[SyncKey("setting", key)] = Self.json(value)
         }
         return out
@@ -421,6 +426,11 @@ final class SettingsSyncAdapter: SyncAdapter {
             let merged = ReleaseMemory.merge(incoming: ReleaseMemory.parse(change.value), local: local)
             let value = SettingValue.string(ReleaseMemory.encode(merged))
             if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
+            return true
+        }
+        if change.key == FallbackPlan.orderKey {
+            guard let raw = FallbackPlan.parse(change.value) else { return false }
+            if settings.storedValues[change.key] != .string(raw) { settings.set(change.key, .string(raw), fromSync: true) }
             return true
         }
         guard let value = Self.setting(change.value) else { return false }
