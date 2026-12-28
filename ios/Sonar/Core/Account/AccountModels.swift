@@ -65,7 +65,7 @@ struct AccountUser: Codable, Equatable, Sendable {
 
 /// Платформа устройства (`device.platform`, `sessions.platform`).
 enum DevicePlatform: String, Codable, Sendable, CaseIterable {
-    case ios, windows, android
+    case ios, windows, macos, android
     /// Веб-сессия сайта (`GET /me/devices`, имя вида «Safari · iPhone»).
     case browser
     /// Неизвестное значение с сервера новее клиента.
@@ -109,6 +109,14 @@ struct AccountDevice: Codable, Equatable, Sendable, Identifiable {
     var lastSeenAt: Int64
     /// Это устройство (сессия запроса).
     var current: Bool
+
+    var canReceivePlayback: Bool {
+        guard !current, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch platform {
+        case .ios, .windows, .macos, .android: return true
+        case .browser, .other: return false
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, name, platform, os, build, current

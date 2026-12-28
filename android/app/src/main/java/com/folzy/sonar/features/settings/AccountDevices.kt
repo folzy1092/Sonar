@@ -225,7 +225,7 @@ private fun DeviceRow(device: AccountDevice, now: Long, onClick: () -> Unit) {
 }
 
 private fun platformIcon(platform: DevicePlatform): Int = when (platform) {
-    DevicePlatform.Windows -> R.drawable.ic_computer
+    DevicePlatform.Windows, DevicePlatform.MacOS -> R.drawable.ic_computer
     DevicePlatform.Browser -> R.drawable.ic_globe
     DevicePlatform.Ios, DevicePlatform.Android, DevicePlatform.Other -> R.drawable.ic_cellphone
 }

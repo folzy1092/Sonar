@@ -8,6 +8,12 @@ final class HomeServerTests: XCTestCase {
         return try JSONDecoder().decode(Elsewhere.self, from: Data(json.utf8))
     }
 
+    @MainActor
+    func testMacDeviceName() {
+        XCTAssertEqual(HomeServerMath.deviceName(.init(name: "Mac mini", platform: "macos")), "Mac mini")
+        XCTAssertEqual(HomeServerMath.deviceName(.init(name: nil, platform: "macos")), "Mac")
+    }
+
     func testShouldOffer() throws {
         XCTAssertTrue(HomeServerMath.shouldOffer(try e(), currentRef: nil, now: 2000))
         XCTAssertFalse(HomeServerMath.shouldOffer(try e(), currentRef: "sc:1", now: 2000))

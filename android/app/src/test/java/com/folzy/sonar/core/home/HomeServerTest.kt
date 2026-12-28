@@ -104,6 +104,8 @@ class HomeServerTest {
     @Test
     fun `device name by platform`() {
         assertEquals("Мой ПК", HomeServerMath.deviceName(Elsewhere.Device("Мой ПК", "windows")))
+        assertEquals("Mac mini", HomeServerMath.deviceName(Elsewhere.Device("Mac mini", "macos")))
+        assertEquals("Mac", HomeServerMath.deviceName(Elsewhere.Device(null, "macos")))
         assertEquals("Android", HomeServerMath.deviceName(Elsewhere.Device("Pixel", "android")))
         assertEquals("iPhone", HomeServerMath.deviceName(Elsewhere.Device("Phone", "ios")))
         assertEquals("Планшет", HomeServerMath.deviceName(Elsewhere.Device("Планшет", "other")))

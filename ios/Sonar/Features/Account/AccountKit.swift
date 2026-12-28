@@ -97,7 +97,7 @@ extension DevicePlatform {
     var icon: IconName {
         switch self {
         case .ios: .cellphone
-        case .windows: .computer
+        case .windows, .macos: .computer
         case .android: .android
         case .browser: .globe
         case .other: .server
