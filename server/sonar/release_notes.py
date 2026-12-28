@@ -16,7 +16,7 @@ _KIND_TITLES = {
 }
 _EMPTY_BODY = "К этому выпуску нет отдельного списка изменений."
 _MOBILE_PLATFORMS = ("ios", "android")
-_PLATFORMS = (*_MOBILE_PLATFORMS, "windows")
+_PLATFORMS = (*_MOBILE_PLATFORMS, "windows", "macos")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
@@ -50,8 +50,8 @@ def _language(scope: object, lang: str):
 def _valid_tag(platform: str, version: str, tag: str) -> bool:
     if platform in _MOBILE_PLATFORMS:
         return re.fullmatch(rf"{platform}-build-[1-9]\d{{0,8}}", tag) is not None
-    if platform == "windows" and _VERSION.fullmatch(version):
-        return re.fullmatch(rf"windows-v{re.escape(version)}(?:\+[1-9]\d{{0,8}})?", tag) is not None
+    if platform in ("windows", "macos") and _VERSION.fullmatch(version):
+        return re.fullmatch(rf"{platform}-v{re.escape(version)}(?:\+[1-9]\d{{0,8}})?", tag) is not None
     return False
 
 
@@ -218,8 +218,8 @@ def _tag_order(platform: str, tag: str) -> tuple[int, ...] | None:
     if platform in _MOBILE_PLATFORMS:
         m = re.fullmatch(rf"{platform}-build-([1-9][0-9]{{0,8}})", tag)
         return (int(m[1]),) if m else None
-    if platform == "windows":
-        m = re.fullmatch(r"windows-v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:\+([1-9][0-9]{0,8}))?", tag)
+    if platform in ("windows", "macos"):
+        m = re.fullmatch(re.escape(platform) + r"-v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:\+([1-9][0-9]{0,8}))?", tag)
         return tuple(int(n or 0) for n in m.groups()) if m else None
     return None
 

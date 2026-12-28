@@ -753,7 +753,7 @@ CREATE TABLE IF NOT EXISTS public_lyrics_cache (
 -- Сборки, выпущенные из админки (builds.py, SERVER_PROMPT этап 7): файлы — data/builds/<file>.
 CREATE TABLE IF NOT EXISTS builds (
   id            INTEGER PRIMARY KEY,
-  platform      TEXT NOT NULL,           -- windows | ios
+  platform      TEXT NOT NULL,           -- windows | macos | ios | android
   channel       TEXT NOT NULL,           -- release | beta | dev (CI кладёт только в dev; дальше — руками владельца)
   tag           TEXT NOT NULL,           -- релиз GitHub: windows-v0.3.12 / ios-build-751
   version       TEXT NOT NULL,

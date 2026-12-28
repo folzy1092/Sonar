@@ -39,14 +39,15 @@ API = f"https://api.github.com/repos/{REPO}"
 # Каналы от младшего к старшему: CI кладёт сборку в dev, владелец руками двигает её в beta, затем в release.
 CHANNELS = ("release", "beta", "dev")
 RANK = {name: i for i, name in enumerate(CHANNELS)}
-FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa", "android": "Sonar.apk"}
+FILES = update_signing.FILES
+DESKTOP = frozenset({"windows", "macos"})
 # Платформы, у которых сборки различаются номером сборки CI (`Build.build`), а не версией X.Y.Z: iPhone и Android.
 BUILD_NUMBERED = frozenset({"ios", "android"})
 # Пока ничего не выпущено из админки — постоянные адреса последней сборки на GitHub.
 FALLBACK = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/Sonar-setup.exe",
             "ios": f"https://github.com/{REPO}/releases/download/ios-latest/Sonar.ipa",
             "android": f"https://github.com/{REPO}/releases/download/android-latest/Sonar.apk"}
-TAG_RE = re.compile(r"^(?:windows-v\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,32}|(?:ios|android)-build-\d{1,9})$")
+TAG_RE = re.compile(update_signing.TAG_RE.pattern + r"\Z")
 # заголовок релиза iPhone и Android: «Sonar 0.1.0 (1234)» (у Android — «… для Android», хвост не разбирается)
 IOS_TITLE = re.compile(r"^Sonar (\S{1,32}) \((\d{1,9})\)")
 KEEP = 3  # сборок на (платформу, канал); старше — удаляются с диском
@@ -109,11 +110,11 @@ class Build:
 
     @property
     def display_version(self) -> str:
-        return windows_display_parts(self.version)[0] if self.platform == "windows" else self.version
+        return windows_display_parts(self.version)[0] if self.platform in DESKTOP else self.version
 
     @property
     def display_build(self) -> int | None:
-        if self.platform == "windows":
+        if self.platform in DESKTOP:
             return self.build or windows_display_parts(self.version)[1]
         return self.build
 
@@ -131,9 +132,9 @@ class Build:
         """Подготовленные заметки платформы поверх старых записей, не меняя базу и допуск."""
         if self.channel != "release":
             return release_notes.private_notes(self.platform, self.display_version, self.tag, self.notes)
-        if self.platform == "windows":
-            if self.tag == f"windows-v{self.version}":
-                notes = release_notes.curated_notes("windows", self.display_version, self.tag, allow_legacy_shared=False)
+        if self.platform in DESKTOP:
+            if self.tag == f"{self.platform}-v{self.version}":
+                notes = release_notes.curated_notes(self.platform, self.display_version, self.tag, allow_legacy_shared=False)
                 if notes is not None:
                     return notes
             return self.notes
@@ -180,7 +181,7 @@ def channel_of(name: str | None) -> str | None:
 def platform_of(tag: str) -> str:
     if not TAG_RE.match(tag or ""):
         raise BuildError("bad_tag")
-    return tag.split("-", 1)[0]   # TAG_RE пускает только windows-v…, ios-build-…, android-build-…
+    return tag.split("-", 1)[0]   # TAG_RE пускает только windows-v…, macos-v…, ios-build-…, android-build-…
 
 
 def allowed(url: str) -> bool:
@@ -305,6 +306,17 @@ def plan(release: dict) -> Plan:
     tag = release.get("tag_name", "")
     platform = platform_of(tag)
     assets = {a.get("name"): a for a in release.get("assets") or [] if isinstance(a, dict)}
+    if platform == "macos":
+        # Один universal-пакет для Apple Silicon и Intel. Образ для ручной установки сюда не попадает.
+        name = FILES[platform]
+        package, sig = assets.get(name), assets.get(f"{name}.sig")
+        if not package or not sig:
+            raise BuildError("no_assets")
+        version = tag.removeprefix("macos-v")
+        _, number = windows_display_parts(version)
+        if number is None or not 1 <= number <= 999_999_999:
+            raise BuildError("no_version")
+        return Plan(platform, version, number, package["url"], int(package.get("size") or 0), sig["url"])
     if platform == "windows":
         sig = next((a for name, a in assets.items() if name and name.endswith("-setup.exe.sig")), None)
         exe = assets.get(sig["name"].removesuffix(".sig")) if sig else None
@@ -507,7 +519,7 @@ def root(data_dir: Path) -> Path:
 
 def build_dir(data_dir: Path, channel: str, platform: str, tag: str) -> Path:
     base = root(data_dir).resolve()
-    if channel not in CHANNELS or platform not in FILES or not TAG_RE.match(tag):
+    if channel not in CHANNELS or platform not in FILES or platform_of(tag) != platform:
         raise BuildError("bad_tag")
     d = (base / channel / platform / tag).resolve()
     if base not in d.parents:
@@ -801,6 +813,8 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     if inbox_current is not None and (chan != "dev" or not inbox_eligible(release, tag)):
         raise BuildError("no_release")
     p = plan(release)
+    if p.platform != platform_of(tag) or release.get("tag_name") != tag:
+        raise BuildError("bad_tag")
     if con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND tag = ? AND channel != ? AND {PAUSED_SQL}",
                    (p.platform, tag, chan)).fetchone() is not None:
         raise BuildError("paused")   # тег, который остановил сторож в одном канале, нельзя выпустить в другой в обход паузы
@@ -851,7 +865,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
             (stage / ARTIFACT_SIGNATURE).unlink()
-        if inbox_current is not None and update_keys.artifact_keys() and signed is None:
+        if (inbox_current is not None or p.platform == "macos") and update_keys.artifact_keys() and signed is None:
             raise BuildError("invalid_artifact_signature")
         rel = f"{chan}/{p.platform}/{tag}/{name}"
         with tx(con):
@@ -1113,7 +1127,7 @@ _COMMIT_SECTION = {"feat": "added", "fix": "fixed", "perf": "changed", "ui": "ch
                    "remove": "removed", "revert": "removed"}
 _REMOVAL_TEXT = re.compile(r"^(?:убрал\w*|убран[оы]?|удалил\w*|удален[оы]|удалён)\b", re.I)   # не «удалось», не «удалённые треки»
 # в scope коммита платформы клиентов; scope чужой платформы или серверный/сайтовый — не для патчноута этой платформы
-_PLATFORM_SCOPES = {"windows": {"windows", "win", "pc", "desktop", "tauri"}, "ios": {"ios", "iphone"}, "android": {"android"}}
+_PLATFORM_SCOPES = {"macos": {"macos", "mac", "pc", "desktop", "tauri"}, "windows": {"windows", "win", "pc", "desktop", "tauri"}, "ios": {"ios", "iphone"}, "android": {"android"}}
 _OTHER_SCOPES = {"server", "bot", "site", "admin", "ci", "api", "backend", "web"}
 
 

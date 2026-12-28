@@ -81,6 +81,23 @@ def publish_public(ctx, tag):
     release(ctx, tag)
 
 
+def test_macos_in_owner_builds_only(ctx):
+    from test_signed_updates_api import mac_release
+
+    tag = "macos-v1.2.0+42"
+    candidate = mac_release(ctx.github, tag)
+    press(ctx, "bld:list")
+    assert "bld:list:macos" in buttons(ctx.shower.shown[-1])
+    press(ctx, "bld:list:macos")
+    assert "bld:in:macos:1" in buttons(ctx.shower.shown[-1])
+    press(ctx, "bld:in:macos:1")
+    assert [b for b in buttons(ctx.shower.shown[-1]) if b.startswith("bld:self:")] == ["bld:self:" + tag]
+    candidate["assets"] = [a for a in candidate["assets"] if a["name"] == "Sonar.dmg"]
+    press(ctx, "bld:in:macos:1")
+    assert "bld:self:" + tag not in buttons(ctx.shower.shown[-1])
+    assert builds.current(ctx.accounts.con, "macos", "release") is None
+
+
 def test_platforms_never_mix_github_inbox_rows(ctx):
     for platform, expected in (("windows", ["windows-v0.3.0", "windows-v0.2.9"]),
                                ("ios", ["ios-build-776"]), ("android", ["android-build-14"])):

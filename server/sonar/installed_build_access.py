@@ -23,12 +23,12 @@ def is_owner(user: User | None, owner_tg_id: int | None) -> bool:
 def identity(platform: str, build: str, tag: str | None) -> tuple[int, str] | None:
     if platform not in builds.FILES or not _NUMBER.fullmatch(build):
         return None
-    if platform != "windows":
+    if platform not in builds.DESKTOP:
         wanted = f"{platform}-build-{build}"
         return (int(build), wanted) if tag in (None, wanted) else None
-    if not tag or not builds.TAG_RE.fullmatch(tag) or not tag.startswith("windows-v"):
+    if not tag or not builds.TAG_RE.fullmatch(tag) or not tag.startswith(f"{platform}-v"):
         return None
-    return (int(build), tag) if builds.windows_display_parts(tag[9:])[1] == int(build) else None
+    return (int(build), tag) if builds.windows_display_parts(tag.removeprefix(f"{platform}-v"))[1] == int(build) else None
 
 
 def decide(con: sqlite3.Connection, platform: str, number: int, tag: str, user: User | None,
