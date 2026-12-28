@@ -395,11 +395,12 @@ fn tee<E: Send + 'static>(
 }
 
 /// YouTube Music: диапазон с `*.googlevideo.com` кусками; весь файл с начала — ещё и в кэш.
-async fn serve_gvideo(core: &Core, url: &str, range: Option<&HeaderValue>, track_ref: &str) -> Response<Body> {
+pub(crate) async fn serve_gvideo(core: &Core, url: &str, range: Option<&HeaderValue>, track_ref: &str, preview: bool) -> Response<Body> {
   let asked = range.and_then(|h| h.to_str().ok());
   match gvideo::open(&core.http(), url, asked).await {
     Ok(o) => {
-      let writer = if o.whole() { track_cache::Writer::playback(track_ref, &o.mime, Some(o.total)) } else { None };
+      let keep = o.whole() && keeps_copy(core, track_ref, preview);
+      let writer = if keep { track_cache::Writer::playback(track_ref, &o.mime, Some(o.total)) } else { None };
       let head = o.response(Body::empty());
       let body = match writer {
         Some(w) => Body::from_stream(tee(cut_offline(o.body), w)),
@@ -707,7 +708,7 @@ async fn file_online(core: Arc<Core>, q: RefQuery, range: Option<&HeaderValue>) 
       };
     }
     let res = if gvideo::is_gvideo(&url) {
-      Ok(serve_gvideo(&core, &url, range, &q.ref_).await)
+      Ok(serve_gvideo(&core, &url, range, &q.ref_, preview).await)
     } else if from_start && keeps_copy(&core, &q.ref_, preview) {
       proxy_cached(&core, &url, range, &q.ref_).await
     } else {

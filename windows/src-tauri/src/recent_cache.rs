@@ -202,7 +202,10 @@ mod tests {
     use crate::providers::Source;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cdn = format!("http://{}/a.mp3", listener.local_addr().unwrap());
-    let app = axum::Router::new().route("/a.mp3", axum::routing::get(|| async { "abcdef" }));
+    let app = axum::Router::new().route("/a.mp3", axum::routing::get(|h: axum::http::HeaderMap| async move {
+      let status = if h.contains_key("range") { axum::http::StatusCode::PARTIAL_CONTENT } else { axum::http::StatusCode::OK };
+      (status, "abcdef")
+    }));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let core = std::sync::Arc::new(crate::services::Core::new_empty_for_tests());
@@ -217,6 +220,17 @@ mod tests {
     }
     assert!(track_cache::lookup("ym:201").is_some(), "целый трек остался");
     assert!(track_cache::lookup("ym:202").is_none(), "отрывок не остался");
+
+    // поток YouTube Music читается кусками и пишется отдельно — правило то же
+    let core = crate::services::Core::new_empty_for_tests();
+    keep(vec!["yt:201".into(), "yt:202".into()], 0, vec![]);
+    for (r, preview) in [("yt:201", false), ("yt:202", true)] {
+      let res = crate::stream::serve_gvideo(&core, &format!("{cdn}?clen=6"), None, r, preview).await;
+      let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+      assert_eq!(body.as_ref(), b"abcdef", "{r} играет");
+    }
+    assert!(track_cache::lookup("yt:201").is_some(), "целый трек с YouTube Music остался");
+    assert!(track_cache::lookup("yt:202").is_none(), "отрывок с YouTube Music не остался");
   }
 
 }
