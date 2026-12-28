@@ -127,7 +127,7 @@ class OfflineDownloadCheck : Instrumentation() {
         store.schedule(true, null)
         store.download(tracks)
         await { store.isFailed(tracks.last().ref) && store.downloaded.value.size == 2 }
-        fun plan() = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued, "high",
+        fun plan() = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued,
             budget - cache.totalBytes - store.totalBytes)
         check(plan() is DownloadAllPlan.NoSpace)
         val before = cache.totalBytes
