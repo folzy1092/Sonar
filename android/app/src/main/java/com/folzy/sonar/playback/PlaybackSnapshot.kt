@@ -239,20 +239,22 @@ object QueueRestore {
         isAvailable: (Track) -> Boolean,
     ): RestoredQueue? {
         if (mode == RestoreMode.NONE) return null
-        val ordered = snapshot.order.map { snapshot.tracks[it] }
+        if (snapshot.pos !in snapshot.order.indices || snapshot.order.any { it !in snapshot.tracks.indices }) return null
+        val local = if (pruneUnavailable && mode == RestoreMode.QUEUE)
+            BooleanArray(snapshot.tracks.size) { isAvailable(snapshot.tracks[it]) } else null
         // в сети доступных нет — остаёмся на исходном треке (ничего не удаляем); в офлайне играть нечего — null
-        val target = nearestAvailable(ordered, snapshot.pos, isAvailable) ?: (if (pruneUnavailable) return null else snapshot.pos)
+        val target = nearestAvailable(snapshot.order, snapshot.pos) { local?.get(it) ?: isAvailable(snapshot.tracks[it]) } ?: (if (pruneUnavailable) return null else snapshot.pos)
         val positionMs = if (target == snapshot.pos) snapshot.positionMs else 0L
         // комнаты в снимке не бывает (живёт, пока мы в ней): контекст срезаем
         val context = snapshot.context?.let(RoomRules::restoredContext)?.takeIf { it.isNotEmpty() }
         if (mode == RestoreMode.TRACK) {
             val origins = snapshot.origins.remap { if (it == snapshot.order[target]) 0 else null }.copy(tail = null)
-            return RestoredQueue(listOf(ordered[target]), listOf(0), 0, positionMs, snapshot.shuffle, snapshot.repeat, context, origins)
+            return RestoredQueue(listOf(snapshot.tracks[snapshot.order[target]]), listOf(0), 0, positionMs, snapshot.shuffle, snapshot.repeat, context, origins)
         }
         var order = snapshot.order
         var pos = target
-        if (pruneUnavailable) {
-            val pruned = OfflineQueue.prune(order, pos) { isAvailable(snapshot.tracks[it]) }
+        if (local != null) {
+            val pruned = OfflineQueue.prune(order, pos) { local[it] }
             order = pruned.order
             pos = pruned.pos
         }

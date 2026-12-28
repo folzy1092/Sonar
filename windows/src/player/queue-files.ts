@@ -55,7 +55,72 @@ export function copySelection(selected: ReadonlySet<number>) {
   return refs.every(isLocalRef) ? { ids: ordered.map(i => player.entryIds[i]), refs } : null
 }
 
+type Selection = NonNullable<ReturnType<typeof copySelection>>
+
+let dragging = false
+export async function dragFiles(input: Selection) {
+  const scopeToken = settings.verifiedProfileStamp()
+  if (!scopeToken || current || dragging || confirm.current || player.sharedSessionProtected ||
+      !input.refs.length || input.refs.length > MAX_QUEUE_FILES || input.ids.length !== input.refs.length ||
+      !input.refs.every(isLocalRef) || !sameSelection(input.ids, input.refs)) return
+  const scope = captureLibraryScope()
+  dragging = true
+  try {
+    await invoke<boolean>('queue_drag_out', { refs: input.refs, scopeToken })
+  } catch {
+    if (scope()) toast.show(t('Не удалось скопировать файлы'))
+  } finally {
+    dragging = false
+  }
+}
+
+// Клик и клавиатура оставляют выбор папки. Захват нужен только до передачи мыши Проводнику.
+export function fileGrip(node: HTMLButtonElement, read: () => Selection | null) {
+  if (!/Windows/.test(navigator.userAgent)) return
+  let start: { id: number; x: number; y: number; input: Selection; current: () => boolean } | null = null
+  let moved = false
+  function down(e: PointerEvent) {
+    moved = false
+    start = null
+    if (e.pointerType !== 'mouse' || e.button !== 0 || node.disabled) return
+    const input = read()
+    if (!input) return
+    node.setPointerCapture(e.pointerId)
+    start = { id: e.pointerId, x: e.clientX, y: e.clientY, input, current: captureLibraryScope() }
+  }
+  function move(e: PointerEvent) {
+    if (!start || e.pointerId !== start.id || !(e.buttons & 1) || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return
+    const hit = start
+    start = null
+    moved = true
+    node.releasePointerCapture(e.pointerId)
+    const now = read()
+    if (!node.disabled && hit.current() && now && now.ids.length === hit.input.ids.length &&
+        now.ids.every((id, i) => id === hit.input.ids[i])) void dragFiles(hit.input)
+  }
+  function click(e: MouseEvent) {
+    if (moved && e.detail > 0) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    moved = false
+  }
+  function end() { start = null }
+  const listeners = new AbortController()
+  const signal = listeners.signal
+  node.addEventListener('pointerdown', down, { signal })
+  node.addEventListener('pointermove', move, { signal })
+  node.addEventListener('lostpointercapture', end, { signal })
+  node.addEventListener('click', click, { capture: true, signal })
+  return { destroy: () => listeners.abort() }
+}
+
 export async function reviewFiles(input: number | NonNullable<ReturnType<typeof copySelection>>) {
+  // WebView тоже может получить drop, если пользователь вернул захват в наше окно.
+  if (dragging) {
+    if (typeof input === 'number') await invoke('queue_files_cancel', { id: input }).catch(() => {})
+    return
+  }
   const copy = typeof input !== 'number'
   const scopeToken = settings.verifiedProfileStamp()
   if (current?.committing || (confirm.current && dialogId() !== current?.dialog)) return

@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { api } from '../lib/api'
+  import { isTauri } from '../lib/tauri'
+  import { reasons, type Edition } from './core/edition'
+  import { tick, untrack } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import type { IconName } from '../components/icons'
   import { t } from '../lib/i18n.svelte'
@@ -19,7 +22,7 @@
   let el = $state<HTMLDivElement>()
   let down = $state(false)
   const uid = $props.id()
-  let list = $state<'style' | 'motion' | 'sync' | null>(null)
+  let list = $state<'style' | 'motion' | 'sync' | 'edition' | null>(null)
   const views: { id: LyricsViewMode; icon: IconName; label: string; short: string }[] = [
     { id: 'cover', icon: 'eyeClosed', label: 'Только обложка', short: 'Обложка' },
     { id: 'both', icon: 'eye', label: 'Обложка и текст', short: 'Вместе' },
@@ -35,7 +38,7 @@
     : lyrics.lookupFailed ? t('Не удалось проверить') : t('Текст не найден'))
   // Удаление открытого списка не должно поглотить следующее нажатие Escape.
   $effect(() => {
-    if (!hasText) list = null
+    if (!hasText && list !== 'edition') list = null
   })
   const offsetMs = $derived(toMs(lyrics.offset))
   const syncMode = $derived(lyrics.hasWords && lyrics.mode === 'words' ? 'words' : 'lines')
@@ -91,11 +94,59 @@
   }
 
   /** Открыт ли список `which`: один на меню, открыли другой — прошлый закрылся. */
-  const listOpen = (which: 'style' | 'motion' | 'sync') => ({
+  const listOpen = (which: 'style' | 'motion' | 'sync' | 'edition') => ({
     get: () => list === which,
     set: (v: boolean) => { if (v) list = which; else if (list === which) list = null },
   })
   const styleList = listOpen('style'), motionList = listOpen('motion'), syncList = listOpen('sync')
+
+  const editionList = listOpen('edition')
+  let editions = $state.raw<Edition[]>([])
+  let editionStatus = $state<'idle' | 'busy' | 'empty' | 'error' | 'ready'>('idle')
+  const editionRef = $derived(player.current?.ref)
+  const owner = $derived(lyrics.editionOwner)
+  let request = 0
+  $effect(() => {
+    void editionRef
+    void owner
+    void offline.on
+    editions = []
+    editionStatus = 'idle'
+    untrack(() => editionList.set(false))
+    return () => { request++ }
+  })
+  const editionOptions = $derived.by(() => {
+    const saved = lyrics.manual
+    const available = saved ? [saved, ...editions.filter(e => JSON.stringify(e.lyrics) !== JSON.stringify(saved.lyrics))] : editions
+    return [
+      { id: 'auto', label: t('Автовыбор'), edition: null },
+      ...available.map((edition, i) => ({
+        id: String(i), edition,
+        label: [edition.title, edition.duration ? formatTime(edition.duration * 1000) : ''].filter(Boolean).join(' · '),
+        hint: [...edition.warnings.map(w => t(reasons[w])), edition.lyrics.lines.find(l => l.text.trim())?.text.slice(0, 80)].filter(Boolean).join(' · '),
+      })),
+    ]
+  })
+  async function findEditions() {
+    const track = player.current, scope = owner
+    if (!track || !scope || offline.on || editionStatus === 'busy') return
+    const id = ++request
+    editionStatus = 'busy'
+    try {
+      const result = await api.lyricsEditions(track)
+      if (id !== request || track.ref !== editionRef || owner !== scope || offline.on) return
+      editions = result
+      const found = editionOptions.length > (lyrics.manual ? 2 : 1)
+      editionStatus = found ? 'ready' : 'empty'
+      if (found) list = 'edition'
+    } catch {
+      if (id === request) editionStatus = 'error'
+    }
+  }
+  function chooseEdition(id: string) {
+    const selected = editionOptions.find(row => row.id === id)
+    if (selected && owner && editionRef) lyrics.chooseEdition(selected.edition, editionRef, owner)
+  }
 
   function outside(e: PointerEvent) {
     const target = e.target as Node
@@ -247,6 +298,25 @@
       <p class="text-note" role="status">{note}</p>
     {/if}
 
+    {#if isTauri && owner && editionRef && !editionRef.startsWith('local:')}
+      <section class="section" aria-label={t('Версия текста')}>
+        {#if editionOptions.length > 1}
+          <SonarSelect label={t('Версия текста')} name="edition" value={lyrics.manual ? '0' : 'auto'}
+            options={editionOptions} bind:open={editionList.get, editionList.set} onchange={chooseEdition} />
+        {/if}
+        {#if !offline.on && editionStatus !== 'ready'}
+          <button class="line act search" onclick={findEditions} aria-busy={editionStatus === 'busy'} disabled={editionStatus === 'busy'}>
+            <span class="ic" class:spinning={editionStatus === 'busy'}><Icon name="refresh" size={16} /></span>
+            <span class="name">{editionStatus === 'busy' ? t('Ищу текст…') : t('Найти другие версии текста')}</span>
+          </button>
+          {#if editionStatus === 'empty' || editionStatus === 'error'}
+            <p role="status" class="src">{editionStatus === 'empty' ? t('Другой текст не найден') : t('Не удалось проверить')}</p>
+          {/if}
+        {:else if offline.on && hasText}
+          <p class="src">{t('Нет сети для поиска текста')}</p>
+        {/if}
+      </section>
+    {/if}
     {#if !hasText || lyrics.checking || lyrics.checkResult}
     <div class="text-actions single" role="group" aria-label={t('Действия с текстом')}>
       <button class="line act search" onclick={() => void lyrics.reload()}

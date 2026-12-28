@@ -197,6 +197,7 @@ internal class BlendDspCore {
     private var lastValues = BlendDeckAutomation.REST
     private var lastFilters = DeckFilters(null, null, null, null, null)
     private var echoHp = Biquad.IDENTITY
+    private var echoSeconds = 0.0
     private var delaySamples = 0
     private var delayLength = 1
     private var delayWrite = 0
@@ -268,7 +269,7 @@ internal class BlendDspCore {
         states = DoubleArray(FILTER_SLOTS * MAX_CHANNELS * STATE_SIZE)
         shifters = List(channels) { PitchShifter() }
         echoHp = BlendDspMath.highPass(BlendChain.ECHO_HP_HZ, BlendMix.qRest, sampleRate)
-        delaySamples = min(delayLength - 1, delaySamples)
+        updateDelay()
         clear()
         lastFilters = BlendDspMath.filters(lastValues, sampleRate)
         ready = channels > 0
@@ -362,7 +363,8 @@ internal class BlendDspCore {
         val feedback = v.feedback.coerceIn(0.0, BlendMix.ECHO_FEEDBACK).toFloat()
         for (i in 0 until count) {
             val frame = first + i
-            val t = i.toFloat() / SUB_FRAMES
+            // Последний участок может быть короче 64 кадров.
+            val t = i.toFloat() / count
             val gain = gain0 + (gain1 - gain0) * t
             val mix = mix0 + (mix1 - mix0) * t
             val w = delayWrite
@@ -428,7 +430,8 @@ internal class BlendDspCore {
         if (box.restart) {
             automation.start(box.program)
             fresh = true
-            delaySamples = min(delayLength - 1, max(0, Math.round(box.echoDelaySec * sampleRate).toInt()))
+            echoSeconds = if (box.echoDelaySec.isFinite()) box.echoDelaySec.coerceIn(0.0, BlendChain.ECHO_MAX_SEC) else 0.0
+            updateDelay()
             clear()
         }
         for (ramp in box.ramps) automation.enqueue(ramp)
@@ -455,6 +458,10 @@ internal class BlendDspCore {
     }
 
     private fun currentMs(): Double? = if (positionKnown) baseMs + sinceFrames * 1000.0 / sampleRate else null
+
+    private fun updateDelay() {
+        delaySamples = min(delayLength - 1, Math.round(echoSeconds * sampleRate).toInt())
+    }
 
     private fun clear() {
         states.fill(0.0)

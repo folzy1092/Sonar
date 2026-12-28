@@ -296,6 +296,53 @@ pub async fn queue_drop_preview(app: AppHandle, id: u64, scope_token: String) ->
   }).await.map_err(|_| ())?
 }
 
+// Файлы на диске уникальны, даже если у одной записи несколько позиций в очереди.
+#[cfg(any(windows, test))]
+fn drag_paths(index: &Index, refs: &[String], active: impl Fn() -> bool) -> Res<Vec<PathBuf>> {
+  if refs.is_empty() || refs.len() > MAX_FILES || !refs.iter().all(|r| super::is_local_ref(r)) { return Err(()); }
+  let mut seen = HashSet::new();
+  let unique = refs.iter().filter(|r| seen.insert(*r)).cloned().collect::<Vec<_>>();
+  let batch = scan_selection(index, &unique, active)?;
+  if batch.skipped != 0 || batch.files.len() != unique.len() { return Err(()); }
+  batch.files.iter().map(|f| f.unchanged().ok_or(())).collect()
+}
+
+#[tauri::command]
+pub async fn queue_drag_out(app: AppHandle, refs: Vec<String>, scope_token: String) -> Res<bool> {
+  #[cfg(not(windows))]
+  { let _ = (app, refs, scope_token); Err(()) }
+  #[cfg(windows)]
+  {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "C" {
+      fn sonar_queue_drag(window: *mut std::ffi::c_void, names: *const *const u16, count: u32) -> i32;
+    }
+    if !current(&scope_token) { return Err(()); }
+    let handle = app.clone();
+    let owner = scope_token.clone();
+    let paths = tauri::async_runtime::spawn_blocking(move || {
+      let core = handle.state::<Arc<Core>>();
+      drag_paths(&core.local, &refs, || current(&owner))
+    }).await.map_err(|_| ())??;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+      let result = (|| {
+        if !current(&scope_token) { return Err(()); }
+        let hwnd = handle.get_webview_window("main").ok_or(())?.hwnd().map_err(|_| ())?;
+        let names: Vec<Vec<u16>> = paths.iter().map(|p| p.as_os_str().encode_wide().chain([0]).collect()).collect();
+        let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+        // Обе коллекции живут до возврата Shell. Отмена и отпускание кнопки не являются ошибкой.
+        match unsafe { sonar_queue_drag(hwnd.0.cast(), pointers.as_ptr(), pointers.len() as u32) } {
+          0 => Ok(false), 1 => Ok(true), _ => Err(()),
+        }
+      })();
+      let _ = tx.send(result);
+    }).map_err(|_| ())?;
+    rx.await.map_err(|_| ())?
+  }
+}
+
 #[tauri::command]
 pub async fn queue_copy_preview(app: AppHandle, refs: Vec<String>, title: String, scope_token: String) -> Res<Option<Preview>> {
   if !current(&scope_token) || refs.is_empty() || refs.len() > MAX_FILES { return Err(()); }
@@ -399,6 +446,23 @@ mod tests {
     let ids: HashSet<_> = result.files.iter().map(|f| f.track().ref_).collect();
     assert_eq!(ids.len(), 2);
     assert!(ids.iter().all(|r| r.starts_with("local:")));
+  }
+
+  #[test]
+  fn drag_requires_a_complete_current_selection_and_collapses_repeated_paths() {
+    let root = Temp::new();
+    let file = root.0.join("Тест.wav");
+    write_wav(&file, 30);
+    let index = Index::default();
+    let r = local_ref(&file);
+    index.add_queue(scan(vec![file.clone()], || true).unwrap().files);
+    assert_eq!(drag_paths(&index, &[r.clone(), r.clone()], || true).unwrap(), vec![file.clone()]);
+    assert!(drag_paths(&index, &[r.clone(), "sc:1".into()], || true).is_err());
+    assert!(drag_paths(&index, &[r.clone(), "local:missing".into()], || true).is_err());
+    assert!(drag_paths(&index, &[r.clone()], || false).is_err());
+    assert!(drag_paths(&index, &vec![r.clone(); MAX_FILES + 1], || true).is_err());
+    write_wav(&file, 60);
+    assert!(drag_paths(&index, &[r], || true).is_err());
   }
 
   #[test]

@@ -1,4 +1,9 @@
 export default {
+  'Версия текста': 'Lyrics version',
+  'Найти другие версии текста': 'Find other lyrics versions',
+  'Другая длительность': 'Different duration',
+  'Нет синхронизации со словами': 'No word timing',
+  'Слова выходят за конец трека': 'Lyrics extend past the end of the track',
   'Настроить по двум отметкам': 'Sync using two marks',
   'Предыдущая строка': 'Previous line',
   'Следующая строка': 'Next line',

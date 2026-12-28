@@ -29,9 +29,42 @@ print("12/12 связей очереди и снимка. Это проверк�
 if "--source-only" in sys.argv:
     sys.exit(0)
 
+def snapshot_type(declaration):
+    start = snapshot.index(declaration)
+    return snapshot[start:snapshot.index("\n}", start) + 2]
+
+
 with tempfile.TemporaryDirectory(prefix="sonar-queue-") as temp:
     runner = Path(temp) / "main.swift"
-    runner.write_text("import Foundation\n" + tests[tests.index("enum QueueOccurrenceModel {"):] + """
+    # Настоящие восстановление и метки. Вместо библиотеки здесь только номера строк и ref.
+    restore = snapshot_type("struct QueueMarks:") + "\n" + snapshot_type("enum SnapshotRestore {")
+    runner.write_text("import Foundation\n" + restore + "\n" + tests[tests.index("enum QueueOccurrenceModel {"):] + """
+struct Track: Equatable, Sendable { let slot: Int; let ref: Int }
+struct PlaylistQueue: Equatable, Sendable {
+    func remapped(_ slots: [Int: Int]) -> Self { self }
+}
+typealias PlaybackOrigin = PlaylistQueue
+let rows = (0..<2000).map { Track(slot: $0, ref: $0 % 100) }
+let order = Array(rows.indices.reversed())
+for cycle in 0..<100 {
+    let pos = 500 + cycle
+    let next = order[pos + 1]
+    let auto = next - 100
+    var reads = Set<Int>()
+    let restored = SnapshotRestore.queue(
+        tracks: rows, order: order, pos: pos, offline: true,
+        automatic: [auto], marks: QueueMarks(manual: [next], pinned: [auto])
+    ) { row in
+        precondition(reads.insert(row.slot).inserted)
+        return row.ref == rows[next].ref
+    }!
+    precondition(reads.count == rows.count && restored.moved && restored.order.count == 20)
+    precondition(restored.tracks[restored.order[restored.pos]].slot == next)
+    precondition(restored.marks.manual.map { restored.tracks[$0].slot } == [next])
+    precondition(restored.automatic.map { restored.tracks[$0].slot } == [auto])
+    precondition(restored.marks.pinned == restored.automatic)
+}
+print("J01/J08: 100 восстановлений по 2000 строк, повторы и метки совпали")
 for seed in 0..<10_000 {
     if let failure = QueueOccurrenceModel.run(seed) { fatalError(failure) }
 }

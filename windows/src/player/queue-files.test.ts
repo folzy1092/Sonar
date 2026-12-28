@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { confirm } from '../lib/confirm.svelte'
 import { accountScopeChanged } from '../lib/library-scope'
 import { toast } from '../lib/toast.svelte'
-import { copySelection, MAX_QUEUE_FILES, reviewFiles, watchQueueFiles } from './queue-files'
+import { dragFiles, copySelection, MAX_QUEUE_FILES, reviewFiles, watchQueueFiles } from './queue-files'
 
 const { invoke, player, include, listen } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -51,6 +51,30 @@ describe('Проводник и очередь', () => {
       if (command === 'queue_files_accept') return { tracks, copied: 1 }
       if (command !== 'queue_files_cancel') throw Error(command)
     })
+  })
+
+  it('выдаёт только локальные вхождения текущей очереди без путей и повторных запросов', async () => {
+    queue()
+    const input = copySelection(new Set([11, 22]))!
+    invoke.mockResolvedValueOnce(false)
+    await Promise.all([dragFiles(input), dragFiles(input)])
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledWith('queue_drag_out', { refs: ['local:a', 'local:a'], scopeToken: 'owner-a' })
+    player.sharedSessionProtected = true
+    await dragFiles(input)
+    player.sharedSessionProtected = false
+    await dragFiles({ ids: [33], refs: ['sc:1'] })
+    player.entryIds[0] = 77
+    await dragFiles(input)
+    expect(invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('отпускание в исходном окне не возвращает те же файлы в очередь', async () => {
+    queue()
+    invoke.mockResolvedValueOnce(false)
+    await Promise.all([dragFiles(copySelection(new Set([11]))!), reviewFiles(9)])
+    expect(invoke.mock.calls.map(call => call[0])).toEqual(['queue_drag_out', 'queue_files_cancel'])
+    expect(confirm.current).toBeFalsy()
   })
 
   afterEach(() => {

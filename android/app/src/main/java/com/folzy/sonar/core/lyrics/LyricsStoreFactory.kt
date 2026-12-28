@@ -22,6 +22,7 @@ object LyricsStoreFactory {
         journal: Journal = Journal.None,
         pinnedDir: File? = null,
         accountID: () -> String? = { null },
+        editionsDir: File = File(cacheDir, "lyric-editions"),
     ): LyricsStore {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val transport = HttpLyricsTransport()
@@ -32,6 +33,7 @@ object LyricsStoreFactory {
             prefs.edit().putString(LyricsOffsets.PREFS_KEY, LyricsOffsets.save(saved)).apply()
         }
         return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal,
+            editions = LyricEditions(editionsDir, api::currentBase, Lrclib(transport)),
             pinned = pinnedDir?.let(::LyricsCache), accountID = accountID,
             displayRules = {
                 if (!OfflineFlag.isOn) rules.refreshIfDue(transport)

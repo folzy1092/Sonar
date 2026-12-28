@@ -1,4 +1,5 @@
 export default {
+  "Перетащи в Проводник или нажми для выбора папки": "Przeciągnij do Eksploratora lub kliknij, aby wybrać folder",
   "Мои очереди": "Moje kolejki",
   "Название очереди": "Nazwa kolejki",
   "Очереди хранятся на этом ПК и открываются на паузе.": "Kolejki są zapisywane na tym komputerze i otwierane w trybie pauzy.",

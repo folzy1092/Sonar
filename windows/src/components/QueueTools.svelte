@@ -5,7 +5,7 @@
   import { hasLayer } from '../lib/focus-layer'
   import { isPartyContext } from '../player/blend/party-core'
   import { isTauri } from '../lib/tauri'
-  import { MAX_QUEUE_FILES, copySelection, reviewFiles } from '../player/queue-files'
+  import { MAX_QUEUE_FILES, copySelection, fileGrip, reviewFiles } from '../player/queue-files'
   import { isLocalRef } from '../lib/services'
   import { player } from '../player/player.svelte'
   import { remainingClock } from '../player/queue-time'
@@ -80,6 +80,8 @@
   const pinned = $derived(n > 0 && [...editor.selected].every(id => player.pinRanks.has(id)))
   const copying = $derived(isTauri && player.current && !player.sharedSessionProtected
     ? copySelection(editor.enabled ? editor.selected : new Set([player.entryIds[player.order[player.pos]]])) : null)
+  const copyHint = $derived(typeof navigator !== 'undefined' && /Windows/.test(navigator.userAgent)
+    ? t('Перетащи в Проводник или нажми для выбора папки') : t('Скопировать файлы'))
   const tooMany = $derived(copying && copying.refs.length > MAX_QUEUE_FILES)
   $effect(() => { if (!editor.entries.length && editor.enabled) editor.close() })
 </script>
@@ -96,7 +98,7 @@
           <button class="press" bind:this={shelfButton} aria-expanded={shelf} onclick={() => shelf = !shelf}><Icon name="bookmark" size={15} />{t('Мои очереди')}</button>
         {/if}
         {#if isTauri && player.current && !player.sharedSessionProtected && isLocalRef(player.current.ref)}
-          <button class="press" onclick={() => { const copy = copySelection(new Set([player.entryIds[player.order[player.pos]]])); if (copy) void reviewFiles(copy) }}>
+          <button class="press" use:fileGrip={() => copying} title={copyHint} onclick={() => { const copy = copySelection(new Set([player.entryIds[player.order[player.pos]]])); if (copy) void reviewFiles(copy) }}>
             <Icon name="copy" size={15} />{t('Скопировать файлы')}
           </button>
         {/if}
@@ -117,7 +119,7 @@
           <div class="actions">
             <button class="press round" aria-label={t('Сохранить выбранные как плейлист')} title={t('Сохранить выбранные как плейлист')} disabled={!n || saving || editor.confirm} onclick={() => save(new Set(editor.selected))}><Icon name="playlistAdd" size={17} /><span class="save-label">{t('Новый плейлист')}</span></button>
             {#if isTauri && !player.sharedSessionProtected}
-              <button class="press round" aria-label={tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? t('Скопировать файлы') : t('Только локальные файлы')} title={tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? t('Скопировать файлы') : t('Только локальные файлы')} disabled={!n || !copying || !!tooMany || editor.confirm} onclick={() => copying && reviewFiles(copying)}><Icon name="copy" size={16} /></button>
+              <button class="press round" use:fileGrip={() => copying} aria-label={tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? t('Скопировать файлы') : t('Только локальные файлы')} title={tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? copyHint : t('Только локальные файлы')} disabled={!n || !copying || !!tooMany || editor.confirm} onclick={() => copying && reviewFiles(copying)}><Icon name="copy" size={16} /></button>
             {/if}
             <span class="divider" aria-hidden="true"></span>
             <div class="tail" role="group" aria-label={reason} title={!editor.canEdit ? reason : undefined}>

@@ -409,14 +409,16 @@ enum SnapshotRestore {
     /// порядок пересчитываются. Некого играть в офлайне — nil; в сети остаёмся на прежнем месте.
     static func queue(tracks: [Track], order: [Int], pos: Int, offline: Bool, automatic: Set<Int> = [], playlistQueue: PlaylistQueue? = nil,
                       origin: PlaybackOrigin? = nil, marks: QueueMarks = .init(), isAvailable: (Track) -> Bool) -> Queue? {
-        guard order.allSatisfy({ tracks.indices.contains($0) }) else { return nil }
-        let at = nearestAvailable(order.map { tracks[$0] }, pos: pos, isAvailable: isAvailable)
+        guard order.indices.contains(pos), order.allSatisfy({ tracks.indices.contains($0) }) else { return nil }
+        // Выбор и фильтрация видят одно состояние индекса даже при обновлении загрузок.
+        let local = offline ? tracks.map(isAvailable) : []
+        let at = nearestAvailable(order, pos: pos) { offline ? local[$0] : isAvailable(tracks[$0]) }
         if at == nil, offline { return nil }
         let target = at ?? pos
         guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos, automatic: automatic, playlistQueue: playlistQueue, origin: origin, marks: marks.kept(in: order)) }
         var remap: [Int: Int] = [:]
         var kept: [Track] = []
-        for (index, track) in tracks.enumerated() where isAvailable(track) {
+        for (index, track) in tracks.enumerated() where local[index] {
             remap[index] = kept.count
             kept.append(track)
         }

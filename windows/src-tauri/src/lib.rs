@@ -542,6 +542,7 @@ pub fn run() {
       commands::set_tray_mode,
       local::queue::queue_drop_preview,
       local::queue::queue_copy_preview,
+      local::queue::queue_drag_out,
       local::queue::queue_files_accept,
       local::queue::queue_files_cancel,
       local::commands::local_pick_folder,

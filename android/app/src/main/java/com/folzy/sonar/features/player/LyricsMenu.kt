@@ -14,6 +14,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import com.folzy.sonar.core.lyrics.EditionWarning
+import com.folzy.sonar.core.lyrics.LyricEdition
+import com.folzy.sonar.core.lyrics.LyricsQuery
+import com.folzy.sonar.core.net.OfflineFlag
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -111,7 +119,13 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, on
                     DriftControls(found, position, offset) { store.calibrate(track.ref, found.original, it) }
                 }
             }
-            TextAction(t("Найти текст заново"), Theme.textSecondary, Modifier.fillMaxWidth(), onReload)
+            val manual by store.manual.collectAsState()
+            val offline by OfflineFlag.state.collectAsState()
+            val scopeKey = store.editionKey(track.ref)
+            if (scopeKey != null && trackRef == track.ref && !track.ref.startsWith("local:")) {
+                key(scopeKey, offline) { EditionRows(track, store, scopeKey, manual, offline, offset) }
+            }
+            if (manual == null && !offline) TextAction(t("Найти текст заново"), Theme.textSecondary, Modifier.fillMaxWidth(), onReload)
             if (own) {
                 Text(
                     text = t("Текст добавлен в Sonar"),
@@ -123,6 +137,58 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, on
             }
         }
     }
+}
+
+@Composable
+private fun EditionRows(track: Track, store: LyricsStore, scopeKey: String, manual: LyricEdition?, offline: Boolean, offset: Double) {
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf(emptyList<LyricEdition>()) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    fun runAction(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        note = ""
+        scope.launch {
+            try { action() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { note = t("Не удалось проверить") }
+            finally { busy = false }
+        }
+    }
+    fun choose(row: LyricEdition?) = runAction {
+        if (store.choose(track, scopeKey, row)) rows = emptyList()
+        else note = t("Не удалось сохранить")
+    }
+    if (manual != null) {
+        Text(t("Версия текста") + " · " + manual.title, style = TypeScale.small.style(), color = Theme.text)
+        TextAction(t("Автовыбор"), Theme.textSecondary, Modifier.fillMaxWidth()) { choose(null) }
+    }
+    when {
+        offline -> Text(t("Нет сети для поиска текста"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        busy -> Text(t("Ищу текст…"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        rows.isEmpty() -> TextAction(t("Найти другие версии текста"), Theme.textSecondary, Modifier.fillMaxWidth()) {
+            runAction {
+                rows = store.versions(track, scopeKey).filterNot { it.lyrics == manual?.lyrics }
+                if (rows.isEmpty()) note = t("Другой текст не найден")
+            }
+        }
+        else -> for (row in rows) {
+            val warnings = row.warnings(LyricsQuery.of(track), offset).map {
+                when (it) {
+                    EditionWarning.Duration -> t("Другая длительность")
+                    EditionWarning.Version -> t("Другая версия трека")
+                    EditionWarning.Unaligned -> t("Нет синхронизации со словами")
+                    EditionWarning.Overrun -> t("Слова выходят за конец трека")
+                }
+            }
+            val time = row.seconds?.toInt()?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
+            val example = row.lyrics.lines.firstOrNull { !it.isPause }?.text?.take(80)
+            val label = (listOfNotNull(row.title, time, example) + warnings).joinToString(" · ")
+            TextAction(label, Theme.text, Modifier.fillMaxWidth()) { choose(row) }
+        }
+    }
+    if (note.isNotEmpty()) Text(note, style = TypeScale.small.style(), color = Theme.textSecondary)
 }
 
 @Composable

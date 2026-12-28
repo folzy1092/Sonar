@@ -76,6 +76,7 @@ class LyricsStoreTest {
         initial: Map<String, Int> = emptyMap(),
         pinned: LyricsCache? = null,
         accountID: () -> String? = { null },
+        editions: LyricEditions? = null,
         drift: MutableMap<String, LyricsDrift> = mutableMapOf(),
     ) = LyricsStore(
         provider = provider,
@@ -88,11 +89,44 @@ class LyricsStoreTest {
         io = Dispatchers.Default,
         pinned = pinned,
         accountID = accountID,
+        editions = editions,
         readDrift = drift::get,
         writeDrift = { key, pair -> if (pair == null) drift.remove(key) else drift[key] = pair },
     )
 
     private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
+
+    @Test
+    fun manualChoiceIsLocalToOwnerAndOccurrenceAndWorksOffline() = runBlocking {
+        var owner = "one"
+        val provider = Provider { lyrics("automatic") }
+        val versions = LyricEditions(File(dir, "versions"), { "test" }, Lrclib(object : LyricsTransport {
+            override suspend fun send(request: okhttp3.Request, timeoutMs: Long): LyricsResponse = error("offline")
+        }))
+        fun open() = store(provider, offline = true, editions = versions, accountID = { owner })
+        val s = open()
+        val row = LyricEdition("X", "A", 100.0, lyrics("picked"))
+        s.load(a)
+        val id = s.editionKey(a.ref)!!
+        assertTrue(s.choose(a, id, row))
+        assertEquals("picked", s.foundText())
+        assertTrue(s.versions(a, id).isEmpty())
+        val next = open()
+        next.load(a)
+        assertEquals("picked", next.foundText())
+        owner = "two"
+        next.load(a)
+        assertNull(next.manual.value)
+        assertNull(next.foundText())
+        assertTrue(!next.choose(a, id, row))
+        owner = "one"
+        next.load(b)
+        assertTrue(!next.choose(a, id, null))
+        next.load(a)
+        assertTrue(next.choose(a, id, null))
+        assertNull(next.manual.value)
+        assertNull(versions.read(id))
+    }
 
     @Test
     fun alignTwoMarksRestoreAndResetWithoutChangingCache() = runBlocking {

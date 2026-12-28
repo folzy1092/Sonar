@@ -151,16 +151,35 @@ final class LyricsStore {
 
     // MARK: текст
 
+    private(set) var manual: Lrclib.Edition?
+    private var loadedEdition: URL?
+    private let editionStorage = LyricEditionStorage()
+
+    func editionFile(_ ref: String) -> URL {
+        let owner = accountID().map { "u:" + $0 } ?? "guest"
+        let key = "\(owner.utf8.count):\(owner):\(ref)"
+        return LyricsCache(directory: offsetsFile.appendingPathExtension("versions")).file(for: key)
+    }
+
+    func choose(_ choice: Lrclib.Edition?, for track: Track, file: URL) async -> Bool {
+        guard trackRef == track.ref, isCurrent(track.ref), loadedEdition == file, file == editionFile(track.ref) else { return false }
+        let token = generation
+        guard await editionStorage.save(choice, to: file), token == generation,
+              isCurrent(track.ref), file == editionFile(track.ref) else { return false }
+        await show(track)
+        return true
+    }
+
     /// Текст трека: память → кэш → скачанное → сеть. Повторный вызов для того же трека — из памяти, без запроса.
     func load(for track: Track) async {
-        if track.ref == trackRef, lyrics != nil || loading || failed != nil { return }
+        if track.ref == trackRef, loadedEdition == editionFile(track.ref), lyrics != nil || loading || failed != nil { return }
         await show(track)
     }
 
     /// «Найти заново»: ищем мимо кэшей, но меняем старый текст только после успешного поиска.
     func reload(for track: Track) async {
         let ref = track.ref
-        guard trackRef == ref, isCurrent(ref), refreshToken != generation else { return }
+        guard manual == nil, trackRef == ref, isCurrent(ref), refreshToken != generation else { return }
         let downloaded = Self.nonempty(pinned.snapshot(ref))
         let previous = Self.nonempty(original) ?? Self.nonempty(memory[ref] ?? nil)
             ?? Self.nonempty(cache.snapshot(ref)) ?? downloaded
@@ -241,6 +260,8 @@ final class LyricsStore {
     func reset() {
         generation += 1
         trackRef = nil
+        manual = nil
+        loadedEdition = nil
         original = nil
         loading = false
         failed = nil
@@ -260,9 +281,17 @@ final class LyricsStore {
         transliteration = [:]
         translation = [:]
         loading = true
+        translating = false
+        let file = editionFile(ref)
+        loadedEdition = file
+        manual = nil
+        let saved = await editionStorage.read(file)
+        guard token == generation, file == editionFile(ref) else { return }
+        manual = saved
         let found: Lyrics?
         do {
-            found = try await fetch(track)
+            if let saved { found = saved.lyrics }
+            else { found = try await fetch(track) }
         } catch {
             // сеть не ответила — тихо «Текст не найден» (не кэшируется, в следующий раз — снова в сеть)
             guard token == generation else { return }
@@ -345,7 +374,7 @@ final class LyricsStore {
                   (memory[ref] ?? nil) == cached, Self.canRefresh(cached, with: fresh) else { return }
             cache.put(ref, fresh)
             remember(ref, fresh)
-            if trackRef == ref, isCurrent(ref) { original = fresh }
+            if trackRef == ref, manual == nil, isCurrent(ref) { original = fresh }
         }
     }
 
@@ -447,7 +476,7 @@ final class LyricsStore {
     /// `quiet` — для следующего трека: без сообщения «уже на этом языке».
     private func translate(to language: String, quiet: Bool) async {
         guard let ref = trackRef, let lyrics, !lyrics.lines.isEmpty else { return }
-        let key = "\(ref)|\(language)"
+        let key = LyricsDrift.key(owner: accountID(), ref: ref, source: lyrics) + "|" + language
         if let hit = translationCache[key] {
             translation = hit
             transliteration = translitCache[key] ?? [:]
@@ -457,7 +486,7 @@ final class LyricsStore {
         translating = true
         defer { if token == generation { translating = false } }
         // сначала сервер Sonar (перевод + транслитерация), не вышло — прежний путь
-        if let own = await fromServer(ref: ref, language: language, lines: lyrics.lines) {
+        if manual == nil, let own = await fromServer(ref: ref, language: language, lines: lyrics.lines) {
             guard token == generation, translationLanguage == language else { return }
             if own.same {
                 translation = [:]
@@ -558,4 +587,28 @@ final class LyricsStore {
 
     /// Караоке по словам для текущего текста: режим «По словам» и время строк есть (слов нет — делятся по длине, как в Windows).
     var wordsOn: Bool { mode == .words && lyrics?.synced == true }
+}
+
+/// Последовательная запись и загрузка версий вне потока интерфейса.
+private actor LyricEditionStorage {
+    func read(_ file: URL) -> Lrclib.Edition? {
+        guard let data = try? Data(contentsOf: file), data.count <= 4 * 1024 * 1024,
+              let choice = try? JSONDecoder().decode(Lrclib.Edition.self, from: data),
+              !choice.lyrics.lines.isEmpty else { return nil }
+        return choice
+    }
+
+    func save(_ choice: Lrclib.Edition?, to file: URL) -> Bool {
+        do {
+            if let choice {
+                let data = try JSONEncoder().encode(choice)
+                guard data.count <= 4 * 1024 * 1024 else { return false }
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
+        } catch { return false }
+        return true
+    }
 }

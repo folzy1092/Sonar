@@ -1,4 +1,5 @@
 export default {
+  "Перетащи в Проводник или нажми для выбора папки": "In den Explorer ziehen oder klicken, um einen Ordner zu wählen",
   "Мои очереди": "Meine Warteschlangen",
   "Название очереди": "Name der Warteschlange",
   "Очереди хранятся на этом ПК и открываются на паузе.": "Warteschlangen bleiben auf diesem PC und öffnen sich pausiert.",

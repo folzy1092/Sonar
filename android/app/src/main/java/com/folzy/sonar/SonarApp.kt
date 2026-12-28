@@ -395,6 +395,7 @@ class SonarApp : Application() {
             isLiked = { library.isLiked(it) },
             journal = appJournal,
             pinnedDir = File(downloadsDir, "lyrics"),
+            editionsDir = File(filesDir, "lyric-editions"),
             accountID = { accountStore.user?.id },
         )
     }

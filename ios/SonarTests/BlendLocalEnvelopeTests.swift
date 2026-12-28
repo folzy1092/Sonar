@@ -2,6 +2,43 @@ import XCTest
 @testable import Sonar
 
 final class BlendLocalEnvelopeTests: XCTestCase {
+    func testDipAcrossShortCallbacksHasNoStepAtTheBoundary() {
+        let d = BlendDeckDSP()
+        d.prepare(sampleRate: 48000, channels: 2, maxFrames: 512)
+        for down in [true, false] {
+            d.setDip(down)
+            var previous: Float = down ? 1 : 0
+            var jump: Float = 0
+            for count in [17, 31, 63, 97, 127, 145, 32] {
+                let active = d.begin(startMs: nil, durationMs: Double(count) / 48, frames: count)
+                for frame in 0..<count {
+                    let sample = active ? d.process(1, channel: 0, frame: frame) : 1
+                    jump = max(jump, abs(sample - previous))
+                    previous = sample
+                }
+            }
+            XCTAssertLessThanOrEqual(jump, 1.001 / 480)
+            XCTAssertEqual(previous, down ? 0 : 1, accuracy: 0.00001)
+        }
+    }
+
+    func testEchoKeepsMillisecondsWhenRouteChangesRate() throws {
+        let d = BlendDeckDSP()
+        let key = BlendCurveKey(bar: 0, v: 1, shape: .lin)
+        let curves = BlendCurves(a: [:], b: [.echoSend: [key]], promoteBar: 4, endBar: 4,
+                                 echoDelaySec: 0.01, rest: BlendDeckAutomation.rest)
+        let program = BlendDeckProgram(curves: curves, side: .b, gainMul: 1,
+                                       map: BlendBarMap(bar0: 0, ms0: 0, msPerBar: 1000))
+        d.start(program, echoDelaySec: 0.01)
+        for hz in [48000, 44100, 16000, 48000] {
+            d.prepare(sampleRate: Double(hz), channels: 1, maxFrames: 512)
+            XCTAssertTrue(d.begin(startMs: 0, durationMs: 512000 / Double(hz), frames: 512))
+            let samples = (0..<512).map { d.process($0 == 0 ? 1 : 0, channel: 0, frame: $0) }
+            XCTAssertEqual(samples.dropFirst().firstIndex(where: { abs($0) > 0.5 }), hz / 100)
+            d.unprepare()
+        }
+    }
+
     @MainActor
     func testDiskUpgradePreservesOldMapsAndSavesOnlyCompleteCurrentMap() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

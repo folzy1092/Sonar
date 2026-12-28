@@ -65,6 +65,30 @@ private actor LyricsReloadGate {
 
 @MainActor
 final class LyricsStoreTests: XCTestCase {
+    func testVersionSelectionIsReversibleAndScopedToAccount() async {
+        let dir = tempDirectory()
+        let provider = FakeLyricsProvider()
+        let track = makeTrack("ym:7", "A")
+        provider.byTitle[track.title] = sample(["automatic"])
+        let first = makeStore(provider, dir: dir, accountID: { "one" })
+        await first.load(for: track)
+        let file = first.editionFile(track.ref)
+        let version = Lrclib.Edition(title: "Live", duration: nil, lyrics: sample(["picked"]), warnings: [])
+        let selected = await first.choose(version, for: track, file: file)
+        XCTAssertTrue(selected)
+        let second = makeStore(provider, dir: dir, accountID: { "one" })
+        await second.load(for: track)
+        XCTAssertEqual(second.original, version.lyrics)
+        let other = makeStore(provider, dir: dir, accountID: { "two" })
+        await other.load(for: track)
+        XCTAssertNil(other.manual)
+        let stale = await other.choose(nil, for: track, file: file)
+        XCTAssertFalse(stale)
+        let cleared = await second.choose(nil, for: track, file: file)
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(second.original, sample(["automatic"]))
+    }
+
     func testTwoMarksPersistWithoutChangingSourceAndReset() async throws {
         let dir = tempDirectory()
         let provider = FakeLyricsProvider()

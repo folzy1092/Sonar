@@ -120,17 +120,23 @@ struct LyricsMenuSheet: View {
                 .padding(.top, 10)
             }
 
-            Button {
-                Task { await store.reload(for: track) }
-            } label: {
-                Text("Найти текст заново")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 40)
+            if !track.ref.hasPrefix("local:"), store.trackRef == track.ref {
+                LyricVersions(track: track, store: store, file: store.editionFile(track.ref))
+                    .id(store.editionFile(track.ref))
             }
-            .buttonStyle(PressableStyle())
-            .padding(.top, 8)
+            if store.manual == nil && !OfflineMode.shared.isOn {
+                Button {
+                    Task { await store.reload(for: track) }
+                } label: {
+                    Text("Найти текст заново")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                }
+                .buttonStyle(PressableStyle())
+                .padding(.top, 8)
+            }
 
             if store.lyrics?.source == LyricsServer.source, store.trackRef == track.ref {
                 Text(t("Текст добавлен в Sonar"))
@@ -302,5 +308,76 @@ private struct LyricsDriftControls: View {
         first = nil
         selection = nil
         error = ""
+    }
+}
+
+private struct LyricVersions: View {
+    let track: Track
+    let store: LyricsStore
+    let file: URL
+    @State private var rows: [Lrclib.Edition] = []
+    @State private var busy = false
+    @State private var notice = ""
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let chosen = store.manual {
+                Text(t("Версия текста") + " · " + chosen.title)
+                Button(t("Автовыбор")) { apply(nil) }.frame(minHeight: 44)
+            }
+            if OfflineMode.shared.isOn {
+                Text(t("Нет сети для поиска текста"))
+            } else if busy {
+                Text(t("Ищу текст…")).frame(minHeight: 44)
+            } else if rows.isEmpty {
+                Button(t("Найти другие версии текста")) { search() }.frame(minHeight: 44)
+            } else {
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    Button { apply(row) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.title + (row.duration.map { String(format: " · %.0f ", $0) + t("с") } ?? ""))
+                            Text(row.warnings.map { t($0) }.joined(separator: " · ") +
+                                (row.warnings.isEmpty ? "" : "\n") +
+                                (row.lyrics.lines.first { !$0.isPause }?.text ?? ""))
+                                .font(.footnote).foregroundStyle(Theme.textSecondary)
+                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
+            }
+            if !notice.isEmpty { Text(t(notice)).font(.footnote) }
+        }
+        .buttonStyle(PressableStyle())
+        .font(.subheadline)
+        .foregroundStyle(Theme.text)
+        .disabled(busy)
+    }
+
+    private func apply(_ choice: Lrclib.Edition?) {
+        busy = true
+        notice = ""
+        Task {
+            defer { busy = false }
+            if await store.choose(choice, for: track, file: file) { rows = [] }
+            else { notice = "Не удалось сохранить" }
+        }
+    }
+
+    private func search() {
+        busy = true
+        notice = ""
+        Task {
+            defer { busy = false }
+            guard !OfflineFlag.isOn else { return }
+            let session = URLSession(configuration: Net.configuration(.ephemeral))
+            defer { session.finishTasksAndInvalidate() }
+            let source = Lrclib(transport: URLSessionLyricsTransport(session: session))
+            do {
+                let choices = try await source.alternatives(LyricsQuery(track), offset: store.offset(for: track.ref))
+                guard !OfflineFlag.isOn, file == store.editionFile(track.ref), store.trackRef == track.ref else { return }
+                rows = choices.filter { $0.lyrics != store.manual?.lyrics }
+                if rows.isEmpty { notice = "Другой текст не найден" }
+            } catch { notice = "Не удалось проверить" }
+        }
     }
 }

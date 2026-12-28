@@ -5211,6 +5211,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "cc",
  "discord-rich-presence",
  "futures-util",
  "getrandom 0.3.4",

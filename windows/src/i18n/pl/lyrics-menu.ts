@@ -1,4 +1,9 @@
 export default {
+  'Версия текста': 'Wersja tekstu',
+  'Найти другие версии текста': 'Znajdź inne wersje tekstu',
+  'Другая длительность': 'Inny czas trwania',
+  'Нет синхронизации со словами': 'Brak synchronizacji słów',
+  'Слова выходят за конец трека': 'Tekst wykracza poza koniec utworu',
   'Настроить по двум отметкам': 'Dopasuj za pomocą dwóch znaczników',
   'Предыдущая строка': 'Poprzedni wiersz',
   'Следующая строка': 'Następny wiersz',
