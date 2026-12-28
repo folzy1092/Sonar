@@ -426,7 +426,7 @@ class SonarApp : Application() {
             directory = downloadsDir,
             scope = downloadScope,
             limitedSlot = limitedDownloadSlot,
-            mayStart = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+            mayStart = { networkStatus.state.value.allowsDownloads(downloadSettings.wifiOnly) },
             owner = { accountStore.ownerGeneration.value },
         ).also { store ->
             store.onSaved = { track -> downloadScope.launch { lyricsStore.pin(track) } }
@@ -1151,7 +1151,8 @@ class SonarApp : Application() {
                     }
                 }
                 launch {
-                    network.state.map { it.isUnmetered }.distinctUntilChanged().collect {
+                    // мобильная сеть вернулась — `isUnmetered` не меняется, поэтому следим и за самой связью
+                    network.state.map { it.isOnline to it.isUnmetered }.distinctUntilChanged().collect {
                         store.resume()
                         fillLikedDownloads()
                     }
