@@ -31,6 +31,7 @@ import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from '.
 import { withSpaceReverb } from './space'
 import { OutputDevice } from './output-device.svelte'
 import { MacIdleAudio } from './mac-idle'
+import { MacFileClock } from './mac-file-clock'
 import { MacOutput, nativeMacAudio } from './mac-output'
 import { sleep } from './sleep.svelte'
 import { albumRow } from './continue-context'
@@ -540,6 +541,7 @@ class Player {
   private mix: GainNode | null = null
   private macOutput?: MacOutput
   private idleAudio?: MacIdleAudio
+  private readonly fileClock = nativeMacAudio ? new MacFileClock() : null
 
   holdPreview(signal: AbortSignal) { this.idleAudio?.preview(signal) }
 
@@ -649,6 +651,7 @@ class Player {
   private blendHeld = false
   private readonly blendHost = createBlendHost({
     ctx: () => this.ctx,
+    startDelay: (el) => this.fileClock?.delay(el) ?? 0,
     otherDeck: () => this.decks.find((d) => d !== this.audio) ?? null,
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
@@ -866,6 +869,7 @@ class Player {
     a.addEventListener('stalled', () => this.waitReason.set(a, 'stalled'))
     a.addEventListener('play', () => { if (this.installedBuildBlocked) a.pause() })
     if (nativeMacAudio) {
+      this.fileClock?.observe(a, () => this.ctx?.state === 'running' ? this.ctx.currentTime : undefined)
       for (const event of ['play', 'pause', 'ended', 'emptied'])
         a.addEventListener(event, () => this.idleAudio?.refresh())
     }

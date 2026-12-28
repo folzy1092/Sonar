@@ -164,18 +164,15 @@ impl YouTube<'_> {
     let browse = if list_id == "likes" { parse::LIKES_BROWSE_ID.to_owned() } else { format!("VL{list_id}") };
     let first = self.post("browse", json!({"browseId": browse})).await?;
     let (mut playlist, mut tracks, mut token) = parse::playlist_page(&first, list_id)?;
-    let mut pages = 0;
-    while let Some(t) = token.take() {
-      if tracks.len() >= max || pages >= MAX_PAGES {
-        break;
-      }
+    let mut pages = super::PageCursors::default();
+    for _ in 0..MAX_PAGES {
+      let Some(t) = token.take().filter(|t| tracks.len() < max && pages.follow(t)) else { break };
       let (more, next) = parse::continuation_page(&self.post("browse", json!({"continuation": t})).await?);
       if more.is_empty() {
         break;
       }
       tracks.extend(more);
       token = next;
-      pages += 1;
     }
     tracks.truncate(max);
     if list_id == "likes" {
@@ -261,6 +258,21 @@ impl YouTube<'_> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn playlist_stops_on_repeated_continuation_without_removing_rows() {
+    let first: Value = serde_json::from_str(include_str!("fixtures/playlist.json")).unwrap();
+    let second: Value = serde_json::from_str(include_str!("fixtures/playlist_cont.json")).unwrap();
+    let (_, mut tracks, token) = parse::playlist_page(&first, "test").unwrap();
+    let (more, next) = parse::continuation_page(&second);
+    let mut pages = super::super::PageCursors::default();
+    assert!(pages.follow(&token.unwrap()));
+    tracks.extend(more);
+    assert_eq!(tracks.len(), 6);
+    let cursor = next.unwrap();
+    assert!(pages.follow(&cursor));
+    assert!(!pages.follow(&cursor));
+  }
 
   #[test]
   fn creds_debug_hides_cookie() {

@@ -21,6 +21,7 @@ import { type DeckSnap, formatEvent, writeTrace } from './trace'
 
 export interface PlayerDeck {
   fullSource?: boolean
+  startDelay?: number
   el: HTMLAudioElement
   chain: DeckChain
 }
@@ -28,6 +29,7 @@ export interface PlayerDeck {
 /** Что хосту нужно от плеера. */
 export interface HostSide {
   ctx(): AudioContext | null
+  startDelay?(el: HTMLAudioElement): number
   /** Дек, который сейчас не текущий. */
   otherDeck(): HTMLAudioElement | null
   chain(el: HTMLAudioElement): DeckChain | undefined
@@ -202,7 +204,8 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
       hls?.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) side.deckError(el)
       })
-      const deck = { el, chain, fullSource: !stream.preview && !stream.via && (stream.kind !== 'hls' || !!hls) }
+      const startDelay = stream.kind === 'hls' ? 0 : side.startDelay?.(el)
+      const deck = { el, chain, startDelay, fullSource: !stream.preview && !stream.via && (stream.kind !== 'hls' || !!hls) }
       leases.set(deck, mine)
       return deck
     } catch {

@@ -14,11 +14,12 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import type { Track } from '../lib/api'
   import { errorText } from '../lib/api'
+  import { saveImportReport } from '../lib/export-save'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
   import { importScopeEpoch } from '../lib/import-scope'
   import { importJob } from '../lib/import.svelte'
-  import { APPLE_MUSIC, IMPORT_PAGE, importPage, importReport, importSelection, importStep, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
+  import { APPLE_MUSIC, IMPORT_PAGE, importPage, importSelection, importStep, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
   import { receiptText } from '../lib/playlist-receipt'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
@@ -43,12 +44,12 @@
   const errorsPage = $derived(importPage(summary.missing.length, missingOffset))
   const missingTracks = $derived(summary.missing.slice(errorsPage.start, errorsPage.end).map(i => ({ index: i, track: job.state.tracks[i] })))
   let editing = $state<{ index: number; inErrors: boolean; revision: number }>()
-  function exportReport() {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([importReport(job.state)], { type: 'text/csv;charset=utf-8' }))
-    a.download = 'sonar-import.csv'
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+  let exporting = $state(false)
+  async function exportReport() {
+    if (exporting) return
+    exporting = true
+    try { await saveImportReport(job.state) }
+    finally { exporting = false }
   }
   let name = $state('')
   let refreshing = $state(false)
@@ -194,7 +195,7 @@
             {job.keepRepeats ? t('Убрать повторы из источника') : t('Оставить повторы из источника')}
           </button>
         {/if}
-        <button class="btn playlist-btn ghost press" onclick={exportReport}>{t('Отчёт без личных данных (CSV)')}</button>
+        <button class="btn playlist-btn ghost press" onclick={exportReport} disabled={exporting}>{t('Отчёт без личных данных (CSV)')}</button>
       </div>
     {/if}
   </section>

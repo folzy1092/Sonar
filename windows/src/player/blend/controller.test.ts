@@ -882,6 +882,38 @@ describe('BlendController', () => {
     expect(done.extra).toContain('reason=поздняя_загрузка')
   })
 
+  it('прямой файл WebKit начинает готовиться заранее, при выравнивании часов B не гаснет', async () => {
+    const s = setup()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.startDelay = .35
+    await s.until(s.bUnpaused)
+    await s.advance(.25)
+    expect(s.bPlaying()).toBe(false)
+    await s.advance(.15)
+    expect(s.bPlaying()).toBe(true)
+    s.freeze(b, true)
+    await s.advance(.35)
+    s.freeze(b, false)
+    await s.advance(.25)
+    expect(s.log.events.some(e => e.name === 'DECK_STALL')).toBe(false)
+    await s.until(() => s.log.promoted.length === 1)
+    expect(s.log.promoted[0].deck).toBe(b)
+  })
+
+  it('компенсация задержки не подменяет фактический старт файла', async () => {
+    const s = setup()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.startDelay = .35
+    s.freeze(b, true)
+    await s.until(s.bUnpaused)
+    await s.advance(.85)
+    expect(s.bPlaying()).toBe(false)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.log.events.some(e => e.name === 'TRANSITION_FAILED')).toBe(true)
+  })
+
   it('DECK_STALL: время B стоит ≥150 мс при играющем деке — строка, потом итог', async () => {
     const s = setup()
     await s.toPreroll()
