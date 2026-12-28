@@ -68,7 +68,7 @@ jobs:
 
   # тесты и IPA — параллельно (ждать вдвое меньше); релиз — только когда прошли оба
   test:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     defaults:
       run:
@@ -223,7 +223,7 @@ jobs:
 
 
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     defaults:
       run:
