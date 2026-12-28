@@ -969,6 +969,16 @@ describe('управление комнатой через плеер', () => {
     return r
   }
 
+  it.each([{}, { host: 'mira', leader: 'mira' }])('таймер сна останавливает только это устройство, «Играть» возвращает %o', async over => {
+    await setup(over)
+    roomLive.transport('pause-here', 'room:r1')
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(false)
+    expect(roomLive.room?.playing).toBe(true)
+    roomLive.transport('play', 'room:r1')
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(true)
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(0)
+  })
+
   it.each([{}, { host: 'mira', leader: 'mira' }])('Q02 смена выхода останавливает только это устройство %o', async over => {
     const r = await setup(over)
     roomLive.transport('output-lost', 'room:old')
