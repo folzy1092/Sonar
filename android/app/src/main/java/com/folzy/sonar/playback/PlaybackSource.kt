@@ -58,6 +58,16 @@ internal object PlaybackSourcePlan {
     }
 
     /**
+     * Запрос потока закончился отменой. Свою (открыли другой трек, сервис закрыт) пропускаем. Чужая — в это время
+     * сменился вход в сервис: загрузка ещё нужна, поэтому один раз берём поток с новым входом, а потом встаём на треке.
+     */
+    fun afterCancel(active: Boolean, repeated: Boolean): ResolvedAction = when {
+        !active -> ResolvedAction.Ignore
+        repeated -> ResolvedAction.Pause
+        else -> ResolvedAction.Reload
+    }
+
+    /**
      * Файл берётся, если офлайн или попытка обычная (не `fresh` и не `safe`): сначала скачанный, потом из кэша волны.
      * Нет файла: офлайн — [SourcePick.Unavailable], иначе сеть.
      */

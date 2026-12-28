@@ -21,11 +21,12 @@ export const canBackUp = (s: ServiceInfo): boolean => s.implemented && s.caps.se
 /** Порядок по умолчанию — порядок реестра. */
 export const defaultFallbackOrder = (): ServiceId[] => SERVICES.filter(canBackUp).map((s) => s.id)
 
-/** Сохранённый порядок → список: неизвестные и повторы — прочь, забытые сервисы — в конец
- *  в порядке реестра (новый сервис сам встаёт в очередь). */
+/** Сохранённый порядок (массив; телефон прежней версии присылал строку через запятую) → список: неизвестные
+ *  и повторы — прочь, забытые сервисы — в конец в порядке реестра (новый сервис сам встаёт в очередь). */
 export function fallbackOrder(saved: unknown): ServiceId[] {
   const out: ServiceId[] = []
-  for (const v of Array.isArray(saved) ? saved : []) {
+  const list: unknown[] = typeof saved === 'string' ? saved.split(',').map((s) => s.trim()) : Array.isArray(saved) ? saved : []
+  for (const v of list) {
     const s = typeof v === 'string' ? byId(v) : null
     if (s && canBackUp(s) && !out.includes(s.id)) out.push(s.id)
   }

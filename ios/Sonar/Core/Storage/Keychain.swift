@@ -19,6 +19,17 @@ enum Keychain {
         return result as? Data
     }
 
+    /// false — только когда записи точно нет: сбой чтения и закрытое хранилище отсутствием не считаются.
+    static func has(service: String, account: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) != errSecItemNotFound
+    }
+
     static func string(service: String, account: String) -> String? {
         data(service: service, account: account).flatMap { String(data: $0, encoding: .utf8) }
     }

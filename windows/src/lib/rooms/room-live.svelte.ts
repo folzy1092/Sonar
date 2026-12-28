@@ -33,7 +33,7 @@ import type { DMMessage } from '../dm/dm-core'
 import { sendSeed, type RoomSeed } from './room-seed'
 export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
-import type { PlayerCommand } from '../../player/player.svelte'
+import type { PlayerCommand, RoomOnlyCommand } from '../../player/player.svelte'
 import { roomContext } from './room-context'
 import { roomSelection } from './room-selection.svelte'
 import { anchorPosition, applyOp, canEditQueue, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
@@ -927,13 +927,13 @@ class RoomLive {
   }
 
   /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */
-  transport(cmd: PlayerCommand | 'seek' | 'output-lost', context?: string, ms?: number) {
+  transport(cmd: PlayerCommand | RoomOnlyCommand, context?: string, ms?: number) {
     const room = this.room
     if (!room || room.closed || room.id !== this.roomId || !this.usable ||
         this.owner !== this.me || this.ownerSession !== account.sessionGeneration ||
         (context !== undefined && context !== roomContext(room.id))) return
-    if (cmd === 'output-lost') {
-      // Смена выхода у хоста не ставит на паузу остальных слушателей.
+    if (cmd === 'output-lost' || cmd === 'pause-here') {
+      // Смена выхода и таймер сна у хоста не ставят на паузу остальных слушателей.
       this.localPaused = true
       this.follow(room)
       return

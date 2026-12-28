@@ -23,6 +23,9 @@ import javax.crypto.spec.GCMParameterSpec
 interface SecretStore {
     fun get(key: String): String?
 
+    /** Запись есть, даже если сейчас не читается (разовый сбой Keystore). */
+    fun has(key: String): Boolean = get(key) != null
+
     fun put(key: String, value: String)
 
     fun remove(key: String)
@@ -138,6 +141,8 @@ internal class EncryptedSecretStore(private val blobs: BlobStore, private val ke
         if (plain == null) blobs.remove(key)
         plain
     }
+
+    override fun has(key: String): Boolean = synchronized(lock) { blobs.get(key) != null }
 
     override fun put(key: String, value: String) {
         synchronized(lock) {

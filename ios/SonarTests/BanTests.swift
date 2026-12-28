@@ -222,6 +222,27 @@ final class BanTests: XCTestCase {
         XCTAssertEqual(script.polls, 3)
     }
 
+    /// Сервер перезапускается или просит подождать (502, 503, 429) — ссылка ещё живая, ждём дальше.
+    func testLinkWaitSurvivesATemporaryServerError() async throws {
+        let script = PollScript()
+        let expires = Int64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let store = makeStore(fetch: { request in
+            if FakeAPI.route(request) == "POST /auth/link" {
+                return (Data(#"{"code":"abc","url":"https://try-sonar.ru/auth/abc","expires_at":\#(expires)}"#.utf8), 200)
+            }
+            switch script.next() {
+            case 1: return (Data("<html>Bad Gateway</html>".utf8), 502)
+            case 2: return (Data(#"{"error":{"code":"unavailable","message":"Подожди"}}"#.utf8), 503)
+            case 3: return (Data(#"{"error":{"code":"rate_limited","message":"Подожди"}}"#.utf8), 429)
+            default: return (Data(#"{"status":"approved","session":"tok","user":\#(userJSON)}"#.utf8), 200)
+            }
+        })
+        let link = try await store.createLoginLink()
+        let outcome = try await store.waitForLink(link)
+        XCTAssertEqual(outcome, .approved)
+        XCTAssertEqual(script.polls, 4)
+    }
+
     /// Сервер ответил отказом — это не «потерялся ответ», ожидание заканчивается ошибкой, а не крутится вечно.
     func testLinkWaitStopsOnARealServerError() async throws {
         let expires = Int64(Date().timeIntervalSince1970 * 1000) + 60_000

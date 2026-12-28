@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Снимок сети: есть ли выход в интернет и безлимитна ли она. Безлимитная — только когда сеть есть. */
 data class NetworkState(val isOnline: Boolean, val isUnmetered: Boolean, val slow: Boolean = false, val wifi: Boolean = false) {
     val limited: Boolean get() = slow || !isUnmetered
+
+    /** Можно ли сейчас качать: без связи очередь ждёт, а не падает; «Только по Wi‑Fi» ждёт безлимитную сеть. */
+    fun allowsDownloads(wifiOnly: Boolean): Boolean = isOnline && (!wifiOnly || isUnmetered)
+
     companion object {
         fun of(hasInternet: Boolean, notMetered: Boolean) = NetworkState(hasInternet, hasInternet && notMetered)
     }

@@ -64,6 +64,8 @@ import { isCutShort, streamExtent } from './truncated'
 type RestoreMode = 'none' | 'track' | 'queue'
 /** Команды пользователя «извне» (медиаклавиши, пульт, мини-плеер): их может забрать режим клипа. */
 export type PlayerCommand = 'play' | 'pause' | 'toggle' | 'next' | 'prev'
+/** Что комнате сообщает только сам плеер: перемотка и две остановки, которые касаются лишь этого устройства. */
+export type RoomOnlyCommand = 'seek' | 'output-lost' | 'pause-here'
 
 /** Флаг: одноразовая миграция со старого `player_state` уже была (см. `useLegacyRestore`). */
 const LEGACY_DONE_KEY = 'sonar.snapshot.legacyDone'
@@ -1687,7 +1689,8 @@ class Player {
       if (joining) return pending.done
     }
     const a = this.audio
-    if (!a.src) return this.load(true, this.positionMs)
+    // После сбоя в деке остаётся мёртвый источник: играть его бесполезно, нужна свежая ссылка с того же места.
+    if (!a.src || (user && this.error)) return this.load(true, this.positionMs)
     const epoch = ++this.playEpoch, token = this.loadToken
     const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
@@ -1738,6 +1741,12 @@ class Player {
     if (this.finishingEntry !== null) this.projectPlaylist()
   }
 
+  /** Пауза только на этом устройстве (таймер сна): комната играет дальше и не включает музыку здесь обратно. */
+  pauseHere() {
+    this.routeRoomCommand('pause-here')
+    this.pause()
+  }
+
   toggle() {
     if (this.routeRoomCommand('toggle')) return
     if (this.playing) this.pause()
@@ -1747,10 +1756,10 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
-  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number) => void) | null = null
+  roomCommandHook: ((context: string, cmd: PlayerCommand | RoomOnlyCommand, ms?: number) => void) | null = null
 
   /** Служебные паузы, автопереходы и подстройка к якорю не меняют общий транспорт. */
-  private routeRoomCommand(cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number): boolean {
+  private routeRoomCommand(cmd: PlayerCommand | RoomOnlyCommand, ms?: number): boolean {
     const context = this.context
     if (!context || !isRoomContext(context)) return false
     if (ms === undefined) this.roomCommandHook?.(context, cmd)

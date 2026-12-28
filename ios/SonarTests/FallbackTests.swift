@@ -222,4 +222,51 @@ final class FallbackTests: XCTestCase {
         XCTAssertNil(PlaysFrom.label(ref: "sc:1", served: .sc, lang: .ru), "играет свой сервис")
         XCTAssertNil(PlaysFrom.label(ref: "sp:abc", served: .sp, lang: .ru), "играет сам Spotify")
     }
+
+    // MARK: - Порядок в синхронизации: у телефона строка, у ПК массив
+
+    private static let orderKey = SyncKey("setting", FallbackPlan.orderKey)
+
+    @MainActor
+    private func syncedSettings() -> (SettingsStore, SettingsSyncAdapter) {
+        let store = SettingsStore(storage: UserDefaults(suiteName: "fallback-order-\(UUID().uuidString)")!)
+        return (store, SettingsSyncAdapter(settings: store))
+    }
+
+    @MainActor
+    private func incoming(_ value: JSONValue) -> SyncChange {
+        SyncChange(type: "setting", key: FallbackPlan.orderKey, value: value, rev: 1)
+    }
+
+    @MainActor
+    func testOrderIsSentAsArrayLikePC() {
+        let (store, adapter) = syncedSettings()
+        store.set(FallbackPlan.orderKey, .string("yt,sc,ym"))
+        XCTAssertEqual(adapter.snapshot(journal: SyncJournal())[Self.orderKey],
+                       .array([.string("yt"), .string("sc"), .string("ym")]))
+        store.set(FallbackPlan.orderKey, .string(""))
+        XCTAssertEqual(adapter.snapshot(journal: SyncJournal())[Self.orderKey], .array([]))
+    }
+
+    @MainActor
+    func testOrderFromPCIsAppliedAndNotSentBackChanged() {
+        let (store, adapter) = syncedSettings()
+        // незнакомый сервис (ПК новее) сохраняется: иначе телефон отправил бы список уже без него
+        let pc = JSONValue.array([.string("ym"), .string("new"), .string("yt")])
+        XCTAssertTrue(adapter.apply(incoming(pc), journal: SyncJournal()))
+        XCTAssertEqual(FallbackPlan.order(store.string(FallbackPlan.orderKey)), [.ym, .yt, .sc])
+        XCTAssertEqual(adapter.snapshot(journal: SyncJournal())[Self.orderKey], pc)
+        XCTAssertTrue(adapter.apply(incoming(.array([])), journal: SyncJournal()))
+        XCTAssertEqual(FallbackPlan.order(store.string(FallbackPlan.orderKey)), FallbackPlan.defaultOrder)
+    }
+
+    @MainActor
+    func testOrderFromOlderPhoneIsAppliedAndGarbageIsNot() {
+        let (store, adapter) = syncedSettings()
+        XCTAssertTrue(adapter.apply(incoming(.string("yt,sc,ym")), journal: SyncJournal()))
+        for junk in [JSONValue.int(5), .bool(true), .object([:])] {
+            XCTAssertFalse(adapter.apply(incoming(junk), journal: SyncJournal()))
+        }
+        XCTAssertEqual(FallbackPlan.order(store.string(FallbackPlan.orderKey)), [.yt, .sc, .ym])
+    }
 }

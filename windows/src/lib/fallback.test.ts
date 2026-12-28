@@ -31,6 +31,10 @@ describe('порядок резервных сервисов', () => {
     expect([...order].sort()).toEqual([...defaultFallbackOrder()].sort())
   })
 
+  it('строка через запятую (телефон прежней версии) — тот же порядок', () => {
+    expect(fallbackOrder('yt, sc,ym')).toEqual(['yt', 'sc', 'ym'])
+  })
+
   it('не список (пусто, null, строка) — порядок по умолчанию', () => {
     for (const v of [undefined, null, '', 'sc', {}]) expect(fallbackOrder(v)).toEqual(defaultFallbackOrder())
   })

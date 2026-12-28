@@ -186,4 +186,16 @@ class DownloadPlanTest {
         assertEquals(NetworkState(isOnline = true, isUnmetered = false), NetworkState.of(hasInternet = true, notMetered = false))
         assertEquals(NetworkState(isOnline = false, isUnmetered = false), NetworkState.of(hasInternet = false, notMetered = true))
     }
+
+    @Test
+    fun downloadsWaitForConnectionEvenWhenMobileIsAllowed() {
+        val none = NetworkState.of(hasInternet = false, notMetered = false)
+        val mobile = NetworkState.of(hasInternet = true, notMetered = false)
+        val wifi = NetworkState.of(hasInternet = true, notMetered = true)
+        assertFalse(none.allowsDownloads(wifiOnly = false))
+        assertFalse(none.allowsDownloads(wifiOnly = true))
+        assertTrue(mobile.allowsDownloads(wifiOnly = false))
+        assertFalse(mobile.allowsDownloads(wifiOnly = true))
+        assertTrue(wifi.allowsDownloads(wifiOnly = true))
+    }
 }

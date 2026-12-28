@@ -46,6 +46,17 @@ object FallbackGate {
      */
     fun isNetwork(error: Throwable): Boolean =
         error is OfflineException || error is UnknownHostException || error is SocketException || error is InterruptedIOException
+
+    /**
+     * Связь пропала — трек ни при чём: плеер остаётся на нём, а не перебирает очередь (`keepsCurrent` на iPhone).
+     * ExoPlayer прячет сетевую причину внутри `PlaybackException`, поэтому смотрим всю цепочку. Офлайн-режим сюда не
+     * входит: там трека нет на телефоне, и пропуск к следующему скачанному — правильный.
+     */
+    fun keepsCurrent(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(MAX_CAUSES).any { it !is OfflineException && isNetwork(it) }
+
+    /** Глубже причин не бывает, а цепочка может быть закольцована. */
+    private const val MAX_CAUSES = 8
 }
 
 /** Трек играет не со своего сервиса: что играет (`ref`), откуда, вместо какого сервиса и почему. */

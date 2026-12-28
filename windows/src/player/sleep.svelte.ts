@@ -73,7 +73,7 @@ class Sleep {
 
   private fire() {
     this.stop()
-    player.pause()
+    player.pauseHere()
     // громкость вернуть после паузы, чтобы не было щелчка звука
     setTimeout(() => player.setSleepFade(1), 400)
   }

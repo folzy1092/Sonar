@@ -98,7 +98,8 @@ extension FallbackSettings {
 /// Чистая логика резерва: порядок по реестру, кандидаты, текст тоста. Без сети — под XCTest.
 enum FallbackPlan {
     static let enabledKey = "audio.fallback"
-    /// Порядок — id через запятую (`yt,ym,sc`): `SettingValue` без массивов; на ПК — массив JSON.
+    /// Порядок — id через запятую (`yt,ym,sc`): `SettingValue` без массивов; на ПК — массив JSON, переводит
+    /// `SettingsSyncAdapter` (`json`, `parse`).
     static let orderKey = "audio.fallback_order"
 
     /// Может быть резервом: работает в Sonar, ищет и отдаёт поток (Spotify без потока и локальные файлы — нет).
@@ -115,8 +116,7 @@ enum FallbackPlan {
     /// сервисы — в конец в порядке реестра (новый сервис сам встаёт в очередь). Как `parse_order` в Rust.
     static func order(_ saved: String?) -> [ServiceID] {
         var out: [ServiceID] = []
-        for part in (saved ?? "").split(separator: ",") {
-            let key = part.trimmingCharacters(in: .whitespaces)
+        for key in ids(saved ?? "") {
             if let info = ServiceRegistry.byKey(key), canBackUp(info), !out.contains(info.id) { out.append(info.id) }
         }
         return out + defaultOrder.filter { !out.contains($0) }
@@ -125,6 +125,25 @@ enum FallbackPlan {
     /// Список → строка настройки.
     static func encode(_ order: [ServiceID]) -> String {
         order.map(\.rawValue).joined(separator: ",")
+    }
+
+    /// Строка настройки → массив, как пишет ПК. Незнакомые id остаются: у другого устройства сервисов может быть больше.
+    static func json(_ saved: String) -> JSONValue {
+        .array(ids(saved).map(JSONValue.string))
+    }
+
+    /// Пришедший порядок → строка настройки: массив (ПК) или строка (телефон прежней версии); остальное — nil.
+    static func parse(_ value: JSONValue) -> String? {
+        switch value {
+        case let .array(items):
+            return items.compactMap { if case let .string(id) = $0 { id } else { nil } }.joined(separator: ",")
+        case let .string(saved): return saved
+        default: return nil
+        }
+    }
+
+    private static func ids(_ saved: String) -> [String] {
+        saved.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     /// Где искать замену: по порядку, без исходного сервиса и уже не сработавших.
