@@ -140,7 +140,7 @@ pub async fn login_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db
   match by_key(&service).map(|s| s.key).unwrap_or(service.as_str()) {
     // Яндекс — в браузере по умолчанию по коду; вход по коду недоступен — прежнее окно
     "yandex" => {
-      let device = db.0.lock().unwrap().device_id().unwrap_or_else(|_| "sonar-windows".into());
+      let device = db.0.lock().unwrap().device_id().unwrap_or_else(|_| if cfg!(target_os = "macos") { "sonar-macos".into() } else { "sonar-windows".into() });
       match crate::login::yandex_device(&app, &core, &device).await {
         Ok(Some(s)) => Ok(s),
         Ok(None) => crate::login::yandex(app, core).await,

@@ -131,6 +131,15 @@ pub fn run() {
       // Локальная база: %APPDATA%/com.folzy.sonar/sonar.db
       let dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
+      #[cfg(target_os = "macos")]
+      {
+        // Потеря дополнительного хранилища входа не должна мешать запуску самой библиотеки.
+        let profiles = macos::login::Profiles::open(&dir).unwrap_or_else(|e| {
+          log::warn!("WKWebsiteDataStore: {e}");
+          macos::login::Profiles::default()
+        });
+        app.manage(profiles);
+      }
       let db = account::startup_library(store::Store::open(&dir.join("sonar.db"))?)?;
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));

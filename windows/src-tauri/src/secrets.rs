@@ -232,6 +232,41 @@ mod tests {
     }
   }
 
+  /// Реальный формат записей четырёх сервисов, в том числе длинная сессия YouTube.
+  /// В хранилище нет данных машины, все четыре значения вымышленные.
+  #[test]
+  fn desktop_service_sessions_survive_reopen_and_separate_renewal() {
+    use crate::providers::{Account, soundcloud, spotify, yandex, youtube};
+    use crate::services::Stored;
+    fn encode<C: serde::Serialize>(key: &str, creds: C) -> String {
+      let account = Account { name: Some(key.to_owned()), ..Account::default() };
+      serde_json::to_string(&Stored { creds, account, reauth_required: false }).unwrap()
+    }
+    let rows = [
+      ("soundcloud", encode("soundcloud", soundcloud::Creds { client_id: "fixture".into(), oauth_token: Some("sample".into()) })),
+      ("yandex", encode("yandex", yandex::Creds { token: "fixture".into() })),
+      ("spotify", encode("spotify", spotify::Creds { sp_dc: "fixture".into() })),
+      ("youtube", encode("youtube", youtube::Creds { cookie: "fixture".repeat(1500) })),
+    ];
+    let first = Memory::default();
+    for (key, data) in &rows { write(&first, key, data).unwrap(); }
+    let reopened = Memory(RefCell::new(first.0.into_inner()));
+    for (key, data) in &rows {
+      let text = read_checked(&reopened, key).unwrap().unwrap();
+      assert_eq!(&text, data);
+      let record: Stored<serde_json::Value> = serde_json::from_str(&text).unwrap();
+      assert_eq!(record.account.name.as_deref(), Some(*key));
+      assert!(!record.reauth_required);
+      let new = data.replace("fixture", "updated");
+      write(&reopened, key, &new).unwrap();
+      assert_eq!(read_checked(&reopened, key).unwrap().unwrap(), new);
+      write(&reopened, key, data).unwrap();
+    }
+    erase(&reopened, "youtube").unwrap();
+    assert!(read_checked(&reopened, "youtube").unwrap().is_none());
+    for (key, data) in &rows[..3] { assert_eq!(&read_checked(&reopened, key).unwrap().unwrap(), data); }
+  }
+
   #[test]
   fn only_platform_failures_are_transient() {
     let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "busy".into() };

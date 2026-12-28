@@ -97,10 +97,13 @@ pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -
   let expires = v["expires_in"].as_u64().unwrap_or(300);
   let mut interval = v["interval"].as_u64().unwrap_or(5).max(2);
   let _ = app.emit("login:code", DeviceCode { service: "yandex", code: user_code.to_owned(), url: url.clone(), expires_in: expires });
-  let _ = open_in_browser(&url);
+  if crate::offline::is_on() { bail!(crate::offline::MESSAGE); }
+  // При ошибке открытия код и ссылка всё равно доступны в Sonar.
+  if open_in_browser(&url).is_err() { log::warn!("Яндекс: системный браузер не открылся"); }
   let deadline = tokio::time::Instant::now() + Duration::from_secs(expires);
   let token = loop {
     tokio::time::sleep(Duration::from_secs(interval)).await;
+    if crate::offline::is_on() { bail!(crate::offline::MESSAGE); }
     if cancelled(attempt) {
       bail!("Вход отменён");
     }
@@ -207,6 +210,7 @@ const LOGIN_H: f64 = 720.0;
 /// WebView2 на мониторе с масштабом не 100 % берёт границы от первого размера и рисует страницу
 /// в четверти окна до первого WM_SIZE (PACK_3 §2.2): после показа дёргаем размер ещё раз.
 fn settle_size(w: &WebviewWindow) {
+  if cfg!(target_os = "macos") { return; }
   let w = w.clone();
   tokio::spawn(async move {
     for (i, ms) in [60u64, 300].into_iter().enumerate() {
@@ -235,8 +239,16 @@ async fn free_label(app: &AppHandle, label: &str) {
 }
 
 /// Папка данных WebView2 окон входа (вход на сайтах сервисов живёт в ней, а не в главном окне).
+#[cfg(not(target_os = "macos"))]
 fn profile_dir(app: &AppHandle) -> Result<std::path::PathBuf> {
   Ok(app.path().app_local_data_dir()?.join("login-webview"))
+}
+
+fn site_cookies(window: &WebviewWindow, url: &Url) -> tauri::Result<Vec<tauri::webview::Cookie<'static>>> {
+  #[cfg(target_os = "macos")]
+  { crate::macos::login::cookies(window, url) }
+  #[cfg(not(target_os = "macos"))]
+  { window.cookies_for_url(url.clone()) }
 }
 
 const WIPE_LABEL: &str = "login-wipe";
@@ -270,8 +282,12 @@ pub async fn wipe_site_login(app: &AppHandle, key: &str) -> Result<()> {
     return Ok(());
   }
   free_label(app, WIPE_LABEL).await;
-  let w = WebviewWindowBuilder::new(app, WIPE_LABEL, WebviewUrl::External(Url::parse("about:blank")?))
-    .data_directory(profile_dir(app)?)
+  let builder = WebviewWindowBuilder::new(app, WIPE_LABEL, WebviewUrl::External(Url::parse("about:blank")?));
+  #[cfg(target_os = "macos")]
+  let builder = crate::macos::login::profile(app, builder, key);
+  #[cfg(not(target_os = "macos"))]
+  let builder = builder.data_directory(profile_dir(app)?);
+  let w = builder
     .title("Sonar")
     .visible(false)
     .focused(false)
@@ -286,7 +302,12 @@ pub async fn wipe_site_login(app: &AppHandle, key: &str) -> Result<()> {
 async fn wipe_cookies(w: &WebviewWindow, urls: &[Url], key: &str) -> Result<()> {
   let deadline = tokio::time::Instant::now() + WIPE_WAIT;
   loop {
+    #[cfg(target_os = "macos")]
+    let left = crate::macos::login::cookies_to_remove(w, urls)
+      .map_err(|e| anyhow!("не удалось прочитать cookie сайта {key}: {e}"))?;
+    #[cfg(not(target_os = "macos"))]
     let mut left = Vec::new();
+    #[cfg(not(target_os = "macos"))]
     for u in urls {
       let found = w.cookies_for_url(u.clone()).map_err(|e| anyhow!("не удалось прочитать cookie сайта {key}: {e}"))?;
       left.extend(found);
@@ -318,11 +339,16 @@ async fn window<'a>(
   device_check: Option<Arc<AtomicBool>>,
 ) -> Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
   free_label(app, label).await;
+  if crate::offline::is_on() { bail!(crate::offline::MESSAGE); }
   let url = Url::parse(url)?;
   // Своя папка данных WebView2: у главного окна свои флаги браузера, а два окна с разными флагами
   // на одной папке WebView2 не создаёт (HRESULT 0x8007139F). Вход сохраняется в этой папке.
-  let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-    .data_directory(profile_dir(app)?)
+  let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url));
+  #[cfg(target_os = "macos")]
+  let builder = crate::macos::login::profile(app, builder, label.trim_start_matches("login-"));
+  #[cfg(not(target_os = "macos"))]
+  let builder = builder.data_directory(profile_dir(app)?);
+  let mut b = builder
     .title(title)
     .inner_size(LOGIN_W, LOGIN_H)
     .min_inner_size(400.0, 560.0)
@@ -374,10 +400,31 @@ fn on_close(w: &WebviewWindow, tx: mpsc::UnboundedSender<Option<String>>) {
 }
 
 async fn wait(rx: &mut mpsc::UnboundedReceiver<Option<String>>) -> Result<String> {
-  match tokio::time::timeout(WAIT, rx.recv()).await {
+  let mut connection = crate::offline::NetworkLease::new();
+  let Some(result) = connection.run(tokio::time::timeout(WAIT, rx.recv())).await else {
+    bail!(crate::offline::MESSAGE);
+  };
+  match result {
     Ok(Some(Some(v))) => Ok(v),
     Ok(_) => bail!("Вход отменён — окно закрыто"),
     Err(_) => bail!("Вход не завершён за 10 минут"),
+  }
+}
+
+// Во время перехода страницы WebKit может на один опрос потерять URL или cookie.
+// Не оставляем открытое окно с уже прекратившимся опросом до десятиминутного таймаута.
+async fn probe_login<E>(interval: Duration, mut probe: impl FnMut() -> std::result::Result<Option<String>, E>) -> Result<String> {
+  let mut failures = 0;
+  loop {
+    tokio::time::sleep(interval).await;
+    match probe() {
+      Ok(Some(value)) => return Ok(value),
+      Ok(None) => failures = 0,
+      Err(_) => {
+        failures += 1;
+        if failures >= 5 { bail!("Не удалось проверить"); }
+      }
+    }
   }
 }
 
@@ -390,24 +437,10 @@ pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
   settle_size(&w);
   on_close(&w, tx.clone());
   // на случай, если адрес с токеном пришёл без события навигации — проверяем текущий адрес
-  let poll_tx = tx.clone();
-  let poll_w = w.clone();
-  let poll = tokio::spawn(async move {
-    loop {
-      tokio::time::sleep(Duration::from_millis(700)).await;
-      match poll_w.url() {
-        Ok(u) => {
-          if let Some(t) = token_from_url(&u) {
-            let _ = poll_tx.send(Some(t));
-            break;
-          }
-        }
-        Err(_) => break,
-      }
-    }
-  });
-  let token = wait(&mut rx).await;
-  poll.abort();
+  let token = tokio::select! {
+    result = wait(&mut rx) => result,
+    result = probe_login(Duration::from_millis(700), || w.url().map(|u| token_from_url(&u))) => result,
+  };
   let _ = w.close();
   let token = token?;
   core.connect_yandex(yandex::Creds { token }).await
@@ -419,24 +452,14 @@ async fn wait_cookie(app: &AppHandle, label: &str, title: &str, url: &str, cooki
   let w = window(app, label, title, url, tx.clone(), None, None).await?.build()?;
   settle_size(&w);
   on_close(&w, tx.clone());
-  let poll_w = w.clone();
   let cookie_url = Url::parse(cookie_url)?;
-  let poll = tokio::spawn(async move {
-    loop {
-      tokio::time::sleep(Duration::from_secs(1)).await;
-      match poll_w.cookies_for_url(cookie_url.clone()) {
-        Ok(cookies) => {
-          if let Some(c) = cookies.iter().find(|c| c.name() == name && !c.value().is_empty()) {
-            let _ = tx.send(Some(c.value().to_owned()));
-            break;
-          }
-        }
-        Err(_) => break,
-      }
-    }
-  });
-  let value = wait(&mut rx).await;
-  poll.abort();
+  let value = tokio::select! {
+    result = wait(&mut rx) => result,
+    result = probe_login(Duration::from_secs(1), || {
+      site_cookies(&w, &cookie_url).map(|cookies| cookies.into_iter()
+        .find(|c| c.name() == name && !c.value().is_empty()).map(|c| c.value().to_owned()))
+    }) => result,
+  };
   let _ = w.close();
   value
 }
@@ -501,9 +524,9 @@ async fn silent_attempt(app: &AppHandle, old: Option<&str>) -> Silent {
   let mut seen_same = false;
   let mut fresh = None;
   // «Проверку устройства» не бросаем сразу: иногда она проходит сама за пару секунд
-  while tokio::time::Instant::now() < deadline {
+  while !crate::offline::is_on() && tokio::time::Instant::now() < deadline {
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let Ok(cookies) = w.cookies_for_url(site.clone()) else { break };
+    let Ok(cookies) = site_cookies(&w, &site) else { break };
     match cookies.iter().find(|c| c.name() == "oauth_token" && !c.value().is_empty()) {
       Some(c) if Some(c.value()) != old => {
         fresh = Some(c.value().to_owned());
@@ -559,7 +582,7 @@ pub async fn youtube(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
       if !on_site {
         continue;
       }
-      match poll_w.cookies_for_url(site.clone()) {
+      match site_cookies(&poll_w, &site) {
         Ok(cookies) => {
           errors = 0;
           if let Some(c) = yt_cookie_header(cookies.iter().map(|c| (c.name(), c.value()))) {
@@ -600,6 +623,21 @@ const SPOTIFY_LOGIN: &str = "https://accounts.spotify.com/login?continue=https%3
 
 #[cfg(test)]
 mod tests {
+  #[tokio::test]
+  async fn auth_probe_recovers_after_navigation_and_reports_a_permanent_error() {
+    let mut attempts = 0;
+    let value = probe_login(Duration::ZERO, || {
+      attempts += 1;
+      match attempts {
+        1..=4 | 6..=9 => Err(()),
+        5 => Ok(None),
+        _ => Ok(Some("fixture".to_owned())),
+      }
+    }).await.unwrap();
+    assert_eq!(value, "fixture");
+    assert!(probe_login(Duration::ZERO, || Err(())).await.is_err());
+  }
+
   #[test]
   fn chrome_addresses() {
     use super::ChromeAction;
