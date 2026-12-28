@@ -17,7 +17,7 @@ CREATE TABLE sync_rows (          -- строка синка: (тип, ключ)
 CREATE INDEX sync_rows_rev ON sync_rows(user_id, rev);
 CREATE TABLE sync_ops (user_id TEXT NOT NULL, op_id TEXT NOT NULL, at INTEGER NOT NULL,  -- виденные op_id, 30 дней
   PRIMARY KEY (user_id, op_id));
-CREATE TABLE sync_rev (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);   -- один счётчик на сервер
+CREATE TABLE sync_rev (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);   -- один счётчик на сервер: max(прошлое + 1, время в мс)
 -- tracks сервера: + artists_json, url (карточки из серверных записей); player_state: + device_id, state_json (PUT /player/state)
 -- tracks сервера пополняет и PUT /player/state (state.track играющего трека, не чаще раза в сутки на ref — чарты, этап 8)
 -- player_state: + play_device, play_at, play_json — «где правда играло» для «Продолжить с …» (этап 8): играет — это
@@ -773,7 +773,7 @@ CREATE INDEX subscriptions_created ON subscriptions(created_at);
 CREATE INDEX subscriptions_ends ON subscriptions(ends_at);
 
 -- Оплата Sonar Deep (2026-12-02, server/sonar/payments.py, API.md §4а)
-CREATE TABLE sub_seats (                        -- места в подписке: Echo — 1, Pod — 2, Fleet — 3; у человека одно
+CREATE TABLE sub_seats (                        -- места в подписке: Echo — 1, Pod — 2, Fleet — 3; у человека одно (недействующее переходит к новому владельцу)
   member_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   owner_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   added_at      INTEGER NOT NULL                -- после понижения тарифа действуют первые по этому времени

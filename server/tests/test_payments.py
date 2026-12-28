@@ -633,6 +633,50 @@ def test_seat_candidates(client, con):
     assert [m["username"] for m in seats["members"]] == ["ann"]
 
 
+def test_seat_of_ended_subscription_does_not_block_new_owner(client, con):
+    former = add_user(con, "otto")
+    owner = add_user(con, "olga", token="t-olga")
+    ann = add_user(con, "ann")
+    befriend(con, former, ann)
+    befriend(con, owner, ann)
+    subs.grant(con, former, "fleet", 30)
+    subs.add_seat(con, former, ann)
+    subs.grant(con, owner, "echo", 90)
+    auth = {"Authorization": "Bearer t-olga"}
+
+    # подписка прежнего владельца идёт — место занято
+    assert client.get("/api/me/subscription", headers=auth).json()["seats"]["candidates"] == []
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers=auth)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "seat_taken"
+
+    con.execute("UPDATE subscriptions SET started_at = 1, ends_at = 2 WHERE user_id = ?", (former,))
+    seats = client.get("/api/me/subscription", headers=auth).json()["seats"]
+    assert [c["username"] for c in seats["candidates"]] == ["ann"]
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers=auth)
+    assert r.status_code == 200
+    assert [(m["username"], m["active"]) for m in r.json()["seats"]["members"]] == [("ann", True)]
+    assert subs.effective(con, ann).owner_id == owner
+
+    # прежний владелец продлил — место осталось у нового
+    subs.grant(con, former, "fleet", 30)
+    assert subs.seat_members(con, former) == [] and subs.effective(con, ann).owner_id == owner
+
+
+def test_own_inactive_seat_is_not_a_candidate(client, con):
+    owner = add_user(con, "olga", token="t-olga")
+    ann, ben = add_user(con, "ann"), add_user(con, "ben")
+    for u in (ann, ben):
+        befriend(con, owner, u)
+    subs.grant(con, owner, "pod", 30)
+    subs.add_seat(con, owner, ann)
+    subs.add_seat(con, owner, ben)
+    con.execute("UPDATE subscriptions SET plan = 'echo' WHERE user_id = ?", (owner,))
+    subs.remove_seat(con, owner, ann)
+    con.execute("UPDATE subscriptions SET plan = 'pod' WHERE user_id = ?", (owner,))
+    seats = client.get("/api/me/subscription", headers={"Authorization": "Bearer t-olga"}).json()["seats"]
+    assert [c["username"] for c in seats["candidates"]] == ["ann"]
+
+
 def test_balance_payment_notifies_and_survives_failed_hook(app, client, con):
     ann = add_user(con, "ann", token="t-ann")
     con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?, 400, 'referral', 1)", (ann,))
