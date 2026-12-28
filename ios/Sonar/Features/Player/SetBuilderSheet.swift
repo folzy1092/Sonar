@@ -231,30 +231,19 @@ struct SetBuilderSheet: View {
         return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
     }
 
-    private func signed(_ ms: Double) -> String { (ms < 0 ? "−" : "+") + clock(ms) }
-
     private func estimate(_ set: TimedSet) -> some View {
         let count = set.result.rows.count
         let tracks = "\(count) " + tn(count, "трек", "трека", "треков")
         let remaining = t("Осталось {time}", ["time": clock(set.remainingMs)])
-        let dry = clock(set.dryMs) + " (" + signed(set.dryMs - set.durationMs) + ")"
-        let details = [
-            t("Внахлёст {time}", ["time": clock(set.overlapMs)]),
-            t("Срезы {time}", ["time": clock(set.skippedMs)]),
-            abs(set.tempoMs) >= 500 ? t("Темп {time}", ["time": signed(set.tempoMs)]) : nil,
-            t("Без переходов {time}", ["time": dry])
-        ].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: Sp.s1) {
             Text("≈ \(clock(set.durationMs)) · \(tracks) · \(remaining)")
                 .sonarFont(.small, weight: .semibold, mono: true)
                 .foregroundStyle(Theme.text)
             Group {
-                Text(details)
                 if let next = set.overrun(for: store.length) {
                     Text(t("Ещё один трек даст {time}, на {extra} дольше цели.",
                            ["time": clock(next.duration), "extra": clock(next.extra)]))
                 }
-                if set.fallbacks > 0 { Text(t("Запасных переходов: {n}", ["n": "\(set.fallbacks)"])) }
                 if set.unknown > 0 { Text(t("Пропущено без длительности: {n}", ["n": "\(set.unknown)"])) }
                 if engine.shuffle || engine.repeatMode != .off {
                     Text(t("Расчёт для одного прохода по порядку. Проверь перемешивание и повтор."))
@@ -288,14 +277,8 @@ struct SetBuilderSheet: View {
                 Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : (typeSize >= .xxLarge ? 2 : 1))
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Sp.s1) { tags(row) }
-                    .padding(.top, 2)
             }
             Spacer(minLength: 0)
-            if row.jump {
-                Circle().fill(Theme.danger).frame(width: 6, height: 6)
-                    .accessibilityLabel(t("Скачок по темпу или тональности"))
-            }
             if let slot = row.slot {
                 let pinned = store.draft.pins.contains(slot)
                 let params = ["title": track.title, "n": "\(i + 1)"]
@@ -313,24 +296,6 @@ struct SetBuilderSheet: View {
             }
         }
         .padding(.vertical, Sp.s1)
-    }
-
-    @ViewBuilder private func tags(_ row: SetRow) -> some View {
-        if row.analyzed {
-            tag("\(Int((row.bpm ?? 0).rounded()))", Theme.textSecondary)
-            tag(BlendCamelot.name(row.key), Theme.text)
-        } else {
-            tag(t("без анализа"), Theme.textSecondary)
-        }
-    }
-
-    private func tag(_ text: String, _ color: Color) -> some View {
-        Text(text)
-            .sonarFont(.meta, mono: true)
-            .foregroundStyle(color)
-            .padding(.horizontal, Sp.s2)
-            .padding(.vertical, 2)
-            .background(Theme.card, in: Capsule())
     }
 
     private var actions: some View {

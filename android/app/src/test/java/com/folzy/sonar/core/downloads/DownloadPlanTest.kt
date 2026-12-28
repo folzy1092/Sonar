@@ -14,11 +14,11 @@ class DownloadPlanTest {
 
     @Test
     fun trackBytesByService() {
-        // Яндекс high — 320 кбит/с, остальные — 160; секунда = кбит/с × 1000 / 8
+        // Яндекс FLAC — 1000 кбит/с, остальные — 160; секунда = кбит/с × 1000 / 8
         assertEquals(125_000, DownloadPlan.trackBytes(track("ym:1")))
         assertEquals(20_000, DownloadPlan.trackBytes(track("sc:1")))
         assertEquals(210_000L * 160 / 8, DownloadPlan.trackBytes(track("sc:1", ms = 0)), "без длительности — средняя песня")
-        assertEquals(60_000, DownloadPlan.batchBytes(listOf(track("ym:1"), track("sc:1"))))
+        assertEquals(145_000, DownloadPlan.batchBytes(listOf(track("ym:1"), track("sc:1"))))
     }
 
     @Test

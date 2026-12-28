@@ -563,19 +563,18 @@ class BlendSetStoreTest {
         return requireNotNull(state.value.timed)
     }
 
-    @Test fun changingLengthDoesNotRebasePinsOnThePreviousManualResult() = runBlocking {
+    @Test fun changingLengthKeepsThePinnedFirstOccurrenceAndItsOrder() = runBlocking {
         val store = energyStore(13, loudness = { it - 18.0 })
-        val source = (0..12).toList()
-        store.toggle(0)
-        assertTrue(store.result()!!.rows.map { it.slot } != source)
-        assertEquals(source, store.state.value.order)
-        store.setMinutes(20)
-        assertEquals(0, store.calculate().result.rows.first().slot)
-        assertEquals(source, store.state.value.order)
-        store.setMinutes(0)
-        store.setMinutes(20)
-        assertEquals(0, store.calculate().result.rows.first().slot)
-        assertEquals(source, store.state.value.order)
+        val original = store.calculate().result.rows.map { requireNotNull(it.slot) }
+        assertEquals(13, original.size)
+        store.toggle(original.first())
+        for (minutes in listOf(20, 45, 20)) {
+            store.setMinutes(minutes)
+            val actual = store.calculate().result.rows.map { it.slot }
+            assertEquals(original.first(), actual.first())
+            assertEquals(original.take(actual.size), actual)
+            assertEquals(setOf(original.first()), store.state.value.pins)
+        }
     }
 
     @Test fun alternatingShortAndLongTracksLeaveTheActualRemainder() = runBlocking {
@@ -592,41 +591,19 @@ class BlendSetStoreTest {
         }
     }
 
-    @Test fun manualGoalsUseTheActualG01HorizonBeforeAndAfterPinning() = runBlocking {
-        val store = energyStore()
-        store.setMinutes(20)
-        val first = store.calculate().result.rows
-        val slot = requireNotNull(first.first().slot)
-        store.toggle(slot)
-        for ((minutes, count) in listOf(20 to 7, 45 to 16, 20 to 7)) {
-            store.setMinutes(minutes)
-            val rows = store.calculate().result.rows
-            val actual = rows.map { levels[requireNotNull(it.slot)] }
-            assertEquals(count, rows.size)
-            assertEquals(slot, rows.first().slot)
-            // Те же уровни, что в android/qa/studio_set.py --energy, включая дробные дБ.
-            assertEquals(
-                if (minutes == 20) listOf(0, 35, 65, 100, 70, 40, 5)
-                else listOf(0, 15, 25, 40, 55, 65, 80, 100, 95, 90, 70, 60, 50, 35, 30, 5),
-                actual,
-            )
-            assertEquals(setOf(slot), store.state.value.pins)
-        }
-        val inverted = store.calculate().result.rows
-        assertEquals(slot, inverted.first().slot)
-        assertTrue(levels[requireNotNull(inverted.last().slot)] >= 90)
-    }
-
-    @Test fun baselineIsReusedOnlyWhenItStillMatchesAndPresetClearsTheEdit() = runBlocking {
+    @Test fun automaticForecastIsStableAndRechecksAudioChanges() = runBlocking {
         val store = energyStore()
         store.setMinutes(20)
         val base = store.calculate()
-        val custom = store.calculate()
-        assertEquals(100, levels[requireNotNull(custom.result.rows.first().slot)])
-        assertEquals(0, levels[requireNotNull(custom.result.rows[3].slot)])
+        assertTrue(base.result.rows.size in 6..7)
         assertSame(base, store.calculate())
-        store.calculate(linked = true)
-        assertTrue(base !== store.calculate(linked = true))
+        val linked = requireNotNull(base.inputs).copy(linked = true)
+        assertFalse(store.confirmTiming(store.state.value, linked))
+        assertNull(store.result())
+        val updated = store.calculate(linked = true)
+        assertEquals(linked, updated.inputs)
+        assertTrue(store.confirmTiming(store.state.value, linked))
+        assertSame(updated, store.calculate(linked = true))
     }
 
     @Test fun listMayEndBeforeTheTargetAndAnOldOwnerCannotPublishTheDraft() = runBlocking {

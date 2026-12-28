@@ -71,7 +71,7 @@ class BlendControllerTest {
      */
     @Test
     fun noPlanIsKeyedBySettingsAndClearedByCancel() {
-        val rig = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.StartBefore(20.0), lengthSec = 6.0))
+        val rig = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.Auto, lengthSec = 6.0))
         rig.deckA.currentTime = rig.durMs / 1000 - 1
         rig.consider()
         assertNull(rig.ctl.next)
@@ -193,19 +193,6 @@ class BlendControllerTest {
         assertTrue(deck.preservesPitch)
         assertEquals(150.0 / 145, deck.rate, 1e-8)
         assertEquals(1.0, valid.deckA.rate, 1e-8)
-    }
-
-    @Test
-    fun missedRequestedMomentUsesLateLegacyPlan() {
-        val explicit = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.StartBefore(45.0), cutSec = 45.0, lengthSec = 6.0))
-        val original = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.CutLimit, cutSec = 45.0, lengthSec = 6.0))
-        for (rig in listOf(explicit, original)) {
-            rig.deckA.currentTime = 100.0
-            assertTrue(rig.consider())
-        }
-        val best = need(explicit.ctl.next).plan
-        assertEquals(need(original.ctl.next).plan, best)
-        assertNull(best.timingReason)
     }
 
     @Test

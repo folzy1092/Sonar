@@ -33,15 +33,12 @@ class BlendAdaptiveLengthTest {
         }
     }
 
-    @Test fun denseVoicesShortenTheOverlapWhileManualTimingAndKindWin() {
+    @Test fun denseVoicesShortenAutomaticOverlapAndRespectTheSelectedKind() {
         val a = track("a", 0.9)
         val b = track("b", 0.9)
         val dense = opts.copy(lengthSec = 10.0, vocalsA = voice(90000.0, 128000.0), vocalsB = voice(0.0, 25000.0))
         val best = BlendPlanner.plan(a, b, dense).first()
         assertTrue(BlendMix.curvesFor(best, 24000.0).promoteBar - best.inAtBar <= 2)
-        val exact = dense.copy(timing = BlendTiming.StartBefore(16.0))
-        fun legacy(t: BlendAnalysis) = t.copy(version = 1, bars = t.bars.copy(kicks = null))
-        assertEquals(BlendPlanner.plan(legacy(a), legacy(b), exact), BlendPlanner.plan(a, b, exact))
         val smooth = BlendPlanner.plan(a, b, dense.copy(type = BlendType.SMOOTH)).first()
         assertEquals(BlendPlanner.shapeOf(BlendKind.SMOOTH, BlendPlanner.lengthBars(10.0, 120.0)).bars, smooth.bars)
     }

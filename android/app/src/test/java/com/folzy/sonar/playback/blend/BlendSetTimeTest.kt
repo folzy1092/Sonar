@@ -148,7 +148,7 @@ class BlendSetTimeTest {
         assertEquals(354_000.0, preview.durationMs)
         assertEquals(0, preview.result.analyzed)
         assertEquals(1, preview.fallbacks)
-        assertEquals(listOf(0, 20, 45, 90), BlendSetTime.lengths)
+        assertEquals(listOf(20, 45, 90), BlendSetTime.lengths)
     }
 
     @Test fun secondCrossfadeWaitsForTheOutgoingDeckOfTheFirst() {

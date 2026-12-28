@@ -158,7 +158,7 @@ class YouTubeTest {
         assertEquals("YouTube Music: неверная ссылка", assertFailsWith<ServiceError> { client.playlist("PL?x", 10) }.message)
         assertEquals("YouTube Music: неверный id трека", assertFailsWith<ServiceError> { client.similar("short") }.message)
         assertEquals("YouTube Music: неверный id трека", assertFailsWith<ServiceError> { client.player("x/y", "v") }.message)
-        assertEquals("YouTube Music: неверный id трека", assertFailsWith<ServiceError> { client.stream("../etc", "v", true) }.message)
+        assertEquals("YouTube Music: неверный id трека", assertFailsWith<ServiceError> { client.stream("../etc", "v") }.message)
         assertTrue(hits.isEmpty())
     }
 
@@ -265,7 +265,7 @@ class YouTubeTest {
     fun streamPicksAacAndLabelsQuality() = runBlocking<Unit> {
         handler = { reply(200, fixture("player_ios")) }
 
-        val source = youTube().stream("dQw4w9WgXcQ", "V", true)
+        val source = youTube().stream("dQw4w9WgXcQ", "V")
 
         val file = assertIs<StreamSource.File>(source)
         assertEquals("AAC 128", file.quality)
@@ -282,7 +282,7 @@ class YouTubeTest {
             )
         }
 
-        val error = assertFailsWith<ServiceError> { youTube().stream("dQw4w9WgXcQ", "V", true) }
+        val error = assertFailsWith<ServiceError> { youTube().stream("dQw4w9WgXcQ", "V") }
 
         assertEquals("YouTube Music: у трека нет аудио AAC", error.message)
     }

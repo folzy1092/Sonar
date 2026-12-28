@@ -111,7 +111,7 @@ class BlendSectionsTest {
             assertEquals(baseline, BlendPlanner.plan(marked(role, 0.69), b, opts))
         }
         assertEquals(baseline, BlendPlanner.plan(marked(BlendSectionRole.UNKNOWN), b, opts))
-        val requested = opts.copy(timing = BlendTiming.StartBefore(24.0))
+        val requested = opts.copy(timing = BlendTiming.CutLimit)
         assertEquals(BlendPlanner.plan(a, b, requested), BlendPlanner.plan(marked(BlendSectionRole.CHORUS), b, requested))
     }
 }

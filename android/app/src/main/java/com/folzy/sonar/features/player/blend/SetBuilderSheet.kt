@@ -69,7 +69,6 @@ import kotlinx.coroutines.flow.map
 private const val COVER_SIDE_DP = 40
 private const val COVER_RADIUS_DP = 6
 private const val INDEX_WIDTH_DP = 22
-private const val DOT_DP = 6
 private const val TAG_ALPHA = 0.06f
 private const val DISABLED_ALPHA = 0.4f
 private const val UNANALYZED_ALPHA = 0.6f
@@ -273,7 +272,6 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         // Одна область прокрутки. При малой высоте или крупном тексте не перекрываем список кнопками.
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val inline = maxHeight < (340 * scale).dp
-        val stackTags = maxWidth < (312 * scale).dp
         val rows = remember(visible, state.session) { visible?.let { store.rows(it) }.orEmpty() }
         Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
             // Высота листа не меняется, пока вместо списка идёт расчёт длительности.
@@ -281,7 +279,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                 item(key = "builder-controls") { Box(Modifier.padding(bottom = Sp.s3)) { header() } }
                 itemsIndexed(rows, key = { _, item -> requireNotNull(item.row.slot) }) { index, item ->
                     val slot = requireNotNull(item.row.slot)
-                    SetRow(index, item, pinned = slot in state.pins, stackTags = stackTags, enabled = result != null) {
+                    SetRow(index, item, pinned = slot in state.pins, enabled = result != null) {
                         if (state === store.state.value) store.toggle(slot)
                     }
                 }
@@ -307,7 +305,7 @@ private fun Analyzing(done: Int, total: Int) {
 }
 
 @Composable
-private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: Boolean, enabled: Boolean, toggle: () -> Unit) {
+private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, enabled: Boolean, toggle: () -> Unit) {
     val row = item.row
     val track = item.track
     val description = t(
@@ -332,16 +330,6 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
         Column(Modifier.weight(1f)) {
             Text(track.title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (stackTags) Row(horizontalArrangement = Arrangement.spacedBy(Sp.s1)) { Tags(item) }
-        }
-        if (!stackTags) Tags(item)
-        if (row.jump) {
-            Box(
-                Modifier
-                    .size(DOT_DP.dp)
-                    .background(Theme.danger, CircleShape)
-                    .semantics { contentDescription = t("Скачок по темпу или тональности") },
-            )
         }
         CircleButton(
             icon = if (pinned) R.drawable.ic_pin_fill else R.drawable.ic_pin,
@@ -349,30 +337,6 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
             modifier = Modifier.semantics { selected = pinned }, size = ACTION_HEIGHT_DP.dp,
         )
     }
-}
-
-@Composable
-private fun Tags(item: BlendSetItem) {
-    val row = item.row
-    if (row.analyzed) {
-        Tag(BlendScreensLogic.bpmText(row.bpm), Theme.textSecondary)
-        Tag(BlendScreensLogic.keyText(row.key), Theme.text)
-    } else {
-        Tag(t("без анализа"), Theme.textTertiary)
-    }
-}
-
-@Composable
-private fun Tag(text: String, color: androidx.compose.ui.graphics.Color) {
-    Text(
-        text,
-        style = TypeScale.meta.style(mono = true),
-        color = color,
-        maxLines = 1,
-        modifier = Modifier
-            .background(Theme.text.copy(alpha = TAG_ALPHA), CircleShape)
-            .padding(horizontal = Sp.s2, vertical = 2.dp),
-    )
 }
 
 @Composable
