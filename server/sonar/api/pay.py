@@ -554,13 +554,10 @@ SEAT_CANDIDATES_MAX = 100
 
 
 def _seat_candidates(con, owner_id: str, now: int) -> list[dict]:
-    """Кому можно отдать место: друзья без Deep (своего или места) и без строки в `sub_seats` (иначе `already` /
-    `seat_taken`), не в блокировке; по нику, не больше SEAT_CANDIDATES_MAX."""
+    """Кому можно отдать место: друзья без Deep (своего или действующего места) и без моего места (иначе `already`),
+    не в блокировке; по нику, не больше SEAT_CANDIDATES_MAX."""
     ids = [i for i in friends.friend_ids(con, owner_id) if not friends.either_blocked(con, owner_id, i)]
-    skip = subs.deep_ids(con, ids, now)
-    if ids:
-        q = ",".join("?" * len(ids))
-        skip |= {r[0] for r in con.execute(f"SELECT member_id FROM sub_seats WHERE member_id IN ({q})", ids)}
+    skip = subs.deep_ids(con, ids, now) | set(subs.seat_members(con, owner_id))
     rows = []
     for i in ids:
         if i not in skip:

@@ -222,6 +222,7 @@ def all_deep_ids(con: sqlite3.Connection, now: int | None = None) -> set[str]:
 
 def add_seat(con: sqlite3.Connection, owner_id: str, member_id: str, now: int | None = None) -> None:
     """Отдать место — только взаимному другу (решение владельца 2026-12-06).
+    Место у другого владельца мешает, только пока оно действует: недействующее переходит к новому.
     Ошибки: no_subscription · self · not_friends · already · seat_taken · no_free_seats."""
     now = now or now_ms()
     act = active(con, owner_id, now)
@@ -232,11 +233,15 @@ def add_seat(con: sqlite3.Connection, owner_id: str, member_id: str, now: int | 
     if not friends.are_friends(con, owner_id, member_id):
         raise SubError("not_friends")
     row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (member_id,)).fetchone()
-    if row is not None:
-        raise SubError("already" if row[0] == owner_id else "seat_taken")
+    if row is not None and row[0] == owner_id:
+        raise SubError("already")
+    if effective_seat(con, member_id, now) is not None:
+        raise SubError("seat_taken")
     if len(seat_members(con, owner_id)) >= seats_of(act.plan):
         raise SubError("no_free_seats")
-    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (member_id, owner_id, now))
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)"
+                " ON CONFLICT(member_id) DO UPDATE SET owner_id = excluded.owner_id, added_at = excluded.added_at",
+                (member_id, owner_id, now))
 
 
 def remove_seat(con: sqlite3.Connection, owner_id: str, member_id: str) -> bool:
