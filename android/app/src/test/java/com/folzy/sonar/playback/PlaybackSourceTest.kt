@@ -140,6 +140,13 @@ class PlaybackSourceTest {
     }
 
     @Test
+    fun foreignCancellationReloadsOnceInsteadOfLoadingForever() {
+        assertEquals(ResolvedAction.Ignore, PlaybackSourcePlan.afterCancel(active = false, repeated = false))
+        assertEquals(ResolvedAction.Reload, PlaybackSourcePlan.afterCancel(active = true, repeated = false))
+        assertEquals(ResolvedAction.Pause, PlaybackSourcePlan.afterCancel(active = true, repeated = true))
+    }
+
+    @Test
     fun lateNetworkErrorAfterSwitchIsCancellationNotMissingTrack() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         var published = false

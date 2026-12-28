@@ -1478,6 +1478,7 @@ class PlaybackService : MediaLibraryService() {
         resetRate: Boolean = !newAttempt.fresh,
         prepared: SharedAudio? = null,
         privacy: Long? = privateListening.mark(),
+        afterCancel: Boolean = false,
     ) {
         if (!refreshPlaylist(allowFinish = false)) return
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
@@ -1547,7 +1548,12 @@ class PlaybackService : MediaLibraryService() {
                 }
             } catch (cancelled: CancellationException) {
                 Actions.note(Action.CANCEL, op = operation)
-                throw cancelled
+                when (PlaybackSourcePlan.afterCancel(active = gen == loadGen && isActive, repeated = afterCancel)) {
+                    ResolvedAction.Reload -> reloadSource(afterCancel = true)
+                    ResolvedAction.Pause -> stopAtCurrent()
+                    else -> throw cancelled
+                }
+                return@launch
             } catch (e: Exception) {
                 if (!accept(null)) return@launch
                 Actions.note(Action.ERROR, op = operation)
@@ -1637,8 +1643,11 @@ class PlaybackService : MediaLibraryService() {
         reloadSource()
     }
 
-    private fun reloadSource() {
-        loadCurrent(isWantingToPlay(), Attempt.Plain, snapshotPositionMs(), resetRate = false, privacy = playPrivacy)
+    private fun reloadSource(afterCancel: Boolean = false) {
+        loadCurrent(
+            isWantingToPlay(), Attempt.Plain, snapshotPositionMs(), resetRate = false, privacy = playPrivacy,
+            afterCancel = afterCancel,
+        )
     }
 
     private fun invalidatePreparedSource() {
