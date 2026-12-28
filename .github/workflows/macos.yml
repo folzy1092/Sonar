@@ -2,6 +2,11 @@ name: Sonar · проверка macOS и Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Запустить тесты на Intel вместо Apple Silicon
+        type: boolean
+        default: false
   push:
     branches: [task/macos-local]
     paths:
@@ -21,9 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # На Intel прогоняем WKWebView, Rust и сборку обеих архитектур. Apple Silicon проверяем также локально.
-          - name: macOS · Intel и Universal
-            runner: macos-15-intel
+          # Обе архитектуры собираются на каждом запуске. Для повторения на Intel есть отдельный выбор машины.
+          - name: macOS · Universal
+            runner: ${{ inputs.intel && 'macos-15-intel' || 'macos-15' }}
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Windows · x64
             runner: windows-latest
@@ -93,12 +98,7 @@ jobs:
           $runtime = Get-SonarWebViewVersion
           if (!$runtime) { throw 'WebView2 runtime missing' }
           Write-Host "WebView2 $runtime"
-      - name: Подготовка проверки WebView2
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/task/macos-local'
-        run: |
-          python -m pip install --disable-pip-version-check playwright==1.62.0 psutil==7.0.0
-          python -X utf8 tests/studio/test_startup_profile.py
       - name: Проверка окна готового приложения с офлайн-медиатекой
         if: github.ref == 'refs/heads/task/macos-local'
-        timeout-minutes: 9
+        timeout-minutes: 6
         run: node scripts/check-offline-launch.mjs

@@ -1,4 +1,4 @@
-# T08. A single NSIS installation in a disposable dev runner.
+# T08. A single instance on a disposable Windows runner.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $auto = [System.Windows.Automation.AutomationElement]
@@ -33,7 +33,15 @@ function Wait-SonarControl($process, $name, $kind) {
         if ($appWindow -ne 0) {
             $root = $auto::FromHandle($appWindow)
             $buttonCondition = [System.Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, $button)
-            $buttons = $root.FindAll($scope, $buttonCondition).Count
+            $controls = $root.FindAll($scope, $buttonCondition)
+            $buttons = $controls.Count
+            $blank = @($controls | Where-Object { !$_.Current.Name }).Count
+            $width = [int]$root.Current.BoundingRectangle.Width
+            Write-Host "UIA width=$width unnamed=$blank"
+            foreach ($control in $controls) {
+                $label = $control.Current.Name
+                if ($label -match '^[a-zA-Z ]{1,25}$') { Write-Host "UIA control=$label" }
+            }
             $matchesFound = $root.FindAll($scope, $condition).Count
         }
         Write-Host "UIA window=$appWindow buttons=$buttons matches=$matchesFound"
@@ -49,6 +57,11 @@ $app = Start-Process -FilePath $exe -PassThru
 try {
     $library = Wait-SonarControl $app 'Library' $button
     $first = $clock.ElapsedMilliseconds
+    if ($env:GITHUB_REF -eq 'refs/heads/task/macos-local') {
+        $root = $auto::FromHandle($app.MainWindowHandle)
+        $width = [int]$root.Current.BoundingRectangle.Width
+        Write-Host "UIA Library found, width=$width"
+    }
     $library.GetCurrentPattern($invoke).Invoke()
     $null = Wait-SonarControl $app 'Playlists' $tab
     $ready = $clock.ElapsedMilliseconds

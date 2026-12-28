@@ -29,7 +29,7 @@
   <nav class="tabs" aria-label={t('Разделы')} use:indicator={{ key: on, kind: 'pill' }}>
     {#each items as i (i.page)}
       {@const active = on === i.page}
-      <button class="tab" class:on={active} aria-current={active ? 'page' : undefined} title={t(i.label)} data-onboard-tip={navTip(i.page)} onclick={() => go(i.page)}>
+      <button class="tab" class:on={active} aria-label={t(i.label)} aria-current={active ? 'page' : undefined} title={t(i.label)} data-onboard-tip={navTip(i.page)} onclick={() => go(i.page)}>
         <span class="ic"><NavIcon name={i.icon} {active} size={18} /></span>
         <span class="word">{t(i.label)}</span>
       </button>

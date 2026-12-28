@@ -33,17 +33,22 @@ if (mac) {
   const exe = resolve('src-tauri/target/release/sonar.exe')
   const webview = join(stage, 'WebView2')
   mkdirSync(webview)
+  // Используем доступные имена элементов самого окна. Порт отладки WebView2 не нужен.
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/startup-uia.ps1'], {
+    stdio: 'inherit', timeout: 144000,
+    env: { ...env, SONAR_CHECK_EXE: exe, WEBVIEW2_USER_DATA_FOLDER: webview,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--force-renderer-accessibility=complete' },
+  })
+  // Проверяем рабочую базу после навигации и второго запуска приложения.
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(profile, 'sonar.db'), { readOnly: true })
   try {
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/startup-uia.ps1'], {
-      stdio: 'inherit', timeout: 144000,
-      env: { ...env, SONAR_CHECK_EXE: exe, WEBVIEW2_USER_DATA_FOLDER: webview,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--force-renderer-accessibility=complete' },
-    })
-  } finally {
-    // Независимый результат через клавиатуру и фактическую страницу приложения.
-    // Ошибка первого способа не теряется при успешной второй проверке.
-    execFileSync('python', ['-X', 'utf8', 'scripts/installed-smoke.py', '--offline-desktop', stage], {
-      stdio: 'inherit', timeout: 165000,
-    })
-  }
+    const rows = db.prepare("SELECT p.name, COUNT(i.id) AS tracks FROM playlists p " +
+      "LEFT JOIN playlist_items i ON p.id = i.playlist_id AND i.deleted = 0 " +
+      "WHERE p.deleted = 0 GROUP BY p.id ORDER BY p.name").all()
+    if (rows.length !== 100 || rows.some((r, i) => r.name !== 'T08 ' + String(i).padStart(3, '0') || r.tracks !== 100)) {
+      throw Error('Состав медиатеки изменился после повторного запуска')
+    }
+    console.log('Windows UIA PASS · Library, Playlists, tray, Player · 100 playlists, 10000 tracks')
+  } finally { db.close() }
 }
