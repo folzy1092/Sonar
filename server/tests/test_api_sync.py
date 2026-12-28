@@ -307,6 +307,43 @@ def test_plays_once_with_artist(con, client, devices):
     assert rows == {"sc:1": "cowboyclicker", "sc:2": ""}
 
 
+def test_plays_without_artist_read_library_once(con, client, devices):
+    """Пачка без исполнителей не перечитывает библиотеку на каждое прослушивание: иначе офлайн-история
+    при большой медиатеке надолго занимает сервер."""
+    pc, _ = devices
+    cards = [{**TRACK, "ref": f"sc:{i}", "artist": f"artist {i}"} for i in range(20)]
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [
+        op(f"l{i}", "like", t["ref"], {"kind": "track", "added_at": 1, "track": t}) for i, t in enumerate(cards[:10])]})
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [
+        op(f"p{i}", "playlist_item", f"item-{i}", {"playlist_id": "p", "ref": t["ref"], "position": i, "added_at": 1, "track": t})
+        for i, t in enumerate(cards[10:])]})
+    user_id = con.execute("SELECT user_id FROM sync_rows LIMIT 1").fetchone()[0]
+    now = now_ms()
+    refs = [f"sc:{i}" for i in range(20)] + [f"yt:{i}" for i in range(80)]
+    seen: list[str] = []
+    con.set_trace_callback(seen.append)
+    try:
+        sync.add_plays(con, user_id, [{"ref": r, "played_at": now - i, "listened_ms": 1000} for i, r in enumerate(refs)])
+    finally:
+        con.set_trace_callback(None)
+    assert len([q for q in seen if "FROM sync_rows" in q]) <= 2
+    got = dict(con.execute("SELECT ref, artist FROM plays").fetchall())
+    assert got == {**{f"sc:{i}": f"artist {i}" for i in range(20)}, **{f"yt:{i}": "" for i in range(80)}}
+
+
+def test_plays_artist_prefers_track_card_then_like(con, client, devices):
+    pc, _ = devices
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [
+        op("a", "playlist_item", "i1", {"playlist_id": "p", "ref": "sc:1", "position": 0, "added_at": 1,
+                                        "track": {**TRACK, "artist": "из плейлиста"}}),
+        op("b", "like", "sc:1", {"kind": "track", "added_at": 1, "track": {**TRACK, "artist": "из лайка"}}),
+        op("c", "like", "sc:2", {"kind": "track", "added_at": 1, "track": None})]})
+    now = now_ms()
+    client.post("/api/plays", headers=h(pc), json={"plays": [
+        {"ref": "sc:1", "played_at": now, "listened_ms": 1}, {"ref": "sc:2", "played_at": now, "listened_ms": 1}]})
+    assert dict(con.execute("SELECT ref, artist FROM plays").fetchall()) == {"sc:1": "из лайка", "sc:2": ""}
+
+
 def test_plays_ack_v2_mixed_batch_and_resend(client, devices, con):
     pc, phone = devices
     now = now_ms()

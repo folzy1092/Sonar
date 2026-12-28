@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -361,18 +362,39 @@ def restore_likes(con: sqlite3.Connection, user_id: str, src: sqlite3.Connection
 PLAYS_MAX = 500
 
 
-def _artist(con: sqlite3.Connection, user_id: str, ref: str) -> str:
-    """Исполнитель для статистики бота: клиенты шлют только ref — берём из карточки трека."""
-    r = con.execute("SELECT artist FROM tracks WHERE ref = ?", (ref,)).fetchone()
-    if r and r["artist"]:
-        return r["artist"]
+# ref внутри сохранённого JSON: быстрый отбор строк, которые стоит разбирать
+_REF_IN_JSON = re.compile(r'"ref": ?"([^"]+)"')
+
+
+def _library_artists(con: sqlite3.Connection, user_id: str, refs: set[str]) -> dict[str, str]:
+    """Исполнители из лайков и плейлистов человека. Библиотека читается один раз на пачку, а не на каждый ref."""
+    found: dict[str, str] = {}
     for kind in ("like", "playlist_item"):
-        for row in con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = ? AND value_json LIKE ?"
-                               " LIMIT 5", (user_id, kind, f'%"{ref}"%')):
-            track = (json.loads(row["value_json"]) or {}).get("track") or {}
-            if track.get("ref") == ref and track.get("artist"):
-                return str(track["artist"])[:300]
-    return ""
+        left = refs - found.keys()
+        if not left:
+            break
+        for row in con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = ?"
+                               " AND value_json IS NOT NULL", (user_id, kind)):
+            if left.isdisjoint(_REF_IN_JSON.findall(row["value_json"])):
+                continue
+            value = json.loads(row["value_json"])
+            track = value.get("track") if isinstance(value, dict) else None
+            if not isinstance(track, dict):
+                continue
+            ref, artist = track.get("ref"), track.get("artist")
+            if isinstance(ref, str) and ref in left and ref not in found and artist:
+                found[ref] = str(artist)[:300]
+    return found
+
+
+def _artists(con: sqlite3.Connection, user_id: str, refs: set[str]) -> dict[str, str]:
+    """Исполнители для статистики бота: клиенты шлют только ref — берём из карточек треков, потом из библиотеки."""
+    found: dict[str, str] = {}
+    for ref in refs:
+        r = con.execute("SELECT artist FROM tracks WHERE ref = ?", (ref,)).fetchone()
+        if r and r["artist"]:
+            found[ref] = r["artist"]
+    return found | _library_artists(con, user_id, refs - found.keys())
 
 
 @dataclass
@@ -383,6 +405,27 @@ class PlaysAck:
     rejected: list[int] = field(default_factory=list)
 
 
+def _play(item, now: int, *, strict: bool) -> tuple[str, str, str | None, int, int] | None:
+    """Прослушивание из пачки → (ref, исполнитель, откуда, начало, мс) или None, если запись негодная."""
+    p = item if isinstance(item, dict) else {}
+    ref, at, ms = p.get("ref"), p.get("played_at"), p.get("listened_ms")
+    # Старые клиенты сохраняют прежнее поведение. Для v2 JSON boolean не означает 0 или 1 мс.
+    if not (isinstance(ref, str) and 1 <= len(ref) <= 200
+            and isinstance(at, int) and 1_577_836_800_000 <= at <= now + 86_400_000
+            and isinstance(ms, int) and 0 <= ms <= 6 * 3_600_000
+            and not (strict and isinstance(ms, bool))):
+        return None
+    ctx = p.get("context") if isinstance(p.get("context"), str) else ""
+    artist = p.get("artist") if isinstance(p.get("artist"), str) else ""
+    # JSON с непарным суррогатом читается, но SQLite не сможет записать такую строку.
+    try:
+        for text in (ref, artist[:300], ctx[:200]):
+            text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return ref, artist[:300], ctx[:200] or None, at, ms
+
+
 def add_plays(con: sqlite3.Connection, user_id: str, plays, *, ack: PlaysAck | None = None) -> int:
     """Число новых записей. Повтор совпадает по пользователю, ref и времени начала."""
     if not isinstance(plays, list):
@@ -390,35 +433,20 @@ def add_plays(con: sqlite3.Connection, user_id: str, plays, *, ack: PlaysAck | N
     if len(plays) > PLAYS_MAX:
         raise SyncError(f"Не больше {PLAYS_MAX} прослушиваний за раз")
     now = now_ms()
+    parsed = [_play(item, now, strict=ack is not None) for item in plays]
     n = 0
     with tx(con):
-        for index, item in enumerate(plays):
-            p = item if isinstance(item, dict) else {}
-            ref, at, ms = p.get("ref"), p.get("played_at"), p.get("listened_ms")
-            # Старые клиенты сохраняют прежнее поведение. Для v2 JSON boolean не означает 0 или 1 мс.
-            if not (isinstance(ref, str) and 1 <= len(ref) <= 200
-                    and isinstance(at, int) and 1_577_836_800_000 <= at <= now + 86_400_000
-                    and isinstance(ms, int) and 0 <= ms <= 6 * 3_600_000
-                    and (ack is None or not isinstance(ms, bool))):
+        artists = _artists(con, user_id, {play[0] for play in parsed if play and not play[1]})
+        for index, play in enumerate(parsed):
+            if play is None:
                 if ack is not None:
                     ack.rejected.append(index)
                 continue
-            ctx = p.get("context") if isinstance(p.get("context"), str) else None
-            artist = p.get("artist") if isinstance(p.get("artist"), str) else ""
-            # JSON с непарным суррогатом читается, но SQLite не сможет записать такую строку.
-            try:
-                ref.encode("utf-8")
-                artist[:300].encode("utf-8")
-                (ctx or "")[:200].encode("utf-8")
-            except UnicodeEncodeError:
-                if ack is not None:
-                    ack.rejected.append(index)
-                continue
-            artist = artist or _artist(con, user_id, ref)
+            ref, artist, ctx, at, ms = play
             inserted = con.execute(
                 "INSERT INTO plays (user_id, ref, artist, context, played_at, listened_ms) VALUES (?,?,?,?,?,?)"
                 " ON CONFLICT(user_id, ref, played_at) DO NOTHING",
-                (user_id, ref, artist[:300], (ctx or "")[:200] or None, at, ms),
+                (user_id, ref, (artist or artists.get(ref, ""))[:300], ctx, at, ms),
             ).rowcount
             n += inserted
             if ack is not None:
