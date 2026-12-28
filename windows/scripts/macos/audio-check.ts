@@ -42,6 +42,9 @@ async function checkStreams(ctx: AudioContext, silent: GainNode) {
         const matches = (v: number) => Math.abs(audio.volume - (direct ? v ** 2 : 1)) < 1e-6
         check(matches(0.22), mode + ' before play')
         await audio.play()
+        // WKWebView может разрешить play() до первого декодированного кадра.
+        for (let n = 0; n < 80 && audio.currentTime === 0 && !audio.error; n++) await wait(50)
+        log(mode + ' start ' + JSON.stringify({ time: audio.currentTime, ready: audio.readyState, paused: audio.paused, error: audio.error?.message, state: ctx.state }))
         for (const level of [1, 0.5, 0, 0.8, 1]) {
           applyOutputVolume(master, [audio], level ** 2)
           await wait(80)
