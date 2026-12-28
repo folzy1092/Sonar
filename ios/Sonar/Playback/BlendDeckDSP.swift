@@ -377,6 +377,23 @@ final class BlendDeckDSP: @unchecked Sendable {
         var speed = 1.0
     }
 
+    // После смены выхода сохраняем формат каждого prepare, в том числе неподдержанный.
+    // На звуковом потоке нет ожидания, строк, журналирования или выделения памяти.
+    struct RouteFormat: Sendable {
+        var rate: Double = 0
+        var channels = 0, maxFrames = 0, id = 0, flags = 0, bits = 0, stride = 0
+        var badMask = 0, badCode = 0
+    }
+    private let formatBox = OSAllocatedUnfairLock(initialState: RouteFormat())
+    var routeFormat: RouteFormat { formatBox.withLock { $0 } }
+
+    func noteFormat(rate: Double, channels: Int, maxFrames: Int, id: Int, flags: Int, bits: Int, stride: Int) {
+        _ = formatBox.withLockIfAvailable {
+            $0 = RouteFormat(rate: rate, channels: channels, maxFrames: maxFrames,
+                             id: id, flags: flags, bits: bits, stride: stride)
+        }
+    }
+
     let flight = BlendPCMFlight()
     @MainActor func pcmFlight(since: Double) -> BlendPCMFlightReport { flight.snapshot(since: since) }
 
@@ -386,6 +403,12 @@ final class BlendDeckDSP: @unchecked Sendable {
                       input: Float? = nil, output: Float? = nil, tapChannels: Int = 0, tapLayout: Int = 0,
                       beforeStereo: BlendPCMFlightBucket.Stereo? = nil,
                       afterStereo: BlendPCMFlightBucket.Stereo? = nil) {
+        if mask != 0 {
+            _ = formatBox.withLockIfAvailable {
+                $0.badMask |= Int(mask)
+                if error != 0 { $0.badCode = Int(error) }
+            }
+        }
         flight.record(timing, ended: ended, frames: frames, sampleRate: rate, speed: speedSeen,
                       invalidMask: mask, error: error, mediaMs: mediaMs, input: input, output: output,
                       program: !automation.isIdle, dipped: dipGain < 0.999,

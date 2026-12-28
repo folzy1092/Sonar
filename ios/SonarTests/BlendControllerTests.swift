@@ -1129,6 +1129,32 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
     }
 
+    func testRouteChangeDuringAudibleOverlapKeepsAAndRejectsLateB() throws {
+        let s = Rig()
+        try s.toPreroll()
+        let b = try XCTUnwrap(s.deckB)
+        try s.until { s.deckA.nonemptyPrograms == 1 && s.deckA.gain < 0.98 && b.gain > 0 }
+        XCTAssertEqual(s.currentDeck.currentTime, s.deckA.currentTime)
+        XCTAssertTrue(s.promoted.isEmpty)
+        let original = s.deckA.currentTime
+        s.ctl.invalidateHandoff("смена_выхода")
+        s.ctl.invalidateHandoff("смена_выхода")
+        b.deliverStaleCueSuccess()
+        s.advance(BlendController.cancelSec + 0.2)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertTrue(s.plainNext.first === b)
+        XCTAssertTrue(b.isPaused)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertFalse(s.deckA.isPaused)
+        XCTAssertGreaterThan(s.deckA.currentTime, original)
+        XCTAssertEqual(s.deckA.gain, 1, accuracy: 1e-6)
+        XCTAssertFalse(s.released.contains { $0 === s.deckA })
+        XCTAssertEqual(s.held, [true, false])
+        let failed = s.events.filter { $0.name == "TRANSITION_FAILED" }
+        XCTAssertEqual(failed.count, 1)
+        XCTAssertEqual(failed.first.flatMap { Rig.fields($0.extra)["reason"] }, "смена_выхода")
+    }
+
     func testRouteChangeInvalidatesUnconfirmedDeckBeforeDelayedPCM() throws {
         let s = Rig()
         try s.toPreroll()

@@ -40,6 +40,8 @@ struct Flight {func enter(_ t:UInt64){};func finish(_ t:UInt64){};func sourceRet
 struct BlendPCMObservation{static func signal(_ f:Float)->Bool{abs(f)>0.0001}}
 final class BlendDeckDSP{
     let flight=Flight();var beginCount=0;var good=0,bad=0;var lastMedia:Double?;var blending=true
+    var formatSent:[Int]=[]
+    func noteFormat(rate:Double,channels:Int,maxFrames:Int,id:Int,flags:Int,bits:Int,stride:Int){formatSent=[Int(rate),channels,maxFrames,id,flags,bits,stride]}
     func prepare(sampleRate:Double,channels:Int,maxFrames:Int){};func unprepare(){}
     func begin(startMs:Double?,durationMs:Double,frames:Int)->Bool{beginCount+=1;return blending}
     func takeReturnEdge()->Double{0}
@@ -64,6 +66,7 @@ let dsp=BlendDeckDSP(), params=AudioTapParams()
 let ctx=TapContext(params:params,leveler:false,blend:dsp)
 var format=AudioStreamBasicDescription()
 ctx.prepare(format:format,maxFrames:8)
+precondition(dsp.formatSent==[48000,2,8,1,1,32,8])
 var out=31,flags:UInt32=0xff,list:AudioBufferList=[]
 func call(_ status:OSStatus, _ provided:Int, _ sourceFlags:UInt32){
     let t=Tap(info:Unmanaged.passUnretained(ctx).toOpaque(),status:status,provided:provided,flags:sourceFlags)

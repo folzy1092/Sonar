@@ -162,6 +162,38 @@ final class PlaybackTraceTests: XCTestCase {
         XCTAssertEqual(PlaybackTrace.failure(CancellationError()).map(\.text), ["error=cancelled"])
     }
 
+    @MainActor
+    func testRouteGenerationDoesNotReuseRetiredObjectOrInventMissedProbes() {
+        let trace = PlaybackRouteTrace()
+        var item: NSObject? = NSObject()
+        weak var witness = item
+        let original = trace.identify(item!)
+        trace.change(at: 1)
+        XCTAssertEqual(original.created, 0)
+        XCTAssertEqual(trace.identify(item!).id, original.id)
+        XCTAssertEqual(trace.generation, 1)
+        XCTAssertTrue(trace.firstAction(1))
+        XCTAssertFalse(trace.firstAction(1))
+        XCTAssertTrue(trace.firstAction(2))
+        item = nil
+        XCTAssertNil(witness)
+        let next = trace.identify(NSObject())
+        XCTAssertNotEqual(next.id, original.id)
+        XCTAssertEqual(next.created, 1)
+        XCTAssertEqual(PlaybackRouteTrace.nextPoint(after: 0, elapsed: 50), 50)
+        XCTAssertEqual(PlaybackRouteTrace.nextPoint(after: 50, elapsed: 1_700), 1_000)
+        XCTAssertNil(PlaybackRouteTrace.nextPoint(after: 1_000, elapsed: 1_700))
+        XCTAssertEqual(PlaybackRouteTrace.nextPoint(after: 1_000, elapsed: 6_000), 5_000)
+    }
+
+    func testRouteHistoryIsClearedOnAccountChange() {
+        let journal = Journal()
+        journal.route("marker", [.init("routeGeneration", 23)], priority: 4, pin: true)
+        XCTAssertTrue(journal.sessionText().contains("ROUTE marker routeGeneration=23"))
+        journal.clearPlaybackTrace(through: 4)
+        XCTAssertFalse(journal.sessionText().contains("ROUTE marker"))
+    }
+
     func testTraceRingKeepsCompleteUTF8Records() {
         var ring = PlaybackTrace.Ring()
         ring.limit = 14
