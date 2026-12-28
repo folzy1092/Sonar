@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const API: &str = "https://api-v2.soundcloud.com";
+/// SoundCloud ответил без id аккаунта: чей это вход, пока не ясно.
+pub const UNVERIFIED: &str = "SoundCloud: не удалось проверить аккаунт";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Creds {

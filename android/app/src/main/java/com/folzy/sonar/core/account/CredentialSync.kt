@@ -6,6 +6,7 @@ import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.providers.CredentialCommit
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.providers.SoundCloudCreds
 import com.folzy.sonar.core.providers.connectSpotify
 import com.folzy.sonar.core.providers.disconnectSpotify
@@ -98,9 +99,10 @@ object CredentialSync {
         }
 
     /**
-     * База после обмена: хэш того, что теперь на сервере. `failed` — где войти по ключу с сервера не вышло:
+     * База после обмена: хэш того, что теперь на сервере. `failed` — где ключ с сервера не подошёл:
      * свой есть — базы нет, следующий обмен зальёт свой рабочий вместо протухшего; своего нет — база прежняя, иначе
-     * следующий обмен решит «у меня отключили» и удалит вход для всех.
+     * следующий обмен решит «у меня отключили» и удалит вход для всех. `postponed` — где помешал временный сбой: база
+     * прежняя и при своём ключе, иначе старый свой затёр бы на сервере новый.
      */
     fun nextBase(
         local: Map<String, CredentialFields>,
@@ -108,11 +110,12 @@ object CredentialSync {
         old: CredentialBase,
         steps: List<Step>,
         failed: Set<String>,
+        postponed: Set<String> = emptySet(),
     ): CredentialBase = buildMap {
         for (svc in local.keys + remote.keys) {
-            if (svc in failed) {
+            if (svc in failed || svc in postponed) {
                 val kept = old[svc]
-                if (local[svc] == null && kept != null) put(svc, kept)
+                if ((local[svc] == null || svc in postponed) && kept != null) put(svc, kept)
                 continue
             }
             val hash = when (steps.firstOrNull { it.service == svc }) {
@@ -218,7 +221,7 @@ class CredentialSyncer(
 ) {
     private val running = Mutex()
 
-    /** Не вошли по пришедшему ключу (протух, сервис лежит) — тот же ключ до перезапуска больше не пробуем. */
+    /** Пришедший ключ сервис не принял — тот же ключ до перезапуска больше не пробуем. */
     private val tried: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val kicks = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
@@ -284,6 +287,7 @@ class CredentialSyncer(
         if (vault.token != token) return false
         val old = readBase()
         val failed = mutableSetOf<String>()
+        val postponed = mutableSetOf<String>()
         val steps = CredentialSync.plan(local, remote, old).filter { step ->
             val fields = remote[step.service]
             val skip = step is CredentialSync.Step.Apply && fields != null && key(step.service, fields) in tried
@@ -304,7 +308,11 @@ class CredentialSyncer(
         for (step in steps) {
             if (vault.token != token) return false
             when (step) {
-                is CredentialSync.Step.Apply -> if (applyRemote(step.service, remote[step.service], token, commit)) changed = true else failed += step.service
+                is CredentialSync.Step.Apply -> when (applyRemote(step.service, remote[step.service], token, commit)) {
+                    Applied.Done -> changed = true
+                    Applied.Rejected -> failed += step.service
+                    Applied.Postponed -> postponed += step.service
+                }
                 is CredentialSync.Step.Forget -> {
                     commit.run { host.forget(step.service) }
                     changed = true
@@ -314,23 +322,27 @@ class CredentialSyncer(
         }
         // за время обмена могли выйти из аккаунта или войти в другой — тогда базу не пишем (её уже стёр выход)
         if (vault.token != token) return false
-        writeBase(token, CredentialSync.nextBase(local, remote, old, steps, failed))
+        writeBase(token, CredentialSync.nextBase(local, remote, old, steps, failed, postponed))
         if (changed) onServicesChanged()
         return changed
     }
 
-    private suspend fun applyRemote(service: String, fields: CredentialFields?, token: String, commit: CredentialCommit): Boolean {
-        if (fields == null) return true
+    /** Чем кончился вход по ключу с сервера. */
+    private enum class Applied { Done, Rejected, Postponed }
+
+    private suspend fun applyRemote(service: String, fields: CredentialFields?, token: String, commit: CredentialCommit): Applied {
+        if (fields == null) return Applied.Done
         return try {
             host.apply(service, fields, commit)
-            true
+            Applied.Done
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
-            if (vault.token != token) return false
+        } catch (error: Exception) {
+            if (vault.token != token) return Applied.Postponed
             journal.warn("вход в $service с другого устройства не прошёл")
+            if (ServiceErrorText.isTemporary(error)) return Applied.Postponed
             tried += key(service, fields)
-            false
+            Applied.Rejected
         }
     }
 

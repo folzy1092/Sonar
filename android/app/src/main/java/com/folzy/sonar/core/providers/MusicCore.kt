@@ -287,7 +287,7 @@ class MusicCore(
         if (clean.clientId.length < SoundCloudManualInput.MIN_CLIENT_ID) throw ServiceError("client_id SoundCloud — строка из 32 символов")
         val generation = locked { soundCloudGeneration }
         val account = clients.soundCloud(clean).account()
-        if (!clean.oauthToken.isNullOrEmpty() && account.uid.isNullOrEmpty()) throw ServiceError("SoundCloud: не удалось проверить аккаунт")
+        if (!clean.oauthToken.isNullOrEmpty() && account.uid.isNullOrEmpty()) throw ServiceError(SoundCloud.UNVERIFIED)
         val stored = StoredService(clean, account)
         withContext(ioDispatcher) {
             commit.run {

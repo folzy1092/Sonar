@@ -92,6 +92,15 @@ enum ServiceErrorText {
         return Int(digits)
     }
 
+    /// Временный сбой, который ничего не говорит о самом ключе: нет связи, 429 или 5xx, у Spotify сменилась защита
+    /// веб-плеера. Те же правила — `is_temporary` на ПК и `isTemporary` на Android.
+    nonisolated static func isTemporary(_ error: Error) -> Bool {
+        if FallbackGate.keepsCurrent(error) { return true }
+        guard let service = error as? ServiceError else { return false }
+        if let status = service.httpStatus ?? statusIn(service.message) { return status == 429 || status >= 500 }
+        return [Spotify.totpStale, Spotify.gqlStale, Spotify.unreachable].contains(service.message)
+    }
+
     // MARK: - Внутри
 
     nonisolated private static func withService(_ name: String?, _ body: String) -> String {

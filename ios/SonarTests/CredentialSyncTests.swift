@@ -90,6 +90,7 @@ final class CredentialSyncTests: XCTestCase {
 private actor FakeHost: CredentialHost {
     var local: [String: CredentialSync.Local]
     var failing: Set<String> = []
+    private var error: Error = ServiceError(message: "нет")
     private(set) var applied: [String] = []
     private(set) var forgotten: [String] = []
 
@@ -98,11 +99,16 @@ private actor FakeHost: CredentialHost {
         self.failing = failing
     }
 
+    func fail(_ services: Set<String>, with error: Error) {
+        failing = services
+        self.error = error
+    }
+
     func snapshot() async -> [String: CredentialSync.Local] { local }
 
     func apply(_ service: String, _ fields: CredentialSync.Fields) async throws {
         applied.append(service)
-        if failing.contains(service) { throw ServiceError(message: "нет") }
+        if failing.contains(service) { throw error }
         local[service] = .init(fields: fields, name: nil)
     }
 
@@ -157,6 +163,38 @@ final class CredentialSyncerTests: XCTestCase {
         XCTAssertEqual(applied, ["spotify"], "протухший ключ пробуем один раз")
         XCTAssertEqual(api.count("PUT /services/credentials"), 0, "чужой протухший ключ не удаляем с сервера")
         XCTAssertNil(v.credBase["spotify"])
+    }
+
+    /// Ключ сменили на другом устройстве, а здесь в этот момент не было связи или сервис лежал.
+    func testTemporaryFailureKeepsTheNewerKeyAndTriesAgain() async throws {
+        let mine: CredentialSync.Fields = ["token": "y0_a"]
+        let errors: [Error] = [URLError(.notConnectedToInternet), URLError(.timedOut),
+                               ServiceError.http("Яндекс Музыка", 503), ServiceError.http("Яндекс Музыка", 429)]
+        for error in errors {
+            let api = FakeAPI()
+            api.on("GET /services/credentials", 200, #"{"yandex":{"token":"y0_new"}}"#)
+            let host = FakeHost(["yandex": .init(fields: mine, name: nil)])
+            await host.fail(["yandex"], with: error)
+            let syncer = CredentialSyncer(host: host)
+            let v = vault()
+            v.credBase = ["yandex": CredentialSync.hash(mine)]
+
+            let first = try await syncer.run(client: client(api), vault: v)
+            await host.fail([], with: error)
+            let second = try await syncer.run(client: client(api), vault: v)
+
+            XCTAssertFalse(first)
+            XCTAssertTrue(second, "\(error)")
+            let local = await host.local
+            XCTAssertEqual(local["yandex"]?.fields, ["token": "y0_new"], "\(error)")
+            XCTAssertEqual(api.count("PUT /services/credentials"), 0, "новый ключ на сервере не затираем: \(error)")
+        }
+    }
+
+    func testRejectedKeyIsNotTemporary() {
+        for error in [ServiceError.http("SoundCloud", 401), ServiceError.http("SoundCloud", 403), ServiceError(message: "токен не подошёл")] {
+            XCTAssertFalse(ServiceErrorText.isTemporary(error))
+        }
     }
 
     func testForgetWhenDisconnectedElsewhere() async throws {

@@ -482,7 +482,7 @@ impl Core {
     }
     let account = soundcloud::SoundCloud { http: &self.http(), creds: &creds }.account().await?;
     if creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()) && account.uid.as_deref().map_or(true, str::is_empty) {
-      bail!("SoundCloud: не удалось проверить аккаунт");
+      bail!(soundcloud::UNVERIFIED);
     }
     let stored = Stored { creds, account, reauth_required: false };
     let mut guard = self.sc.write().await;
@@ -824,12 +824,12 @@ impl Core {
     }
     // A resource-specific rejection is not an account rejection. Confirm /me and
     // verify every replacement against the same account before saving anything.
-    let uid = stored.account.uid.ok_or_else(|| anyhow!("SoundCloud: не удалось проверить аккаунт"))?;
+    let uid = stored.account.uid.ok_or_else(|| anyhow!(soundcloud::UNVERIFIED))?;
     let verify = |c: soundcloud::Creds| {
       let uid = uid.clone();
       async move {
         let account = soundcloud::SoundCloud { http: &self.http(), creds: &c }.account().await?;
-        if account.uid.as_deref() != Some(uid.as_str()) { bail!("SoundCloud: не удалось проверить аккаунт") }
+        if account.uid.as_deref() != Some(uid.as_str()) { bail!(soundcloud::UNVERIFIED) }
         Ok(())
       }
     };

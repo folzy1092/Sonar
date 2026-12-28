@@ -238,6 +238,9 @@ class SoundCloud(
         private const val ASSETS_PREFIX = "https://a-v2.sndcdn.com/assets/"
         private const val DEFAULT_KBPS = 128
 
+        /** Сервис ответил, но без аккаунта: ключ проверить не вышло, о самом ключе это не говорит. */
+        const val UNVERIFIED = "SoundCloud: не удалось проверить аккаунт"
+
         /** Десктопный агент: с мобильным soundcloud.com уводит на m.soundcloud.com, где нужных скриптов нет. */
         const val CLIENT_ID_AGENT = Http.DESKTOP_AGENT
 

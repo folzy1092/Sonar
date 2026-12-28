@@ -6,7 +6,7 @@ import Crypto
 #endif
 
 /// Входы в сервисы на всех устройствах (SERVER_PROMPT этап 4, API.md «Сервисы») — порт `cred_sync.rs` ПК:
-/// ключи из Keychain ↔ `GET/PUT /services/credentials`. **Правила слияния менять в обоих местах.**
+/// ключи из Keychain ↔ `GET/PUT /services/credentials`. **Правила слияния менять во всех местах, и на Android.**
 ///
 /// Слияние трёхстороннее: рядом с сессией (`SessionVault.credBase`) лежит хэш того, что было на сервере после
 /// прошлого обмена. Своё поменялось — едет на сервер, поменялся сервер — входим здесь, на одной стороне пропало,
@@ -66,13 +66,18 @@ enum CredentialSync {
         }
     }
 
-    /// База после обмена: хэш того, что теперь на сервере. `failed` — где войти по ключу с сервера не вышло
-    /// (правило — в цикле ниже).
+    /// База после обмена: хэш того, что теперь на сервере. `failed` — где ключ с сервера не подошёл, `postponed` —
+    /// где помешал временный сбой (правила — в цикле ниже).
     static func nextBase(local: [String: Fields], remote: [String: Fields], old: Base, steps: [Step],
-                         failed: Set<String>) -> Base {
+                         failed: Set<String>, postponed: Set<String> = []) -> Base {
         var out: Base = [:]
         for svc in Set(local.keys).union(remote.keys) {
-            // не вошли по ключу с сервера (сейчас или пропущен как уже не прошедший):
+            // нет связи или сервис лежит — база прежняя: следующий обмен попробует снова, а не затрёт новый ключ старым
+            if postponed.contains(svc) {
+                if let h = old[svc] { out[svc] = h }
+                continue
+            }
+            // ключ с сервера не подошёл (сейчас или пропущен как уже не прошедший):
             // свой есть — базы нет, следующий обмен зальёт свой рабочий вместо протухшего;
             // своего нет — база прежняя, иначе следующий обмен решит «у меня отключили» и удалит вход для всех
             if failed.contains(svc) {
@@ -134,7 +139,7 @@ actor CredentialSyncer {
 
     private let host: CredentialHost
     private var running = false
-    /// Не вошли по пришедшему ключу (протух, сервис лежит) — тот же ключ до перезапуска больше не пробуем.
+    /// Пришедший ключ сервис не принял — тот же ключ до перезапуска больше не пробуем.
     private var tried: Set<String> = []
 
     init(host: CredentialHost) {
@@ -157,7 +162,7 @@ actor CredentialSyncer {
         let remote = CredentialSync.known(try await client.send("GET", "services/credentials", as: [String: CredentialSync.Fields].self))
         let old = vault.credBase
         var steps = CredentialSync.plan(local: local, remote: remote, base: old)
-        var failed = Set<String>()
+        var failed = Set<String>(), postponed = Set<String>()
         steps.removeAll { step in
             guard case let .apply(svc) = step, let fields = remote[svc],
                   tried.contains(Self.key(svc, fields)) else { return false }
@@ -178,6 +183,10 @@ actor CredentialSyncer {
                     changed = true
                 } catch {
                     CrashLog.warn("вход в \(svc) с другого устройства не прошёл")
+                    if ServiceErrorText.isTemporary(error) {
+                        postponed.insert(svc)
+                        continue
+                    }
                     tried.insert(Self.key(svc, fields))
                     failed.insert(svc)
                 }
@@ -190,7 +199,8 @@ actor CredentialSyncer {
         }
         // за время обмена могли выйти из аккаунта — тогда базу не пишем (её уже стёр выход)
         if let token = vault.token, token == client.token {
-            vault.credBase = CredentialSync.nextBase(local: local, remote: remote, old: old, steps: steps, failed: failed)
+            vault.credBase = CredentialSync.nextBase(local: local, remote: remote, old: old, steps: steps, failed: failed,
+                                                    postponed: postponed)
         }
         return changed
     }

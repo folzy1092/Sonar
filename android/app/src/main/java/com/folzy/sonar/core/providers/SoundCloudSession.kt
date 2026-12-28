@@ -206,7 +206,7 @@ internal class SoundCloudSession(
             suspend fun verify(candidate: SoundCloudCreds): Unit {
                 val account = clients.soundCloud(candidate).account()
                 if (account.uid.isNullOrEmpty() || account.uid != failed.account.uid) {
-                    throw ServiceError("SoundCloud: не удалось проверить аккаунт")
+                    throw ServiceError(SoundCloud.UNVERIFIED)
                 }
             }
             try {
@@ -310,7 +310,7 @@ internal class SoundCloudSession(
         val creds = SoundCloudCreds(stored.creds.clientId, token)
         // новый токен сохраняем, только если он рабочий
         try {
-            clients.soundCloud(creds).account().also { if (it.uid.isNullOrEmpty() || it.uid != stored.account.uid) throw ServiceError("SoundCloud: не удалось проверить аккаунт") }
+            clients.soundCloud(creds).account().also { if (it.uid.isNullOrEmpty() || it.uid != stored.account.uid) throw ServiceError(SoundCloud.UNVERIFIED) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

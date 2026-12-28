@@ -195,8 +195,26 @@ pub fn net_error(service: &str, err: &reqwest::Error) -> anyhow::Error {
   net_failure(service, err.is_timeout())
 }
 
+const NO_ANSWER: &str = "сервис не ответил вовремя";
+const NO_NETWORK: &str = "нет сети";
+
 fn net_failure(service: &str, timeout: bool) -> anyhow::Error {
-  anyhow::anyhow!("{service}: {}", if timeout { "сервис не ответил вовремя" } else { "нет сети" })
+  anyhow::anyhow!("{service}: {}", if timeout { NO_ANSWER } else { NO_NETWORK })
+}
+
+/// Временный сбой, который ничего не говорит о самом ключе: запрос не дошёл или оборвался, сервис ответил 429
+/// или 5xx, у Spotify сменилась защита веб-плеера. Те же правила — `CredentialSync` на iPhone и Android.
+pub fn is_temporary(e: &anyhow::Error) -> bool {
+  let broken = e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(|r| !r.is_builder()));
+  let text = format!("{e:#}");
+  let known = [NO_ANSWER, NO_NETWORK, crate::offline::MESSAGE, spotify::TOTP_STALE, spotify::GQL_STALE, soundcloud::UNVERIFIED];
+  broken || known.iter().any(|k| text.contains(k)) || status_in(&text).is_some_and(|s| s == 429 || s >= 500)
+}
+
+/// Код из текста `http_error`: три цифры после «HTTP ».
+fn status_in(text: &str) -> Option<u16> {
+  let digits: String = text.split_once("HTTP ")?.1.chars().take_while(char::is_ascii_digit).collect();
+  (digits.len() == 3).then(|| digits.parse().ok()).flatten()
 }
 
 #[cfg(test)]
@@ -207,6 +225,29 @@ mod tests {
   fn net_failure_tells_timeout_from_no_network() {
     assert_eq!(net_failure("Spotify", true).to_string(), "Spotify: сервис не ответил вовремя");
     assert_eq!(net_failure("Spotify", false).to_string(), "Spotify: нет сети");
+  }
+
+  #[test]
+  fn temporary_failure_says_nothing_about_the_key() {
+    let http = |code| http_error("SoundCloud", reqwest::StatusCode::from_u16(code).unwrap());
+    for e in [
+      net_failure("Spotify", true), net_failure("Spotify", false), http(429), http(500), http(503),
+      anyhow::anyhow!(crate::offline::MESSAGE), anyhow::anyhow!(spotify::TOTP_STALE), anyhow::anyhow!(soundcloud::UNVERIFIED),
+    ] {
+      assert!(is_temporary(&e), "{e}");
+    }
+    for e in [http(400), http(401), http(403), anyhow::anyhow!(spotify::SP_DC_BAD), anyhow::anyhow!("Яндекс Музыка: токен не подошёл")] {
+      assert!(!is_temporary(&e), "{e}");
+    }
+  }
+
+  #[tokio::test]
+  async fn dropped_connection_is_temporary() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    drop(listener);
+    let e = anyhow::Error::from(reqwest::Client::builder().no_proxy().build().unwrap().get(url).send().await.unwrap_err());
+    assert!(is_temporary(&e));
   }
 
   #[test]

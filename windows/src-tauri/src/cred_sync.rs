@@ -24,7 +24,7 @@ const BASE: &str = "sonar_cred_base";
 /// Сервисы, которые знает сервер; остальные (VK, локальные файлы) не синкаются.
 pub const SERVICES: [&str; 4] = ["soundcloud", "yandex", "youtube", "spotify"];
 
-/// Не войти по пришедшему ключу (протух, сервис лежит) — второй раз тот же ключ до перезапуска не пробуем.
+/// Пришедший ключ сервис не принял — второй раз тот же ключ до перезапуска не пробуем.
 static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Обмен после входа и фоновый не должны идти одновременно.
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -133,18 +133,32 @@ fn service_of(step: &Step) -> &str {
   }
 }
 
-/// База после обмена: хэш того, что теперь лежит на сервере. `failed` — сервисы, где войти по ключу
-/// с сервера не вышло (правило — в начале цикла ниже).
-pub fn next_base(local: &BTreeMap<String, Fields>, remote: &BTreeMap<String, Fields>, old: &Base, steps: &[Step], failed: &BTreeSet<String>) -> Base {
+/// Сервисы, где войти по ключу с сервера не вышло.
+#[derive(Default)]
+pub struct Missed {
+  /// Ключ не подошёл (сейчас или раньше).
+  failed: BTreeSet<String>,
+  /// Временный сбой (нет сети, сервис лежит): про ключ ничего не известно, следующий обмен попробует снова.
+  postponed: BTreeSet<String>,
+}
+
+/// База после обмена: хэш того, что теперь лежит на сервере. Где войти по ключу с сервера не вышло —
+/// правило в начале цикла ниже.
+pub fn next_base(local: &BTreeMap<String, Fields>, remote: &BTreeMap<String, Fields>, old: &Base, steps: &[Step], missed: &Missed) -> Base {
   let services: BTreeSet<&String> = local.keys().chain(remote.keys()).collect();
   services
     .into_iter()
     .filter_map(|svc| {
-      // не вошли по ключу с сервера (сейчас или пропущен как уже не прошедший):
+      let kept = || old.get(svc).map(|h| (svc.clone(), h.clone()));
+      // временный сбой — база прежняя: свой старый ключ не должен затереть на сервере новый
+      if missed.postponed.contains(svc) {
+        return kept();
+      }
+      // ключ с сервера не подошёл (сейчас или пропущен как уже не прошедший):
       // свой есть — базы нет, следующий обмен зальёт свой рабочий вместо протухшего;
       // своего нет — база прежняя, иначе следующий обмен решит «у меня отключили» и удалит вход для всех
-      if failed.contains(svc) {
-        return if local.contains_key(svc) { None } else { old.get(svc).map(|h| (svc.clone(), h.clone())) };
+      if missed.failed.contains(svc) {
+        return if local.contains_key(svc) { None } else { kept() };
       }
       let h = match steps.iter().find(|s| service_of(s) == svc) {
         None => remote.get(svc).map(hash), // совпадают
@@ -212,9 +226,19 @@ fn drop_tried(steps: &mut Vec<Step>, remote: &BTreeMap<String, Fields>, failed: 
   });
 }
 
+/// Войти по ключу с сервера не вышло: временный сбой — повторим при следующем обмене, иначе ключ больше не пробуем.
+fn note_miss(svc: &str, fields: &Fields, error: &anyhow::Error, missed: &mut Missed) {
+  if crate::providers::is_temporary(error) {
+    missed.postponed.insert(svc.to_owned());
+    return;
+  }
+  FAILED.lock().unwrap().insert(format!("{svc}:{}", hash(fields)));
+  missed.failed.insert(svc.to_owned());
+}
+
 /// Войти и отключить здесь по шагам плана. → было ли что-то изменено.
 async fn apply_here(
-  session: &Session<'_>, core: &Core, steps: &[Step], remote: &BTreeMap<String, Fields>, failed: &mut BTreeSet<String>,
+  session: &Session<'_>, core: &Core, steps: &[Step], remote: &BTreeMap<String, Fields>, missed: &mut Missed,
 ) -> Result<bool, String> {
   let mut changed = false;
   for step in steps {
@@ -223,10 +247,9 @@ async fn apply_here(
         let fields = &remote[svc];
         match session.wait(core.apply_creds(svc, fields, session)).await? {
           Ok(()) => changed = true,
-          Err(_) => {
+          Err(e) => {
             log::warn!("вход в {svc} с другого устройства не прошёл");
-            session.with_current(|| FAILED.lock().unwrap().insert(format!("{svc}:{}", hash(fields))))?;
-            failed.insert(svc.clone());
+            session.with_current(|| note_miss(svc, fields, &e, missed))?;
           }
         }
       }
@@ -267,8 +290,8 @@ pub async fn run(core: &Core, db: &Mutex<Store>) -> Result<bool, String> {
   )).await?);
   let old: Base = session.with_current(|| crate::secrets::load(BASE).unwrap_or_default())?;
   let mut steps = plan(&local, &remote, &old);
-  let mut failed = BTreeSet::new();
-  session.with_current(|| drop_tried(&mut steps, &remote, &mut failed))?;
+  let mut missed = Missed::default();
+  session.with_current(|| drop_tried(&mut steps, &remote, &mut missed.failed))?;
 
   let body = push_body(&steps, &local_full);
   if !body.is_empty() {
@@ -276,8 +299,8 @@ pub async fn run(core: &Core, db: &Mutex<Store>) -> Result<bool, String> {
       core, db, reqwest::Method::PUT, Some(Value::Object(body)), &session.stamp,
     )).await?;
   }
-  let changed = apply_here(&session, core, &steps, &remote, &mut failed).await?;
-  let next = next_base(&local, &remote, &old, &steps, &failed);
+  let changed = apply_here(&session, core, &steps, &remote, &mut missed).await?;
+  let next = next_base(&local, &remote, &old, &steps, &missed);
   session.with_current(|| {
     let _ = crate::secrets::save(BASE, &next);
     changed
@@ -418,8 +441,8 @@ mod tests {
     let remote = m(&[("soundcloud", sc.clone()), ("youtube", f(&[("cookie", "new")]))]);
     let old = b(&[("spotify", &sp), ("youtube", &f(&[("cookie", "old")]))]);
     let steps = plan(&local, &remote, &old);
-    let failed: BTreeSet<String> = ["youtube".to_string()].into();
-    let next = next_base(&local, &remote, &old, &steps, &failed);
+    let missed = Missed { failed: ["youtube".to_string()].into(), ..Missed::default() };
+    let next = next_base(&local, &remote, &old, &steps, &missed);
     assert_eq!(next.get("yandex"), Some(&hash(&a))); // Push
     assert_eq!(next.get("soundcloud"), Some(&hash(&sc))); // Apply
     assert_eq!(next.get("spotify"), None); // Forget
@@ -434,8 +457,8 @@ mod tests {
     let remote = m(&[("spotify", sp.clone())]);
     let mut steps = plan(&local, &remote, &Base::new());
     steps.clear();
-    let failed: BTreeSet<String> = ["spotify".to_string()].into();
-    let next = next_base(&local, &remote, &Base::new(), &steps, &failed);
+    let missed = Missed { failed: ["spotify".to_string()].into(), ..Missed::default() };
+    let next = next_base(&local, &remote, &Base::new(), &steps, &missed);
     assert_eq!(next.get("spotify"), None);
     assert_eq!(plan(&local, &remote, &next), vec![Step::Apply("spotify".into())]);
   }
@@ -450,9 +473,27 @@ mod tests {
     let old = b(&[("soundcloud", &mine)]);
     let steps = plan(&local, &remote, &old);
     assert_eq!(steps, vec![Step::Apply("soundcloud".into())]);
-    let failed: BTreeSet<String> = ["soundcloud".to_string()].into();
-    let next = next_base(&local, &remote, &old, &steps, &failed);
+    let missed = Missed { failed: ["soundcloud".to_string()].into(), ..Missed::default() };
+    let next = next_base(&local, &remote, &old, &steps, &missed);
     assert_eq!(plan(&local, &remote, &next), vec![Step::Push("soundcloud".into())]);
+  }
+
+  #[test]
+  fn temporary_failure_does_not_overwrite_the_newer_key() {
+    // ключ сменили на другом устройстве, а здесь в этот момент пропала сеть
+    let mine = f(&[("token", "old")]);
+    let newer = f(&[("token", "new")]);
+    let (local, remote, old) = (m(&[("yandex", mine.clone())]), m(&[("yandex", newer.clone())]), b(&[("yandex", &mine)]));
+    let steps = plan(&local, &remote, &old);
+    assert_eq!(steps, vec![Step::Apply("yandex".into())]);
+    let mut missed = Missed::default();
+    let error = crate::providers::http_error("Яндекс Музыка", reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    note_miss("yandex", &newer, &error, &mut missed);
+
+    let next = next_base(&local, &remote, &old, &steps, &missed);
+    let mut again = plan(&local, &remote, &next);
+    drop_tried(&mut again, &remote, &mut BTreeSet::new());
+    assert_eq!(again, vec![Step::Apply("yandex".into())]);
   }
 
   #[test]
@@ -460,7 +501,7 @@ mod tests {
     let local = m(&[("yandex", f(&[("token", "a")]))]);
     let remote = m(&[("soundcloud", f(&[("client_id", "x")]))]);
     let steps = plan(&local, &remote, &Base::new());
-    let next = next_base(&local, &remote, &Base::new(), &steps, &BTreeSet::new());
+    let next = next_base(&local, &remote, &Base::new(), &steps, &Missed::default());
     let both = m(&[("yandex", f(&[("token", "a")])), ("soundcloud", f(&[("client_id", "x")]))]);
     assert!(plan(&both, &both, &next).is_empty());
   }

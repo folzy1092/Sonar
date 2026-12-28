@@ -2,10 +2,14 @@ package com.folzy.sonar.core.account
 
 import com.folzy.sonar.core.account.CredentialSync.Local
 import com.folzy.sonar.core.account.CredentialSync.Step
+import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.providers.CredentialCommit
+import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
+import java.io.IOException
+import java.net.UnknownHostException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -38,6 +42,7 @@ class CredentialSyncTest {
         val applied = mutableListOf<Pair<String, Map<String, String>>>()
         val forgotten = mutableListOf<String>()
         var failApply = false
+        var applyError: Exception = IllegalStateException("протух")
         var onApply: () -> Unit = {}
         val signal = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         override val changes: Flow<Unit> = signal
@@ -46,7 +51,7 @@ class CredentialSyncTest {
 
         override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
             onApply()
-            if (failApply) throw IllegalStateException("протух")
+            if (failApply) throw applyError
             commit.run {
                 applied += service to fields
                 local = local + (service to Local(fields, "акк"))
@@ -282,6 +287,36 @@ class CredentialSyncTest {
         host.failApply = false
         assertTrue(syncer.run())
         assertEquals(listOf("yandex" to ym), host.applied)
+    }
+
+    /** Ключ сменили на другом устройстве, а здесь в этот момент не было связи или сервис лежал. */
+    @Test
+    fun temporaryFailureKeepsTheNewerKeyAndTriesAgain() = runBlocking {
+        val newer = mapOf("token" to "y0_new")
+        for (error in listOf(IOException("timeout"), UnknownHostException(), ServiceError.http("Яндекс Музыка", 503), ServiceError.http("Яндекс Музыка", 429))) {
+            host.applied.clear()
+            host.local = mapOf("yandex" to Local(ym, "акк"))
+            setBase("yandex" to ym)
+            remote("yandex" to newer)
+            host.failApply = true
+            host.applyError = error
+            val syncer = syncer()
+            val before = server.requestCount
+
+            assertFalse(syncer.run())
+            host.failApply = false
+            assertTrue(syncer.run(), "$error")
+
+            assertEquals(listOf("yandex" to newer), host.applied)
+            assertEquals(2, server.requestCount - before, "два GET, ни одного PUT: $error")
+        }
+    }
+
+    @Test
+    fun rejectedKeyIsNotTemporary() {
+        for (error in listOf(ServiceError.http("SoundCloud", 401), ServiceError.http("SoundCloud", 403), ServiceError("Яндекс Музыка: токен не подошёл"))) {
+            assertFalse(ServiceErrorText.isTemporary(error), "$error")
+        }
     }
 
     @Test
