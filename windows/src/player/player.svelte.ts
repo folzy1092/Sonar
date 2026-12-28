@@ -10,6 +10,7 @@ import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, onPlaylistEdited, onSyncApplied, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
 import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
+import { applyOutputVolume, connectVolume } from './output-volume'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import { fallbackOverlapMs } from './blend/tail'
@@ -522,6 +523,7 @@ class Player {
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
+  private masterVolume: GainNode | null = null
 
   readonly setMap = new SetMap()
 
@@ -982,6 +984,7 @@ class Player {
     this.offPlaylistSync?.()
     this.playlistEpoch++
     this.output.detach()
+    this.masterVolume = null
     void this.ctx?.close()
   }
 
@@ -1015,7 +1018,7 @@ class Player {
       leveler.node.connect(effects.input)
       effects.output.connect(analyser)
       this.effects = effects
-      analyser.connect(ctx.destination)
+      this.masterVolume = connectVolume(analyser, ctx.destination, navigator.platform ?? '')
       this.leveler = leveler
       this.ctx = ctx
       this.output.attach(ctx, navigator.mediaDevices)
@@ -1889,7 +1892,7 @@ class Player {
 
   private applyVolume() {
     // квадрат — громкость на слух ровнее, чем линейная; duckK — приглушение на время звонка
-    for (const d of this.decks) d.volume = this.volume * this.volume * this.duckK * this.sleepK * this.recapK
+    applyOutputVolume(this.masterVolume, this.decks, this.volume * this.volume * this.duckK * this.sleepK * this.recapK)
   }
 
   /** Множитель громкости таймера сна (`sleep.svelte.ts`): плавно гасит звук перед паузой. */
