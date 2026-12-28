@@ -40,7 +40,7 @@ internal object SettingsFileV2 {
         "look.type_grid" to false, "player.waveform" to false, "audio.eq_headroom" to false,
         "home.sections" to HomeLayout().encode(),
         "player.pitch_linked" to false, "player.surface_opacity" to 35, "player.sleep_button" to false,
-        "audio.gapless" to true,
+        "audio.gapless" to true, "general.similar_autoplay" to true,
         "audio.blend" to false, "audio.blend_key" to true, "audio.crossfade" to 0,
         "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
     )

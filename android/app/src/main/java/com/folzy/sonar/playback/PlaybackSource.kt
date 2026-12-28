@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 // **менять в обоих местах: iOS и Android** (`docs/OFFLINE.md` §5). Скачанный (или из кэша волны) — из файла без сети; в офлайне
 // ничего кроме файла не играет (ExoPlayer ходит в сеть мимо сторожа только через `Http.client`, но запрос всё равно не
 // нужен). `fresh` / `safe` — прежняя ссылка не открылась: тогда файл, который не открылся, второй раз не берём — сеть.
-// Отличия от iOS: кэша прослушанных (`TrackCache`) и короткой памяти (`RecentCache`) на Android нет.
+// Отличия от iOS: кэш прослушанных не скачивает трек заново и не запоминает HLS.
 
 /** Файл на телефоне и подпись качества для плашки плеера. */
 internal data class LocalAudio(val file: File, val quality: String)
@@ -93,7 +93,7 @@ internal object AppLocalSources : LocalSources {
      * Из памяти (список скачанного и кэша волны, `DownloadStore.isDownloaded`), без `File.exists`: зовут с главного потока
      * (чистка очереди при офлайне, ошибка ExoPlayer). Файл пропал с диска — запись уйдёт при следующем чтении диска.
      */
-    override fun isLocal(ref: String): Boolean = SonarApp.downloads.isDownloaded(ref) || SonarApp.waveCache.has(ref)
+    override fun isLocal(ref: String): Boolean = SonarApp.downloads.isDownloaded(ref) || SonarApp.waveCache.has(ref) || SonarApp.trackCache.has(ref)
 
     override fun downloaded(ref: String): LocalAudio? {
         val store = SonarApp.downloads
@@ -103,6 +103,7 @@ internal object AppLocalSources : LocalSources {
     override fun waveCached(ref: String): LocalAudio? {
         val cache = SonarApp.waveCache
         return cache.localFile(ref)?.let { LocalAudio(it, cache.quality(ref) ?: t("Офлайн")) }
+            ?: SonarApp.trackCache.file(ref, touch = true)?.let { LocalAudio(it, t("Временный кэш")) }
     }
 
     /**

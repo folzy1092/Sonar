@@ -42,7 +42,7 @@ class SettingsDirectoryTest {
         assertEquals(listOf(4, 4), hits("свайп медиатека").map { it.section })
         assertEquals(listOf(5, 5), hits("свайп очередь").map { it.section })
         assertEquals(3, hits("нажатием на обложку").single().section)
-        assertEquals(5, hits("экспорт").first().section)
+        assertEquals(6, hits("экспорт").first().section)
         assertEquals(1, hits("скачивать любимые").first().section)
         assertEquals(4, hits("статистика запусков").first().section)
         assertTrue(hits(" — ").isEmpty())
@@ -73,8 +73,16 @@ class SettingsDirectoryTest {
         fun section(label: String) = SettingsEntry.search(label, { it }).first().section
         assertEquals(4, section("Вернуть плавно"))
         assertEquals(4, section("Бесшовное воспроизведение"))
-        assertEquals(4, section("Реакции друзей на твой трек"))
-        assertEquals(4, section("Сообщения в Telegram, когда Sonar закрыт"))
+        assertEquals(5, section("Реакции друзей на твой трек"))
+        assertEquals(2, section("Платформа"))
+        assertEquals(3, section("Добавление"))
+        assertEquals(6, section("Авто похожие"))
+        assertEquals(3, section("Размер кэша треков"))
+        for (label in listOf("Реакции друзей на твой трек", "Сообщения в Telegram, когда Sonar закрыт")) {
+            assertTrue(SettingsEntry.search(label, { it }).first().needsAccount)
+        }
+        assertTrue(!SettingsEntry.search("Новинки исполнителей", { it }).first().needsAccount)
+        assertEquals(5, section("Сообщения в Telegram, когда Sonar закрыт"))
         assertEquals(1, section("В сети"))
         assertEquals(1, section("Кто может кинуть трек в очередь"))
     }

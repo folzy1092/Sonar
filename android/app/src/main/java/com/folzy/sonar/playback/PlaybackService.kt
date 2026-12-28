@@ -126,8 +126,10 @@ class PlaybackService : MediaLibraryService() {
     private val interruption = AudioInterruption(scope, SystemClock::elapsedRealtime) { decks.setExternalGain(it) }
     private val audioPrefs by lazy { getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE) }
     private var gapless = true
+    private val similar = SimilarQueueDriver(scope)
     private val audioListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == GaplessPlayback.KEY) refreshGapless()
+        if (key == null || key == SimilarAutoplay.KEY) refreshSimilar()
     }
     private lateinit var deckHost: ServiceDeckHost
 
@@ -269,6 +271,7 @@ class PlaybackService : MediaLibraryService() {
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
                     SonarApp.downloads.load()
                     SonarApp.waveCache.load()
+                    runCatching { SonarApp.trackCache.load() }
                 }
             },
         )
@@ -365,12 +368,13 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             var previous = false
             SonarApp.offline.state.collect { on ->
+                if (on) similar.cancel()
                 if (previous != on) offlineGuard.onModeChanged(on)
                 previous = on
             }
         }
         audioPrefs.registerOnSharedPreferenceChangeListener(audioListener)
-        scope.launch { LocalSettings.values.collect { refreshGapless() } }
+        scope.launch { LocalSettings.values.collect { refreshGapless(); refreshSimilar() } }
         // Действует и при погашенном экране, без открытой страницы плейлиста.
         scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
         scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
@@ -390,7 +394,9 @@ class PlaybackService : MediaLibraryService() {
 
     private fun buildPlayer(fx: SoundFx, http: DefaultDataSource.Factory, handlesFocus: Boolean): ExoPlayer =
         ExoPlayer.Builder(this, fx.renderersFactory(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DataSource.Factory {
+                CachePlaybackSource(http.createDataSource(), SonarApp.trackCache)
+            }))
             .setAudioAttributes(MUSIC_ATTRIBUTES, handlesFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1204,6 +1210,10 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Нет» / «Никогда»: убрать из «Далее» треки этих артистов, поставленные волной; играет такой — дальше (`QueueDrop`). */
     internal fun dropArtists(keys: Set<String>) {
+        if (!inRoom && !recap.isActive && origins.similar.isNotEmpty()) {
+            editQueue { SimilarAutoplay.dropArtists(it, keys, keepWaveHead) }
+            return
+        }
         val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
         touched()
         editQueue { it.droppingUpcoming(hit) }
@@ -1708,6 +1718,42 @@ class PlaybackService : MediaLibraryService() {
         waveCache.refresh()
     }
 
+    private fun similarEnabled() = LocalSettings[SimilarAutoplay.KEY] as? Boolean
+        ?: audioPrefs.getBoolean(SimilarAutoplay.KEY, true)
+
+    private fun refreshSimilar() {
+        if (!similarEnabled()) {
+            similar.cancel()
+            if (origins.similar.isNotEmpty() && !inRoom && !recap.isActive) {
+                editQueue { SimilarAutoplay.trim(it, keepWaveHead) }
+            }
+            return
+        }
+        if (order.size - pos - 1 !in 0..2 || order.isEmpty()) return
+        val revision = queueLayoutEpoch.current
+        val owner = playbackOwner
+        fun valid() = queueLayoutEpoch.accepts(revision) && owner == playbackOwner &&
+            !loading && !fromSnapshot && exo.isPlaying && !sleep.isEndOfTrack && !hasLyricsLoop && !keepWaveHead &&
+            !decks.holdingRate && order.size - pos - 1 in 0..2 &&
+            PlaybackCommands.forwarder?.isActive != true && SonarApp.buildPlaybackAllowed() &&
+            canPrepareNext() && similarEnabled() && SimilarAutoplay.allowed(
+                repeat, OfflineFlag.isOn, personalQueueAvailable, waveState.value.active || waveState.value.loading,
+                scopedFixedTempo != null || SonarApp.blendParty.isActive || origins.setRows.isNotEmpty() ||
+                    !origins.similar.containsAll(origins.automatic),
+                origins.hasRestrictedSource(queueLibrary),
+            )
+        val remaining = playbackDurationMs(currentTrack) - exo.currentPosition
+        similar.request(QueueModel(tracks, order, pos, origins), revision, SystemClock.elapsedRealtime(), remaining, ::valid) { fresh ->
+            val deleted = queueUndo?.deletedItems()?.mapTo(hashSetOf()) { it.ref }.orEmpty()
+            val add = fresh.filterNot { it.ref in deleted }
+            if (add.isNotEmpty()) {
+                val undo = queueUndo?.withTail { SimilarAutoplay.append(it, add) }
+                installQueue(SimilarAutoplay.append(QueueModel(tracks, order, pos, origins), add), undo)
+                snapshots.flush()
+            }
+        }
+    }
+
     private fun refreshGapless() {
         val enabled = LocalSettings[GaplessPlayback.KEY] as? Boolean ?: audioPrefs.getBoolean(GaplessPlayback.KEY, true)
         if (gapless == enabled) return
@@ -1729,6 +1775,7 @@ class PlaybackService : MediaLibraryService() {
         if (mustStopOffline()) return
         if (!refreshPlaylist() || finishing != null) return
         if (hasLyricsLoop || shared?.handoff == true) return
+        refreshSimilar()
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
         if (!recap.isActive && !inRoom) {
             val tempo = scopedFixedTempo
@@ -2055,18 +2102,28 @@ class PlaybackService : MediaLibraryService() {
         guardHistory { listening.discardFailure() }
     }
 
+    private var heardCacheKey: String? = null
+
     private fun countListening() {
         if (loading || failedListening || recap.isActive) return
         val track = currentTrack ?: return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
+        // К моменту onMediaItemTransition ExoPlayer уже показывает B, поэтому ключ берём во время A.
+        heardCacheKey = exo.currentMediaItem?.takeIf { it.mediaId == track.ref }?.localConfiguration?.customCacheKey
         guardHistory { listening.tick(track, exo.currentPosition, exo.isPlaying, duration) }
     }
 
     /** Трек сменился (вызывать до смены позиции): дослушан или пропущен — в историю, оценка исхода — волне ([toWave]). */
     internal fun endListening(manualSkip: Boolean, toWave: Boolean = true) {
         val track = currentTrack
-        if (failedListening || exo.playerError != null) return
+        val key = heardCacheKey
+        heardCacheKey = null
+        if (failedListening || exo.playerError != null) {
+            if (key != null) SonarApp.trackCache.heard(key, null, 0)
+            return
+        }
         val outcome = guardHistory { listening.endWithListened(manualSkip) }
+        if (key != null) SonarApp.trackCache.heard(key, track?.ref, outcome?.listenedMs ?: 0)
         if (toWave && track != null && outcome != null) waveDriver.ended(track, outcome.reward, manualSkip, outcome.listenedMs)
     }
 
@@ -2174,7 +2231,13 @@ class PlaybackService : MediaLibraryService() {
         val service = if (local) null else core.fallbackState.route(track.ref)?.service ?: ServiceRegistry.serviceOf(track.ref)
         val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
         val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
-        return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls, original = source.original)).build()
+        val builder = item.buildUpon()
+        if (!safe && !local && !inRoom && !recap.isActive && publicListening && shared == null &&
+            source is StreamSource.File && source.original && source.url.startsWith("https://") &&
+            service == ServiceRegistry.serviceOf(track.ref) && core.fallbackState.route(track.ref) == null) {
+            SonarApp.trackCache.register(track)?.let { builder.setCustomCacheKey(it) }
+        }
+        return builder.setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls, original = source.original)).build()
     }
 
     /** Только на главном потоке, до и после фонового чтения. Путь не попадает в снимок плеера. */
@@ -2258,9 +2321,11 @@ class PlaybackService : MediaLibraryService() {
         playPrivacy = queue.visibilityMark
         restoredAfter = exit
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
-        tracks = queue.tracks
-        origins = queue.origins
-        order = queue.order
+        val restored = QueueModel(queue.tracks, queue.order, queue.pos, queue.origins)
+        val kept = if (similarEnabled()) restored else SimilarAutoplay.trim(restored, false)
+        tracks = kept.items
+        origins = kept.origins
+        order = kept.order
         pos = queue.pos
         shuffle = queue.shuffle
         ownRepeat = queue.repeat

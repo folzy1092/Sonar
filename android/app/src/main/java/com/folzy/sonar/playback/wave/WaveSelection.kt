@@ -14,13 +14,31 @@ data class WaveSourceChoice(val service: ServiceID? = null, val revision: Long =
 
 internal object WaveSources {
     const val EMPTY = "Мало совпадений. Попробуй другой сервис или сбрось фильтры"
+    const val PLATFORM_KEY = "general.platform"
+    private val home = MutableStateFlow<ServiceID?>(null)
+    val platform = home.asStateFlow()
+
+    fun decodePlatform(raw: String?) = when (raw) {
+        "soundcloud" -> ServiceID.Sc
+        "yandex" -> ServiceID.Ym
+        else -> null
+    }
+
+    /** Настройка Главной задаёт начальный каталог. Временный фильтр Mix не меняет её. */
+    @Synchronized
+    fun configure(raw: String?) {
+        home.value = decodePlatform(raw)
+        select(home.value)
+    }
+
     private val choice = MutableStateFlow(WaveSourceChoice())
     val state = choice.asStateFlow()
 
     @Synchronized
     fun select(service: ServiceID?, ownerChanged: Boolean = false) {
         val previous = choice.value
-        if (ownerChanged || previous.service != service) choice.value = WaveSourceChoice(service, previous.revision + 1)
+        val selected = if (ownerChanged) home.value else service
+        if (ownerChanged || previous.service != selected) choice.value = WaveSourceChoice(selected, previous.revision + 1)
     }
 }
 

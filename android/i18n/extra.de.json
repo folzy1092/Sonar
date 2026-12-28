@@ -636,5 +636,7 @@
  "Продолжится с той же громкостью": "Mit derselben Lautstärke fortsetzen",
  "Размер кэша обложек": "Größe des Cover-Caches",
  "Без скругления": "Ohne Rundung",
- "Скруглённый": "Abgerundet"
+ "Скруглённый": "Abgerundet",
+ "По безлимитному Wi-Fi сохранять MP3 и FLAC после 90 % трека, если сервис разрешает. Без повторной загрузки.": "MP3 und FLAC im unbegrenzten WLAN nach 90 % des Titels speichern, wenn der Dienst es erlaubt. Kein erneuter Download.",
+ "Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети": "Sonar bleibt offline und zeigt nur Downloads und temporär gespeicherte Titel an. Für Roaming oder bei schwachem Empfang."
 }

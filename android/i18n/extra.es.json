@@ -636,5 +636,7 @@
  "Продолжится с той же громкостью": "Se reanudará al volumen anterior",
  "Размер кэша обложек": "Tamaño de la caché de portadas",
  "Без скругления": "Sin redondear",
- "Скруглённый": "Redondeado"
+ "Скруглённый": "Redondeado",
+ "По безлимитному Wi-Fi сохранять MP3 и FLAC после 90 % трека, если сервис разрешает. Без повторной загрузки.": "Con wifi sin límite, guardar MP3 y FLAC tras escuchar el 90 % del tema si el servicio lo permite. Sin volver a descargarlo.",
+ "Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети": "Sonar no se conecta a Internet y solo muestra las descargas y la caché temporal. Para itinerancia o conexiones débiles."
 }

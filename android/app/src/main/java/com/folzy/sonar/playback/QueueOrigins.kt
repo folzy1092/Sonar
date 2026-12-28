@@ -38,6 +38,8 @@ data class QueueOrigins(
     val pinned: Set<Int> = emptySet(),
     /** Эфемерные вхождения запуска сборщика. Другая очередь с тем же заголовком не продолжает карту. */
     val setRows: Map<Int, com.folzy.sonar.playback.blend.SetOccurrence> = emptyMap(),
+    /** Подмножество automatic только от обычного автопродолжения. Волна и темп сюда не попадают. */
+    val similar: Set<Int> = emptySet(),
 ) {
     fun remap(index: (Int) -> Int?): QueueOrigins {
         if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty() && albums.isEmpty() && pinned.isEmpty() && setRows.isEmpty()) return this
@@ -46,6 +48,7 @@ data class QueueOrigins(
             setRows = setRows.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
             pinned = pinned.mapNotNullTo(hashSetOf(), index),
             automatic = automatic.mapNotNullTo(hashSetOf(), index),
+            similar = similar.mapNotNullTo(hashSetOf(), index),
             albums = albums.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
             playlists = playlists.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
         )

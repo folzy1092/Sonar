@@ -68,7 +68,7 @@ internal fun NetworkSection() {
         ToggleRow(
             icon = R.drawable.ic_cloud_off,
             title = t("Офлайн-режим"),
-            subtitle = t("Sonar не выходит в интернет и показывает только скачанные треки и кэш волны. Для роуминга и слабой сети"),
+            subtitle = t("Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети"),
             checked = offline,
             onChange = { SonarApp.offline.set(it) },
         )
@@ -194,6 +194,7 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier, 
             }
         }
         item("cover-cache") { CoverStorageSection() }
+        item("track-cache") { TrackCacheSection() }
     }
 
     if (confirmClear) {

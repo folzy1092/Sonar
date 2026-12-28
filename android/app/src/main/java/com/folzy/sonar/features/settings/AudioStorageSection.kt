@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private fun playingFiles(): Set<String> {
+internal fun playingFiles(): Set<String> {
     val player = PlaybackService.state.value
     val blend = PlaybackService.blendState.value
     return setOfNotNull(
@@ -45,11 +45,13 @@ internal fun AudioStorageSection() {
     val saved by app.downloads.downloaded.collectAsState()
     val pending by app.blendHub.stats.collectAsState()
     val wave by app.waveCache.downloaded.collectAsState()
-    key(owner) { AudioStorageRows(files, owner, remember(playing, saved, pending, wave) { Any() }, saved.size) }
+    val tracks by app.trackCache.version.collectAsState()
+    key(owner) { AudioStorageRows(files, owner, remember(playing, saved, pending, wave, tracks) { Any() },
+        saved.size, app.trackCache.totalBytes) }
 }
 
 @Composable
-internal fun AudioStorageRows(files: AudioStorage, owner: Long, revision: Any, count: Int) {
+internal fun AudioStorageRows(files: AudioStorage, owner: Long, revision: Any, count: Int, heardBytes: Long = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -63,12 +65,12 @@ internal fun AudioStorageRows(files: AudioStorage, owner: Long, revision: Any, c
     }
     val current = report
     SettingsSection(t("Хранилище"), footer = t("Из кэша сведения удалятся только неиспользуемые файлы. Скачанные треки останутся.")) {
-        InfoRow(R.drawable.ic_storage, t("Занято"), current?.let { size(it.bytes) } ?: t("Загрузка…"))
+        InfoRow(R.drawable.ic_storage, t("Занято"), current?.let { size(it.bytes + heardBytes) } ?: t("Загрузка…"))
         if (current != null) {
             RowDivider()
             InfoRow(R.drawable.ic_download, t("Скачанные треки"), StorageLogic.downloadedLine(count, current.downloadedBytes))
             RowDivider()
-            InfoRow(R.drawable.ic_cloud_off, t("Временный кэш"), size(current.waveBytes))
+            InfoRow(R.drawable.ic_cloud_off, t("Временный кэш"), size(current.waveBytes + heardBytes))
             RowDivider()
             val note = if (current.available > 0) available(current) else if (current.blendBytes > 0) t("Все файлы сейчас используются") else null
             InfoRow(R.drawable.ic_storage, t("Подготовлено для сведения"), listOfNotNull(size(current.blendBytes), note).joinToString(" · "))

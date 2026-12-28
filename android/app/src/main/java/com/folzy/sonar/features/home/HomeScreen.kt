@@ -155,6 +155,7 @@ fun HomeScreen(
     onOpenCapsule: (() -> Unit)? = null,
     onOpenRecent: (() -> Unit)? = null,
 ) {
+    val platform by WaveSources.platform.collectAsState()
     val feed = SonarApp.homeFeed
     val capsule = SonarApp.capsule
     val offline by OfflineFlag.state.collectAsState()
@@ -170,7 +171,7 @@ fun HomeScreen(
         if (!isOffline) feed.refresh()
         withContext(Dispatchers.Default) { capsule.refresh() }
     }
-    LaunchedEffect(offline) { refreshAll(offline) }
+    LaunchedEffect(offline, platform, feed) { refreshAll(offline) }
     // друзья «сейчас слушают» раз в 30 с — пока Главная открыта; входящие опрашивает SonarApp; в офлайне сервера нет
     FriendsHomePolling(active = env.active && !offline)
     // лайк или снятие лайка — как `onChange(of: library.liked.count)`; первый показ уже обновил выше

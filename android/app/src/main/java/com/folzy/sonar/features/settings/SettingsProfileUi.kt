@@ -233,6 +233,7 @@ private val profileLabels = mapOf(
     "lyrics.reupload_display" to "Настоящий артист у перезаливов",
     "audio.on_interruption" to "При прерывании",
     "audio.gapless" to "Бесшовное воспроизведение",
+    "general.similar_autoplay" to "Авто похожие",
     "audio.blend" to "Сведение",
     "audio.blend_cut" to "Можно срезать",
     "audio.blend_key" to "Подгонять тональность",

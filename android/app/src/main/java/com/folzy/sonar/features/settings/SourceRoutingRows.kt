@@ -15,6 +15,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.ServiceRegistry
+import com.folzy.sonar.playback.wave.WaveSources
 import com.folzy.sonar.core.providers.FallbackPlan
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -72,6 +73,19 @@ internal fun AdditionPosition() {
         Segments(listOf(false to t("В начало"), true to t("В конец")), end, {
             end = it
             prefs.edit().putString("general.add_position", if (it) "end" else "start").apply()
+        })
+    }
+}
+
+@Composable
+internal fun HomePlatformRow() {
+    val context = LocalContext.current
+    val current by WaveSources.platform.collectAsState()
+    val selected = current?.let { ServiceRegistry.info(it).key } ?: "any"
+    SettingsSection(t("Платформа"), footer = t("Откуда главная берёт Sonar Mix и рекомендации")) {
+        Segments(listOf("any" to t("Любой сервис"), "soundcloud" to "SoundCloud", "yandex" to t("Яндекс")), selected, {
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString(WaveSources.PLATFORM_KEY, it).apply()
+            WaveSources.configure(it)
         })
     }
 }

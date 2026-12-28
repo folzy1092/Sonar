@@ -110,7 +110,7 @@ fun SettingsScreen(
                 }
             } else {
                 val hits = SettingsEntry.search(query, { t(it) }, Int.MAX_VALUE)
-                    .filter { state is AccountState.SignedIn || (!it.profile && it.label != "Синхронизация") }.take(12)
+                    .filter { state is AccountState.SignedIn || !it.needsAccount }.take(12)
                 if (hits.isEmpty()) item { HintCard(R.drawable.ic_search, t("Ничего не найдено")) }
                 items(hits.size, key = { hits[it].pane.name + ":" + hits[it].context + ":" + hits[it].label }) { index ->
                     val hit = hits[index]
@@ -249,6 +249,7 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
                 item { AddFollowingOption() }
                 item { QueueOfflineWaveSection() }
                 item { ReasonOption() }
+                item { SimilarAutoplayRow() }
             }
             SettingsEntry.Community -> item {
                 SettingsCard { LinkRow(R.drawable.ic_sliders, t("Эквалайзер сообщества"), null, { communityEq = true }) }
@@ -256,9 +257,10 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
             SettingsEntry.General -> {
                 item { NetworkSection() }
                 item { InterfaceLanguage() }
+                item { HomePlatformRow() }
                 item { AdditionPosition() }
                 item { HapticsOption() }
-                item { NotificationsSection() }
+                item { NotificationsSection(if (state is AccountState.SignedIn) generation else null) }
                 item { SettingsProfileSection() }
                 item {
                     if (state is AccountState.SignedIn) AccountSync()
@@ -346,10 +348,17 @@ private fun RestoreModeRow() {
  * умолчанию включено. Включили — один раз спросим разрешение на уведомления и проверим сразу (`ReleaseNotifier.setEnabled`).
  */
 @Composable
-private fun NotificationsSection() {
+private fun NotificationsSection(owner: Long?) {
     val context = LocalContext.current
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
+    fun change(key: String, enabled: Boolean) {
+        if (owner == null) return
+        val account = SonarApp.account
+        account.withCurrentOwner(owner) {
+            if (account.signedIn) privacy.setNotification(key, enabled)
+        }
+    }
     var on by remember { mutableStateOf(ReleaseNotifier.isEnabled(context)) }
     SettingsSection(title = t("Уведомления")) {
         ToggleRow(
@@ -362,19 +371,20 @@ private fun NotificationsSection() {
                 ReleaseNotifier.setEnabled(context, it)
             },
         )
+        if (owner == null) return@SettingsSection
         ToggleRow(
             icon = R.drawable.ic_bell,
             title = t("Сообщения в Telegram, когда Sonar закрыт"),
             subtitle = t("Бот пришлёт начало сообщения друга. Выключи, и останутся только сообщения в самом Sonar."),
             checked = PrivacyKey.notificationEnabled(values[PrivacyKey.NOTIFY_MESSAGES]),
-            onChange = { privacy.setNotification(PrivacyKey.NOTIFY_MESSAGES, it) },
+            onChange = { change(PrivacyKey.NOTIFY_MESSAGES, it) },
         )
         ToggleRow(
             icon = R.drawable.ic_bell,
             title = t("Реакции друзей на твой трек"),
             subtitle = t("Тост в Sonar, а когда Sonar закрыт, сообщение бота в Telegram."),
             checked = PrivacyKey.notificationEnabled(values[PrivacyKey.NOTIFY_REACTIONS]),
-            onChange = { privacy.setNotification(PrivacyKey.NOTIFY_REACTIONS, it) },
+            onChange = { change(PrivacyKey.NOTIFY_REACTIONS, it) },
         )
     }
 }

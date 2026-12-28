@@ -636,5 +636,7 @@
  "Продолжится с той же громкостью": "Odtwarzanie wróci z tą samą głośnością",
  "Размер кэша обложек": "Rozmiar pamięci podręcznej okładek",
  "Без скругления": "Bez zaokrągleń",
- "Скруглённый": "Zaokrąglony"
+ "Скруглённый": "Zaokrąglony",
+ "По безлимитному Wi-Fi сохранять MP3 и FLAC после 90 % трека, если сервис разрешает. Без повторной загрузки.": "W sieci Wi-Fi bez limitu zapisuj MP3 i FLAC po odsłuchaniu 90% utworu, jeśli serwis na to pozwala. Bez ponownego pobierania.",
+ "Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети": "Sonar nie łączy się z internetem i pokazuje tylko pobrane utwory i pamięć podręczną. Przydatne w roamingu lub przy słabym zasięgu."
 }
