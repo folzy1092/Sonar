@@ -5,6 +5,7 @@
 // очередь и настройки — только внутри окна (можно голую клавишу, `/`).
 import { untrack } from 'svelte'
 import { api, onHotkey } from './api'
+import { isMac } from './desktop-platform'
 import { isTauri } from './tauri'
 import { DEFAULTS, settings } from './settings.svelte'
 import { library } from './library.svelte'
@@ -15,7 +16,7 @@ import { lyrics } from '../lyrics/lyrics.svelte'
 import { router } from '../app/router.svelte'
 import { lyricsAvail, sidePane } from '../app/side-pane.svelte'
 import { settingsPanel } from '../pages/settings-section.svelte'
-import { actionFor, comboFrom, globalMap, keyboardCode, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
+import { reservedSystemShortcut, actionFor, comboFrom, globalMap, keyboardCode, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
 import { clips } from './clips/session.svelte'
 
 export { comboFrom, comboLabel, HOTKEY_ACTIONS, isLocalAction, isOutsideAction, windowOnly, type HotkeyAction, type HotkeyScope } from './hotkeys-core'
@@ -25,7 +26,14 @@ const VOLUME_STEP = 0.05
 
 /** Сочетания с поправкой на действия, которых не было в сохранённой карте (новые — по умолчанию). */
 export function effectiveMap(): Record<string, string> {
-  return { ...DEFAULTS['hotkeys.map'], ...settings.get('hotkeys.map') }
+  const map = { ...DEFAULTS['hotkeys.map'], ...settings.get('hotkeys.map') }
+  // Старые назначения из Windows могут совпадать с выходом, блокировкой и поиском macOS.
+  if (isMac) for (const [action, combo] of Object.entries(map)) {
+    if (!reservedSystemShortcut(combo)) continue
+    const fallback = DEFAULTS['hotkeys.map'][action] ?? ''
+    map[action] = Object.values(map).includes(fallback) || settings.get('hotkeys.quick') === fallback ? '' : fallback
+  }
+  return map
 }
 
 /** При вводе не отнимаем у редактора даже сочетания с модификаторами. */

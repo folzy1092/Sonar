@@ -49,9 +49,9 @@ pub fn cancel() {
   LOGIN_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Открыть адрес в браузере, который выбран в Windows по умолчанию.
+/// Открыть адрес в системном браузере.
 pub fn open_in_browser(url: &str) -> Result<()> {
-  if !url.starts_with("https://") {
+  if !url.starts_with("https://") || !Url::parse(url).is_ok_and(|u| u.has_host()) {
     bail!("можно открыть только https-ссылку");
   }
   #[cfg(windows)]
@@ -60,6 +60,10 @@ pub fn open_in_browser(url: &str) -> Result<()> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(CREATE_NO_WINDOW).spawn()?;
   }
+  #[cfg(target_os = "macos")]
+  crate::macos::system::open(std::ffi::OsStr::new(url), false)?;
+  #[cfg(not(any(windows, target_os = "macos")))]
+  bail!("не удалось открыть браузер");
   Ok(())
 }
 
@@ -80,7 +84,7 @@ pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -
   let started = core
     .http()
     .post("https://oauth.yandex.ru/device/code")
-    .form(&[("client_id", YM_CLIENT_ID), ("device_id", device_id), ("device_name", "Sonar (Windows)")])
+    .form(&[("client_id", YM_CLIENT_ID), ("device_id", device_id), ("device_name", if cfg!(target_os = "macos") { "Sonar (macOS)" } else { "Sonar (Windows)" })])
     .send()
     .await;
   let Ok(r) = started else { return Ok(None) };

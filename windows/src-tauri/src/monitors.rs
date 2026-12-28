@@ -15,7 +15,7 @@ use tauri::{AppHandle, Monitor};
 pub const PRIMARY: &str = "primary";
 
 /// Монитор для интерфейса (`list_monitors`). Координаты и размеры — физические пиксели.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 pub struct MonitorInfo {
   /// Постоянный id: `monitorDevicePath` на Windows, иначе имя или координаты.
   pub id: String,
@@ -195,6 +195,8 @@ fn raw(m: &Monitor) -> RawMonitor {
 
 /// Все мониторы сейчас; Tauri не ответил — пустой список (тогда оверлей ставится по-старому).
 pub fn list(app: &AppHandle) -> Vec<MonitorInfo> {
+  #[cfg(target_os = "macos")]
+  if let Some(list) = crate::macos::system::screens() { return list; }
   let all = app.available_monitors().unwrap_or_default();
   let primary = app.primary_monitor().ok().flatten();
   let primary_idx = primary.as_ref().and_then(|p| all.iter().position(|m| m.name() == p.name() && m.position() == p.position()));

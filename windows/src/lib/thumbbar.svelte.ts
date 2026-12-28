@@ -2,6 +2,8 @@
 // 32×32 белым с лёгкой тенью (на светлой и тёмной панели задач читаются одинаково). Средняя
 // кнопка меняется вместе с паузой.
 import { invoke } from '@tauri-apps/api/core'
+import { isMac } from './desktop-platform'
+import { t } from './i18n.svelte'
 import { isTauri } from './tauri'
 import { mingcute } from '../components/mingcute'
 import { player } from '../player/player.svelte'
@@ -31,7 +33,7 @@ export async function startThumbbar() {
   if (!isTauri || started) return
   started = true
   try {
-    const icons = await Promise.all((['prev', 'play', 'pause', 'next'] as const).map(draw))
+    const icons = isMac ? [] : await Promise.all((['prev', 'play', 'pause', 'next'] as const).map(draw))
     await invoke('thumbbar_init', { icons, playing: player.playing })
   } catch {
     started = false
@@ -40,7 +42,11 @@ export async function startThumbbar() {
   $effect.root(() => {
     $effect(() => {
       const playing = player.playing
-      void invoke('thumbbar_state', { playing }).catch(() => {})
+      const labels = isMac ? [
+        t('Открыть'), t('Предыдущий трек'), playing ? t('Пауза') : t('Играть'),
+        t('Следующий трек'), t('Завершить Sonar'), t('Офлайн-режим'),
+      ] : undefined
+      void invoke('thumbbar_state', { playing, labels }).catch(() => {})
     })
   })
 }

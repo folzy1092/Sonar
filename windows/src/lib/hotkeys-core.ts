@@ -1,6 +1,7 @@
 // Горячие клавиши — чистая часть (тесты в hotkeys.test.ts): действия, сочетание из нажатия, подпись,
 // что регистрировать по всей системе при выбранной области.
 
+import { isMac } from './desktop-platform'
 import { cyrToEn } from './quick-core'
 
 const MODIFIERS = ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'OS']
@@ -88,13 +89,19 @@ export function reservedScaleShortcut(combo: string) {
   return /^Ctrl\+(?:Shift\+)?(?:Equal|Minus|Digit0|NumpadAdd|NumpadSubtract|Numpad0)$/.test(combo)
 }
 
+/** В хранилище Ctrl означает основную клавишу платформы. Win соответствует физической Control на Mac.
+ * Системные команды не назначаем даже из старого профиля. */
+export function reservedSystemShortcut(combo: string, mac = isMac) {
+  return mac && /^(?:Ctrl\+(?:Key[QWHM]|Tab|Space|Shift\+KeyQ|Alt\+(?:Key[HM]|Space)|Win\+Key[FQ]))$/.test(combo)
+}
+
 /** Сочетание из нажатия: `Ctrl+Alt+KeyL` (коды клавиш — как у `KeyboardEvent.code`, их же ждёт Rust).
  *  `null` — нажат только модификатор или нет ни одного модификатора. Голую клавишу (`Slash`) берём
  *  только с `bare` — для действий внутри окна. */
-export function comboFrom(e: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'key' | 'code'>, bare = false): string | null {
+export function comboFrom(e: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'key' | 'code'>, bare = false, mac = isMac): string | null {
   const code = keyboardCode(e)
   if (MODIFIERS.includes(e.key) || !code) return null
-  const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter(Boolean) as string[]
+  const mods = [(mac ? e.metaKey : e.ctrlKey) && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', (mac ? e.ctrlKey : e.metaKey) && 'Win'].filter(Boolean) as string[]
   if (!mods.length && !bare) return null
   return [...mods, code].join('+')
 }
@@ -111,7 +118,7 @@ export const windowOnly = (combo: string) => !!combo && !hasCommandMod(combo)
 export function globalMap(map: Readonly<Record<string, string>>, scope: HotkeyScope, onTopOpen: boolean): Record<string, string> {
   const on = scope === 'global' || (scope === 'top' && onTopOpen)
   if (!on) return {}
-  return Object.fromEntries(Object.entries(map).filter(([id, combo]) => combo && !LOCAL.has(id) && !windowOnly(combo)))
+  return Object.fromEntries(Object.entries(map).filter(([id, combo]) => combo && !reservedSystemShortcut(combo) && !LOCAL.has(id) && !windowOnly(combo)))
 }
 
 /** Поля, где пробел и буквы печатают, а не командуют. Галочка, ползунок и кнопка-input — нет: на них пробел
@@ -134,7 +141,7 @@ export function spaceAction(map: Readonly<Record<string, string>>): string {
 
 /** Действие для нажатия внутри окна: `null` — ничего (или сочетание у действия «только по всей системе»). */
 export function actionFor(map: Readonly<Record<string, string>>, combo: string | null): string | null {
-  if (!combo) return null
+  if (!combo || reservedSystemShortcut(combo)) return null
   const hit = Object.entries(map).find(([id, c]) => c === combo && !OUTSIDE.has(id))
   return hit ? hit[0] : null
 }
@@ -160,11 +167,12 @@ const NAMES: Record<string, string> = {
 }
 
 /** Как показать сочетание — по клавише: `Ctrl`, `Alt`, `L`, стрелки — значками. */
-export function comboLabel(combo: string): string[] {
+const MAC_MODIFIERS: Record<string, string> = { Ctrl: '⌘', Alt: '⌥', Win: '⌃', Shift: '⇧' }
+export function comboLabel(combo: string, mac = isMac): string[] {
   return combo
     .split('+')
     .filter(Boolean)
-    .map((p) => NAMES[p] ?? p.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num '))
+    .map((p) => (mac ? MAC_MODIFIERS[p] : undefined) ?? NAMES[p] ?? p.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num '))
 }
 
 /** Карта без `combo`: у кого оно было — остаётся без клавиши (новая карта, старая не меняется). */

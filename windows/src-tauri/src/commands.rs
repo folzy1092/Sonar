@@ -1468,6 +1468,8 @@ pub async fn list_monitors(app: tauri::AppHandle) -> Res<Vec<crate::monitors::Mo
 /// (RGBA 32×32, рисует интерфейс из наших значков).
 #[tauri::command]
 pub fn thumbbar_init(app: tauri::AppHandle, icons: Vec<Vec<u8>>, playing: bool) -> Res<()> {
+  #[cfg(target_os = "macos")]
+  if !crate::macos::menu::ready() { return Err("Dock".into()); }
   #[cfg(windows)]
   crate::thumbbar::init(&app, icons, playing).map_err(err)?;
   #[cfg(not(windows))]
@@ -1476,7 +1478,11 @@ pub fn thumbbar_init(app: tauri::AppHandle, icons: Vec<Vec<u8>>, playing: bool) 
 }
 
 #[tauri::command]
-pub fn thumbbar_state(app: tauri::AppHandle, playing: bool) {
+pub fn thumbbar_state(app: tauri::AppHandle, playing: bool, labels: Option<[String; 6]>) {
+  #[cfg(target_os = "macos")]
+  if let Some(labels) = labels { crate::macos::menu::update(labels); }
+  #[cfg(not(target_os = "macos"))]
+  let _ = labels;
   #[cfg(windows)]
   crate::thumbbar::set_playing(&app, playing);
   #[cfg(not(windows))]
@@ -1555,7 +1561,12 @@ pub async fn report_send(core: State<'_, Arc<Core>>, db: State<'_, Db>, context:
   let sent = crate::crashlog::send(core.sonar(), Some(&server), &device, &context.unwrap_or_default()).await.map_err(err)?;
   if let crate::crashlog::Sent::Saved { path } = &sent {
     // показать файл в Проводнике — его останется переслать
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::macos::system::open(std::ffi::OsStr::new(path), true) {
+      log::warn!("Finder: {e}");
+    }
   }
   Ok(sent)
 }
@@ -2849,7 +2860,9 @@ pub fn add_to_start_menu() -> Res<bool> {
   {
     ensure_start_shortcut().map(|(_, created)| created)
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "macos")]
+  { crate::macos::system::add_shortcut().map_err(err) }
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     Err("только для Windows".into())
   }
@@ -2865,7 +2878,9 @@ pub fn reveal_start_shortcut() -> Res<()> {
     std::process::Command::new("explorer").arg(format!("/select,{}", lnk.display())).spawn().map_err(err)?;
     Ok(())
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "macos")]
+  { crate::macos::system::open(crate::macos::system::app_bundle().map_err(err)?.as_os_str(), true).map_err(err) }
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     Err("только для Windows".into())
   }

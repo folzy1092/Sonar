@@ -63,7 +63,8 @@
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
   import { watchSharedLinks } from './lib/track-link-live'
   import { afterWorkspacePaint } from './lib/workspace-start'
-  import { isTauri } from './lib/tauri'
+  import { isMac } from './lib/desktop-platform'
+  import { isTauri, toggleMaximizeWindow } from './lib/tauri'
   import { nativeMacAudio } from './player/mac-output'
   import { mini } from './lib/mini.svelte'
   import { watchQueueFiles } from './player/queue-files'
@@ -449,6 +450,11 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || hasLayer()) return
+    if (isMac && e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') {
+      e.preventDefault()
+      if (!e.repeat) void toggleMaximizeWindow()
+      return
+    }
     const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
     if (scale !== undefined) {
       e.preventDefault()

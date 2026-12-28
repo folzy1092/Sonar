@@ -114,6 +114,12 @@ fn same_area(win: &WebviewWindow, m: &MonitorInfo) -> bool {
 }
 
 pub fn setup(app: &tauri::App, dir: &Path) {
+  #[cfg(target_os = "macos")]
+  if let Some(window) = app.get_webview_window("main") {
+    // NSWindow сохраняет рамку в точках и следит за доступной областью без опроса.
+    crate::macos::system::setup_window(&window);
+    return;
+  }
   if !cfg!(windows) { return; }
   let Some(win) = app.get_webview_window("main") else { return };
   let path = dir.join("window-position.json");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   import { offline } from '../../lib/offline.svelte'
   // Интерфейс → Оверлей (SETTINGS_NEXT «Оверлей», решение владельца 2026-11-18): плашка поверх других
   // программ и игр (mini.rs, окно `overlay`). Режим — живые превью, место — схема всех мониторов, как они
@@ -129,7 +130,7 @@
   <div class="dimmable" class:off inert={off}>
     <Switch
       title={t('Появляться само')}
-      hint={t('Свернул Sonar или спрятал в трей: оверлей показывается. Вернул окно: прячется')}
+      hint={isMac ? t('Когда окно Sonar скрыто или свёрнуто') : t('Свернул Sonar или спрятал в трей: оверлей показывается. Вернул окно: прячется')}
       on={settings.get('overlay.auto')}
       onchange={(v) => settings.set('overlay.auto', v)}
     />

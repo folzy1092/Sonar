@@ -12,6 +12,7 @@ import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'
+import { macNotify } from './mac-notifications'
 import { toast } from './toast.svelte'
 import { groupKnown, groupMarks, groupReleases, type ReleaseGroup } from './release-groups'
 import { tracksText } from './format'
@@ -170,6 +171,7 @@ export class NewReleases {
       // тост — один раз на запись, и «уведомили» только о ней; число на колокольчике остаётся, пока его не открыли
       this.toasted = remember(this.toasted, groupMarks(top))
       settings.set(TOASTED_SETTING, this.toasted)
+      macNotify('release')
       toast.show(releaseText(top), 6000, { label: t('Открыть'), run: () => current() && this.open(top) })
     }
   }

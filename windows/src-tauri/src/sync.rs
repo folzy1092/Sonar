@@ -883,6 +883,8 @@ pub fn flush_and_exit(app: &tauri::AppHandle) {
     }
     // короткая память последних треков живёт до выхода (docs/COMMUNITY.md Э8)
     crate::recent_cache::clear();
+    #[cfg(target_os = "macos")]
+    if crate::macos::menu::finish_quit() { return; }
     app.exit(0);
   });
 }

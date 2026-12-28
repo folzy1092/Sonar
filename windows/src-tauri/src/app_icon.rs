@@ -1,8 +1,9 @@
-//! Фиксированный значок Windows — «Подушка». Старые настройки принимаются для совместимости, но
-//! не меняют окно, панель задач или трей. Файлы variants сохранены для старых профилей.
+//! Фиксированная «Подушка» для Windows и сменные значки Dock на macOS.
 
 use tauri::image::Image;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(not(target_os = "macos"))]
+use tauri::Manager;
 
 /// Ключ настройки.
 pub const KEY: &str = "appearance.app_icon";
@@ -13,13 +14,13 @@ pub const DEFAULT: &str = "puff";
 type Entry = (&'static str, &'static [u8], &'static [u8]);
 
 macro_rules! icon {
-  ($id:literal) => {
-    (
-      $id,
-      include_bytes!(concat!("../icons/app/", $id, "-64.png")) as &[u8],
-      include_bytes!(concat!("../icons/app/", $id, "-32.png")) as &[u8],
-    )
-  };
+  ($id:literal) => {{
+    #[cfg(not(target_os = "macos"))]
+    let large = include_bytes!(concat!("../icons/app/", $id, "-64.png")) as &[u8];
+    #[cfg(target_os = "macos")]
+    let large = include_bytes!(concat!("../../public/app-icons/", $id, ".png")) as &[u8];
+    ($id, large, include_bytes!(concat!("../icons/app/", $id, "-32.png")) as &[u8])
+  }};
 }
 
 const ICONS: &[Entry] = &[
@@ -44,11 +45,17 @@ fn find(id: &str) -> &'static Entry {
 
 /// Поставить значок всем окнам и в трей (из потока команды — она идёт в главном потоке).
 pub fn apply(app: &AppHandle, _id: &str) {
+  #[cfg(not(target_os = "macos"))]
   let (name, big, small) = find(DEFAULT);
+  #[cfg(target_os = "macos")]
+  let (name, big, small) = find(_id);
+  #[cfg(target_os = "macos")]
+  crate::macos::system::icon(big);
   let (Ok(big), Ok(small)) = (Image::from_bytes(big), Image::from_bytes(small)) else {
     eprintln!("значок приложения «{name}»: файл не читается");
     return;
   };
+  #[cfg(not(target_os = "macos"))]
   for w in app.webview_windows().values() {
     if let Err(e) = w.set_icon(small.clone()) {
       eprintln!("значок окна «{}»: {e}", w.label());
@@ -65,8 +72,11 @@ pub fn apply(app: &AppHandle, _id: &str) {
   }
 }
 
-/// При запуске всегда применяем Подушку, независимо от старой настройки.
+/// На Mac восстанавливаем выбор для Dock, в Windows сохраняем стандартный значок.
 pub fn apply_saved(app: &AppHandle, _saved: Option<&serde_json::Value>) {
+  #[cfg(target_os = "macos")]
+  apply(app, _saved.and_then(|value| value.as_str()).unwrap_or(DEFAULT));
+  #[cfg(not(target_os = "macos"))]
   apply(app, DEFAULT);
 }
 
@@ -144,7 +154,8 @@ mod tests {
   fn files_are_png_of_the_right_size() {
     for (id, big, small) in ICONS {
       let (b, s) = (Image::from_bytes(big).unwrap(), Image::from_bytes(small).unwrap());
-      assert_eq!((b.width(), b.height()), (64, 64), "{id}-64.png");
+      let size = if cfg!(target_os = "macos") { 160 } else { 64 };
+      assert_eq!((b.width(), b.height()), (size, size), "{id} {size}px");
       assert_eq!((s.width(), s.height()), (32, 32), "{id}-32.png");
     }
   }

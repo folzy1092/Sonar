@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   // Приложение → Клавиши (SETTINGS_NEXT «Клавиши»): сверху — где действуют (в приложении · поверх окон ·
   // везде), ниже три карточки: Плеер, Навигация (с быстрым окном), Окно и оверлей. Клавиша — кнопка-колпачок:
   // клик — «нажми новое», Esc — отмена, Backspace / Delete — без клавиши. ↻ у строки — как с завода.
@@ -23,7 +24,7 @@
   } from '../../lib/hotkeys.svelte'
   import { t } from '../../lib/i18n.svelte'
 
-  import { conflictingShortcut, keyboardCode, reservedScaleShortcut, type ShortcutTarget as Target } from '../../lib/hotkeys-core'
+  import { conflictingShortcut, keyboardCode, reservedSystemShortcut, reservedScaleShortcut, type ShortcutTarget as Target } from '../../lib/hotkeys-core'
   import { confirm } from '../../lib/confirm.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { captureLibraryScope } from '../../lib/library-scope'
@@ -31,7 +32,7 @@
   const SCOPE_HINTS: Record<HotkeyScope, string> = {
     app: 'Сочетания работают, только пока окно Sonar на экране и в фокусе',
     top: 'Ещё и в других программах, пока открыто мини-окно поверх окон',
-    global: 'Везде, даже когда Sonar свёрнут или спрятан в трей',
+    global: isMac ? 'Во всех приложениях, даже когда Sonar скрыт' : 'Везде, даже когда Sonar свёрнут или спрятан в трей',
   }
 
   const GROUPS = [
@@ -86,6 +87,10 @@
   async function assign(target: Target, combo: string) {
     eatUp = listening ? combo.split('+').at(-1) ?? null : null
     listening = null
+    if (reservedSystemShortcut(combo)) {
+      toast.show(t('Это сочетание использует macOS'))
+      return
+    }
     if (reservedScaleShortcut(combo)) {
       toast.show(t('Это сочетание меняет масштаб окна'))
       return
@@ -159,7 +164,7 @@
   </Card>
 {/each}
 
-<p class="hint">{t('Клик по клавише, затем нажми новую. Esc отменяет, Backspace убирает. Одна клавиша (например, пробел) работает только внутри окна Sonar, по всей системе нужен Ctrl, Alt или Win.')}</p>
+<p class="hint">{isMac ? t('Нажми на сочетание и введи новое. Esc отменяет ввод, Delete убирает сочетание. Для всех приложений добавь ⌘, ⌥ или ⌃.') : t('Клик по клавише, затем нажми новую. Esc отменяет, Backspace убирает. Одна клавиша (например, пробел) работает только внутри окна Sonar, по всей системе нужен Ctrl, Alt или Win.')}</p>
 
 {#snippet row(id: Target, title: string, combo: string, dirty: boolean, n: { text: string; bad?: boolean } | null, reset: () => void)}
   <div class="row" data-hotkey={id}>

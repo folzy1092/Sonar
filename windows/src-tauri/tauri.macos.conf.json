@@ -13,7 +13,8 @@
         "visible": false,
         "decorations": false,
         "backgroundThrottling": "throttle",
-        "backgroundColor": "#08080a"
+        "transparent": true,
+        "shadow": true
       }
     ]
   },

@@ -15,6 +15,11 @@ try {
       lib: { entry: 'scripts/macos/audio-check.ts', name: 'SonarCheck', formats: ['iife'], fileName: () => 'check.js' },
     },
   })
+  const system = join(out, 'system')
+  execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-mmacosx-version-min=14.0',
+    '-framework', 'Cocoa', '-framework', 'ServiceManagement', '-framework', 'UserNotifications',
+    'scripts/macos/SystemCheck.m', 'src-tauri/macos/System.m', '-o', system], { stdio: 'inherit' })
+  execFileSync(system, [], { stdio: 'inherit', timeout: 10000 })
   const exe = join(out, 'check')
   execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-mmacosx-version-min=14.0',
     '-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'CoreAudio', '-framework', 'AudioToolbox',

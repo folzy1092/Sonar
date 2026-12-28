@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   import { onMount } from 'svelte'
   import { t } from '../../lib/i18n.svelte'
   import { profileMayApply, type ProfileV2Preview, type ProfileV2Row, type ProfileV2Value } from '../../lib/settings-profile-v2-live'
@@ -27,7 +28,7 @@
     return [...result]
   })
   const groupLabels: Record<string, string> = {
-    portable: 'Сохранится для других устройств', general: 'Общие', appearance: 'Интерфейс', interface: 'Интерфейс', layout: 'Раскладка', player: 'Плеер', windows: 'Windows',
+    portable: 'Сохранится для других устройств', general: 'Общие', appearance: 'Интерфейс', interface: 'Интерфейс', layout: 'Раскладка', player: 'Плеер', windows: isMac ? 'macOS' : 'Windows',
     mini: 'Мини-плеер', queue: 'Очередь', gestures: 'Жесты', controls: 'Управление',
     lyrics: 'Текст песни', audio: 'Звук', sound: 'Звук', playback: 'Воспроизведение', mix: 'Sonar Mix',
   }
@@ -65,7 +66,7 @@
   <div class="review">
     <header>
       <h2 id="{uid}-title">{t(resetting ? 'Использовать настройки аккаунта' : 'Применить этот профиль?')}</h2>
-      <p class="platform">Windows <span aria-hidden="true">·</span> {t('Только на этом устройстве')}</p>
+      <p class="platform">{isMac ? 'macOS' : 'Windows'} <span aria-hidden="true">·</span> {t('Только на этом устройстве')}</p>
       <p id="{uid}-hint">{t(resetting
         ? 'Локальные настройки будут сняты. Настройки аккаунта не изменятся.'
         : 'Файл заменит перечисленные настройки только на этом устройстве для текущего аккаунта. Другие устройства не изменятся.')}</p>

@@ -107,6 +107,11 @@ pub fn parse(accel: &str) -> Option<Shortcut> {
   let norm: Vec<String> = parts
     .iter()
     .map(|p| match p.to_ascii_lowercase().as_str() {
+      #[cfg(target_os = "macos")]
+      "ctrl" | "control" => "Super".to_owned(),
+      #[cfg(target_os = "macos")]
+      "win" | "meta" => "Control".to_owned(),
+      #[cfg(not(target_os = "macos"))]
       "win" | "meta" => "Super".to_owned(),
       _ => (*p).to_owned(),
     })
@@ -148,6 +153,14 @@ pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String>
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  #[cfg(target_os = "macos")]
+  fn maps_logical_shortcuts_to_the_same_keys_as_the_webview() {
+    assert_eq!(parse("Ctrl+Alt+KeyL"), "Super+Alt+KeyL".parse().ok());
+    assert_eq!(parse("Win+KeyL"), "Control+KeyL".parse().ok());
+    assert_ne!(parse("Win+KeyL"), parse("Ctrl+KeyL"));
+  }
 
   #[test]
   fn parses_codes_and_needs_modifier() {

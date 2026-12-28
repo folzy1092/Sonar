@@ -3,4 +3,5 @@
 export function desktopPlatform(platform = globalThis.navigator?.platform) {
   return platform?.startsWith('Mac') ? 'macos' as const : 'windows' as const
 }
-export const isMac = desktopPlatform() === 'macos'
+// В Node на macOS тоже есть navigator. Для интерфейса нужна платформа окна WebView.
+export const isMac = typeof window !== 'undefined' && desktopPlatform(window.navigator?.platform ?? '') === 'macos'

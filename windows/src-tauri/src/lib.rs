@@ -193,7 +193,11 @@ pub fn run() {
       if let Some(on) = autostart::reconcile(autostart_setting) {
         let _ = db.set_setting(autostart::SETTING, &serde_json::json!(on));
       }
-      if std::env::args().any(|a| a == autostart::ARG) {
+      #[cfg(target_os = "macos")]
+      let system_login = macos::system::login_launch();
+      #[cfg(not(target_os = "macos"))]
+      let system_login = false;
+      if std::env::args().any(|a| a == autostart::ARG) || system_login {
         tray::START_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = app.get_webview_window("main") {
           let _ = w.hide();
@@ -284,6 +288,10 @@ pub fn run() {
       macos::audio::mac_outputs,
       #[cfg(target_os = "macos")]
       macos::audio::mac_call_active,
+      #[cfg(target_os = "macos")]
+      macos::menu::mac_notification_preference,
+      #[cfg(target_os = "macos")]
+      macos::menu::mac_notify,
       #[cfg(target_os = "macos")]
       macos::audio::mac_open_output,
       #[cfg(target_os = "macos")]
@@ -575,6 +583,15 @@ pub fn run() {
       #[cfg(target_os = "macos")]
       if matches!(event, tauri::RunEvent::Reopen { .. }) {
         tray::show_main(_app);
+      }
+      #[cfg(target_os = "macos")]
+      if let tauri::RunEvent::Opened { urls } = &event {
+        let links = urls.iter().filter(|u| u.scheme() == "sonar").map(|u| u.as_str().to_owned()).collect::<Vec<_>>();
+        if !links.is_empty() {
+          settings_profile::offer(_app, links.iter().cloned());
+          track_links::offer(_app, links.into_iter());
+          tray::show_main(_app);
+        }
       }
       // обычный выход приложения — штатное завершение наблюдения запуска (API.md §5ж)
       if matches!(event, tauri::RunEvent::Exit) {

@@ -1,7 +1,9 @@
 <script lang="ts">
   // Аккаунт → Уведомления (SETTINGS_NEXT «Уведомления»): живая лента — заявки в друзья с «Принять / Отклонить»,
   // реакции друзей и предложенные треки за неделю (`friends.incoming`, `inbox.items`). Без входа и в офлайне — пусто.
-  import { untrack } from 'svelte'
+  import { isMac } from '../../lib/desktop-platform'
+  import { macNotificationState, type NotificationState } from '../../lib/mac-notifications'
+  import { onMount, untrack } from 'svelte'
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
   import { t } from '../../lib/i18n.svelte'
@@ -21,6 +23,26 @@
   import { errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
   import { router } from '../../app/router.svelte'
+
+  let permission = $state<NotificationState>('off')
+  let saving = $state(false)
+  let check = 0
+  async function readPermission(enabled?: boolean) {
+    if (saving) return
+    const revision = ++check
+    saving = enabled !== undefined
+    const result = await macNotificationState(enabled)
+    if (revision !== check) return
+    permission = result
+    saving = false
+  }
+  onMount(() => {
+    if (!isMac) return
+    const refresh = () => { void readPermission() }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  })
 
   const live = $derived(account.signedIn && !offline.on)
   const events = $derived(live ? eventSections(inbox.items, inbox.clock) : [])
@@ -70,6 +92,17 @@
 
   const who = (u: { username: string; display_name: string }) => u.display_name || u.username
 </script>
+
+{#if isMac}
+  <Group title={t('Уведомления')}>
+    <Switch title={t('Уведомления macOS')}
+      hint={permission === 'denied' ? t('Разреши уведомления для Sonar в настройках macOS')
+        : permission === 'unavailable' ? t('Уведомления доступны в установленном приложении Sonar')
+        : t('Когда Sonar на фоне, показывать сообщения, реакции и новинки без имён и текста переписки')}
+      on={permission === 'on'} disabled={saving || permission === 'unavailable' || permission === 'denied'}
+      onchange={(value) => void readPermission(value)} />
+  </Group>
+{/if}
 
 <!-- ядро само проверяет любимых исполнителей, вход не нужен -->
 <Group title={t('Новинки исполнителей')} hint={t('Колокольчик справа сверху')}>
