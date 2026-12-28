@@ -209,7 +209,7 @@
         <Icon name="search" size={13} />{t('Найти в сервисах')}
       </button>
     {/if}
-    {#if track.plays && variant !== 'queue'}
+    {#if track.plays != null && variant !== 'queue'}
       <!-- число прослушиваний на сервисе (SoundCloud отдаёт, Яндекс — нет) -->
       <span class="plays" title="{track.plays.toLocaleString(LOCALES[lang()])} {tn(track.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}">
         <Icon name="play" size={11} filled stroke={0} />{compact(track.plays)}

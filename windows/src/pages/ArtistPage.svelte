@@ -81,7 +81,8 @@
   const base = $derived<ArtistTrack[]>(all ?? top.map((t) => ({ ...t, likes: null, released: null })))
   /** Числа прослушиваний нет (Spotify), а даты выхода есть — «Прослушивания» не показываем, по умолчанию «Дата выхода».
    *  Яндекс тоже без числа, но его порядок уже «по популярности» — для него кнопка остаётся. */
-  const noPlays = $derived(!!all && svc.id !== 'ym' && !all.some((t) => t.plays != null) && all.some((t) => t.released))
+  const hasPlayCounts = $derived(base.some((track) => track.plays != null))
+  const noPlays = $derived(!!all && svc.id !== 'ym' && !hasPlayCounts && all.some((t) => t.released))
   // сортировки, для которых нет данных (лайки у Яндекса), не показываем
   const sorts = $derived(
     SORTS.filter((s) =>
@@ -116,7 +117,7 @@
   const sorted = $derived.by(() => {
     const list = base.slice()
     // у Яндекса нет числа прослушиваний — его порядок уже «по популярности», не трогаем
-    if (sortId === 'plays' && !list.some((t) => t.plays != null)) return asc ? list.reverse() : list
+    if (sortId === 'plays' && !hasPlayCounts) return asc ? list.reverse() : list
     const k = (t: ArtistTrack): number | string | null =>
       sortId === 'plays'
         ? (t.plays ?? null)
@@ -287,14 +288,15 @@
     {#if base.length > 1}
       <div class="sorts" use:indicator={{ key: `${sortId}${sorts.length}`, kind: 'pill' }}>
         {#each sorts as s (s.id)}
+          {@const label = s.id === 'plays' && !hasPlayCounts ? t('Популярное') : t(s.label)}
           <button
             class="sort"
             class:on={sortId === s.id}
             class:asc={sortId === s.id && asc}
-            title={sortId === s.id ? t('Ещё раз — обратный порядок') : t('Сортировать: {what}', { what: t(s.label).toLowerCase() })}
+            title={sortId === s.id ? t('Ещё раз — обратный порядок') : t('Сортировать: {what}', { what: label.toLowerCase() })}
             onclick={() => pickSort(s.id)}
           >
-            {t(s.label)}
+            {label}
             {#if sortId === s.id}<span class="dir"><Icon name="chevronDown" size={13} /></span>{/if}
           </button>
         {/each}
