@@ -109,6 +109,15 @@ final class PlaybackRouteTrace {
             .init("state", player.timeControlStatus.rawValue), .init("rate", PlaybackTrace.rateMilli(player.rate)),
             .init("gain", PlaybackTrace.rateMilli(player.volume)), .init("muted", player.isMuted),
             .init("external", player.isExternalPlaybackActive)]
+        let waiting: StaticString
+        switch player.reasonForWaitingToPlay {
+        case .evaluatingBufferingRate: waiting = "buffer_rate"
+        case .toMinimizeStalls: waiting = "minimize_stalls"
+        case .noItemToPlay: waiting = "no_item"
+        case nil: waiting = "none"
+        default: waiting = "other"
+        }
+        fields += [.init("waiting", fixed: waiting), .init("playerStatus", player.status.rawValue)]
         fields += Self.outputFlags(player)
         guard let item else { return fields + [.init("item", 0)] }
         let key = identify(item)
@@ -123,6 +132,8 @@ final class PlaybackRouteTrace {
                    .init("timebase", timebase.map { identify($0).id } ?? 0),
                    .init("clockRate", timebase.map { PlaybackFlight.ms(CMTimebaseGetEffectiveRate($0)) } ?? -1),
                    .init("posMs", PlaybackFlight.ms(item.currentTime().seconds)), .init("status", item.status.rawValue)]
+        fields += [.init("empty", item.isPlaybackBufferEmpty), .init("keepUp", item.isPlaybackLikelyToKeepUp),
+                   .init("ranges", item.loadedTimeRanges.count)]
         if let error = item.error { fields += PlaybackTrace.failure(error) }
         if logs {
             fields += [.init("access", item.accessLog()?.events.count ?? -1),

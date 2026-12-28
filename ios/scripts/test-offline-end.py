@@ -167,6 +167,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
 @MainActor final class Engine {
  struct MarkerSeek:Sendable {}
  func finishMarkedSeek(_ mark:MarkerSeek?,finished:Bool){}
+ func recordItemSeek(_ ticket:Int,target:CMTime,finished:Bool?){}
  var routeEvents:[String]=[]
  func beginRouteChange(_ reason:AVAudioSession.RouteChangeReason?,previous:String)->Int{
     routeEvents.append("before");return routeEvents.count

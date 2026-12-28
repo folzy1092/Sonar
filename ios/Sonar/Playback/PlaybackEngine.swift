@@ -719,6 +719,7 @@ final class PlaybackEngine {
         let ticket = outputSeekSequence, owner = ObjectIdentifier(item)
         outputSeekPending = ticket
         armOutputWatch()
+        recordItemSeek(ticket, target: time, finished: nil)
         // AVPlayerItem's exact seek remains bound to this item even if the native queue advances
         // immediately after the ownership check. No second/automatic seek is introduced.
         item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
@@ -734,6 +735,7 @@ final class PlaybackEngine {
                 self.nowPlaying.update()
                 // Finished OR cancelled: only evidence captured after this callback can describe current output.
                 self.armOutputWatch()
+                self.recordItemSeek(ticket, target: time, finished: finished)
             }
         }
         return true
@@ -766,6 +768,7 @@ final class PlaybackEngine {
         func ms(_ v: Double?) -> Int { v.flatMap { $0.isFinite ? Int(max(-999_999_999, min(999_999_999, $0 * 1000))) : nil } ?? -1 }
         let delta = outputLastPosition.map { position - $0 }
         if explicit == nil { outputLastPosition = position }
+        if explicit == nil, routeTrace.heartbeat(at: now) { recordRoute("monitor", priority: 0) }
         guard let event = explicit ?? outputWatch.event(state, elapsed: elapsed) else { return }
         // Only fixed route families and anonymous process-local IDs, never UID/name, URLs or PCM samples.
         let ports = system.currentRoute.outputs.map(\.portType)
@@ -813,8 +816,7 @@ final class PlaybackEngine {
         case "output.attached": recordRoute("handoff", priority: 3)
         case "output.outcome": recordRoute("outcome", extra, priority: 3, logs: true)
         case "output.post_marker": recordRoute("postMarker", extra, priority: 2)
-        default:
-            if routeTrace.heartbeat(at: now) { recordRoute("monitor", priority: 0) }
+        default: break
         }
     }
 
@@ -959,6 +961,12 @@ final class PlaybackEngine {
             currentFlight(.afterMarker, marker: scope.marker, post: start...now)
             outputSnapshot("output.post_marker", [.init("marker", scope.marker), delta])
         }
+    }
+
+    private func recordItemSeek(_ ticket: Int, target: CMTime, finished: Bool?) {
+        let stage: StaticString = finished == nil ? "item.seek" : "item.seekReply"
+        recordRoute(stage, [.init("seekId", ticket), .init("toMs", PlaybackFlight.ms(target.seconds)),
+            .init("finished", finished.map { $0 ? 1 : 0 } ?? -1)])
     }
 
     private func beginMarkedSeek() -> MarkerSeek? {
@@ -4948,8 +4956,11 @@ final class PlaybackEngine {
         traceIdentity = PlaybackTrace.Identity()
         routeProbe?.cancel()
         seekProbe?.cancel()
-        routeTrace = PlaybackRouteTrace()
-        Journal.shared.clearPlaybackTrace(through: traceSequence)
+        defer {
+            // Снятие дек само порождает замеры. Очищаем их вместе с историей старого аккаунта.
+            routeTrace = PlaybackRouteTrace()
+            Journal.shared.clearPlaybackTrace(through: traceSequence)
+        }
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
         cancelWaveStart()
         cancelFixedTempo()
@@ -5207,6 +5218,8 @@ extension PlaybackEngine: BlendHost {
         }
         switch name {
         case "TRANSITION_STARTED": recordRoute("blend.start", priority: 2)
+        case "TRANSITION_SECOND_DECK_STARTED": recordRoute("blend.playB", priority: 2)
+        case "TRANSITION_CROSSFADE_STARTED": recordRoute("blend.overlap", priority: 2)
         case "TRANSITION_FAILED": recordRoute("blend.failed", priority: 2)
         case "TRANSITION_COMPLETED": recordRoute("blend.end", priority: 2)
         default: break
@@ -6330,6 +6343,7 @@ private extension PlaybackEngine {
         markedItem = nil
         markedDeck = rendered
         soundMarker = markerSequence
+        recordRoute("marker", [.init("marker", markerSequence)], priority: 4, pin: true)
         renderSnapshot("output.marker")
         renderMarkerFlight(.marker, marker: markerSequence)
         scheduleMarkerWindow()
@@ -6338,6 +6352,8 @@ private extension PlaybackEngine {
 
     func reportRender(_ heard: Bool?) -> Bool {
         guard renderMarkerCurrent else { return false }
+        recordRoute("outcome", [.init("marker", markerSequence),
+            .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)], priority: 3)
         renderSnapshot("output.outcome", heard: heard)
         markedDeck = nil
         markerAttempt = nil
