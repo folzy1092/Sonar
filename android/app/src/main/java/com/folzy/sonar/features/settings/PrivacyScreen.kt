@@ -36,7 +36,7 @@ import com.folzy.sonar.ui.theme.Theme
 // (статистика запусков и сбоев, API.md §5ж).
 
 @Composable
-fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier, section: Int = 0) {
     val session by privateListening.state.collectAsState()
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
@@ -45,6 +45,7 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
     var preview by remember(owner) { mutableStateOf(false) }
     val direction = LocalLayoutDirection.current
     LazyColumn(
+        state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = section),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Theme.gutter + contentPadding.calculateStartPadding(direction),

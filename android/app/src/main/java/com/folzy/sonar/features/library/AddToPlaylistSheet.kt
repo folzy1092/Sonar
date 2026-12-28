@@ -74,9 +74,11 @@ fun AddToPlaylistSheet(
     val playlists by store.playlists.collectAsState()
     var naming by remember { mutableStateOf(false) }
 
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
     fun tap(playlist: SonarPlaylist) {
         val result = SonarApp.account.withCurrentOwner(generation) {
-            if (!valid()) AddOutcome.Changed else AddToPlaylistLogic.tap(store, playlist.id, track, playlist)
+            if (!valid()) AddOutcome.Changed else AddToPlaylistLogic.tap(store, playlist.id, track, playlist,
+                atStart = prefs.getString("general.add_position", "start") != "end")
         }
         val message = when (result) {
             AddOutcome.Full, AddOutcome.Multiple -> reason(result).orEmpty()

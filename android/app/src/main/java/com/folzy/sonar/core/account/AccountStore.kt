@@ -375,6 +375,21 @@ class AccountStore(
         }
     }
 
+    internal suspend fun editProfile(generation: Long, id: String, username: String?, name: String?): AccountUser {
+        val request = api()
+        val base = request.currentBase()
+        val session = sessionForOwner(generation, id) ?: throw ApiError.serverOff
+        val updated = request.editProfile(session, username, name)
+        if (updated.id != id) throw ApiError.badResponse
+        return withCurrentOwner(generation) {
+            if (request.currentBase() != base || !enabled() || vault.token != session) throw ApiError.serverOff
+            vault.saveUser(updated, AccountUser.serializer())
+            change { it.copy(user = updated) }
+            onProfile(updated)
+            updated
+        } ?: throw ApiError.serverOff
+    }
+
     suspend fun changePassword(old: String?, new: String) {
         val problem = AccountValidation.passwordProblem(new)
         if (problem != null) throw ApiError(400, "invalid", problem)

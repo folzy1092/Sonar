@@ -71,6 +71,7 @@ fun DownloadedScreen(
         currentRef = playing,
         env = env,
         onPlay = { list, index -> onPlay(list, index, title) },
+        confirmFileDeletion = true,
         onRemove = { _, track ->
             store.remove(track.ref)
             null // «Отменить» нет: файл стёрт, вернуть можно только скачав заново

@@ -33,6 +33,10 @@ object LyricsStoreFactory {
         }
         return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal,
             pinned = pinnedDir?.let(::LyricsCache), accountID = accountID,
+            displayRules = {
+                if (!OfflineFlag.isOn) rules.refreshIfDue(transport)
+                rules.current
+            },
             readDrift = { key ->
                 prefs.getString(key, null)?.let {
                     runCatching { SonarJson.decodeFromString(LyricsDrift.serializer(), it) }.getOrNull()

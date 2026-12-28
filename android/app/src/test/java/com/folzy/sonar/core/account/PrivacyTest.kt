@@ -99,7 +99,7 @@ class PrivacyTest {
         assertFalse("privacy.hidden_playlists" in PrivacyKey.all, "это не выбор «кому», а список")
         assertFalse("privacy.improve_mix" in PrivacyKey.all, "и «помогать улучшать Mix» — не выбор «кому», а да / нет")
         assertEquals(
-            PrivacyKey.all + "privacy.hidden_playlists" + "privacy.improve_mix",
+            PrivacyKey.all + "privacy.hidden_playlists" + "privacy.improve_mix" + "notify.messages" + "notify.reactions",
             PrivacyKey.stored,
             "но телефон их хранит и синхронизирует",
         )

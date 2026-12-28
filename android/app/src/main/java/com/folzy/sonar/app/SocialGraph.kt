@@ -60,6 +60,7 @@ class SocialGraph(
     private val ownerGeneration: () -> Long = { 0L },
     private val connector: LiveConnector = OkHttpLiveConnector,
     private val offline: StateFlow<Boolean> = OfflineFlag.state,
+    private val notifyReactions: () -> Boolean = { true },
 ) {
     @Volatile
     private var appInForeground = false
@@ -80,6 +81,7 @@ class SocialGraph(
     val inbox: InboxStore by lazy {
         InboxStore(
             ApiInbox(api()),
+            notifyReactions = notifyReactions,
             isOffline = { offline.value },
             hasSession = hasSession,
             myUsername = {

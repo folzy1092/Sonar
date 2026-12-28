@@ -134,6 +134,9 @@ import com.folzy.sonar.features.settings.ChromeOption
 import com.folzy.sonar.features.settings.SettingsDetail
 import com.folzy.sonar.features.settings.serviceId
 import com.folzy.sonar.features.settings.settingsRoute
+import com.folzy.sonar.features.settings.SettingsEntry
+import com.folzy.sonar.features.player.CoverSwipe
+import com.folzy.sonar.features.player.SwipeDirection
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.PrivacyScreen
 import com.folzy.sonar.features.account.SonarDeepScreen
@@ -281,7 +284,8 @@ private fun RootContent(
     // играет ПК (пульт) — мини-плеер пульта главнее локального, даже когда локального трека нет
     val localMini = player.collectMiniState()
     val remoteMini = collectRemoteMiniState()
-    val mini = remoteMini ?: localMini
+    val presentation = rememberPlayerPresentation(localMini)
+    val mini = remoteMini ?: presentation.mini
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
     val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
     val state = chrome.state
@@ -464,7 +468,11 @@ private fun RootContent(
         if (motionAllowed && remoteMini == null) CoverMotion() else null
     }
     val expandingCover = remember(playerPresentation, coverMotion) { coverMotion?.hop?.full == true }
-    androidx.compose.runtime.CompositionLocalProvider(LocalCoverMotion provides coverMotion) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalCoverMotion provides coverMotion,
+        LocalPlayerPresentation provides presentation,
+        com.folzy.sonar.features.settings.LocalListPlayer provides player,
+    ) {
     ProvidePlayerSurfaces(mini?.coverUrl) {
     TrackMenuHost(
         player = player,
@@ -644,14 +652,31 @@ private fun RootContent(
                         onPlay = player::playPlaylist,
                     )
                     Route.Settings -> SettingsScreen(
-                        open = { pane -> nav.push(tab, pane.settingsRoute()) }, openIcon = { nav.push(tab, Route.AppIcon) }, toTopRequests = env.toTopRequests,
+                        open = { pane, section -> nav.push(tab, pane.settingsRoute(section)) }, openIcon = { nav.push(tab, Route.AppIcon) }, toTopRequests = env.toTopRequests,
                         contentPadding = env.padding, modifier = env.modifier,
                     )
                     is Route.SettingsPage -> {
                         val only = route.pane.serviceId
                         if (only != null) ServicesScreen(services, env.padding, env.modifier, only = only)
-                        else SettingsDetail(route.pane, env.padding, env.modifier, appIcon = { nav.push(tab, Route.AppIcon) },
-                            openMini = { nav.push(tab, Route.SettingsPage(com.folzy.sonar.features.settings.SettingsEntry.Mini)) })
+                        else if (route.pane == SettingsEntry.Privacy) PrivacyScreen(
+                            onOpenFriends = { nav.push(tab, Route.Friends) }, onOpenRooms = { nav.push(tab, Route.Rooms) },
+                            contentPadding = env.padding, modifier = env.modifier, section = route.section)
+                        else if (route.pane == SettingsEntry.Storage) StorageScreen(env.padding, env.modifier, section = route.section)
+                        else if (route.pane == SettingsEntry.Updates) UpdatesSettingsScreen(
+                            { nav.push(tab, Route.Update) }, env.padding, env.modifier, section = route.section)
+                        else androidx.compose.runtime.CompositionLocalProvider(
+                            LocalSettingsPlayer provides SettingsPlayer(
+                                mini = mini,
+                                avatar = player.state.value.current?.takeIf { remoteMini == null && it.ref == mini?.trackRef &&
+                                    presentation.reupload == null }?.artists?.firstOrNull()?.avatarUrl,
+                                open = if (mini?.roomReturn != null) openRooms else ::openPlayer,
+                                like = player::toggleLike,
+                                play = if (remoteMini != null) ::remoteMiniToggle else ({ player.toggleMini(mini?.roomReturn) }),
+                            ),
+                        ) {
+                            SettingsDetail(route.pane, env.padding, env.modifier, section = route.section, appIcon = { nav.push(tab, Route.AppIcon) },
+                                openMini = { nav.push(tab, Route.SettingsPage(com.folzy.sonar.features.settings.SettingsEntry.Mini)) })
+                        }
                     }
                     Route.Storage -> StorageScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Updates -> UpdatesSettingsScreen(
@@ -783,6 +808,21 @@ private fun RootContent(
                         openPlayer()
                     }),
                     onMiniToggleLike = player::toggleLike,
+                    onMiniGesture = if (remoteMini != null || mini?.trackRef == null || mini.roomReturn != null) null else ({ action ->
+                        val live = player.state.value
+                        if (live.current?.ref != mini.trackRef || live.isRecap || live.pos != mini.queuePosition ||
+                            live.timelineEpoch != mini.timelineEpoch || live.queueLayoutEpoch != mini.queueEpoch ||
+                            com.folzy.sonar.core.rooms.RoomContext.isRoom(live.context)) false
+                        else when {
+                            action == "next" && CoverSwipe.hasNeighbor(SwipeDirection.Left, live) -> { player.next(); true }
+                            action == "previous" && CoverSwipe.hasNeighbor(SwipeDirection.Right, live) -> {
+                                player.jumpToQueueRow(live.pos - 1, live.queueLayoutEpoch)
+                                true
+                            }
+                            action == "like" -> { player.toggleLike(); true }
+                            else -> false
+                        }
+                    }),
                     onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else ({ player.toggleMini(mini?.roomReturn) }),
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
                     nested = nested,

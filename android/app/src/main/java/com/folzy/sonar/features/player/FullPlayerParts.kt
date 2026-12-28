@@ -1,6 +1,13 @@
 package com.folzy.sonar.features.player
 
 import androidx.annotation.DrawableRes
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
+import com.folzy.sonar.app.root.LocalPlayerPresentation
+import com.folzy.sonar.ui.theme.LocalMobileLook
+import com.folzy.sonar.ui.theme.MobileLook
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -215,15 +222,25 @@ internal fun PlayerTitleBlock(
     titleSize: Float = TitleFit.MAX_SP,
 ) {
     val grid = titleSize > TitleFit.MAX_SP
-    var titleSp by remember(track.ref, track.title, titleSize) { mutableFloatStateOf(titleSize) }
+    val look = LocalMobileLook.current
+    val label = LocalPlayerPresentation.current.takeIf { it.mini?.trackRef == track.ref }?.reupload
+    val title = label?.title ?: track.title
+    val alignment = look.text(MobileLook.ALIGN)
+    val textAlign = when (alignment) {
+        "center" -> TextAlign.Center
+        "right" -> TextAlign.Right
+        else -> TextAlign.Left
+    }
+    var titleSp by remember(track.ref, title, titleSize) { mutableFloatStateOf(titleSize) }
     Row(
         modifier.fillMaxWidth().heightIn(min = TitleBlockMinHeight),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), horizontalAlignment = playerTitleAlignment(alignment)) {
             Text(
-                text = track.title,
+                text = title,
+                textAlign = textAlign,
                 style = TypeScale.h2.style(if (grid) FontWeight.ExtraBold else FontWeight.Bold)
                     .copy(fontSize = titleSp.sp, lineHeight = (titleSp * TITLE_LINE_HEIGHT).sp),
                 color = Theme.text,
@@ -233,14 +250,18 @@ internal fun PlayerTitleBlock(
                     if (layout.hasVisualOverflow) titleSp = if (grid) TypeScale.h2.size else TitleFit.next(titleSp, overflow = true)
                 },
             )
-            Text(
-                text = track.artist,
-                style = TypeScale.body.style(),
-                color = Theme.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            val noteColor = Theme.textTertiary
+            val artist = buildAnnotatedString {
+                append(label?.artist ?: track.artist)
+                if (label != null) withStyle(SpanStyle(color = noteColor, fontSize = TypeScale.meta.size.sp)) {
+                    append(" · " + t("залил") + " " + track.artist)
+                }
+            }
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                ArtistAvatar(track.artists.firstOrNull()?.avatarUrl.takeIf { label == null }, 20.dp)
+                Text(text = artist, style = TypeScale.body.style(), color = Theme.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         val description = if (liked) t("Убрать из Любимых") else t("В Любимые")
         Box(

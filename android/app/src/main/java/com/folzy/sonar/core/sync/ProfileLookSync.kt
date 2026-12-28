@@ -6,18 +6,16 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
-// `setting` / `profile.background`, `profile.color` ↔ [ProfileLookStore]. Часть `SettingsSyncAdapter` iPhone: общего хранилища
-// настроек на Android пока нет (A7), поэтому берутся только два ключа оформления профиля, которые задаёт ПК. Остальные
-// `setting` адаптер не принимает (`false`) — они остаются «чужими» в журнале. Формат — строки, как у ПК и iPhone.
-
-class ProfileLookSyncAdapter(private val look: ProfileLookStore) : SyncAdapter {
+// Один адаптер на весь тип setting. Неполный снимок иначе был бы принят за удаление остальных настроек.
+class ProfileLookSyncAdapter(private val look: ProfileLookStore, private val rest: SyncAdapter? = null) : SyncAdapter {
     override val types: Set<String> = setOf(TYPE)
 
     override fun snapshot(journal: SyncJournalView): Map<SyncKey, JsonElement> =
-        look.values.value.mapKeys { (key, _) -> SyncKey(TYPE, key) }.mapValues { (_, value) -> JsonPrimitive(value) }
+        rest?.snapshot(journal).orEmpty() + look.snapshot().mapKeys { (key, _) -> SyncKey(TYPE, key) }.mapValues { (_, value) -> JsonPrimitive(value) }
 
     override fun apply(change: SyncChange, journal: SyncJournalView): Boolean {
-        if (change.key !in ProfileLookKey.all) return false
+        if (change.type != TYPE) return false
+        if (change.key !in ProfileLookKey.all) return rest?.apply(change, journal) ?: false
         if (change.value is JsonNull) {
             look.applySynced(change.key, null)
             return true

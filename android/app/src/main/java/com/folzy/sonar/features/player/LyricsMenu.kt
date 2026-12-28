@@ -68,6 +68,7 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, on
             Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
+            LyricsAppearanceRows()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 DrumRuler(
                     value = offset,

@@ -46,6 +46,8 @@ import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.theme.LocalTypeGrid
+import com.folzy.sonar.ui.theme.LocalMobileLook
+import com.folzy.sonar.ui.theme.MobileLook
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeGrid
@@ -143,7 +145,15 @@ private fun LocalFullPlayerScreen(
 
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
-    val gradientTop = if (lyricsOpen) Theme.tint else playerSurfaceTint(PlayerSurfaceRole.Queue)
+    val look = LocalMobileLook.current
+    val style = look.text(MobileLook.PLAYER_STYLE)
+    val separateCover = grid || style != "large"
+    val background = if (style == "large") "cover_color" else look.text(MobileLook.PLAYER_BG)
+    val gradientTop = when {
+        lyricsOpen -> Theme.tint
+        background == "none" -> Theme.background
+        else -> playerSurfaceTint(PlayerSurfaceRole.Queue)
+    }
     val density = LocalDensity.current
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
@@ -169,7 +179,8 @@ private fun LocalFullPlayerScreen(
                 (constraints.maxHeight - safe.getTop(this) - safe.getBottom(this)).toDp()
             }
             val split = splitPlayer(width.value, height.value)
-            val backdrop = playerBackdrop(split, grid, lyricsOpen)
+            val backdrop = playerBackdrop(split, separateCover, lyricsOpen)
+            if (!lyricsOpen && background == "cover_blur") PlayerBlurredBackground()
             if (backdrop == PlayerBackdropKind.Artwork) {
                 val motion = LocalCoverMotion.current
                 val end = remember(motion, track.ref, track.coverUrl) {
@@ -208,6 +219,17 @@ private fun LocalFullPlayerScreen(
                                     else -> Unit
                                 }
                             },
+                            onGesture = { gesture ->
+                                val live = player.state.value
+                                when (gesture) {
+                                    "like" -> if (room == null && !live.isRecap && !com.folzy.sonar.SonarApp.library.isLiked(track)) player.toggleLike()
+                                    "next" -> if (room?.canNext ?: CoverSwipe.hasNeighbor(SwipeDirection.Left, live)) player.next()
+                                    "previous" -> if (room?.canPrevious ?: CoverSwipe.hasNeighbor(SwipeDirection.Right, live)) {
+                                        if (room != null) player.previous()
+                                        else player.jumpToQueueRow(live.pos - 1, live.queueLayoutEpoch)
+                                    }
+                                }
+                            },
                             playbackEpoch = coverEpoch,
                             playing = state.isPlaying,
                             onToggle = player::toggleIfCurrent,
@@ -218,7 +240,7 @@ private fun LocalFullPlayerScreen(
                                     live.queueLayoutEpoch == state.queueLayoutEpoch
                             },
                             modifier = size.padding(top = CoverTopGap),
-                            showCard = split || grid,
+                            showCard = split || separateCover,
                         )
                     }
                 }
@@ -242,6 +264,7 @@ private fun LocalFullPlayerScreen(
                             ),
                             enabled = !state.isLoading && room?.canSeek != false,
                             waveform = rememberPlayerWaveform(state),
+                            playing = state.isPlaying,
                             timelineCenter = if (room?.pauseNote != null) ({
                                 Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
                             }) else if (upNext == null || !com.folzy.sonar.features.settings.ChromeOption.Preview.observe()) null else ({
@@ -319,7 +342,7 @@ private fun LocalFullPlayerScreen(
                             artwork(Modifier.weight(1f).fillMaxHeight())
                             Column(Modifier.weight(1.1f).verticalScroll(transportScroll)) { transport() }
                         }
-                    } else if (grid && !lyricsOpen && short) {
+                    } else if (separateCover && !lyricsOpen && short) {
                         // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
                         Column(Modifier.weight(1f).verticalScroll(transportScroll)) {
                             artwork(Modifier.fillMaxWidth().height(compactArt))

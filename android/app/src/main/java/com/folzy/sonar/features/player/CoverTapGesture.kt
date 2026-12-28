@@ -1,5 +1,9 @@
 package com.folzy.sonar.features.player
 
+/** Жест закрытия плеера остаётся у вертикальной поверхности, даже если обе оси прошли порог за один кадр. */
+internal fun coverHorizontal(dx: Float, dy: Float): Boolean =
+    dx.isFinite() && dy.isFinite() && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f
+
 /** A single-pointer tap with no double-tap timer. Leaving slop or losing ownership is terminal. */
 internal class CoverTapGesture(
     private val touchSlop: Float,
@@ -24,4 +28,29 @@ internal class CoverTapGesture(
     fun cancel() {
         active = false
     }
+}
+
+/** Неназначенные мультитапы не задерживают обычное нажатие. Один жест — одно действие. */
+internal class CoverTapSequence(private val single: Boolean, private val double: String, private val triple: String) {
+    val enabled = single || double != "off" || triple != "off"
+    private var count = 0
+    fun release(): String? {
+        count++
+        return when {
+            count == 1 && (double != "off" || triple != "off") -> null
+            count == 2 && triple != "off" -> null
+            else -> finish()
+        }
+    }
+    fun finish(): String {
+        val result = when (count) {
+            1 -> if (single) "toggle" else "off"
+            2 -> double
+            3 -> triple
+            else -> "off"
+        }
+        cancel()
+        return result
+    }
+    fun cancel() { count = 0 }
 }

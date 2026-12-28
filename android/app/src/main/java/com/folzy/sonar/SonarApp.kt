@@ -181,23 +181,25 @@ import kotlinx.coroutines.launch
 // Здесь же плеер связывается с приложением (`connectPlayer`): резерв с тостом, Любимые и «сейчас играет» на сервер.
 class SonarApp : Application() {
     private val musicCoreDelegate = lazy {
-        MusicCore(KeystoreSecretStore(this)).also { core ->
-            // качество YouTube Music из настроек (`audio.yt_quality`); потолок Яндекса и «SoundCloud через Яндекс» остаются как были
-            core.configure(
-                maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
-                soundCloudViaYandex = core.soundCloudViaYandex,
-                youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
-            )
-        }
+        MusicCore(KeystoreSecretStore(this)).also { configureSources(it) }
     }
 
     val musicCore: MusicCore by musicCoreDelegate
 
+    private fun configureSources(core: MusicCore) {
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val plan = com.folzy.sonar.core.providers.FallbackPlan
+        core.configure(
+            maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
+            soundCloudViaYandex = prefs.getBoolean("audio.sc_via_yandex", false),
+            fallback = com.folzy.sonar.core.providers.FallbackSettings.parse(
+                prefs.getBoolean(plan.ENABLED_KEY, true), prefs.getString(plan.ORDER_KEY, null)),
+            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
+        )
+    }
+
     internal fun refreshSourceQuality() {
-        if (!musicCoreDelegate.isInitialized()) return
-        val core = musicCore
-        core.configure(MusicCore.qualityKbps(downloadSettings.quality), core.soundCloudViaYandex,
-            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality))
+        if (musicCoreDelegate.isInitialized()) configureSources(musicCore)
     }
 
     /**
@@ -256,7 +258,7 @@ class SonarApp : Application() {
 
     private val waveOptions: WaveOptionsStore by lazy { WaveOptionsStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
 
-    /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
+    /** Оформление профиля синхронизируется через ProfileLookSyncAdapter. */
     val profileLook: ProfileLookStore by lazy { ProfileLookStore(File(filesDir, "profile_look.json")) }
 
     /**
@@ -874,6 +876,7 @@ class SonarApp : Application() {
                 library.onChange = onChange
                 playlists.onChange = onChange
                 privacy.onChange = onChange
+                profileLook.onChange = onChange
                 waveOptions.onChange = onChange
                 folderChange = onChange
             },
@@ -881,6 +884,7 @@ class SonarApp : Application() {
                 library.onChange = null
                 playlists.onChange = null
                 privacy.onChange = null
+                profileLook.onChange = null
                 waveOptions.onChange = null
                 folderChange = null
             },
@@ -915,8 +919,7 @@ class SonarApp : Application() {
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
             FolderSync(foldersFor(apiClient.currentBase(), accountStore.user?.id),
-                WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy))),
-            ProfileLookSyncAdapter(profileLook),
+                ProfileLookSyncAdapter(profileLook, WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy)))),
         )
         return SyncEngine(
             deviceId = sessionVault.deviceId,
@@ -960,6 +963,7 @@ class SonarApp : Application() {
     /** Друзья, входящие, ЛС, «Сообщество», группы — в одном месте (`app/SocialGraph`). */
     private val social: SocialGraph by lazy {
         SocialGraph(
+            notifyReactions = { PrivacyKey.notificationEnabled(privacy.values.value[PrivacyKey.NOTIFY_REACTIONS]) },
             api = { apiClient },
             scope = syncScope,
             filesDir = filesDir,

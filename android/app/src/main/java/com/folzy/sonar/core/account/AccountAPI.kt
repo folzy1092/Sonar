@@ -53,6 +53,14 @@ class AccountAPI(private val client: ApiClient) {
 
     internal fun currentBase(): String? = client.currentBase()
 
+    internal suspend fun editProfile(session: String, username: String?, name: String?): AccountUser {
+        val data = kotlinx.serialization.json.buildJsonObject {
+            if (username != null) put("username", JsonPrimitive(username))
+            if (name != null) put("display_name", JsonPrimitive(name))
+        }
+        return client.sendForSession("PATCH", "me", AccountUser.serializer(), session, body = data)
+    }
+
     suspend fun me(): AccountUser = client.send("GET", "me", AccountUser.serializer())
     internal suspend fun meForSession(session: String): AccountUser =
         client.sendForSession("GET", "me", AccountUser.serializer(), session)

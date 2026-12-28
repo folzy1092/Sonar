@@ -33,16 +33,17 @@ import kotlin.math.roundToInt
 /** A bounded, resized image in app-private storage, with no EXIF, source URI, sync or export. */
 internal object BackdropPhoto {
     val revision = MutableStateFlow(0)
+    fun exists(context: Context) = file(context).isFile
     private fun file(context: Context) = File(context.noBackupFilesDir, "ui-backdrop.jpg")
     private const val MAX_BYTES = 16 * 1024 * 1024
     private const val MAX_SIDE = 1280
     private fun dimensions(w: Int,h: Int) = w in 1..16000 && h in 1..16000 && w.toLong() * h <= 48000000
 
-    suspend fun replace(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        if (uri.scheme != "content") return@withContext false
-        val tmp = try { File.createTempFile("look-", ".tmp", context.cacheDir) } catch (_: IOException) { return@withContext false }
+    suspend fun decodeSelection(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        if (uri.scheme != "content") return@withContext null
+        val tmp = try { File.createTempFile("look-", ".tmp", context.cacheDir) } catch (_: IOException) { return@withContext null }
         try {
-            val stream = context.contentResolver.openInputStream(uri) ?: return@withContext false
+            val stream = context.contentResolver.openInputStream(uri) ?: return@withContext null
             stream.use { input -> tmp.outputStream().use { out ->
                 val buffer = ByteArray(16384)
                 var total = 0
@@ -50,11 +51,11 @@ internal object BackdropPhoto {
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
-                    if (total > MAX_BYTES) return@withContext false
+                    if (total > MAX_BYTES) return@withContext null
                     out.write(buffer,0,n)
                 }
             } }
-            val decoded = if (Build.VERSION.SDK_INT >= 28) {
+            if (Build.VERSION.SDK_INT >= 28) {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(tmp)) { decoder, info, _ ->
                     val (w,h) = info.size.width to info.size.height
                     require(dimensions(w,h))
@@ -65,11 +66,11 @@ internal object BackdropPhoto {
             } else {
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(tmp.path,options)
-                if (!dimensions(options.outWidth,options.outHeight)) return@withContext false
+                if (!dimensions(options.outWidth,options.outHeight)) return@withContext null
                 var sample = 1
                 while (max(options.outWidth,options.outHeight)/sample > MAX_SIDE) sample *= 2
                 val bitmap = BitmapFactory.decodeFile(tmp.path,BitmapFactory.Options().apply { inSampleSize=sample })
-                    ?: return@withContext false
+                    ?: return@withContext null
                 val rotation = runCatching { ExifInterface(tmp.path).getAttributeInt(ExifInterface.TAG_ORIENTATION,1) }.getOrDefault(1)
                 val matrix = Matrix().apply {
                     if (rotation in setOf(3,4)) postRotate(180f)
@@ -79,6 +80,14 @@ internal object BackdropPhoto {
                 }
                 if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,matrix,true)
             }
+        } catch (_: IOException) { null } catch (_: IllegalArgumentException) { null }
+          catch (_: SecurityException) { null } catch (_: IllegalStateException) { null }
+        finally { tmp.delete() }
+    }
+
+    suspend fun replace(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val decoded = decodeSelection(context, uri) ?: return@withContext false
+        try {
             synchronized(this@BackdropPhoto) {
                 val dest = AtomicFile(file(context))
                 val output = dest.startWrite()
@@ -91,7 +100,6 @@ internal object BackdropPhoto {
             true
         } catch (_: IOException) { false } catch (_: IllegalArgumentException) { false }
           catch (_: SecurityException) { false } catch (_: IllegalStateException) { false }
-        finally { tmp.delete() }
     }
 
     suspend fun read(context: Context): ImageBitmap? = withContext(Dispatchers.IO) {

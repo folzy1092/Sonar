@@ -9,6 +9,7 @@ import com.folzy.sonar.Actions
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import android.os.SystemClock
@@ -33,6 +34,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.account.AccountSwitch
 import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.core.history.ListeningRecorder
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceID
@@ -121,6 +123,12 @@ class PlaybackService : MediaLibraryService() {
     private val events = PlayerEvents()
     private val standbyEvents = StandbyEvents()
     private lateinit var decks: ServiceDecks
+    private val interruption = AudioInterruption(scope, SystemClock::elapsedRealtime) { decks.setExternalGain(it) }
+    private val audioPrefs by lazy { getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE) }
+    private var gapless = true
+    private val audioListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == GaplessPlayback.KEY) refreshGapless()
+    }
     private lateinit var deckHost: ServiceDeckHost
 
     // наша очередь: tracks — как передали, order — индексы в порядке игры, pos — позиция в order
@@ -361,6 +369,8 @@ class PlaybackService : MediaLibraryService() {
                 previous = on
             }
         }
+        audioPrefs.registerOnSharedPreferenceChangeListener(audioListener)
+        scope.launch { LocalSettings.values.collect { refreshGapless() } }
         // Действует и при погашенном экране, без открытой страницы плейлиста.
         scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
         scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
@@ -546,6 +556,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        audioPrefs.unregisterOnSharedPreferenceChangeListener(audioListener)
+        interruption.reset()
         offlineGuard.cancelFade()
         stopEqComparison()
         clearLyricsLoop()
@@ -1696,6 +1708,22 @@ class PlaybackService : MediaLibraryService() {
         waveCache.refresh()
     }
 
+    private fun refreshGapless() {
+        val enabled = LocalSettings[GaplessPlayback.KEY] as? Boolean ?: audioPrefs.getBoolean(GaplessPlayback.KEY, true)
+        if (gapless == enabled) return
+        gapless = enabled
+        if (enabled) {
+            if (currentTrack != null) maybePreload()
+        } else {
+            // Здесь только второй MediaItem основного плеера. Дек B и подготовленный переход не трогаем.
+            invalidatePreload()
+            preloadFailedFor = null
+            if (!loading && GaplessPlayback.canDrop(exo.currentMediaItemIndex, exo.mediaItemCount)) {
+                exo.removeMediaItems(1, exo.mediaItemCount)
+            }
+        }
+    }
+
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
         if (mustStopOffline()) return
@@ -1709,7 +1737,7 @@ class PlaybackService : MediaLibraryService() {
         // «до конца трека»: следующий не подгружаем — после этого трека плеер должен остановиться
         if (loading || exo.mediaItemCount != 1 || sleep.isEndOfTrack) return
         // с кроссфейдом или сведением следующий ждёт во втором деке (`ServiceDecks`), а не в плейлисте этого плеера
-        if (decks.overlapActive) return
+        if (!GaplessPlayback.preload(gapless, decks.overlapActive)) return
         val exoDuration = exo.duration.takeIf { it != C.TIME_UNSET }
         val durationMs = exoDuration ?: currentTrack?.durationMs?.toLong() ?: 0
         if (PlaybackPlan.shouldPreload(durationMs, exo.currentPosition)) preloadNext()
@@ -1733,7 +1761,7 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             val cover = AppLocalSources.coverOffMain(track)
-            if (!canPrepareNext() || gen != preloadGen || loading || exo.mediaItemCount != 1 ||
+            if (!gapless || !canPrepareNext() || gen != preloadGen || loading || exo.mediaItemCount != 1 ||
                 OfflineFlag.isOn && !source.url.startsWith("file:")) return@launch
             exo.addMediaItem(mediaWithSignal(track, source, cover))
         }
@@ -1848,7 +1876,10 @@ class PlaybackService : MediaLibraryService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
             if (!loading && !refreshPlaylist(allowFinish = false)) return
-            if (isPlaying) updateEqOutput()
+            if (isPlaying) {
+                interruption.playing()
+                updateEqOutput()
+            }
             if (isPlaying && shared?.handoff == true) consumeSharedDecoder(true)
             ticker?.cancel()
             if (!isPlaying) return
@@ -1861,10 +1892,18 @@ class PlaybackService : MediaLibraryService() {
             // При временной потере фокуса Media3 сохраняет playWhenReady. Второй дек фокус сам не запрашивает.
             if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
             decks.onTransportChanged(exo.playWhenReady, playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                val raw = LocalSettings[InterruptionMode.KEY] as? String ?: audioPrefs.getString(InterruptionMode.KEY, null)
+                if (interruption.suppressed(InterruptionMode.read(raw), exo.playWhenReady)) {
+                    cancelPendingPlayback()
+                    exo.pause()
+                }
+            } else if (exo.isPlaying) interruption.playing()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady != exo.playWhenReady) return
+            if (!playWhenReady) interruption.reset()
             // При постоянной потере фокуса Media3 останавливает дек самостоятельно. Поздний
             // ответ от подбора не должен возобновить звук. Временное подавление обрабатывается отдельно.
             if (TransportInterruption.blocksAutoplay(playWhenReady, reason)) {
@@ -1927,8 +1966,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** Громкость от сна, итогов и офлайна (общий множитель деки): кроссфейд умножается на неё, а не затирает. */
     internal var externalVolume: Float
-        get() = decks.externalGain
-        set(value) = decks.setExternalGain(value)
+        get() = interruption.baseGain
+        set(value) { interruption.baseGain = value }
 
     /** Звук, который слышно: свой, а в комнате — комнатная скорость без тона (`RoomSound`). */
     private fun heardSound(): SoundState = effectiveSound(SoundPrefs.of(this).state.value)

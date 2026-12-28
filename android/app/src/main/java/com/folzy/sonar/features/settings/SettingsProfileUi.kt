@@ -205,6 +205,34 @@ internal fun SettingsProfileSection() {
 }
 
 private val profileLabels = mapOf(
+    "appearance.mode" to "Тема",
+    "appearance.preset" to "Цвет",
+    "appearance.cover_theme" to "Под трек",
+    "appearance.cover_strength" to "Сила темы под обложку",
+    "appearance.tint" to "Подкраска",
+    "appearance.surface" to "Стиль",
+    "appearance.background" to "Фон",
+    "appearance.bg_dim" to "Затемнение",
+    "appearance.bg_blur" to "Размытие",
+    "appearance.glass_type" to "Тип стекла",
+    "appearance.animations" to "Анимации",
+    "appearance.corner_radius" to "Скругление границ",
+    "appearance.tab_style" to "Стиль вкладок",
+    "tabs.adapt" to "Подстраивать вкладки",
+    "tabs.collapse" to "Сворачивать при прокрутке",
+    "appearance.mini_background" to "Мини-плеер",
+    "appearance.cover_shape" to "Форма обложки",
+    "appearance.progress_indicator" to "Индикаторы прогресса",
+    "android.mini.line" to "Линия внизу",
+    "player.style" to "Стиль плеера",
+    "player.background" to "Фон плеера",
+    "player.title_align" to "Выравнивание названия",
+    "player.slider" to "Ползунок",
+    "player.play_button" to "Кнопка «играть»",
+    "player.artist_avatars" to "Аватарки артистов",
+    "lyrics.reupload_display" to "Настоящий артист у перезаливов",
+    "audio.on_interruption" to "При прерывании",
+    "audio.gapless" to "Бесшовное воспроизведение",
     "audio.blend" to "Сведение",
     "audio.blend_cut" to "Можно срезать",
     "audio.blend_key" to "Подгонять тональность",
@@ -235,8 +263,32 @@ private val profileLabels = mapOf(
 )
 
 private fun describe(key: String, value: String): String {
+    com.folzy.sonar.features.player.LyricsOption.entries.firstOrNull { it.key == key }?.let { option ->
+        return t("Текст") + " › " + t(option.label) + " — " + t(option.title(value))
+    }
+    if (key.startsWith("gestures.")) {
+        val section = when (key.substringBeforeLast('.')) {
+            "gestures.player" -> "Плеер"
+            "gestures.mini" -> "Мини-плеер"
+            "gestures.cover" -> "Обложка плеера"
+            else -> ListContext.entries.first { it.prefix == key.substringBeforeLast('.') }.label
+        }
+        val label = PlayerGesture.entries.firstOrNull { it.key == key }?.label ?:
+            if (key.endsWith(".left")) "Свайп влево" else "Свайп вправо"
+        val action = when (value) {
+            "next" -> "Следующий трек"
+            "previous" -> "Предыдущий трек"
+            else -> ListAction.entries.first { it.raw == value }.label
+        }
+        return t(section) + " › " + t(label) + " — " + t(action)
+    }
     profileLabels[key]?.let { title ->
         val display = when (key) {
+            "audio.on_interruption" -> t(when (value) {
+                "pause" -> "Оставить на паузе"
+                "none" -> "Вернуть сразу"
+                else -> "Вернуть плавно"
+            })
             "audio.eq_presets" -> com.folzy.sonar.features.player.EqualizerUserPresets.parse(value)
                 .joinToString { it.name }.ifEmpty { "—" }
             "look.library_density" -> LibraryDensity.entries.first { it.id == value }.label()
@@ -245,7 +297,12 @@ private fun describe(key: String, value: String): String {
                     t(item.label) + if (item in layout.hidden) " (" + t("Выключено") + ")" else ""
                 }
             }
-            "player.surface_opacity" -> "$value%"
+            "player.surface_opacity", "appearance.bg_dim" -> "$value%"
+            "player.style", "player.background", "player.title_align", "player.slider", "player.play_button" ->
+                playerLookLabel(key, value)
+            "appearance.mode", "appearance.preset", "appearance.cover_strength", "appearance.tint",
+            "appearance.surface", "appearance.glass_type", "appearance.background", "appearance.corner_radius", "appearance.tab_style",
+            "appearance.mini_background", "appearance.cover_shape", "appearance.progress_indicator" -> lookLabel(key, value)
             "player.surface_material" -> t(if (value == "glass") "Стекло" else "Матовый")
             "wave.mode" -> t(WaveMode.stored(value).titleKey)
             else -> when (value) {
@@ -256,6 +313,7 @@ private fun describe(key: String, value: String): String {
         }
         return t(title) + " — " + display
     }
+    if (key in SettingsFileV2.defaults) return "$key — $value"
     val label = when (key) { "mode" -> "Настроение Mix"; "language" -> "Язык треков"; "discovery" -> "Новые исполнители"; "genre" -> "Жанр"; else -> "Связь тона со скоростью" }
     val name = when (key) {
         "mode" -> WaveMode.stored(value).titleKey

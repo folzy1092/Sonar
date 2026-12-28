@@ -1,6 +1,8 @@
 package com.folzy.sonar.features.player
 
 import com.folzy.sonar.features.settings.ChromeOption
+import com.folzy.sonar.features.settings.PlayerGesture
+import kotlinx.coroutines.coroutineScope
 
 import com.folzy.sonar.ui.components.CoverPoint
 import com.folzy.sonar.ui.components.LocalCoverMotion
@@ -9,8 +11,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -90,6 +89,7 @@ fun PlayerCover(
     modifier: Modifier = Modifier,
     showCard: Boolean = true,
     queueEpoch: Long = 0,
+    onGesture: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val currentCanGo by rememberUpdatedState(canGo)
@@ -99,6 +99,9 @@ fun PlayerCover(
     val currentToggle by rememberUpdatedState(onToggle)
     val currentIsCurrent by rememberUpdatedState(isCurrent)
     val tapEnabled = ChromeOption.CoverTap.observe()
+    val doubleTap = PlayerGesture.DoubleTap.selected()
+    val tripleTap = PlayerGesture.TripleTap.selected()
+    val currentAction by rememberUpdatedState(onGesture)
     val coverLabel = t("Обложка")
     val toggleLabel = if (playing) t("Пауза") else t("Играть")
     var shiftPx by remember { mutableFloatStateOf(0f) }
@@ -128,7 +131,8 @@ fun PlayerCover(
             }
         }
 
-        val shape = RoundedCornerShape(CoverRadius)
+        val radius = playerCoverRadius(side, CoverRadius)
+        val shape = RoundedCornerShape(radius)
         Box(
             (if (showCard) Modifier.size(side) else Modifier.fillMaxSize())
                 .pointerInput(ref, playbackEpoch, queueEpoch, widthPx) {
@@ -146,25 +150,34 @@ fun PlayerCover(
                             shiftRef = ref
                             shiftPx = CoverSwipe.offset(total, widthPx, currentCanGo(direction))
                         }
-                        val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, delta ->
-                            settle?.cancel()
-                            move(delta)
-                            velocity.addPosition(change.uptimeMillis, change.position)
-                            change.consume()
-                        } ?: return@awaitEachGesture
-                        var clean = slop.id == down.id && currentEvent.changes.size == 1
-                        val released = horizontalDrag(slop.id) { change ->
-                            if (change.id != down.id || currentEvent.changes.size != 1) clean = false
-                            move(change.positionChange().x)
+                        var claimed = false
+                        var released = false
+                        val slop = viewConfiguration.touchSlop
+                        while (true) {
+                            val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed) break
+                            val delta = change.position - down.position
+                            if (!change.pressed) {
+                                released = claimed && coverHorizontal(delta.x, delta.y)
+                                if (released) velocity.addPosition(change.uptimeMillis, change.position)
+                                break
+                            }
+                            if (!claimed) {
+                                if (maxOf(kotlin.math.abs(delta.x), kotlin.math.abs(delta.y)) <= slop) continue
+                                if (!coverHorizontal(delta.x, delta.y)) break
+                                claimed = true
+                                settle?.cancel()
+                                move(delta.x - kotlin.math.sign(delta.x) * slop)
+                            } else {
+                                move(change.position.x - change.previousPosition.x)
+                            }
                             velocity.addPosition(change.uptimeMillis, change.position)
                             change.consume()
                         }
-                        val up = currentEvent.changes.singleOrNull()
-                        if (up == null || up.id != down.id || up.pressed || up.isConsumed) clean = false
-                        else velocity.addPosition(up.uptimeMillis, up.position)
-                        val speed = if (released && clean) velocity.calculateVelocity().x else 0f
+                        if (!claimed) return@awaitEachGesture
+                        val speed = if (released) velocity.calculateVelocity().x else 0f
                         val direction = CoverSwipe.direction(total, CoverSwipe.predicted(total, speed), widthPx)
-                        if (released && clean && direction != null && currentRef == ref && currentEpoch == playbackEpoch &&
+                        if (released && direction != null && currentRef == ref && currentEpoch == playbackEpoch &&
                             currentIsCurrent() && currentCanGo(direction)
                         ) {
                             currentOnSwipe(direction)
@@ -179,36 +192,57 @@ fun PlayerCover(
                         }
                     }
                 }
-                .pointerInput(ref, playbackEpoch, tapEnabled) {
-                    if (!tapEnabled || ref == null) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val tap = CoverTapGesture(viewConfiguration.touchSlop, viewConfiguration.longPressTimeoutMillis)
-                        // Do not consume DOWN or motion: swiping the cover or closing the player keeps ownership.
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Main)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                val interrupted = change.isConsumed || event.changes.any { it.pressed && it.id != down.id }
-                                val dx = change.position.x - down.position.x
-                                val dy = change.position.y - down.position.y
-                                val heldMs = change.uptimeMillis - down.uptimeMillis
-                                if (!change.pressed) {
-                                    if (tap.release(dx, dy, heldMs, interrupted) && currentRef == ref &&
-                                        currentEpoch == playbackEpoch && currentIsCurrent()
-                                    ) {
-                                        change.consume()
-                                        currentToggle(ref, playbackEpoch)
-                                    }
-                                    break
-                                }
-                                if (!tap.move(dx, dy, heldMs, interrupted)) break
-                                // A parent may consume a vertical drag later in this event's Main pass.
-                                val final = awaitPointerEvent(PointerEventPass.Final)
-                                if (final.changes.any { it.id == down.id && it.isConsumed }) break
+                .pointerInput(ref, playbackEpoch, queueEpoch, tapEnabled, doubleTap, tripleTap) {
+                    val sequence = CoverTapSequence(tapEnabled, doubleTap, tripleTap)
+                    if (!sequence.enabled || ref == null) return@pointerInput
+                    coroutineScope {
+                        var pending: Job? = null
+                        fun dispatch(action: String) {
+                            if (currentRef != ref || currentEpoch != playbackEpoch || !currentIsCurrent()) return
+                            if (action == "toggle") currentToggle(ref, playbackEpoch)
+                            else if (action != "off") {
+                                currentAction(action)
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             }
-                        } finally {
-                            tap.cancel()
+                        }
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            pending?.cancel()
+                            var accepted = false
+                            val tap = CoverTapGesture(viewConfiguration.touchSlop, viewConfiguration.longPressTimeoutMillis)
+                            // Do not consume DOWN or motion: swiping the cover or closing the player keeps ownership.
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    val interrupted = change.isConsumed || event.changes.any { it.pressed && it.id != down.id }
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    val heldMs = change.uptimeMillis - down.uptimeMillis
+                                    if (!change.pressed) {
+                                        if (tap.release(dx, dy, heldMs, interrupted) && currentRef == ref &&
+                                            currentEpoch == playbackEpoch && currentIsCurrent()
+                                        ) {
+                                            change.consume()
+                                            accepted = true
+                                            val action = sequence.release()
+                                            if (action != null) dispatch(action)
+                                            else pending = launch {
+                                                delay(viewConfiguration.doubleTapTimeoutMillis)
+                                                dispatch(sequence.finish())
+                                            }
+                                        }
+                                        break
+                                    }
+                                    if (!tap.move(dx, dy, heldMs, interrupted)) break
+                                    // A parent may consume a vertical drag later in this event's Main pass.
+                                    val final = awaitPointerEvent(PointerEventPass.Final)
+                                    if (final.changes.any { it.id == down.id && it.isConsumed }) break
+                                }
+                            } finally {
+                                if (!accepted) sequence.cancel()
+                                tap.cancel()
+                            }
                         }
                     }
                 }
@@ -240,10 +274,10 @@ fun PlayerCover(
                         ),
                 ) {
                     val motion = LocalCoverMotion.current
-                    val point = remember(motion, ref, coverUrl) {
-                        if (motion == null || ref == null) null else CoverPoint(ref, CoverRadius)
+                    val point = remember(motion, ref, coverUrl, radius) {
+                        if (motion == null || ref == null) null else CoverPoint(ref, radius)
                     }
-                    CoverImage(coverUrl, side, CoverRadius, Modifier.coverEnd(motion, point), point?.ready)
+                    StyledPlayerCover(coverUrl, side, radius, playing, Modifier.coverEnd(motion, point), point?.ready)
                 }
             }
         }

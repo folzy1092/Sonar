@@ -103,7 +103,7 @@ sealed interface Route {
     data object Settings : Route
 
     @Serializable
-    data class SettingsPage(val pane: SettingsEntry) : Route
+    data class SettingsPage(val pane: SettingsEntry, val section: Int = 0) : Route
 
     @Serializable
     data object Services : Route

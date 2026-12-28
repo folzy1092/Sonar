@@ -67,11 +67,12 @@ private val SpinnerSide = 18.dp
 private val CloseTap = 48.dp
 private val FormGap = Sp.s3
 
-/** Карточка аккаунта: вошёл — логин и «Выйти из аккаунта», не вошёл — «Войти или создать аккаунт». */
+/** Профиль вошедшего пользователя или вход и регистрация. */
 @Composable
 internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: () -> Unit, tint: Color? = null) {
     val scope = rememberCoroutineScope()
-    var confirmLogout by remember { mutableStateOf(false) }
+    val currentOwner by account.ownerGeneration.collectAsState()
+    var confirmLogout by remember(currentOwner) { mutableStateOf(false) }
     val healthHint by account.healthHint.collectAsState()
     var checking by remember { mutableStateOf(false) }
     healthHint?.let { key ->
@@ -85,16 +86,10 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
         }
     }
     when (state) {
-        is AccountState.SignedIn -> SettingsSection(title = t("Аккаунт Sonar")) {
-            InfoRow(
-                icon = R.drawable.ic_user,
-                title = AccountSettingsText.accountTitle(state.user),
-                subtitle = AccountSettingsText.accountSubtitle(state.user),
-                value = AccountSettingsText.accountNumber(state.user),
-                tint = tint,
-            )
-            RowDivider()
-            ActionRow(title = t("Выйти из аккаунта"), color = Theme.danger, onClick = { confirmLogout = true })
+        is AccountState.SignedIn -> {
+            androidx.compose.runtime.key(currentOwner, state.user.id) {
+                ProfileHeader(account, currentOwner, state.user, tint) { confirmLogout = true }
+            }
         }
         AccountState.ServerOff -> HintCard(R.drawable.ic_cloud_off, t(ApiError.SERVER_SETTINGS_HINT))
         else -> Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
@@ -105,18 +100,18 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
             }
         }
     }
-    if (confirmLogout) {
-        ConfirmDialog(
-            title = t("Выйти из аккаунта?"),
-            message = t("Придётся авторизоваться заново. Музыка и скачанное на телефоне останутся."),
-            confirm = t("Выйти"),
-            onConfirm = {
-                confirmLogout = false
-                scope.launch { account.logout() }
-            },
-            onDismiss = { confirmLogout = false },
-        )
-    }
+    if (confirmLogout) LogoutDialog({ scope.launch { account.logout() } }) { confirmLogout = false }
+}
+
+@Composable
+internal fun LogoutDialog(logout: () -> Unit, close: () -> Unit) {
+    ConfirmDialog(
+        title = t("Выйти из аккаунта?"),
+        message = t("Придётся авторизоваться заново. Музыка и скачанное на телефоне останутся."),
+        confirm = t("Выйти"),
+        onConfirm = { close(); logout() },
+        onDismiss = close,
+    )
 }
 
 /** Вход листом: тот же экран, что у ворот. Закрывается кнопкой, «Назад» или сам — когда вход сделан. */

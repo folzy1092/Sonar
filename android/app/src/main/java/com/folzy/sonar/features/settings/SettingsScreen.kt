@@ -9,6 +9,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalFocusManager
 import com.folzy.sonar.features.library.LibrarySearchField
+import kotlinx.coroutines.launch
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.features.update.UpdatesLinkRow
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
@@ -64,12 +66,17 @@ import com.folzy.sonar.ui.theme.Theme
 /** The root is a directory, not an ever-growing form. Every row goes through the normal NavStacks. */
 @Composable
 fun SettingsScreen(
-    open: (SettingsEntry) -> Unit, openIcon: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier, toTopRequests: Int = 0,
+    open: (SettingsEntry, Int) -> Unit, openIcon: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier, toTopRequests: Int = 0,
 ) {
     val account = SonarApp.account
     val state by account.state.collectAsState()
     var signIn by remember { mutableStateOf(false) }
     var showEqCatalog by rememberSaveable { mutableStateOf(false) }
+    val owner by account.ownerGeneration.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var requestLogout by remember(owner) { mutableStateOf(false) }
+    var editProfile by remember(owner) { mutableStateOf(false) }
+    var showEqualizer by remember(owner) { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
@@ -82,7 +89,7 @@ fun SettingsScreen(
             list.scrollToItem(0)
         }
     }
-    val go: (SettingsEntry) -> Unit = { focus.clearFocus(); open(it) }
+    val go: (SettingsEntry) -> Unit = { focus.clearFocus(); open(it, 0) }
     Box(modifier.fillMaxSize()) {
         ProfileBackdrop(Modifier.align(Alignment.TopStart))
         SettingsList(contentPadding, state = list) {
@@ -102,23 +109,37 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                val hits = SettingsEntry.find(query) { t(it) }
+                val hits = SettingsEntry.search(query, { t(it) }, Int.MAX_VALUE)
+                    .filter { state is AccountState.SignedIn || (!it.profile && it.label != "Синхронизация") }.take(12)
                 if (hits.isEmpty()) item { HintCard(R.drawable.ic_search, t("Ничего не найдено")) }
-                items(hits.size, key = { hits[it].name }) { index ->
-                    val pane = hits[index]
-                    val label = SettingsEntry.matchTitle(pane, query) { t(it) }
-                    val trail = if (label == pane.title) t(pane.group) else t(pane.group) + " › " + t(pane.title)
-                    SettingsCard { LinkRow(pane.icon, t(label), trail, {
+                items(hits.size, key = { hits[it].pane.name + ":" + hits[it].context + ":" + hits[it].label }) { index ->
+                    val hit = hits[index]
+                    val (pane, label) = hit
+                    val trail = if (hit.profile) t(pane.group) + " › " + t(hit.context)
+                        else if (label == pane.title) t(pane.group) else t(pane.group) + " › " + t(pane.title) +
+                        if (hit.context.isBlank()) "" else " › " + t(hit.context)
+                    SettingsCard { SearchLinkRow(pane.icon, t(label), trail, query) {
+                        focus.clearFocus()
                         when {
-                            pane == SettingsEntry.Look && label == "Значок приложения" -> { focus.clearFocus(); openIcon() }
-                            pane == SettingsEntry.Community && label != pane.title -> { focus.clearFocus(); showEqCatalog = true }
-                            else -> go(pane)
+                            hit.profile -> editProfile = true
+                            pane == SettingsEntry.Audio && label in listOf("Эквалайзер", "Наушники", "Модель наушников", "AutoEQ") -> showEqualizer = true
+                            pane == SettingsEntry.Look && label == "Значок приложения" -> openIcon()
+                            pane == SettingsEntry.Community && label != pane.title -> showEqCatalog = true
+                            else -> open(pane, hit.section)
                         }
-                    }) }
+                    } }
                 }
             }
         }
     }
+    if (editProfile) key(owner) {
+        val user = (state as? AccountState.SignedIn)?.user
+        val fields by SonarApp.profileLook.values.collectAsState()
+        if (user != null) ProfileEditor(user, owner, fields, close = { editProfile = false },
+            logout = { editProfile = false; requestLogout = true })
+    }
+    if (requestLogout) LogoutDialog({ scope.launch { account.logout() } }) { requestLogout = false }
+    if (showEqualizer) EqualizerSheet(onDismiss = { showEqualizer = false })
     if (showEqCatalog) CommunityEqScreen(onDismiss = { showEqCatalog = false })
     if (signIn) SignInDialog(account) { signIn = false }
 }
@@ -172,13 +193,13 @@ internal fun SettingsList(padding: PaddingValues, modifier: Modifier = Modifier,
 }
 
 @Composable
-fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifier, appIcon: () -> Unit, openMini: () -> Unit) {
+fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifier, appIcon: () -> Unit, openMini: () -> Unit, section: Int = 0) {
     val account = SonarApp.account
     val state by account.state.collectAsState()
     val generation by account.ownerGeneration.collectAsState()
     var signIn by remember { mutableStateOf(false) }
     var communityEq by rememberSaveable { mutableStateOf(false) }
-    SettingsList(padding, modifier) {
+    SettingsList(padding, modifier, rememberLazyListState(initialFirstVisibleItemIndex = section)) {
         when (pane) {
             SettingsEntry.Security -> item {
                 val signed = state as? AccountState.SignedIn
@@ -190,6 +211,9 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
             }
             SettingsEntry.Look -> {
                 item { LookThemeRows() }
+                item { LookColorRows() }
+                item { SettingsCard { StylePicker(initiallyOpen = section == 2) } }
+                item { LookBackgroundRows() }
                 item { SettingsSection(title = t("Прозрачность")) { PlayerMaterialRow() } }
                 item { SettingsSection(title = null) {
                     LookCornerRow()
@@ -212,31 +236,12 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
             }
             SettingsEntry.Audio -> {
                 item { QualitySettings() }
+                item { SourceRoutingRows() }
                 item { TransitionSection() }
                 item { SoundSection() }
+                item { InterruptionRows() }
             }
-            SettingsEntry.PlayerView -> item {
-                SettingsSection(title = t("Вид плеера")) {
-                    val context = LocalContext.current
-                    PlayerMaterialRow()
-                    RowDivider()
-                    ToggleRow(
-                        icon = R.drawable.ic_wave_line,
-                        title = t("Волна на полосе перемотки"),
-                        subtitle = t("Показывать пики звука для локальных файлов. Без анализа останется обычная полоса."),
-                        checked = WaveformSetting.rememberIsOn(),
-                        onChange = { WaveformSetting.set(context, it) },
-                    )
-                    RowDivider()
-                    ToggleRow(
-                        icon = R.drawable.ic_moon,
-                        title = t("Таймер сна в плеере"),
-                        subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
-                        checked = SleepButtonSetting.rememberIsOn(),
-                        onChange = { SleepButtonSetting.set(context, it) },
-                    )
-                }
-            }
+            SettingsEntry.PlayerView -> playerLookRows()
             SettingsEntry.Queue -> {
                 item { SettingsSection(title = null) { RestoreModeRow() } }
                 item { QueueAppearanceOptions() }
@@ -251,15 +256,23 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
             SettingsEntry.General -> {
                 item { NetworkSection() }
                 item { InterfaceLanguage() }
+                item { AdditionPosition() }
                 item { HapticsOption() }
                 item { NotificationsSection() }
                 item { SettingsProfileSection() }
-                if (state is AccountState.SignedIn) item { AccountSync() }
+                item {
+                    if (state is AccountState.SignedIn) AccountSync()
+                    else AccountCard(account, state, onSignIn = { signIn = true })
+                }
                 item { ReportLogSection() }
             }
             SettingsEntry.Gestures -> {
                 item { CoverSwipeOptions() }
+                item { MiniSwipeOptions() }
+                item { CoverMultiTapOptions() }
                 item { ChromeOptions(SettingsEntry.Gestures) }
+                item { LibrarySwipeOptions() }
+                item { QueueSwipeOptions() }
             }
             SettingsEntry.Tabs -> {
                 item { TabLookRows() }
@@ -278,7 +291,7 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
 }
 
 @Composable
-private fun PlayerMaterialRow() {
+internal fun PlayerMaterialRow() {
     val context = LocalContext.current
     val settings = PlayerSurfacePreferences.observe()
     InfoRow(R.drawable.ic_palette, t("player-surface::Материал интерфейса и плеера"),
@@ -335,6 +348,8 @@ private fun RestoreModeRow() {
 @Composable
 private fun NotificationsSection() {
     val context = LocalContext.current
+    val privacy = SonarApp.privacy
+    val values by privacy.values.collectAsState()
     var on by remember { mutableStateOf(ReleaseNotifier.isEnabled(context)) }
     SettingsSection(title = t("Уведомления")) {
         ToggleRow(
@@ -346,6 +361,20 @@ private fun NotificationsSection() {
                 on = it
                 ReleaseNotifier.setEnabled(context, it)
             },
+        )
+        ToggleRow(
+            icon = R.drawable.ic_bell,
+            title = t("Сообщения в Telegram, когда Sonar закрыт"),
+            subtitle = t("Бот пришлёт начало сообщения друга. Выключи, и останутся только сообщения в самом Sonar."),
+            checked = PrivacyKey.notificationEnabled(values[PrivacyKey.NOTIFY_MESSAGES]),
+            onChange = { privacy.setNotification(PrivacyKey.NOTIFY_MESSAGES, it) },
+        )
+        ToggleRow(
+            icon = R.drawable.ic_bell,
+            title = t("Реакции друзей на твой трек"),
+            subtitle = t("Тост в Sonar, а когда Sonar закрыт, сообщение бота в Telegram."),
+            checked = PrivacyKey.notificationEnabled(values[PrivacyKey.NOTIFY_REACTIONS]),
+            onChange = { privacy.setNotification(PrivacyKey.NOTIFY_REACTIONS, it) },
         )
     }
 }

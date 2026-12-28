@@ -12,9 +12,6 @@ import com.folzy.sonar.core.storage.rowLimit
 enum class AddOutcome { Added, Removed, AlreadyIn, Multiple, Full, Changed }
 
 object AddToPlaylistLogic {
-    /** Куда встаёт трек — `general.add_position` iPhone; настроек на Android пока нет, поэтому по умолчанию — в начало. */
-    private const val ADD_AT_START = true
-
     fun reason(playlist: SonarPlaylist, track: Track, limited: Boolean): AddOutcome? {
         val copies = playlist.tracks.count { it.ref == track.ref }
         return when {
@@ -24,7 +21,7 @@ object AddToPlaylistLogic {
         }
     }
 
-    fun tap(store: PlaylistStore, playlistId: String, track: Track, expected: SonarPlaylist? = null): AddOutcome {
+    fun tap(store: PlaylistStore, playlistId: String, track: Track, expected: SonarPlaylist? = null, atStart: Boolean = true): AddOutcome {
         val list = store.playlist(playlistId) ?: return AddOutcome.Changed
         if (expected != null && list != expected) return AddOutcome.Changed
         reason(list, track, store.limited())?.let { return it }
@@ -34,7 +31,7 @@ object AddToPlaylistLogic {
             val removed = store.removeChecked(listOf(PlaylistSpot(at, list.tracks[at])), playlistId, selection)
             return if (removed.isEmpty()) AddOutcome.Changed else AddOutcome.Removed
         }
-        if (store.add(listOf(track), playlistId, ADD_AT_START, list) > 0) return AddOutcome.Added
+        if (store.add(listOf(track), playlistId, atStart, list) > 0) return AddOutcome.Added
         return reason(list, track, store.limited()) ?: AddOutcome.Changed
     }
 

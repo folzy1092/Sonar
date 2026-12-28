@@ -81,6 +81,12 @@ object PrivacyKey {
      * Менять в обоих местах: ПК (`settings.svelte.ts`), iPhone (`SettingsDefaults+System.swift`), Android.
      */
     const val IMPROVE_MIX = "privacy.improve_mix"
+    const val NOTIFY_MESSAGES = "notify.messages"
+    const val NOTIFY_REACTIONS = "notify.reactions"
+    val notifications = setOf(NOTIFY_MESSAGES, NOTIFY_REACTIONS)
+
+    fun notificationEnabled(raw: JsonElement?): Boolean =
+        (raw as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: true
 
     /** Строка выбора «кому». `title` и `hint` — ключи перевода (`t(...)`). */
     data class Row(
@@ -124,8 +130,8 @@ object PrivacyKey {
         (rows + presence + social).forEach { add(it.key) }
     }
 
-    /** Все ключи, которые телефон хранит и синхронизирует: выбор «кому», список скрытых плейлистов и «помогать улучшать Mix». */
-    val stored: Set<String> = all + HIDDEN_PLAYLISTS + IMPROVE_MIX
+    /** Все ключи, которые телефон хранит и синхронизирует: выбор «кому», список скрытых плейлистов, улучшение Mix и уведомления. */
+    val stored: Set<String> = all + HIDDEN_PLAYLISTS + IMPROVE_MIX + notifications
 
     /**
      * Подходит ли значение ключу: у `hidden_playlists` — массив, у `improve_mix` — настоящее true / false (не строка), у остальных —
@@ -133,7 +139,7 @@ object PrivacyKey {
      */
     fun accepts(key: String, value: JsonElement): Boolean = when (key) {
         HIDDEN_PLAYLISTS -> value is JsonArray
-        IMPROVE_MIX -> value is JsonPrimitive && value !is JsonNull && !value.isString && value.booleanOrNull != null
+        IMPROVE_MIX, in notifications -> value is JsonPrimitive && value !is JsonNull && !value.isString && value.booleanOrNull != null
         in all -> value is JsonPrimitive && value !is JsonNull
         else -> false
     }
@@ -223,6 +229,11 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
 
     /** «Помогать улучшать Sonar Mix и сведение»: выключили — сводка для обучения стирается (`TelemetryLive` следит за значением). */
     fun improveMix(): Boolean = PrivacyKey.improveMix(flow.value[PrivacyKey.IMPROVE_MIX])
+
+    fun setNotification(key: String, on: Boolean) {
+        require(key in PrivacyKey.notifications)
+        put(key, JsonPrimitive(on))
+    }
 
     fun setImproveMix(on: Boolean) {
         put(PrivacyKey.IMPROVE_MIX, JsonPrimitive(on))

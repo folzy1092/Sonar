@@ -1,6 +1,9 @@
 package com.folzy.sonar.features.player
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.folzy.sonar.ui.theme.LocalMobileLook
+import com.folzy.sonar.ui.theme.MobileLook
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -154,7 +157,6 @@ private fun ControlButton(
 /** ⏯: белый круг 72 с чёрным значком (на светлой теме — серая подложка и тёмный значок), как на iPhone. */
 @Composable
 private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit, room: RoomControls?) {
-    val light = Theme.tokens.light
     val description = room?.toggleLabel ?: if (isPlaying) t("Пауза") else t("Играть")
     val enabled = room?.canToggle ?: true
     Box(
@@ -162,15 +164,29 @@ private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit, room: 
             .size(side)
             .alpha(if (enabled) 1f else 0.4f)
             .pressable(scale = 0.92f, enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = description }
-            .background(if (light) Color.Black.copy(alpha = LIGHT_PLATE_ALPHA) else Color.White, CircleShape),
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
+        PlayerPlayGlyph(isPlaying, side, PlayIcon)
+    }
+}
+
+@Composable
+internal fun PlayerPlayGlyph(isPlaying: Boolean, side: Dp, icon: Dp) {
+    val light = Theme.tokens.light
+    val style = LocalMobileLook.current.text(MobileLook.PLAY)
+    val shape = if (style == "square") RoundedCornerShape(side * .25f) else CircleShape
+    val fill = when {
+        style == "clean" -> Color.Transparent
+        light -> Color.Black.copy(alpha = LIGHT_PLATE_ALPHA)
+        else -> Color.White
+    }
+    Box(Modifier.size(side).background(fill, shape), contentAlignment = Alignment.Center) {
         Icon(
             painterResource(if (isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill),
             contentDescription = null,
-            tint = if (light) Theme.text else PlayInkDark,
-            modifier = Modifier.size(PlayIcon),
+            tint = if (light || style == "clean") Theme.text else PlayInkDark,
+            modifier = Modifier.size(icon),
         )
     }
 }

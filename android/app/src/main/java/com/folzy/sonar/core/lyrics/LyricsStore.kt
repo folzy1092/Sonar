@@ -99,6 +99,7 @@ class LyricsStore(
     private val pinned: LyricsCache? = null,
     private val accountID: () -> String? = { null },
     private val readDrift: (String) -> LyricsDrift? = { null },
+    internal val displayRules: suspend () -> LyricsRuleSet = { LyricsRuleSet() },
     private val writeDrift: (String, LyricsDrift?) -> Unit = { _, _ -> },
 ) {
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)

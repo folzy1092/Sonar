@@ -38,6 +38,10 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.folzy.sonar.features.onboarding.onboardingTip
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +103,7 @@ fun BottomChrome(
     onMiniTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
     nested: Boolean = false,
+    onMiniGesture: ((String) -> Boolean)? = null,
 ) {
     val look = LocalMobileLook.current
     val style = look.text(MobileLook.TAB)
@@ -125,12 +130,8 @@ fun BottomChrome(
         fun cellX(position: Float) = origin + cell * (position + 0.5f)
 
         // панель вкладок ⇄ круг текущей вкладки (барная высота равна кругу — вертикаль не меняется)
-        val top = when (style) { "standard" -> 0f; else -> barH / 2 }
-        val bottom = if (style == "standard" || style == "rounded") 0f else barH / 2
-        val topRadius = lerp(top, r, collapse).dp
-        val bottomRadius = lerp(bottom, r, collapse).dp
         BarSurface(Modifier.placed(lerp(w / 2, leftX, collapse), rowY, lerp(barW, circle, collapse), barH),
-            RoundedCornerShape(topStart = topRadius, topEnd = topRadius, bottomStart = bottomRadius, bottomEnd = bottomRadius), adapted)
+            tabShape(style, barH, collapse), adapted)
 
         // подсветка выбранной вкладки — едет за выбором
         Box(
@@ -202,6 +203,7 @@ fun BottomChrome(
                         height = lerp(ChromeLayout.MINI_HEIGHT, circle, collapse),
                     )
                     // подсказка первого запуска «Плеер» (как `.onboardingTip("player")` на iPhone)
+                    .then(miniGestureModifier(mini, onMiniGesture))
                     .onboardingTip("player")
                     .zIndex(3f),
             )
@@ -272,6 +274,41 @@ private fun TabButton(
         )
         if (showTitle) Text(title, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = if (selected) Theme.text else Theme.textSecondary, modifier = Modifier.clearAndSetSemantics { })
+        }
+    }
+}
+
+private fun tabShape(style: String, height: Float, collapse: Float): Shape {
+    val r = height / 2
+    val top = lerp(if (style == "standard") 0f else r, r, collapse).dp
+    val bottom = lerp(if (style == "standard" || style == "rounded") 0f else r, r, collapse).dp
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+}
+
+/** Тот же материал, ширина, углы и набор вкладок без второго интерактивного меню. */
+@Composable
+internal fun TabStylePreview() {
+    val look = LocalMobileLook.current
+    val style = look.text(MobileLook.TAB)
+    val titles = style == "standard" || style == "rounded"
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp).height(92.dp)
+        .background(Theme.surface0, RoundedCornerShape(18.dp)).clearAndSetSemantics { hideFromAccessibility() },
+        contentAlignment = Alignment.BottomCenter) {
+        val width = MobileLook.width(style, maxWidth.value * 2, ChromeLayout.EDGE, Tab.entries.size) / 2
+        val height = ChromeLayout.BAR_HEIGHT / 2
+        Box(Modifier.padding(bottom = if (titles) 0.dp else 8.dp).width(width.dp).height(height.dp)) {
+            BarSurface(Modifier.fillMaxSize(), tabShape(style, height, 0f), look.flag(MobileLook.ADAPT))
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                for (tab in Tab.entries) {
+                    val active = tab == Tab.home
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(painterResource(if (active) tab.iconFill else tab.icon), null,
+                            tint = if (active) Theme.text else Theme.textSecondary, modifier = Modifier.size(14.dp))
+                        if (titles) Box(Modifier.padding(top = 2.dp).size(18.dp, 3.dp)
+                            .background(Theme.textSecondary, RoundedCornerShape(50)))
+                    }
+                }
+            }
         }
     }
 }

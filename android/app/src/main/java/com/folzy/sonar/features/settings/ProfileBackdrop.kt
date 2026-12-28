@@ -51,7 +51,9 @@ fun profileTint(): Color? {
 fun ProfileBackdrop(modifier: Modifier = Modifier) {
     val values by SonarApp.profileLook.values.collectAsState()
     val raw = values[ProfileLookKey.BACKGROUND]
-    val image by produceState<Bitmap?>(null, raw) { value = withContext(Dispatchers.Default) { decode(raw) } }
+    val image by androidx.compose.runtime.key(raw) {
+        produceState<Bitmap?>(null) { value = withContext(Dispatchers.Default) { decodeProfileImage(raw) } }
+    }
     val bitmap = image ?: return
     val shade = if (Theme.tokens.light) LIGHT_SHADE else DARK_SHADE
     Box(
@@ -79,12 +81,12 @@ fun ProfileBackdrop(modifier: Modifier = Modifier) {
 }
 
 /** Картинка из data URL, уменьшенная до ~1200 px по длинной стороне (WebP читается); не картинка — `null`. */
-private fun decode(dataUrl: String?): Bitmap? {
+internal fun decodeProfileImage(dataUrl: String?, maxSide: Int = MAX_SIDE): Bitmap? {
     val bytes = ProfileLook.imageBytes(dataUrl) ?: return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    if (bounds.outWidth !in 1..16000 || bounds.outHeight !in 1..16000) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
