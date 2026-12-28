@@ -59,7 +59,10 @@ impl Store {
     let tx = self.db.transaction()?;
     let mut rev: i64 = tx.query_row(HUB_REV, [], |r| r.get(0))?;
     let mut applied = Vec::with_capacity(ops.len());
+    // часы устройства могут спешить: время из будущего не должно закрыть настройку остальным (так же на сервере)
+    let now = super::now_ms();
     for o in ops {
+      let client_ts = o.client_ts.min(now);
       let fresh = tx.execute("INSERT OR IGNORE INTO hub_ops (op_id) VALUES (?1)", [&o.op_id])? == 1;
       if fresh {
         let previous: Option<(i64, bool)> = tx.query_row(
@@ -67,7 +70,7 @@ impl Store {
           params![o.kind, o.key], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         let older = previous.is_some_and(|(ts, removed)| {
-          (o.kind == "setting" && ts > o.client_ts) || (o.kind == "playlist_item" && o.move_only && removed)
+          (o.kind == "setting" && client_ts < ts && ts <= now) || (o.kind == "playlist_item" && o.move_only && removed)
         });
         rev = rev.checked_add(1).ok_or_else(|| anyhow::anyhow!("исчерпаны ревизии хаба"))?;
         if older {
@@ -78,7 +81,7 @@ impl Store {
           tx.execute(
             "INSERT INTO hub_rows (kind, key, value_json, rev, client_ts) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(kind, key) DO UPDATE SET value_json = ?3, rev = ?4, client_ts = ?5",
-            params![o.kind, o.key, value, rev, o.client_ts],
+            params![o.kind, o.key, value, rev, client_ts],
           )?;
         }
       }
@@ -178,6 +181,20 @@ mod tests {
     s.hub_push(&[op("l1", "like", "sc:1", Some(json!({})), 200), op("l2", "like", "sc:1", None, 100)]).unwrap();
     let likes: Vec<_> = s.hub_pull(0, ALL).unwrap().changes.into_iter().filter(|c| c.kind == "like").collect();
     assert_eq!(likes[0].value, None);
+  }
+
+  #[test]
+  fn device_with_clock_ahead_does_not_lock_the_setting() {
+    let mut s = Store::memory().unwrap();
+    let now = crate::store::now_ms();
+    let ahead = now + 30 * 24 * 3_600_000;
+    s.hub_push(&[op("ahead", "setting", "theme", Some(json!("dark")), ahead)]).unwrap();
+    s.hub_push(&[op("next", "setting", "theme", Some(json!("light")), crate::store::now_ms())]).unwrap();
+    assert_eq!(s.hub_pull(0, ALL).unwrap().changes[0].value, Some(json!("light")), "следующая правка проходит");
+    // строка со временем из будущего могла остаться с прошлых версий
+    s.db.execute("UPDATE hub_rows SET client_ts = ?1", [ahead]).unwrap();
+    s.hub_push(&[op("later", "setting", "theme", Some(json!("system")), crate::store::now_ms())]).unwrap();
+    assert_eq!(s.hub_pull(0, ALL).unwrap().changes[0].value, Some(json!("system")));
   }
 
   #[test]
