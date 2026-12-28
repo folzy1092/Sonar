@@ -43,6 +43,7 @@ import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.FallbackGate
 import com.folzy.sonar.core.providers.GVideo
 import com.folzy.sonar.core.rooms.Room
 import com.folzy.sonar.core.rooms.RoomOverlap
@@ -1583,8 +1584,11 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Трек не открылся: пропустить на следующий; если все подряд не играют — остановиться. */
-    private fun failCurrent(cause: Throwable) {
+    /**
+     * Трек не открылся: пропустить на следующий; если все подряд не играют — остановиться. Пропала связь — остаёмся на
+     * нём с той же секунды ([positionMs]): следующие без сети тоже не откроются.
+     */
+    private fun failCurrent(cause: Throwable, positionMs: Long = snapshotPositionMs()) {
         if (!refreshPlaylist(allowFinish = false)) return
         shared?.let { finishShared(it.result, false); return }
         failures += 1
@@ -1592,6 +1596,11 @@ class PlaybackService : MediaLibraryService() {
         val track = currentTrack
         // текст бережём до следующего заигравшего трека: при пропуске его покажет приложение, как тост iPhone
         failure = track?.let { TrackFailure(it.title, Service.fromRef(it.ref), cause) }
+        if (FallbackGate.keepsCurrent(cause)) {
+            failures = 0
+            stopAtCurrent(positionMs)
+            return
+        }
         val skipTo = PlaybackPlan.skipAfterFailure(pos, order.size, repeat, failures)
         if (skipTo == null) {
             stopAtCurrent()
@@ -1665,11 +1674,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Сохранить позицию, чтобы при следующем Play открыть текущую строку заново. */
-    private fun stopAtCurrent() {
+    private fun stopAtCurrent(positionMs: Long = snapshotPositionMs()) {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
         resolveJob?.cancel()
-        restoredPositionMs = snapshotPositionMs()
+        restoredPositionMs = positionMs
         loading = false
         pendingLoad.clear()
         exo.stop()
@@ -1916,7 +1925,7 @@ class PlaybackService : MediaLibraryService() {
             if (retry != null) {
                 loadCurrent(autoplay = exo.playWhenReady, newAttempt = retry, startMs = exo.currentPosition)
             } else {
-                failCurrent(error)
+                failCurrent(error, exo.currentPosition)
             }
         }
 

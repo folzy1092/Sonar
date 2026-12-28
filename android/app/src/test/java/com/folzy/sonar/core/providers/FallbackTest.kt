@@ -3,13 +3,16 @@ package com.folzy.sonar.core.providers
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.Lang
 import com.folzy.sonar.core.model.ArtistRef
+import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineException
 import java.io.File
+import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.SocketException
 import java.net.UnknownHostException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -122,6 +125,30 @@ class FallbackTest {
         assertTrue(FallbackGate.isNetwork(UnknownHostException("x")))
         assertTrue(FallbackGate.isNetwork(InterruptedIOException("timeout")))
         assertFalse(FallbackGate.isNetwork(Unplayable(FallbackReason.Failed, "нет")))
+    }
+
+    @Test
+    fun lostConnectionKeepsTheTrackEvenInsidePlayerError() {
+        assertTrue(FallbackGate.keepsCurrent(UnknownHostException("x")))
+        assertTrue(FallbackGate.keepsCurrent(InterruptedIOException("timeout")))
+        // так сетевую причину отдаёт ExoPlayer: PlaybackException → HttpDataSourceException → SocketException
+        assertTrue(FallbackGate.keepsCurrent(IllegalStateException(IOException(SocketException("reset")))))
+    }
+
+    @Test
+    fun brokenTrackAndOfflineModeStillSkip() {
+        assertFalse(FallbackGate.keepsCurrent(Unplayable(FallbackReason.Failed, "нет")))
+        assertFalse(FallbackGate.keepsCurrent(ServiceError("HTTP 404")))
+        assertFalse(FallbackGate.keepsCurrent(IllegalStateException(IOException("Response code: 403"))))
+        // офлайн-режим: трека нет на телефоне — идём к следующему скачанному
+        assertFalse(FallbackGate.keepsCurrent(OfflineException()))
+    }
+
+    @Test
+    fun loopedCausesDoNotHang() {
+        val outer = IOException("a")
+        outer.initCause(IOException("b", outer))
+        assertFalse(FallbackGate.keepsCurrent(outer))
     }
 
     // Тост и плашка
