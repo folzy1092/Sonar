@@ -3090,6 +3090,7 @@ extension I18n {
         "Теперь вы друзья": "Jesteście teraz znajomymi",
         "Тепло": "Ciepło",
         "Тест Free": "Test Free",
+        "Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.": "Test Free pozwala na 500 ulubionych utworów. Zwolnij miejsce lub wyłącz test.",
         "Тестировать как бесплатный пользователь": "Testuj jako darmowy użytkownik",
         "Тип ползунка": "Typ suwaka",
         "Тихая волна звука на дне экрана, за текстом": "Cicha fala dźwięku na dole ekranu, za tekstem",

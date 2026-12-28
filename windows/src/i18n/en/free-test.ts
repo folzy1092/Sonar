@@ -1,6 +1,7 @@
 // Английский словарь (free-test): режим «Тестировать как бесплатный пользователь» и основание доступа
 // (`lib/access.ts`, `pages/settings/AccessCard.svelte`, `app/FreeTestChip.svelte`). Ключ — русская строка интерфейса.
 export default {
+  "Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.": "Free test mode allows 500 favorite tracks. Remove some favorites or turn off the test.",
   "Оплаченная подписка": "Paid subscription",
   "Место в подписке": "Seat in a subscription",
   "Режим тестирования Free": "Free test mode",

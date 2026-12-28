@@ -145,6 +145,7 @@
 
   async function like() {
     const k = await library.likeAll(tracks)
+    if (k === null) return
     toast.show(k ? t('Добавлено в Любимые: {tracks}', { tracks: tracksText(k) }) : t('Все треки уже в Любимых'))
   }
 

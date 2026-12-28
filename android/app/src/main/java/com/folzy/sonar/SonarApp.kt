@@ -202,7 +202,10 @@ class SonarApp : Application() {
             legacy = PrefsLegacyLikes(getSharedPreferences(PrefsLegacyLikes.PREFS_NAME, Context.MODE_PRIVATE)),
             backup = FileLibraryBackup(File(filesDir, LibraryDB.BACKUP_FILE_NAME)),
             log = log,
-        )
+        ).also {
+            it.testingFree = { FreeTestMode.activeFor((accountStore.state.value as? AccountState.SignedIn)?.user?.id) }
+            it.likesFull = { showToast(t("Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.")) }
+        }
     }
 
     /**

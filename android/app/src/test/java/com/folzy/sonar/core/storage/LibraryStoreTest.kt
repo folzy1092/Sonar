@@ -74,6 +74,29 @@ class LibraryStoreTest {
     private fun LibraryStore.refs(): List<String> = liked.value.map { it.ref }
 
     @Test
+    fun freeLikesLimitIsIndependentOfRestoreAndKeepsExistingTracks() {
+        val s = store()
+        var refusals = 0
+        s.likesFull = { refusals++ }
+        val seed = (1..499).map { track(it.toString()) }
+        assertEquals(499, s.addLikes(seed + seed))
+        s.testingFree = { true }
+        assertEquals(null, s.addLikes(listOf(track("a"), track("b"))))
+        assertEquals(1, s.addLikes(listOf(track("a"), track("a"))))
+        assertFalse(s.toggleLike(track("b")))
+        assertEquals(2, refusals)
+        val removed = s.removeLikedAt(listOf(PlaylistSpot(0, track("a"))))
+        assertTrue(s.toggleLike(track("b")))
+        assertEquals(1, s.restoreLiked(removed))
+        assertFalse(s.toggleLike(track("c")))
+        assertEquals(501, s.refs().size)
+        assertFalse(s.toggleLike(track("a")))
+        assertTrue(s.isLiked(track("b")))
+        s.testingFree = { false }
+        assertTrue(s.toggleLike(track("c")))
+    }
+
+    @Test
     fun newLikesGoOnTop() {
         val s = store()
         s.toggleLike(track("1"))

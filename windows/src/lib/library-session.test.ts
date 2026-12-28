@@ -25,7 +25,7 @@ vi.mock('./settings.svelte', () => ({ settings: { loaded: true, get: (key: strin
 vi.mock('./i18n.svelte', () => ({ t: (text: string) => text }))
 vi.mock('./format', () => ({ tracksText: String }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
-vi.mock('./my-subscription.svelte', () => ({ mySubscription: () => ({ unlimited: true }), myQuotasOn: () => io.quota }))
+vi.mock('./my-subscription.svelte', () => ({ mySubscription: () => ({ unlimited: true }), myQuotasOn: () => io.quota, testFreeOn: () => false }))
 vi.mock('./free-test.svelte', () => ({ freeTest: { sync: vi.fn() } }))
 vi.mock('./share', () => ({ clearShareCodes: vi.fn() }))
 vi.mock('./downloads.svelte', () => ({ downloads: { fillLiked: io.fillLiked } }))

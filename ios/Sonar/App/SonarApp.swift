@@ -14,6 +14,8 @@ struct SonarApp: App {
         OfflineMode.bootstrap()
         // Do not create the ordinary playback graph, remote commands or background services in the laboratory.
         guard !outputLab else { return }
+        LibraryStore.shared.testingFree = { SonarDeep.testFreeOn }
+        LibraryStore.shared.likesFull = { DeepAccess.shared.refuse(t("Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.")) }
         // статистика запусков и сбоев (system.reliability_consent, по умолчанию выкл.): наблюдение начинается сразу после журнала
         LaunchTelemetryLive.shared.start()
         // дистанционное отключение функций (сведение; Core/RemoteFlags): сохранённое — сразу, запрос — раз в 30 минут и только онлайн

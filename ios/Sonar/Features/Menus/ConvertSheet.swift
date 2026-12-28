@@ -92,9 +92,9 @@ struct ConvertSheet: View {
                 }
                 .disabled(result.found.isEmpty)
                 CircleButton(icon: .heart, label: "Добавить найденное в Любимые") {
-                    let new = result.found.filter { !library.isLiked($0) }
-                    for track in new.reversed() { library.toggleLike(track) }
-                    router.say("В Любимые: " + tracksCount(new.count))
+                    if let count = library.addLikes(result.found) {
+                        router.say("В Любимые: " + tracksCount(count))
+                    }
                 }
                 .disabled(result.found.isEmpty)
             }

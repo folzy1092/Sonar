@@ -17,6 +17,7 @@ const deps = vi.hoisted(() => ({
     }),
     importPreview: vi.fn(async (_source: string, tracks: unknown[]) => ({ stamp: 'new', playlist: null, added: tracks.map((_, i) => i) })),
     importCreate: vi.fn(async (name: string, _source: string, _tracks: unknown[]) => ({ id: 'imp', name })),
+    setLike: vi.fn(async () => {}),
     playlists: vi.fn(async () => [] as unknown[]),
   },
   toast: { show: vi.fn() },
@@ -34,7 +35,7 @@ vi.mock('./api', () => ({
   onImportProgress: () => ({ ready: Promise.resolve(), off: () => {} }),
 }))
 vi.mock('./toast.svelte', () => ({ toast: deps.toast }))
-vi.mock('./downloads.svelte', () => ({ downloads: {} }))
+vi.mock('./downloads.svelte', () => ({ downloads: { fillLiked: vi.fn() } }))
 vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
 
 const { freeTest } = await import('./free-test.svelte')
@@ -58,6 +59,9 @@ beforeEach(() => {
   deps.api.importLink.mockClear()
   deps.account.user = null
   library.playlists = []
+  library.liked = new Set()
+  library.ready = true
+  deps.api.setLike.mockClear()
   deps.toast.show.mockClear()
   deps.api.createPlaylist.mockClear()
   deps.api.importPreview.mockClear()
@@ -220,4 +224,30 @@ describe('действия реально закрыты, данные целы'
     expect(gatedReverb(saved.reverbOn, my.mySubscription())).toBe(true)
     expect(gatedSpace(saved.space, my.mySubscription())).toBe(8)
   })
+})
+
+it('SVC-02, T14. Любимые в Тесте Free независимы от альбомов, исполнителей и списков', async () => {
+  const track = (n: number) => ({ref:'sc:' + n}) as import('./api').Track
+  login('dev', DEV_NO_PAY)
+  my.setTestFree(true)
+  library.liked = new Set(['sca:1','scalb:1',...Array.from({length:499}, (_, i) => track(i).ref)])
+  await library.toggleLike(track(499))
+  expect(library.isLiked('sc:499')).toBe(true)
+  await library.toggleLike(track(500))
+  expect(library.isLiked('sc:500')).toBe(false)
+  expect(deps.api.setLike).toHaveBeenCalledTimes(1)
+  expect(deps.toast.show).toHaveBeenCalledWith(expect.stringContaining('500'))
+  await library.toggleLike(track(499))
+  expect(await library.likeAll([track(499),track(500)])).toBeNull()
+  expect(library.isLiked('sc:499')).toBe(false)
+  expect(await library.likeAll([track(499),track(499)])).toBe(1)
+  my.setTestFree(false)
+  await library.toggleLike(track(500))
+  expect(library.isLiked('sc:500')).toBe(true)
+  my.setTestFree(true)
+  await library.toggleLike(track(501))
+  expect(library.isLiked('sc:501')).toBe(false)
+  await library.toggleLike(track(0))
+  expect(library.isLiked('sc:0')).toBe(false)
+  expect(library.isLiked('sc:500')).toBe(true)
 })

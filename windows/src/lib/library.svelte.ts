@@ -6,6 +6,7 @@ import { additionRoom, FREE_ROWS } from './playlist-access'
 import { toast } from './toast.svelte'
 import { downloads } from './downloads.svelte'
 import { t } from './i18n.svelte'
+import { isTrackRef } from './services'
 import { tracksText } from './format'
 import { canCreatePlaylist, FREE_LIMITS } from './subscription'
 import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
@@ -65,9 +66,23 @@ class Library {
     return !!ref && this.liked.has(ref)
   }
 
+  // Только локальный режим проверки. Восстановление и синхронизацию не ограничиваем.
+  private canLike(count: number) {
+    if (!testFreeOn()) return true
+    if (!this.ready) {
+      void this.load()
+      toast.show(t('Загрузка…'))
+      return false
+    }
+    if (this.liked.size + count <= 500 || [...this.liked].filter(isTrackRef).length + count <= 500) return true
+    toast.show(t('Тест Free ограничивает Любимые 500 треками. Освободи место или выключи тест.'))
+    return false
+  }
+
   async toggleLike(item: Likeable) {
     const current = captureLibraryScope()
     const on = !this.liked.has(item.ref)
+    if (on && isTrackRef(item.ref) && !this.canLike(1)) return
     const next = new Set(this.liked)
     if (on) next.add(item.ref)
     else next.delete(item.ref)
@@ -89,6 +104,7 @@ class Library {
     const current = captureLibraryScope()
     const fresh = tracks.filter((x, i) => !this.liked.has(x.ref) && tracks.findIndex((y) => y.ref === x.ref) === i)
     if (!fresh.length) return 0
+    if (!this.canLike(fresh.length)) return null
     const next = new Set(this.liked)
     for (const x of fresh) next.add(x.ref)
     this.liked = next

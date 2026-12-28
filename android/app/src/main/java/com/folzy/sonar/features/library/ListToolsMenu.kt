@@ -171,7 +171,7 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, valid: (() -> Bo
         tracks = tracks,
         core = SonarApp.music,
         isLiked = library::isLiked,
-        onLike = { if (valid?.invoke() != false) library.toggleLike(it) },
+        onLike = { if (valid?.invoke() != false) library.addLikes(it) else null },
         onPlay = { found, via -> if (valid?.invoke() != false) PlayerController.playFromSheet(found, 0, via) },
         onSay = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
         onDismiss = onDismiss,
