@@ -78,3 +78,4 @@ image="$bundle/dmg/Sonar_${version}_${arch}.dmg"
 mv "$temp/Sonar.dmg" "$image"
 printf 'Проверены приложение и образ\n%s\n%s\n' "$app" "$image"
 shasum -a 256 "$image"
+cp "$temp/Sonar.app.tar.gz" Sonar.app.tar.gz
