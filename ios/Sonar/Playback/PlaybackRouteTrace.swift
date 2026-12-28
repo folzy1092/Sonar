@@ -125,13 +125,20 @@ final class PlaybackRouteTrace {
         let tap = mix?.inputParameters.first(where: { $0.audioTapProcessor != nil })?.audioTapProcessor
         let timebase = item.timebase
         let owns = player.currentItem === item
-        fields += [.init("item", key.id), .init("itemBorn", key.created), .init("prepared", key.prepared),
-                   .init("activated", key.activated), .init("serial", wrapper?.traceSerial ?? -1),
-                   .init("native", owns), .init("primary", item === primary), .init("preload", item === preload),
-                   .init("mix", mix.map { identify($0).id } ?? 0), .init("tap", tap.map { identify($0).id } ?? 0),
-                   .init("timebase", timebase.map { identify($0).id } ?? 0),
-                   .init("clockRate", timebase.map { PlaybackFlight.ms(CMTimebaseGetEffectiveRate($0)) } ?? -1),
-                   .init("posMs", PlaybackFlight.ms(item.currentTime().seconds)), .init("status", item.status.rawValue)]
+        fields.append(Field("item", key.id))
+        fields.append(Field("itemBorn", key.created))
+        fields.append(Field("prepared", key.prepared))
+        fields.append(Field("activated", key.activated))
+        fields.append(Field("serial", wrapper?.traceSerial ?? -1))
+        fields.append(Field("native", owns))
+        fields.append(Field("primary", item === primary))
+        fields.append(Field("preload", item === preload))
+        fields.append(Field("mix", mix.map { identify($0).id } ?? 0))
+        fields.append(Field("tap", tap.map { identify($0).id } ?? 0))
+        fields.append(Field("timebase", timebase.map { identify($0).id } ?? 0))
+        fields.append(Field("clockRate", timebase.map { PlaybackFlight.ms(CMTimebaseGetEffectiveRate($0)) } ?? -1))
+        fields.append(Field("posMs", PlaybackFlight.ms(item.currentTime().seconds)))
+        fields.append(Field("status", item.status.rawValue))
         fields += [.init("empty", item.isPlaybackBufferEmpty), .init("keepUp", item.isPlaybackLikelyToKeepUp),
                    .init("ranges", item.loadedTimeRanges.count)]
         if let error = item.error { fields += PlaybackTrace.failure(error) }
@@ -142,13 +149,20 @@ final class PlaybackRouteTrace {
         if let dsp = wrapper?.dsp {
             let sample = dsp.pcmObservation
             let format = dsp.routeFormat
-            fields += [.init("prepares", sample.prepares), .init("unprepares", sample.unprepares),
-                       .init("ageMs", sample.block == 0 ? -1 : PlaybackFlight.ms(now - BlendClock.seconds(ticks: sample.block))),
-                       .init("valid", sample.validBlocks), .init("bad", sample.badBlocks),
-                       .init("badMask", format.badMask), .init("badCode", format.badCode),
-                       .init("tapHz", PlaybackFlight.ms(format.rate / 1000)), .init("tapCh", format.channels),
-                       .init("format", format.id), .init("flags", format.flags), .init("bits", format.bits),
-                       .init("stride", format.stride), .init("maxFrames", format.maxFrames)]
+            fields.append(Field("prepares", sample.prepares))
+            fields.append(Field("unprepares", sample.unprepares))
+            fields.append(Field("ageMs", sample.block == 0 ? -1 : PlaybackFlight.ms(now - BlendClock.seconds(ticks: sample.block))))
+            fields.append(Field("valid", sample.validBlocks))
+            fields.append(Field("bad", sample.badBlocks))
+            fields.append(Field("badMask", format.badMask))
+            fields.append(Field("badCode", format.badCode))
+            fields.append(Field("tapHz", PlaybackFlight.ms(format.rate / 1000)))
+            fields.append(Field("tapCh", format.channels))
+            fields.append(Field("format", format.id))
+            fields.append(Field("flags", format.flags))
+            fields.append(Field("bits", format.bits))
+            fields.append(Field("stride", format.stride))
+            fields.append(Field("maxFrames", format.maxFrames))
         }
         return fields
     }
