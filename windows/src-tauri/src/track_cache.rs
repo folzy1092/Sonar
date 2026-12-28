@@ -420,6 +420,11 @@ impl Writer {
     Some(self)
   }
 
+  /// Записано ровно столько, сколько обещал Content-Length. Длина неизвестна — false.
+  pub fn is_whole(&self) -> bool {
+    self.expect == Some(self.written)
+  }
+
   /// Записано больше предела — дальше качать незачем.
   pub fn over_cap(&self) -> bool {
     self.cap.is_some_and(|c| self.written > c)

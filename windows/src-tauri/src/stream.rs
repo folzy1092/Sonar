@@ -360,7 +360,8 @@ async fn proxy_cached(core: &Core, url: &str, range: Option<&HeaderValue>, track
 }
 
 /// Тело ответа, которое по пути пишется в кэш треков; дошло до конца — файл готов, оборвалось —
-/// недописанный файл удалит `Drop` у `Writer`.
+/// недописанный файл удалит `Drop` у `Writer`. Если длина известна, готово по последнему байту: hyper, отдав
+/// Content-Length, бросает тело и до `tail` не доходит.
 fn tee<E: Send + 'static>(
   body: impl futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
   w: track_cache::Writer,
@@ -371,8 +372,12 @@ fn tee<E: Send + 'static>(
   let body = body.map(move |chunk| {
     match &chunk {
       Ok(b) => {
-        if let Some(w) = w1.lock().unwrap().as_mut() {
-          w.write(b)
+        let mut slot = w1.lock().unwrap();
+        if let Some(w) = slot.as_mut() {
+          w.write(b);
+        }
+        if let Some(whole) = slot.take_if(|w| w.is_whole()) {
+          whole.finish();
         }
       }
       Err(_) => drop(w1.lock().unwrap().take()),

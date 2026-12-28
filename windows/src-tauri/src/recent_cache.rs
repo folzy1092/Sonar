@@ -159,7 +159,13 @@ mod tests {
     assert!(track_cache::is_pinned("sc:2"));
     assert!(track_cache::lookup("sc:2").is_some_and(|h| h.0.starts_with(&pinned)), "теперь в скачанном");
     // Только этот тест задаёт PINNED. Проверяем передачу готового файла до реального /file.
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(offline_alias_range());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(offline_alias_range());
+    {
+      let _lock = crate::offline::tests::FLAG.lock().unwrap_or_else(|p| p.into_inner());
+      crate::offline::set_on(false);
+      rt.block_on(played_preview_is_not_kept());
+    }
     let _ = fs::remove_dir_all(&pinned);
 
     clear();
@@ -188,6 +194,29 @@ mod tests {
     let response = reqwest::Client::new().get(alias).header("Range", "bytes=1-2").send().await.unwrap();
     assert_eq!(response.status(), 206);
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"bc");
+  }
+
+  /// Целый трек ложится в память по мере проигрывания, отрывок — нет: иначе в следующий раз он сыграл бы
+  /// с диска уже как целый трек.
+  async fn played_preview_is_not_kept() {
+    use crate::providers::Source;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = format!("http://{}/a.mp3", listener.local_addr().unwrap());
+    let app = axum::Router::new().route("/a.mp3", axum::routing::get(|| async { "abcdef" }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let core = std::sync::Arc::new(crate::services::Core::new_empty_for_tests());
+    for (r, preview) in [("ym:201", false), ("ym:202", true)] {
+      core.stub_own(r, Source::File { url: cdn.clone(), quality: String::new() }, preview);
+    }
+    keep(vec!["ym:201".into(), "ym:202".into()], 0, vec![]);
+    let port = crate::stream::start(core).await.unwrap();
+    for r in ["ym:201", "ym:202"] {
+      let res = reqwest::Client::new().get(crate::stream::track_url(port, "file", r)).send().await.unwrap();
+      assert_eq!(res.bytes().await.unwrap().as_ref(), b"abcdef", "{r} играет");
+    }
+    assert!(track_cache::lookup("ym:201").is_some(), "целый трек остался");
+    assert!(track_cache::lookup("ym:202").is_none(), "отрывок не остался");
   }
 
 }
