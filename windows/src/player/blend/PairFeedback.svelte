@@ -58,5 +58,4 @@
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
-  .result b { display: block; color: var(--text); }
 </style>
