@@ -140,8 +140,16 @@ function until(target: EventTarget, type: string, signal: AbortSignal): Promise<
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const id = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => (clearTimeout(id), reject(new Cancelled())), { once: true })
+    if (signal.aborted) return reject(new Cancelled())
+    const stop = () => {
+      clearTimeout(id)
+      reject(new Cancelled())
+    }
+    const id = setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', stop, { once: true })
   })
 }
 
@@ -304,7 +312,9 @@ class Session {
     const cut = this.fmt.cutter(this.fmt.first, 0)
     const gen = this.gen
     await this.feed(gen, cut(p.head.subarray(this.fmt.first)))
-    void this.pump(gen, p.reader, p.head.length, cut)
+    // probe уже прочитал хотя бы заголовок. Даже если короткий 206 закончился на нём,
+    // это успешная порция, за следующей идём сразу.
+    void this.pump(gen, p.reader, p.head.length, cut, true)
   }
 
   /** Сломалось — тот же файл ссылкой с той же позиции; MSE для адреса больше не пробуем. */
@@ -390,11 +400,9 @@ class Session {
     await this.remove(evictRange(rangesOf(this.sb.buffered), this.el.currentTime))
   }
 
-  private async pump(gen: number, reader: Reader, pos: number, cut: Cutter) {
+  private async pump(gen: number, reader: Reader, pos: number, cut: Cutter, got = false) {
     this.fetching = true
     let reconnects = 0
-    /** с текущего подключения пришёл хоть байт */
-    let got = false
     // переподключиться с `pos`; бюджет попыток тратится, только пока подряд ничего не приходит
     const reconnect = async (cause: unknown): Promise<boolean> => {
       let error = cause

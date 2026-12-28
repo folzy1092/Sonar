@@ -233,6 +233,26 @@ fn cors(mut r: Response<Body>) -> Response<Body> {
   r
 }
 
+// WebKit отвергает audio/x-flac до декодирования, даже при корректном ответе 206.
+// Исправляем и выдачу старого кэша, не трогая сохранённые файлы.
+fn playback_mime(mime: &str) -> &str {
+  let kind = mime.split_once(';').map_or(mime, |(kind, _)| kind).trim();
+  if kind.eq_ignore_ascii_case("audio/x-flac") { "audio/flac" } else { mime }
+}
+
+fn media_headers(status: u16, source: &reqwest::header::HeaderMap) -> axum::http::response::Builder {
+  let mut res = Response::builder().status(status);
+  for h in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
+    if let Some(v) = source.get(h.as_str()) {
+      let bytes = if h == header::CONTENT_TYPE {
+        v.to_str().map(|s| playback_mime(s).as_bytes()).unwrap_or_else(|_| v.as_bytes())
+      } else { v.as_bytes() };
+      res = res.header(h, bytes);
+    }
+  }
+  res
+}
+
 /// Проксирует ответ CDN: статус, нужные заголовки и тело потоком.
 async fn proxy(core: &Core, url: &str, range: Option<&HeaderValue>) -> Result<Response<Body>, reqwest::Error> {
   let mut req = core.http().get(url).header("User-Agent", UA);
@@ -240,12 +260,7 @@ async fn proxy(core: &Core, url: &str, range: Option<&HeaderValue>) -> Result<Re
     req = req.header(header::RANGE, r.as_bytes());
   }
   let up = req.send().await?;
-  let mut res = Response::builder().status(up.status().as_u16());
-  for h in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
-    if let Some(v) = up.headers().get(h.as_str()) {
-      res = res.header(h, v.as_bytes());
-    }
-  }
+  let res = media_headers(up.status().as_u16(), up.headers());
   Ok(cors(res.body(Body::from_stream(cut_offline(up.bytes_stream()))).unwrap_or_else(|_| Response::new(Body::empty()))))
 }
 
@@ -304,7 +319,7 @@ async fn serve_cached(path: &std::path::Path, mime: &str, range: Option<&HeaderV
   let reader = tokio_util::io::ReaderStream::with_capacity(file.take(len), FILE_BLOCK);
   let mut r = Response::new(Body::from_stream(reader));
   let h = r.headers_mut();
-  h.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("audio/mpeg")));
+  h.insert(header::CONTENT_TYPE, HeaderValue::from_str(playback_mime(mime)).unwrap_or(HeaderValue::from_static("audio/mpeg")));
   h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
   h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
   if partial {
@@ -361,13 +376,8 @@ async fn proxy_cached(core: &Core, url: &str, range: Option<&HeaderValue>, track
         cr.split_once('/').is_some_and(|(span, total)| span.split_once('-').is_some_and(|(a, b)| a == "0" && b.parse::<u64>().ok().map(|b| b + 1) == total.parse().ok()))
       }));
   let mime = hv(header::CONTENT_TYPE).unwrap_or_else(|| "audio/mpeg".into());
-  let writer = if whole { track_cache::Writer::playback(track_ref, &mime, len) } else { None };
-  let mut res = Response::builder().status(status);
-  for h in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
-    if let Some(v) = up.headers().get(h.as_str()) {
-      res = res.header(h, v.as_bytes());
-    }
-  }
+  let writer = if whole { track_cache::Writer::playback(track_ref, playback_mime(&mime), len) } else { None };
+  let res = media_headers(status, up.headers());
   let Some(w) = writer else {
     return Ok(cors(res.body(Body::from_stream(cut_offline(up.bytes_stream()))).unwrap_or_else(|_| Response::new(Body::empty()))));
   };
@@ -590,7 +600,7 @@ async fn fetch_online(
         return Err(failed(format!("CDN ответил {}", up.status())));
       }
       let mime = up.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("audio/mpeg").to_owned();
-      let w = writer(track_ref, to, cap, &mime, up.content_length())?;
+      let w = writer(track_ref, to, cap, playback_mime(&mime), up.content_length())?;
       write_body(w, Box::pin(up.bytes_stream()), stop).await
     }
   }
@@ -944,6 +954,43 @@ pub fn rewrite_m3u8(text: &str, base: &url::Url) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn flac_cdn_headers_keep_ranges_and_other_formats() {
+    for (incoming, out) in [
+      ("audio/x-flac", "audio/flac"),
+      ("Audio/X-FLAC; codecs=flac", "audio/flac"),
+      ("audio/flac", "audio/flac"),
+      ("audio/mp4; codecs=\"mp4a.40.2\"", "audio/mp4; codecs=\"mp4a.40.2\""),
+      ("audio/x-flac-other", "audio/x-flac-other"),
+    ] {
+      let mut headers = reqwest::header::HeaderMap::new();
+      headers.insert("content-type", incoming.parse().unwrap());
+      headers.insert("content-length", "2".parse().unwrap());
+      headers.insert("content-range", "bytes 0-1/21987".parse().unwrap());
+      headers.insert("accept-ranges", "bytes".parse().unwrap());
+      let res = media_headers(206, &headers).body(()).unwrap();
+      assert_eq!(res.status(), 206);
+      assert_eq!(res.headers()[header::CONTENT_TYPE], out);
+      assert_eq!(res.headers()[header::CONTENT_LENGTH], "2");
+      assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 0-1/21987");
+      assert_eq!(res.headers()[header::ACCEPT_RANGES], "bytes");
+    }
+  }
+
+  #[tokio::test]
+  async fn old_flac_cache_serves_the_original_bytes_with_a_webkit_mime() {
+    let dir = crate::local::fixtures::temp_dir("flac-mime");
+    let path = dir.join("test.audio");
+    std::fs::write(&path, b"fLaC").unwrap();
+    let part = serve_cached(&path, "audio/x-flac", Some(&HeaderValue::from_static("bytes=0-1"))).await;
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()[header::CONTENT_TYPE], "audio/flac");
+    assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 0-1/4");
+    assert_eq!(&axum::body::to_bytes(part.into_body(), 2).await.unwrap()[..], b"fL");
+    assert_eq!(std::fs::read(&path).unwrap(), b"fLaC");
+    std::fs::remove_dir_all(dir).unwrap();
+  }
 
   #[tokio::test]
   async fn offline_interrupts_stalled_headers_and_body_even_after_reconnect() {
