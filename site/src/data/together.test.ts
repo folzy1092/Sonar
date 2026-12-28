@@ -1,34 +1,51 @@
 import { describe, expect, it } from 'vitest'
-import { COMPARE_COLUMNS, COMPARE_ROWS } from './together'
+import { CHECKED, COMPARE_COLUMNS, COMPARE_ROWS, PROVIDERS, STATES } from './together'
 
-const TEXTS = COMPARE_ROWS.map((r) => r.text)
-
-describe('таблица «Сервисы те же, плеер один»', () => {
-  it('строки не пустые и уникальны', () => {
-    expect(TEXTS.length).toBeGreaterThan(0)
-    expect(new Set(TEXTS).size).toBe(TEXTS.length)
+describe('WEB-04. Сравнение приложений', () => {
+  it('сохраняет названия и дату без повторов', () => {
+    expect(CHECKED).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(COMPARE_ROWS.length).toBeGreaterThanOrEqual(10)
+    expect(new Set(COMPARE_ROWS.map(r => r.text)).size).toBe(COMPARE_ROWS.length)
+    expect(PROVIDERS).toEqual(['sc','ym','yt','sp','am','dz'])
   })
-
-  it('в каждой строке заполнены все столбцы', () => {
-    for (const row of COMPARE_ROWS) {
-      expect(Object.keys(row.has).sort(), row.text).toEqual([...COMPARE_COLUMNS].sort())
-      for (const c of COMPARE_COLUMNS) expect(typeof row.has[c], `${row.text} / ${c}`).toBe('boolean')
+  it('разделяет поиск, перенос списка, полный поток, качество и регион', () => {
+    for (const text of ['Поиск сразу по всем сервисам', 'Перенос плейлистов', 'Прослушивание трека целиком',
+      'Качество и обработка звука', 'Доступность по регионам']) {
+      const row = COMPARE_ROWS.find(r => r.text === text)!
+      if (text.startsWith('Поиск')) {
+        expect(row.detail).toContain('SoundCloud')
+      } else {
+        for (const provider of PROVIDERS) expect(row.cells[provider].source).toBeTruthy()
+      }
     }
   })
-
-  it('нет длинных тире и точек в конце', () => {
-    for (const s of TEXTS) {
-      expect(s, s).not.toMatch(/[—–]/)
-      expect(s.trim().endsWith('.'), s).toBe(false)
+  it('подтверждённые возможности ведут в справку конкретного сервиса', () => {
+    const domains = {
+      sc:['help.soundcloud.com'], ym:['www.yandex.ru','alice.yandex.ru','yandex.ru'],
+      yt:['support.google.com'], sp:['support.spotify.com'], am:['support.apple.com'], dz:['newsroom-deezer.com'],
+    }
+    for (const {text,detail,cells} of COMPARE_ROWS) {
+      expect(text).not.toMatch(/[—–]|\.$|^$/)
+      expect(detail.trim()).not.toBe('')
+      expect(Object.keys(cells).sort()).toEqual([...COMPARE_COLUMNS].sort())
+      for (const provider of PROVIDERS) {
+        const cell = cells[provider]
+        expect(STATES[cell.status]).toBeTruthy()
+        if (cell.status === 'unknown') {
+          expect(cell.source).toBeUndefined()
+          continue
+        }
+        const url = new URL(cell.source!)
+        expect(url.protocol).toBe('https:')
+        expect(domains[provider]).toContain(url.hostname)
+        expect(url.pathname).not.toBe('/')
+        if (cell.status === 'paid' || cell.status === 'device') expect(cell.note).toBeTruthy()
+      }
     }
   })
-
-  it('не вся таблица про одно «только у Sonar»: есть строка, где то же есть у части сервисов', () => {
-    expect(COMPARE_ROWS.some((r) => r.has.sonar && COMPARE_COLUMNS.some((c) => c !== 'sonar' && r.has[c]))).toBe(true)
-  })
-
-  it('у Sonar больше половины галочек по строкам', () => {
-    const sonar = COMPARE_ROWS.filter((r) => r.has.sonar).length
-    expect(sonar).toBeGreaterThan(COMPARE_ROWS.length / 2)
+  it('нет заранее заданного победителя, пропуск не означает запрет', () => {
+    expect(COMPARE_ROWS.some(r => r.cells.sonar.status !== 'yes')).toBe(true)
+    expect(COMPARE_ROWS.some(r => PROVIDERS.every(id => r.cells[id].status !== 'unknown'))).toBe(true)
+    expect(COMPARE_ROWS.some(r => PROVIDERS.some(id => r.cells[id].status === 'unknown'))).toBe(true)
   })
 })

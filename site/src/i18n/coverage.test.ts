@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { DICTS } from '.'
 import { profileLabels } from '../../../shared/settings-profile-labels'
-import { COMPARE_ROWS } from '../data/together'
+import { COMPARE_ROWS, STATES } from '../data/together'
 import { FAQ } from '../content/faq'
 import { LEGAL_DOCS } from '../content/legal'
 import { LICENSE_GROUPS } from '../content/licenses'
@@ -50,7 +50,8 @@ function dataKeys(): string[] {
     ...Object.values(SERVICE_NAMES),
     ...Object.values(profileLabels),
     ...PERKS,
-    ...COMPARE_ROWS.map((r) => r.text),
+    ...Object.values(STATES),
+    ...COMPARE_ROWS.flatMap((r) => [r.text, r.detail]),
     ...SONAR_ROWS.map((r) => r.name),
     ...SERVICE_GROUPS.flatMap((g) => [g.title, ...g.rows.map((r) => r.name)]),
   ]
