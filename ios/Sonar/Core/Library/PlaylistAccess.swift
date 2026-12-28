@@ -1,11 +1,9 @@
 import Foundation
 
-enum PlaylistAccess {
-    static let freeRows = 500
-}
-
 /// Идентификаторы из PlaylistItemIDs.keys до фильтрации. Действие относится только к этой версии списка.
 struct PlaylistAccess: Sendable {
+    static let freeRows = 500
+
     static func fits(_ count: Int, limit: Int?) -> Bool {
         limit.map { count <= $0 } ?? true
     }
