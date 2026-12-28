@@ -47,7 +47,11 @@ class CredentialSyncTest {
         val signal = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         override val changes: Flow<Unit> = signal
 
+        var unread: Set<String> = emptySet()
+
         override suspend fun snapshot() = local
+
+        override suspend fun hasRecord(service: String) = service in local || service in unread
 
         override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
             onApply()
@@ -200,6 +204,24 @@ class CredentialSyncTest {
         assertEquals("/api/services/credentials", put.url.encodedPath)
         assertEquals("""{"soundcloud":null}""", put.body!!.utf8())
         assertTrue(base().isEmpty())
+    }
+
+    @Test
+    fun unreadRecordIsNotDeletedOnServerButRealSignOutIs() = runBlocking {
+        // запись о входе не прочиталась при запуске — это не «отключили здесь»: на других устройствах вход остаётся
+        setBase("yandex" to ym)
+        remote("yandex" to ym)
+        host.unread = setOf("yandex")
+        val syncer = syncer()
+
+        assertFalse(syncer.run())
+        assertEquals(1, server.requestCount) // только GET
+        assertEquals(mapOf("yandex" to CredentialSync.hash(ym)), base())
+
+        host.unread = emptySet()
+        syncer.run()
+        assertEquals(3, server.requestCount) // GET и PUT
+        assertEquals(emptyMap<String, String>(), base())
     }
 
     @Test

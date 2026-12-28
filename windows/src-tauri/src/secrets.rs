@@ -83,6 +83,11 @@ pub fn load_checked<T: DeserializeOwned>(name: &str) -> Result<Option<T>, String
   Ok(read_checked(&Keyring, name)?.and_then(|s| serde_json::from_str(&s).ok()))
 }
 
+/// Запись есть, даже если сейчас не читается: `false` — только когда её точно нет (или она битая и уже не прочитается).
+pub fn stored(name: &str) -> bool {
+  !matches!(load_checked::<serde_json::Value>(name), Ok(None))
+}
+
 pub fn save<T: Serialize>(name: &str, value: &T) -> Result<()> {
   write(&Keyring, name, &serde_json::to_string(value)?)
 }

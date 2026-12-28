@@ -129,6 +129,8 @@ enum CredentialSync {
 /// Где живут ключи сервисов: в приложении — `MusicCore` + `SpotifyCore`, в тестах — подставной.
 protocol CredentialHost: Sendable {
     func snapshot() async -> [String: CredentialSync.Local]
+    /// Запись о входе лежит в хранилище, даже если прочитать её при запуске не вышло. false — её точно нет.
+    func hasRecord(_ service: String) async -> Bool
     func apply(_ service: String, _ fields: CredentialSync.Fields) async throws
     func forget(_ service: String) async
 }
@@ -169,6 +171,11 @@ actor CredentialSyncer {
             failed.insert(svc)
             return true
         }
+        // запись о входе есть, но при запуске не прочиталась — это не «отключили здесь»: на сервере её не трогаем
+        for case let .delete(svc) in steps where await host.hasRecord(svc) {
+            postponed.insert(svc)
+        }
+        steps.removeAll { postponed.contains($0.service) }
 
         let body = CredentialSync.pushBody(steps: steps, local: localFull)
         if !body.isEmpty { try await client.call("PUT", "services/credentials", body: body) }
@@ -216,6 +223,10 @@ struct LiveCredentialHost: CredentialHost {
         var out = await MusicCore.shared.credentialSnapshot()
         if let spotify = await SpotifyCore.shared.credentialSnapshot() { out["spotify"] = spotify }
         return out
+    }
+
+    func hasRecord(_ service: String) async -> Bool {
+        ServiceVault.has(service)
     }
 
     func apply(_ service: String, _ f: CredentialSync.Fields) async throws {

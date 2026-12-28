@@ -164,6 +164,9 @@ interface CredentialHost {
     /** Свои подключения. Должен дождаться чтения ключей с диска: пустой снимок до него — это «отключили всё». */
     suspend fun snapshot(): Map<String, CredentialSync.Local>
 
+    /** Запись о входе лежит в хранилище, даже если прочитать её при запуске не вышло. false — её точно нет. */
+    suspend fun hasRecord(service: String): Boolean
+
     suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit = CredentialCommit.Direct)
 
     fun forget(service: String)
@@ -185,6 +188,8 @@ class MusicCoreCredentialHost(private val music: MusicCore) : CredentialHost {
             if (fields.isNotEmpty()) put("spotify", CredentialSync.Local(fields, keys.accountName))
         }
     }
+
+    override suspend fun hasRecord(service: String): Boolean = music.hasCredentialRecord(service)
 
     override suspend fun apply(service: String, fields: CredentialFields, commit: CredentialCommit) {
         when (service) {
@@ -293,6 +298,11 @@ class CredentialSyncer(
             val skip = step is CredentialSync.Step.Apply && fields != null && key(step.service, fields) in tried
             if (skip) failed += step.service
             !skip
+        }.filterNot { step ->
+            // запись о входе есть, но при запуске не прочиталась — это не «отключили здесь»: на сервере её не трогаем
+            val unread = step is CredentialSync.Step.Delete && host.hasRecord(step.service)
+            if (unread) postponed += step.service
+            unread
         }
 
         val body = CredentialSync.pushBody(steps, localFull)

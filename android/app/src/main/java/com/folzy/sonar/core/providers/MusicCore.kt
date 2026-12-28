@@ -387,6 +387,9 @@ class MusicCore(
         }
     }
 
+    /** Запись о входе лежит в хранилище, даже если не читается; `key` — ключ сервиса, как в `ServiceInfo`. */
+    suspend fun hasCredentialRecord(key: String): Boolean = withContext(ioDispatcher) { secrets.has("$VAULT_PREFIX$key") }
+
     // Клиенты
 
     /**

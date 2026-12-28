@@ -226,6 +226,20 @@ fn drop_tried(steps: &mut Vec<Step>, remote: &BTreeMap<String, Fields>, failed: 
   });
 }
 
+/// Удаляем вход с сервера, только если записи о нём нет и в keyring. Запись есть, но при запуске не прочиталась
+/// (сбой хранилища), — это не «отключили здесь»: шаг пропускаем, база прежняя.
+fn hold_unread(steps: &mut Vec<Step>, postponed: &mut BTreeSet<String>, stored: impl Fn(&str) -> bool) {
+  steps.retain(|step| {
+    let Step::Delete(svc) = step else { return true };
+    let unread = stored(svc);
+    if unread {
+      log::warn!("запись входа в {svc} не прочиталась при запуске — с сервера её не убираю");
+      postponed.insert(svc.clone());
+    }
+    !unread
+  });
+}
+
 /// Войти по ключу с сервера не вышло: временный сбой — повторим при следующем обмене, иначе ключ больше не пробуем.
 fn note_miss(svc: &str, fields: &Fields, error: &anyhow::Error, missed: &mut Missed) {
   if crate::providers::is_temporary(error) {
@@ -291,7 +305,10 @@ pub async fn run(core: &Core, db: &Mutex<Store>) -> Result<bool, String> {
   let old: Base = session.with_current(|| crate::secrets::load(BASE).unwrap_or_default())?;
   let mut steps = plan(&local, &remote, &old);
   let mut missed = Missed::default();
-  session.with_current(|| drop_tried(&mut steps, &remote, &mut missed.failed))?;
+  session.with_current(|| {
+    drop_tried(&mut steps, &remote, &mut missed.failed);
+    hold_unread(&mut steps, &mut missed.postponed, crate::secrets::stored);
+  })?;
 
   let body = push_body(&steps, &local_full);
   if !body.is_empty() {
@@ -476,6 +493,19 @@ mod tests {
     let missed = Missed { failed: ["soundcloud".to_string()].into(), ..Missed::default() };
     let next = next_base(&local, &remote, &old, &steps, &missed);
     assert_eq!(plan(&local, &remote, &next), vec![Step::Push("soundcloud".into())]);
+  }
+
+  #[test]
+  fn unread_record_is_not_deleted_on_server_but_real_sign_out_is() {
+    let ym = f(&[("token", "y0_a")]);
+    let (local, remote, old) = (m(&[]), m(&[("yandex", ym.clone())]), b(&[("yandex", &ym)]));
+    for (stored, expected, base) in [(true, vec![], old.clone()), (false, vec![Step::Delete("yandex".into())], Base::new())] {
+      let mut steps = plan(&local, &remote, &old);
+      let mut missed = Missed::default();
+      hold_unread(&mut steps, &mut missed.postponed, |_| stored);
+      assert_eq!(steps, expected);
+      assert_eq!(next_base(&local, &remote, &old, &steps, &missed), base);
+    }
   }
 
   #[test]

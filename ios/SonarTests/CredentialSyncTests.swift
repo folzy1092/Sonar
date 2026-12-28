@@ -93,6 +93,7 @@ private actor FakeHost: CredentialHost {
     private var error: Error = ServiceError(message: "нет")
     private(set) var applied: [String] = []
     private(set) var forgotten: [String] = []
+    private var unread: Set<String> = []
 
     init(_ local: [String: CredentialSync.Local], failing: Set<String> = []) {
         self.local = local
@@ -104,7 +105,11 @@ private actor FakeHost: CredentialHost {
         self.error = error
     }
 
+    func setUnread(_ services: Set<String>) { unread = services }
+
     func snapshot() async -> [String: CredentialSync.Local] { local }
+
+    func hasRecord(_ service: String) async -> Bool { local[service] != nil || unread.contains(service) }
 
     func apply(_ service: String, _ fields: CredentialSync.Fields) async throws {
         applied.append(service)
@@ -210,6 +215,30 @@ final class CredentialSyncerTests: XCTestCase {
         XCTAssertTrue(changed)
         let forgotten = await host.forgotten
         XCTAssertEqual(forgotten, ["yandex"])
+        XCTAssertEqual(v.credBase, [:])
+    }
+
+    /// Запись о входе не прочиталась при запуске — это не «отключили здесь»: на других устройствах вход остаётся.
+    func testUnreadRecordIsNotDeletedOnServerButRealSignOutIs() async throws {
+        let ym: CredentialSync.Fields = ["token": "y0_a"]
+        let api = FakeAPI()
+        api.on("GET /services/credentials", 200, #"{"yandex":{"token":"y0_a"}}"#)
+        api.on("PUT /services/credentials", 204, "")
+        let host = FakeHost([:])
+        await host.setUnread(["yandex"])
+        let v = vault()
+        v.credBase = ["yandex": CredentialSync.hash(ym)]
+        let syncer = CredentialSyncer(host: host)
+
+        _ = try await syncer.run(client: client(api), vault: v)
+
+        XCTAssertEqual(api.count("PUT /services/credentials"), 0, "вход с сервера не убираем")
+        XCTAssertEqual(v.credBase, ["yandex": CredentialSync.hash(ym)])
+
+        await host.setUnread([])
+        _ = try await syncer.run(client: client(api), vault: v)
+
+        XCTAssertEqual(api.body("PUT /services/credentials"), .object(["yandex": .null]))
         XCTAssertEqual(v.credBase, [:])
     }
 

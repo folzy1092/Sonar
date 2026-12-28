@@ -129,6 +129,7 @@ class SecretsTest {
         keys.failure = java.security.ProviderException("Keystore упал") // RuntimeException, не GeneralSecurityException
 
         assertNull(store.get("a"))
+        assertTrue(store.has("a"))
 
         assertEquals(setOf("a"), blobs.blobs.keys, "разовый сбой Keystore не стирает запись")
         assertEquals(1, keys.forgets)

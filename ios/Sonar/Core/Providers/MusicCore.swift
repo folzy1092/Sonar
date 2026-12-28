@@ -1094,6 +1094,11 @@ enum ServiceVault {
         Keychain.set(String(decoding: data, as: UTF8.self), service: keychainService, account: account)
     }
 
+    /// Запись есть, даже если сейчас не читается (телефон ещё не разблокировали после перезагрузки).
+    static func has(_ account: String) -> Bool {
+        Keychain.has(service: keychainService, account: account)
+    }
+
     static func delete(_ account: String) {
         Keychain.set(nil, service: keychainService, account: account)
     }
