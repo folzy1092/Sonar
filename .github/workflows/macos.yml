@@ -69,6 +69,11 @@ jobs:
       - name: WKWebView, Core Audio и AppKit
         if: runner.os == 'macOS'
         run: node scripts/macos/check.mjs
+      - name: Завершение входа SoundCloud в отдельном окне WKWebView
+        if: runner.os == 'macOS'
+        working-directory: windows/src-tauri
+        timeout-minutes: 5
+        run: cargo run --locked --example macos_login_popup
       - name: Сборка universal и проверка .app и .dmg
         if: runner.os == 'macOS'
         run: bash scripts/macos/build.sh --universal

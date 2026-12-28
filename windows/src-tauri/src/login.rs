@@ -387,6 +387,9 @@ async fn window<'a>(
     // SoundCloud пишет «Please enable popup windows». Разрешаем: окно открывается в том же
     // окружении WebView2, а после входа закрывается само.
     .on_new_window(|_url, _features| NewWindowResponse::Allow);
+  // Фоновая проверка сессии не должна сама открывать окна на рабочем столе.
+  #[cfg(target_os = "macos")]
+  let b = if label == SC_SILENT_LABEL { b.on_new_window(|_, _| NewWindowResponse::Deny) } else { b };
   Ok(b)
 }
 
@@ -449,10 +452,15 @@ pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
 /// Окно входа сервиса: ждём, пока на `cookie_url` появится cookie `name` (её значение и вернём).
 async fn wait_cookie(app: &AppHandle, label: &str, title: &str, url: &str, cookie_url: &str, name: &'static str) -> Result<String> {
   let (tx, mut rx) = mpsc::unbounded_channel::<Option<String>>();
-  let w = window(app, label, title, url, tx.clone(), None, None).await?.build()?;
+  let cookie_url = Url::parse(cookie_url)?;
+  let builder = window(app, label, title, url, tx.clone(), None, None).await?;
+  #[cfg(target_os = "macos")]
+  let popups = crate::macos::login::SoundCloudPopups::new();
+  #[cfg(target_os = "macos")]
+  let builder = if label == "login-soundcloud" { popups.attach(app, builder) } else { builder };
+  let w = builder.build()?;
   settle_size(&w);
   on_close(&w, tx.clone());
-  let cookie_url = Url::parse(cookie_url)?;
   let value = tokio::select! {
     result = wait(&mut rx) => result,
     result = probe_login(Duration::from_secs(1), || {
@@ -460,6 +468,8 @@ async fn wait_cookie(app: &AppHandle, label: &str, title: &str, url: &str, cooki
         .find(|c| c.name() == name && !c.value().is_empty()).map(|c| c.value().to_owned()))
     }) => result,
   };
+  #[cfg(target_os = "macos")]
+  drop(popups);
   let _ = w.close();
   value
 }

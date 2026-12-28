@@ -5,6 +5,9 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use tauri::{AppHandle, Manager, Url, WebviewWindow, WebviewWindowBuilder, Wry, webview::Cookie};
 
+mod popups;
+pub use popups::SoundCloudPopups;
+
 #[derive(Default)]
 pub struct Profiles(Option<[u8; 16]>);
 
