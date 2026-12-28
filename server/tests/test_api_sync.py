@@ -123,6 +123,29 @@ def test_reconnect_after_lost_push_ack_and_truncated_pull_preserves_item_ids(cli
         assert json.loads(read(token, since))["changes"] == []
 
 
+def test_device_with_clock_ahead_does_not_lock_a_setting(client, devices, con):
+    pc, phone = devices
+    now = now_ms()
+    ahead = now + 400 * 86_400_000
+
+    def push(token, op_id, value, ts):
+        client.post("/api/sync/push", headers=h(token), json={"ops": [op(op_id, "setting", "audio.quality", value, ts)]})
+
+    def stored():
+        return json.loads(con.execute("SELECT value_json FROM sync_rows WHERE key = 'audio.quality'").fetchone()[0])
+
+    push(pc, "a", "low", ahead)
+    push(phone, "b", "high", now + 1000)
+    assert stored() == "high"
+    # строка, записанная из будущего раньше, тоже уступает
+    con.execute("UPDATE sync_rows SET client_ts = ? WHERE key = 'audio.quality'", (ahead,))
+    push(phone, "c", "best", now + 2000)
+    assert stored() == "best"
+    # обычный порядок прежний: более раннее изменение проигрывает
+    push(pc, "d", "low", now - 60_000)
+    assert stored() == "best"
+
+
 def test_later_setting_wins_and_loser_gets_winner(client, devices):
     pc, phone = devices
     client.post("/api/sync/push", headers=h(pc), json={"ops": [op("p1", "setting", "theme", "dark", 200)]})

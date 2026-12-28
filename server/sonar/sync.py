@@ -185,7 +185,9 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
                                   (user_id, o.type, o.key)).fetchone()
                 # Перестановка с другого устройства не отменяет удаление этого вхождения.
                 # У явного добавления и восстановления версии move_only отсутствует.
-                if row is not None and ((o.type == "setting" and row["client_ts"] > o.client_ts)
+                # Время не позже серверного: часы одного устройства впереди не должны навсегда закрывать настройку остальным.
+                client_ts = min(o.client_ts, now)
+                if row is not None and ((o.type == "setting" and client_ts < row["client_ts"] <= now)
                                         or (o.type == "playlist_item" and o.move_only and row["value_json"] is None)):
                     # проигравший мог уже забрать победителя раньше — поднимаем rev, чтобы пришёл заново
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = ? AND key = ?",
@@ -198,7 +200,7 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
                 else:
                     done += _is_like_delete(o, row)
                     before = collab.item_playlist(con, user_id, o.key) if o.type == "playlist_item" else None
-                    put(con, user_id, o.type, o.key, o.value, o.client_ts)
+                    put(con, user_id, o.type, o.key, o.value, client_ts)
                     if liked is not None and len(liked) < LIKES_PER_PUSH and _new_like(o, row, now):
                         liked.append({**o.value["track"], "ref": o.key})
                     if o.type in ("playlist", "playlist_item"):
