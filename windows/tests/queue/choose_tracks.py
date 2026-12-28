@@ -34,6 +34,12 @@ with sync_playwright() as pw:
         b = lambda name: area.get_by_role('button',name=name,exact=True)
         row = lambda ident: area.locator(f'[data-queue-entry="{ident}"] [data-track-row]')
         state = lambda: page.evaluate('[fixture.player.order.map(i=>fixture.player.entryIds[i]), fixture.player.pos, fixture.loads, fixture.toggles]')
+        expect(row(101)).to_be_visible()
+        assert row(101).evaluate("""el => {
+            const parent = el.parentElement.getBoundingClientRect()
+            const box = el.getBoundingClientRect()
+            return Math.abs(parent.right - box.right) <= 1 && el.scrollWidth <= el.clientWidth + 1
+        }"""), "queue track should fill the row without horizontal overflow"
         first = state()
         choose=b('Выбрать треки')
         expect(choose).to_be_visible(timeout=20000)

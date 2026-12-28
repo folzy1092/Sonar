@@ -488,7 +488,6 @@
   .row.queue {
     container: queue-track / inline-size;
     grid-template-columns: auto minmax(0, 1fr) auto;
-    max-width: 1250px;
     column-gap: var(--sp-2);
   }
   .queue.compactQueue:not(.selecting) { grid-template-columns: minmax(0, 1fr) auto; }
