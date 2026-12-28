@@ -217,7 +217,7 @@ final class RoomCoreTests: XCTestCase {
         let changed = ok(RoomCore.apply(paused, by: "host", .speedSet(2), serverNow: 18_000))
         XCTAssertEqual(RoomCore.anchorPosition(changed, serverNow: 21_000), 14_400)
         XCTAssertFalse(changed.playing)
-        for value in [0.49, 2.01, 1.234, .nan, .infinity] { XCTAssertEqual(err(r, "host", .speedSet(value)), .badSpeed) }
+        for value: Double in [0.49, 2.01, 1.234, .nan, .infinity] { XCTAssertEqual(err(r, "host", .speedSet(value)), .badSpeed) }
         r.speed = nil
         let old = try JSONDecoder().decode(Room.self, from: JSONEncoder().encode(r))
         XCTAssertEqual(old.sharedSpeed, 1)
