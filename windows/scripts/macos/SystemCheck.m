@@ -1,5 +1,7 @@
 // Тестовый процесс без профиля Sonar. Ни регистрация при входе, ни запрос доступа к уведомлениям не вызываются.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+extern bool sonar_shortcut_available(const char *, bool, bool, bool, bool);
 extern void sonar_setup_window(void *);
 extern char *sonar_screens(void);
 extern bool sonar_free_bytes(const char *, uint64_t *);
@@ -22,6 +24,20 @@ static void perform(int action) {
       sonar_reply_quit();
     });
   }
+}
+
+static void checkShortcut(void) {
+  // Конфликт и освобождение по одному и тому же физическому коду. Нажатий нет.
+  EventHotKeyRef held = NULL;
+  EventHotKeyID id = { 'SnQA', 1 };
+  UInt32 mods = cmdKey | optionKey | controlKey | shiftKey;
+  const char *key = "KeyJ";
+  assert(sonar_shortcut_available(key, true, true, true, true));
+  assert(RegisterEventHotKey(kVK_ANSI_J, mods, id, GetApplicationEventTarget(), kEventHotKeyExclusive, &held) == noErr);
+  assert(!sonar_shortcut_available(key, true, true, true, true));
+  assert(UnregisterEventHotKey(held) == noErr);
+  assert(sonar_shortcut_available(key, true, true, true, true));
+  puts("AppKit hotkey: PASS");
 }
 
 static void checkWindow(void) {
@@ -60,6 +76,7 @@ int main(void) {
     CheckDelegate *delegate = [CheckDelegate new];
     NSApp.delegate = delegate;
     assert(sonar_setup_dock(perform));
+    checkShortcut();
     checkWindow();
     assert(sonar_notification_preference(-1) == 3);
     NSData *labels = [NSJSONSerialization dataWithJSONObject:@[@"Open", @"Previous", @"Pause", @"Next"] options:0 error:nil];

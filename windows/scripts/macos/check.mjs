@@ -21,7 +21,8 @@ try {
   const system = join(out, 'system')
   execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-mmacosx-version-min=14.0',
     '-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'ServiceManagement', '-framework', 'UserNotifications',
-    'scripts/macos/SystemCheck.m', 'src-tauri/macos/System.m', '-o', system], { stdio: 'inherit' })
+    '-framework', 'Carbon', 'scripts/macos/SystemCheck.m', 'src-tauri/macos/System.m',
+    'src-tauri/macos/Shortcuts.m', '-o', system], { stdio: 'inherit' })
   execFileSync(system, [], { stdio: 'inherit', timeout: 10000 })
   const bundle = join(out, 'SonarProfileTest.app', 'Contents')
   const profiles = join(bundle, 'MacOS', 'profiles')

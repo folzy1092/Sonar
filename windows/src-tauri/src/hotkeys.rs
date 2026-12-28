@@ -119,14 +119,31 @@ pub fn parse(accel: &str) -> Option<Shortcut> {
   norm.join("+").parse().ok()
 }
 
+#[cfg(target_os = "macos")]
+fn available(sc: &Shortcut) -> bool {
+  use std::ffi::{CString, c_char};
+  use tauri_plugin_global_shortcut::Modifiers;
+  unsafe extern "C" {
+    fn sonar_shortcut_available(code: *const c_char, command: bool, control: bool, option: bool, shift: bool) -> bool;
+  }
+  let Ok(code) = CString::new(sc.key.to_string()) else { return false };
+  unsafe {
+    sonar_shortcut_available(
+      code.as_ptr(), sc.mods.contains(Modifiers::SUPER), sc.mods.contains(Modifiers::CONTROL),
+      sc.mods.contains(Modifiers::ALT), sc.mods.contains(Modifiers::SHIFT),
+    )
+  }
+}
+
 /// Перерегистрировать все сочетания. Вернёт действия, чьё сочетание не встало (неверное или
 /// уже занято другой программой), — интерфейс подсветит их.
 #[tauri::command]
 pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String> {
   let gs = app.global_shortcut();
   let _ = gs.unregister_all();
-  let mut bound = BOUND.lock().unwrap();
-  bound.clear();
+  // Регистрация может ожидать главный поток. Не держим его блокировку обработчика.
+  BOUND.lock().unwrap().clear();
+  let mut bound = Vec::new();
   let mut failed = Vec::new();
   for action in ACTIONS {
     let Some(accel) = keys.get(*action).filter(|s| !s.is_empty()) else { continue };
@@ -139,6 +156,11 @@ pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String>
       failed.push((*action).to_owned());
       continue;
     }
+    #[cfg(target_os = "macos")]
+    if !available(&sc) {
+      failed.push((*action).to_owned());
+      continue;
+    }
     match gs.register(sc) {
       Ok(()) => bound.push((sc.id(), (*action).to_owned())),
       Err(e) => {
@@ -147,6 +169,7 @@ pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String>
       }
     }
   }
+  *BOUND.lock().unwrap() = bound;
   failed
 }
 
