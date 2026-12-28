@@ -64,6 +64,8 @@ int main(int argc, const char *argv[]) {
     handler.code = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    // Окно без вывода на экран. Как в sonar_schedule_media во время воспроизведения.
+    cfg.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     [cfg setURLSchemeHandler:handler forURLScheme:@"tauri"];
     [cfg.userContentController addScriptMessageHandler:handler name:@"check"];

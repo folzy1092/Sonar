@@ -87,8 +87,13 @@ async function run() {
   await a.setUserPitch(1)
   effects.setReverb(.4)
   effects.setSpace(8)
+  // Модуль пространства загружается асинхронно. Отсчёт для замера начинается
+  // после подключения worklet, включая случай параллельной сборки на CI.
+  const spaceStart = performance.now()
+  while (!effects.usingSpace && performance.now() - spaceStart < 5000) await wait(30)
   await wait(400)
-  check(!!effects['space'] && !!effects['conv'] && rms() > 0, 'space/reverb')
+  log('space ' + effects.usingSpace + ', reverb ' + effects.usingReverb + ', rms ' + rms())
+  check(effects.usingSpace && effects.usingReverb && rms() > .01, 'space/reverb')
   const end = ctx.currentTime + .5
   a.gain.gain.setValueAtTime(1, ctx.currentTime).linearRampToValueAtTime(0, end)
   b.gain.gain.setValueAtTime(0, ctx.currentTime).linearRampToValueAtTime(1, end)
@@ -99,10 +104,13 @@ async function run() {
   const el = new Audio()
   syncSpeedFlags(el, false, 1.25)
   check(!el.preservesPitch && el.defaultPlaybackRate === 1.25, 'speed')
+  log('crossfade PASS, suspend at ' + ctx.currentTime)
   const before = packets
   await ctx.suspend()
+  log('suspended ' + ctx.state)
   await wait(160)
   await ctx.resume()
+  log('resumed ' + ctx.state)
   await wait(250)
   check(rms() > .01 && packets > before, 'resume')
   wave.stop()

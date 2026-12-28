@@ -244,6 +244,7 @@
     }) : undefined
     refreshProfileScope = unwatchProfile?.refresh
     let started = false
+    let stopWorkspace: (() => void) | undefined
     pruneAfterStart = async () => {
       await unwatchProfile?.firstScope
       const scopeToken = settings.verifiedProfileStamp()
@@ -253,7 +254,7 @@
     startWorkspace = () => {
       if (started || disposed) return
       started = true
-      startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
+      stopWorkspace = startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
       if (!isTauri) void library.load()
     }
     if (isTauri) {
@@ -265,6 +266,7 @@
     return () => {
       pruneAfterStart = undefined
       if (started) {
+        stopWorkspace?.()
         dmLive.stopGlobal()
         groups.stopGlobal()
         inbox.stopGlobal()
@@ -306,19 +308,30 @@
     updater.init()
     hotkeys.init()
     remote.init()
-    mini.start()
+    const stopMini = mini.start()
     reupload.start()
     // SoundCloud: ключи не починились — плашка «Войди в SoundCloud заново»
     initScRelogin()
     // «Тише во время звонков» (calls.rs): микрофон занят другим приложением — музыка стихает
-    if (isTauri) void listen<boolean>('call:active', (e) => player.setCall(e.payload)).then(async () => {
-      // Вход мог быть занят ещё до подключения слушателя.
-      if (nativeMacAudio) player.setCall(await invoke<boolean>('mac_call_active'))
+    let stopped = false, receivedCall = false
+    const callEvents = isTauri ? listen<boolean>('call:active', e => {
+      receivedCall = true
+      if (!stopped) player.setCall(e.payload)
+    }).catch(() => undefined) : undefined
+    if (nativeMacAudio) void callEvents?.then(async stop => {
+      if (!stop || stopped || receivedCall) return
+      // Если во время запроса пришло событие, оно свежее исходного состояния.
+      const active = await invoke<boolean>('mac_call_active')
+      if (!stopped && !receivedCall) player.setCall(active)
     }).catch(() => {})
-    // кнопки в превью на панели задач — когда окно уже показано
-    setTimeout(() => void startThumbbar(), 1500)
-    // плашка OBS: строка караоке и акцент обложки
+    const thumbbar = isTauri && !isMac ? setTimeout(() => void startThumbbar(), 1500) : undefined
     startObsFeed()
+    return () => {
+      stopped = true
+      clearTimeout(thumbbar)
+      void callEvents?.then(stop => stop?.())
+      stopMini?.()
+    }
   }
 
   // При повороте окна фокус остаётся внутри того же экземпляра плеера.

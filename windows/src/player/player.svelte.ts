@@ -220,6 +220,7 @@ class Player {
     this.loading = false
     this.loadProgress = null
     this.playing = false
+    this.playbackTimers(false)
   }
 
   /** B ещё без звука, A не успел затухнуть. Оставляем A на его реальной позиции, без нового play(). */
@@ -530,6 +531,7 @@ class Player {
   private clock = new Clock()
   private frameSubs = new Set<(ms: number) => void>()
   private raf = 0
+  private stopSettings?: () => void
   private offMedia: (() => void) | null = null
   private offOffline: (() => void) | null = null
   private offBackfill: (() => void) | null = null
@@ -827,18 +829,6 @@ class Player {
     this.connectAnalyser()
     this.applyVolume()
     this.applySpeed()
-    $effect.root(() => {
-      let hadOverride = false
-      $effect(() => {
-        const active = settings.hasProfileOverride('player.volume')
-        if (active || hadOverride) {
-          const value = settings.effectiveValue('player.volume')
-          this.volume = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.8
-          untrack(() => this.applyVolume())
-        }
-        hadOverride = active
-      })
-    })
     this.initRest()
   }
 
@@ -955,22 +945,29 @@ class Player {
     window.addEventListener('pagehide', this.onPageHide)
     this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
-    $effect.root(() => {
+    this.stopSettings = $effect.root(() => {
+      let hadOverride = false
+      $effect(() => {
+        const active = settings.hasProfileOverride('player.volume')
+        if (active || hadOverride) {
+          const value = settings.effectiveValue('player.volume')
+          this.volume = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.8
+          untrack(() => this.applyVolume())
+        }
+        hadOverride = active
+      })
       $effect(() => {
         const owner = this.accountKey(), server = account.server, epoch = account.sessionGeneration
         const sink = this.output.supported && this.output.issue !== 'lost' ? this.output.current : null
         untrack(() => eq.devices.sync(server, owner, epoch, sink))
       })
-    })
-    // нормализация громкости — включается и выключается сразу, без перезапуска трека
-    $effect.root(() => {
       $effect(() => {
-        const on = settings.get('audio.normalize')
-        const compensate = settings.get('audio.eq_headroom')
-        untrack(() => {
-          this.leveler?.setEnabled(on)
-          eq.updateHeadroom(compensate, on)
-        })
+        const on = settings.get('audio.normalize'), playing = this.playing
+        untrack(() => this.leveler?.setEnabled(on, playing))
+      })
+      $effect(() => {
+        const on = settings.get('audio.normalize'), compensate = settings.get('audio.eq_headroom')
+        untrack(() => eq.updateHeadroom(compensate, on))
       })
       let limited = myQuotasOn()
       $effect(() => {
@@ -1007,6 +1004,10 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.stopSettings?.()
+    this.stopSettings = undefined
+    this.leveler?.setEnabled(false)
+    this.leveler = null
     this.leaveOffline(false)
     this.stopLyricLoop()
     ++this.loadToken
@@ -1025,9 +1026,10 @@ class Player {
     }
     this.audio = null
     this.rateSource = null
-    if (this.heartbeat) clearInterval(this.heartbeat)
-    if (this.snapTimer) clearInterval(this.snapTimer)
-    this.snapTimer = null
+    this.decks = []
+    this.chains.clear()
+    this.playing = false
+    this.playbackTimers(false)
     this.snap.schedule()
     document.removeEventListener('visibilitychange', this.onVisibility)
     window.removeEventListener('pagehide', this.onPageHide)
@@ -1047,6 +1049,7 @@ class Player {
     this.masterVolume = null
     this.callVolume = null
     void this.ctx?.close()
+    this.ctx = null
   }
 
   private connectAnalyser() {
@@ -2557,6 +2560,7 @@ class Player {
     this.loadProgress = null
     this.error = message
     this.playing = false
+    this.playbackTimers(false)
     this.updateMedia()
   }
 
@@ -2608,13 +2612,17 @@ class Player {
     if (on) this.ended = false
     if (on) this.resumeContext()
     if (on) this.error = null
+    this.playbackTimers(on)
+    this.saveState()
+    this.updateMedia()
+  }
+
+  private playbackTimers(on: boolean) {
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = on ? setInterval(() => this.saveState(), HEARTBEAT_MS) : null
     // позиция в снимок — чаще, чем сетевое состояние (`player_state`): отдельный таймер
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = on ? setInterval(() => this.snap.schedule(), SNAPSHOT_INTERVAL_MS) : null
-    this.saveState()
-    this.updateMedia()
   }
 
   /** Засчитать прослушивание текущего трека, если дослушали достаточно (SPEC §3.8). */

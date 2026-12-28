@@ -270,8 +270,21 @@ async fn online_response(op: impl std::future::Future<Output = Response<Body>>) 
     .unwrap_or_else(|| plain(StatusCode::SERVICE_UNAVAILABLE, crate::offline::MESSAGE))
 }
 
-/// Трек из кэша на диске: без Range — целиком, с Range — кусками до 8 МБ (206).
-fn serve_cached(path: &std::path::Path, mime: &str, total: u64, range: Option<&HeaderValue>) -> Response<Body> {
+const FILE_BLOCK: usize = 64 * 1024;
+
+/// Локальный или скачанный трек. Читаем следующий блок по мере отправки, в том числе
+/// при запросе без Range. Отмена или перемотка закрывает прежний поток вместе с файлом.
+async fn serve_cached(path: &std::path::Path, mime: &str, range: Option<&HeaderValue>) -> Response<Body> {
+  use tokio::io::{AsyncReadExt, AsyncSeekExt};
+  let mut file = match tokio::fs::File::open(path).await {
+    Ok(file) => file,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return plain(StatusCode::NOT_FOUND, "Файл не найден"),
+    Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "кэш не читается"),
+  };
+  let total = match file.metadata().await {
+    Ok(m) if m.is_file() => m.len(),
+    _ => return plain(StatusCode::NOT_FOUND, "Файл не найден"),
+  };
   let asked = range.and_then(|h| h.to_str().ok());
   let (start, end, partial) = match track_cache::parse_range(asked, total) {
     Some((a, b)) => (a, b, true),
@@ -284,10 +297,12 @@ fn serve_cached(path: &std::path::Path, mime: &str, total: u64, range: Option<&H
     }
     None => (0, total.saturating_sub(1), false),
   };
-  let data = if partial { track_cache::read_range(path, start, end) } else { std::fs::read(path) };
-  let Ok(data) = data else { return plain(StatusCode::INTERNAL_SERVER_ERROR, "кэш не читается") };
-  let len = data.len() as u64;
-  let mut r = Response::new(Body::from(data));
+  if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+    return plain(StatusCode::INTERNAL_SERVER_ERROR, "кэш не читается");
+  }
+  let len = if partial { (end - start + 1).min(8 * 1024 * 1024) } else { total };
+  let reader = tokio_util::io::ReaderStream::with_capacity(file.take(len), FILE_BLOCK);
+  let mut r = Response::new(Body::from_stream(reader));
   let h = r.headers_mut();
   h.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("audio/mpeg")));
   h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -627,20 +642,15 @@ pub async fn prefetch(core: Arc<Core>, refs: Vec<String>) {
 
 /// Локальный файл: путь — только из индекса, ref из запроса путём не становится; без ключа
 /// сессии — 403.
-fn local_file(core: &Core, q: &RefQuery, headers: &HeaderMap) -> Response<Body> {
+async fn local_file(core: &Core, q: &RefQuery, headers: &HeaderMap) -> Response<Body> {
   if q.k.as_deref() != Some(local_key()) {
     return local_plain(StatusCode::FORBIDDEN, "нет ключа", headers);
   }
   let Some(path) = core.local.get(&q.ref_) else { return local_plain(StatusCode::NOT_FOUND, "Файл не найден", headers) };
-  match std::fs::metadata(&path) {
-    Ok(m) if m.is_file() => {
-      let mut r = serve_cached(&path, crate::local::audio_mime(&path), m.len(), headers.get(header::RANGE));
-      r.headers_mut().remove(header::ACCESS_CONTROL_ALLOW_ORIGIN);
-      r.headers_mut().remove(header::ACCESS_CONTROL_EXPOSE_HEADERS);
-      app_cors(r, headers)
-    }
-    _ => local_plain(StatusCode::NOT_FOUND, "Файл не найден", headers),
-  }
+  let mut r = serve_cached(&path, crate::local::audio_mime(&path), headers.get(header::RANGE)).await;
+  r.headers_mut().remove(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+  r.headers_mut().remove(header::ACCESS_CONTROL_EXPOSE_HEADERS);
+  app_cors(r, headers)
 }
 
 /// Временный файл сведения (`blend.rs`): только с диска, в сеть не ходит.
@@ -650,26 +660,26 @@ async fn preview_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response
     return plain(StatusCode::FORBIDDEN, "Нет доступа");
   }
   match track_cache::lookup(&q.ref_).or_else(|| track_cache::blend_lookup(&q.ref_)) {
-    Some((path, mime, total)) => serve_cached(&path, &mime, total, headers.get(header::RANGE)),
+    Some((path, mime, _)) => serve_cached(&path, &mime, headers.get(header::RANGE)).await,
     None => plain(StatusCode::NOT_FOUND, "Файл не найден"),
   }
 }
 
 async fn blend_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<Body> {
   match track_cache::blend_lookup(&q.ref_) {
-    Some((path, mime, total)) => serve_cached(&path, &mime, total, headers.get(header::RANGE)),
+    Some((path, mime, _)) => serve_cached(&path, &mime, headers.get(header::RANGE)).await,
     None => plain(StatusCode::NOT_FOUND, "Файл не найден"),
   }
 }
 
 async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<Body> {
   if crate::local::is_local_ref(&q.ref_) {
-    return local_file(&core, &q, &headers);
+    return local_file(&core, &q, &headers).await;
   }
   let range = headers.get(header::RANGE);
   // трек уже на диске — без сети
-  if !q.continuation && let Some((path, mime, total)) = track_cache::lookup(&q.ref_) {
-    return serve_cached(&path, &mime, total, range);
+  if !q.continuation && let Some((path, mime, _)) = track_cache::lookup(&q.ref_) {
+    return serve_cached(&path, &mime, range).await;
   }
   online_response(file_online(core, q, range)).await
 }
@@ -994,6 +1004,42 @@ mod tests {
       cover_path: None, fingerprint: None,
     }]);
     (Arc::new(core), r)
+  }
+
+  #[tokio::test]
+  async fn large_file_streams_incrementally_and_seek_reopens_only_requested_bytes() {
+    use futures_util::StreamExt;
+    use std::io::{Seek, Write};
+    let dir = crate::local::fixtures::temp_dir("stream-blocks");
+    let path = dir.join("test.wav");
+    let total = 64 * 1024 * 1024;
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.seek(std::io::SeekFrom::Start(total - 4)).unwrap();
+    file.write_all(b"tail").unwrap();
+    drop(file);
+
+    let response = serve_cached(&path, "audio/wav", None).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[header::CONTENT_LENGTH], total.to_string());
+    let mut stream = response.into_body().into_data_stream();
+    for _ in 0..2 {
+      let data = stream.next().await.unwrap().unwrap();
+      assert!((1..=FILE_BLOCK).contains(&data.len()));
+    }
+    drop(stream);
+    let part = serve_cached(&path, "audio/wav", Some(&HeaderValue::from_static("bytes=1-"))).await;
+    assert_eq!(part.headers()[header::CONTENT_RANGE], format!("bytes 1-8388608/{total}"));
+    drop(part);
+    let tail = serve_cached(&path, "audio/wav", Some(&HeaderValue::from_static("bytes=-4"))).await;
+    assert_eq!(tail.status(), 206);
+    assert_eq!(axum::body::to_bytes(tail.into_body(), 4).await.unwrap().as_ref(), b"tail");
+    let invalid = serve_cached(&path, "audio/wav", Some(&HeaderValue::from_static("bytes=-0"))).await;
+    assert_eq!(invalid.status(), 416);
+    std::fs::write(&path, []).unwrap();
+    let empty = serve_cached(&path, "audio/wav", None).await;
+    assert_eq!(empty.headers()[header::CONTENT_LENGTH], "0");
+    assert!(axum::body::to_bytes(empty.into_body(), 1).await.unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[tokio::test]
