@@ -211,6 +211,17 @@ def test_status_exposes_only_aggregate_user_data(client, con):
     assert "/api/public/users/" not in response.text
 
 
+def test_home_counter_is_a_single_number(client, con):
+    put_row(con, user_id(con, "listener"), "setting", "profile.avatar", data_url("png", PNG))
+    response = client.get("/api/status/users")
+    assert response.status_code == 200
+    assert response.json() == {"users": client.get("/api/status").json()["users"]}
+    assert type(response.json()["users"]) is int and response.json()["users"] > 0
+    assert response.headers["Cache-Control"] == "public, max-age=30"
+    user_id(con, "newlistener")
+    assert client.get("/api/status/users").json() == response.json()
+
+
 def test_public_avatar_from_profile_setting(client, con):
     uid = user_id(con, "pic")
     assert client.get("/api/public/users/pic").json()["avatar_url"] is None

@@ -71,7 +71,7 @@ with sync_playwright() as pw:
                 assert set(media)=={HOST+'/previews/sonar-blend-no-one-7-stars.mp3'}
                 for scheme in ('light','dark'):
                     page.emulate_media(color_scheme=scheme)
-                    for width in (320,375,768,1280,1920):
+                    for width in (320,375,390,430,768,1024,1280,1440,1920,2560):
                         page.set_viewport_size({'width':width,'height':800})
                         assert demo.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),(lang,width)
                         if lang=='ru' and width in (375,1280):demo.screenshot(path=out/f'blend-{scheme}-{width}.png',animations='disabled')

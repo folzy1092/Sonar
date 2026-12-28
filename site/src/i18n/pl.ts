@@ -2,6 +2,15 @@
 import type { Dict } from '.'
 
 const pl: Dict = {
+  "Дождь на стекле": "Deszcz na szybie",
+  "Свет уходит под мост": "Światło pod mostem",
+  "Город плывёт назад": "Miasto odpływa",
+  "Пример без звука": "Przykład bez dźwięku",
+  "Предыдущая строка": "Poprzedni wers",
+  "Следующая строка": "Następny wers",
+  "Запустить караоке": "Włącz karaoke",
+  "Стекло": "Szkło",
+  "Матовый": "Matowy",
   "Звук недоступен. Попробуй ещё раз.": "Brak dźwięku. Spróbuj ponownie.",
   "Послушать переход": "Odtwórz przejście",
   "С телефона на ПК": "Z telefonu na komputer",
@@ -47,7 +56,7 @@ const pl: Dict = {
   "Найти другую копию": "Znajdź inną kopię",
   "Играет из Яндекс Музыки": "Odtwarzanie z Yandex Music",
   "Вставь ссылку на плейлист. Проверь совпадения и выбери версии для пропущенных треков.": "Wklej link do playlisty. Sprawdź dopasowania i wybierz wersje brakujących utworów.",
-  "Найдено 18 из 20": "Znaleziono 18 z 20",
+  "Найдено {n} из 20": "Znaleziono {n} z 20",
   "Показать пропущенные": "Pokaż brakujące",
   "Заранее скачай нужные треки. На компьютере можно слушать и свои файлы.": "Pobierz utwory wcześniej. Na komputerze możesz też słuchać własnych plików.",
   "Доступно без сети": "Dostępne offline",

@@ -33,6 +33,12 @@ export default defineConfig({
     },
   },
   vite: {
+    // Общие модули палитры, текста и сведения собираются по настройкам Astro.
+    // Строка tsconfigRaw исключает поиск соседнего windows/tsconfig.app.json,
+    // который требует установленный только в приложении @tsconfig/svelte.
+    esbuild: { tsconfigRaw: JSON.stringify({
+      compilerOptions: { target: 'ESNext', verbatimModuleSyntax: true, jsx: 'preserve' },
+    }) },
     // данные о версиях и ценах лежат выше `site/` (updates/, windows/src/lib/)
     server: { fs: { allow: ['..'] } },
   },

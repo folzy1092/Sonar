@@ -1,7 +1,8 @@
+import { curve } from './demo-graph'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { clip, frameAt, clock, curve } from './transition-demo'
+import { clip, frameAt, clock } from './transition-demo'
 describe('owner’s recorded blend', () => {
   it('ships only the verified two-source edit and its shared sleeve', () => {
     const mp3=readFileSync(new URL('../../public'+clip.file,import.meta.url))
