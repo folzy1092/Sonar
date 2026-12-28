@@ -17,7 +17,7 @@ export default {
   "Своя волна под настроение. Дизлайк подсказывает ей, что тебе не подходит.": "Your own wave for your mood. A dislike tells it what doesn’t fit you.",
   "Свои списки из разных сервисов. Плейлисты сервисов можно перенести к себе.": "Your own lists from different services. You can copy service playlists over to yours.",
   "Тексты песен, свой звук для каждого трека и очередь.": "Lyrics, your own sound for each track, and the queue.",
-  "Качество звука, переходы между треками, тема под обложку и сведение.": "Sound quality, transitions between tracks, theme from the cover, and mixing.",
+  "Переходы между треками, тема под обложку и сведение.": "Transitions between tracks, theme from the cover, and mixing.",
   "iPhone и ПК видят одно и то же, а телефон работает пультом для ПК.": "iPhone and PC see the same things, and your phone works as a remote for the PC.",
   "Пропустить": "Skip",
   "{n} из {total}": "{n} of {total}",

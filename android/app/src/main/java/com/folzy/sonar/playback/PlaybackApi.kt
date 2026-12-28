@@ -425,16 +425,6 @@ object PlaybackCommands {
     /** Таймер сна: [option] — включить (идущий заменяется), null — выключить. Состояние — `SleepStore.state`. */
     fun setSleep(option: SleepOption?) = post { it.setSleep(option) }
 
-    /**
-     * Сведение с экрана: «Свести сейчас» (сразу к B), «Другой момент» (следующий план из топа), предпросмотр (перемотать A к
-     * переходу). Пульт ПК включён — звук на ПК, телефон переходы не ведёт: команды молчат. Состояние — `PlaybackService.blendState`.
-     */
-    fun blendFinishNow() = postBlend { it.blendFinishNow() }
-
-    fun blendAnother() = postBlend { it.blendAnother() }
-
-    fun blendPreview() = postBlend { it.blendPreview() }
-
     /** 👍 (1) / 👎 (-1) прошлому переходу — один раз на переход (`BlendRatings.rate`). */
     fun blendRate(score: Int) = postBlend { SonarApp.blendRatings.rate(score) }
 

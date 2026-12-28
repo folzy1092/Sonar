@@ -74,7 +74,7 @@ export interface Elsewhere {
   /** Карточки треков окна, которые сервер знает. С 2026-12-02. */
   tracks?: QueueCard[]
   updated_at: number
-  device: { name: string | null; platform: 'windows' | 'ios' | 'android' | null }
+  device: { name: string | null; platform: 'windows' | 'macos' | 'ios' | 'android' | null }
 }
 
 /** Не старше суток и не тот же трек, что уже играет здесь, — тогда предлагаем. */

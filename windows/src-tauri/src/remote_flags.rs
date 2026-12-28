@@ -25,7 +25,8 @@ use crate::signed_updates::{Error as SignedError, KeySet, Trust, verify_jws};
 const FLAGS_TYPE: &str = "sonar-flags+jws";
 const FILE: &str = "remote-flags.jws";
 const MARK_FILE: &str = "remote-flags.mark";
-const PLATFORM: &str = "windows";
+// Одна подписанная политика v1 для обоих настольных клиентов, включая клипы.
+const DESKTOP_POLICY: &str = "windows";
 const PLATFORMS: [&str; 3] = ["android", "ios", "windows"];
 /// Флаги, которые этот клиент умеет применять. Остальные имена валидны, но пропускаются.
 const SHARED_FLAGS: [&str; 1] = ["blend"];
@@ -251,7 +252,7 @@ pub(crate) struct RemoteState {
 fn state_of(document: Option<&Document>) -> RemoteState {
   let Some(document) = document else { return RemoteState::default() };
   let off = document.flags.iter()
-    .filter(|(name, (platforms, _))| KNOWN.contains(&name.as_str()) && platforms.iter().any(|item| item == PLATFORM))
+    .filter(|(name, (platforms, _))| KNOWN.contains(&name.as_str()) && platforms.iter().any(|item| item == DESKTOP_POLICY))
     .map(|(name, (_, until))| (name.clone(), *until))
     .collect();
   RemoteState { revision: document.revision, expires_at: document.expires_at, off }
@@ -729,8 +730,8 @@ mod tests {
       let Ok(document) = document else { continue };
       assert_eq!(Some(document.revision), case.revision, "{}", case.name);
       let off: Vec<&str> = KNOWN.iter().copied()
-        .filter(|name| document.disabled_at(vectors.now_ms, PLATFORM, name)).collect();
-      assert_eq!(off, case.disabled_at_now[PLATFORM].iter().map(String::as_str).collect::<Vec<_>>(), "{}", case.name);
+        .filter(|name| document.disabled_at(vectors.now_ms, DESKTOP_POLICY, name)).collect();
+      assert_eq!(off, case.disabled_at_now[DESKTOP_POLICY].iter().map(String::as_str).collect::<Vec<_>>(), "{}", case.name);
       let state = state_of(Some(&document));
       let window_off: Vec<&str> = state.off.iter()
         .filter(|(_, until)| vectors.now_ms < **until && vectors.now_ms < state.expires_at)

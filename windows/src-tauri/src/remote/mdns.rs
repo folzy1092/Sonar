@@ -37,7 +37,23 @@ pub fn announce(pc: &PcInfo, port: u16) -> Result<Announce, String> {
   Ok(Announce { daemon, fullname })
 }
 
-/// Имя компьютера, как его видно в сети Windows.
+/// Имя компьютера для локального пульта. Приложение из Finder не наследует HOSTNAME терминала.
+#[cfg(target_os = "macos")]
+pub fn pc_name() -> String {
+  unsafe extern "C" { fn gethostname(name: *mut std::ffi::c_char, len: usize) -> i32; }
+  let mut bytes = [0u8; 256];
+  if unsafe { gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } == 0 {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    let name = String::from_utf8_lossy(&bytes[..end]);
+    let short = name.split('.').next().unwrap_or_default().trim();
+    if !short.is_empty() && !short.eq_ignore_ascii_case("localhost") {
+      return truncate(short, MAX_LABEL);
+    }
+  }
+  "Sonar Mac".into()
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn pc_name() -> String {
   let raw = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
   let name = raw.trim();
@@ -76,6 +92,13 @@ pub fn lan_ip() -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn local_mac_name_is_a_single_bounded_label() {
+    let name = pc_name();
+    assert!(!name.is_empty() && !name.contains('.') && name.len() <= MAX_LABEL);
+  }
 
   #[test]
   fn host_labels() {

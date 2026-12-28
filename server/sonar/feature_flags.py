@@ -97,6 +97,10 @@ def _current_flags(con: sqlite3.Connection) -> dict:
 
 def is_disabled(con: sqlite3.Connection, name: str, platform: str, *, now: int) -> bool:
     """Серверная проверка текущей ревизии для действия конкретной платформы."""
+    # В подписанном формате v1 оба клиента ПК используют одну политику.
+    # Старые приложения отвергнут весь документ при новом значении platforms.
+    if platform == "macos":
+        platform = "windows"
     flag = REGISTRY.get(name)
     if flag is None or platform not in flag.platforms:
         return False

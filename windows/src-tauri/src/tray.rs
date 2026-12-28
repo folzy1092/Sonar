@@ -38,6 +38,8 @@ pub fn show_first(app: &AppHandle) {
 
 pub fn show_main(app: &AppHandle) {
   FIRST_SHOWN.store(true, Ordering::Relaxed);
+  #[cfg(target_os = "macos")]
+  let _ = app.show();
   if let Some(w) = app.get_webview_window("main") {
     // сначала страница снова рисуется, потом окно на экран — иначе первый кадр пустой
     crate::background::wake(&w);
@@ -50,25 +52,34 @@ pub fn show_main(app: &AppHandle) {
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
   let open = MenuItem::with_id(app, "open", "Открыть", true, None::<&str>)?;
   let toggle = MenuItem::with_id(app, "toggle", "Играть / пауза", true, None::<&str>)?;
+  #[cfg(target_os = "macos")]
+  let previous = MenuItem::with_id(app, "previous", "Предыдущий трек", true, None::<&str>)?;
   let next = MenuItem::with_id(app, "next", "Следующий", true, None::<&str>)?;
   let sep = PredefinedMenuItem::separator(app)?;
   // флаг уже прочитан из базы (`lib.rs` — до трея), галочка сразу верная
   let offline = CheckMenuItem::with_id(app, "offline", "Офлайн-режим", true, crate::offline::is_on(), None::<&str>)?;
   let sep2 = PredefinedMenuItem::separator(app)?;
   let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+  #[cfg(not(target_os = "macos"))]
   let menu = Menu::with_items(app, &[&open, &toggle, &next, &sep, &offline, &sep2, &quit])?;
+  #[cfg(target_os = "macos")]
+  let menu = Menu::with_items(app, &[&open, &previous, &toggle, &next, &sep, &offline, &sep2, &quit])?;
+  #[cfg(target_os = "macos")]
+  crate::macos::menu::setup(app.handle(), [open, previous, toggle, next, quit], offline.clone());
   let _ = OFFLINE_ITEM.set(offline);
 
   let mut tray = TrayIconBuilder::with_id("main")
     .tooltip("Sonar")
     .menu(&menu)
-    .show_menu_on_left_click(false)
+    .show_menu_on_left_click(cfg!(target_os = "macos"))
     .on_menu_event(|app, e| match e.id().as_ref() {
       "open" => show_main(app),
       // те же события, что медиа-клавиши (media.rs) — плеер в интерфейсе их уже слушает
       "toggle" => {
         let _ = app.emit("media-control", "toggle");
       }
+      #[cfg(target_os = "macos")]
+      "previous" => { let _ = app.emit("media-control", "previous"); }
       "next" => {
         let _ = app.emit("media-control", "next");
       }
@@ -78,6 +89,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
       _ => {}
     })
     .on_tray_icon_event(|tray, e| {
+      if cfg!(target_os = "macos") { return; }
       if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
         show_main(tray.app_handle());
       }

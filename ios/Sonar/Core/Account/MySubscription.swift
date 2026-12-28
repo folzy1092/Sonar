@@ -71,7 +71,7 @@ extension SonarDeep {
 
     /// Вместимость обычного личного плейлиста. Лимит импорта и число списков независимы.
     @MainActor static var myPlaylistLimit: Int? {
-        if myQuotasOn { return PlaylistCompare.freeRows }
+        if myQuotasOn { return PlaylistAccess.freeRows }
         return freeQuotasLive && mine().enforced ? 2_000 : nil
     }
 

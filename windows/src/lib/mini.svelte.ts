@@ -31,8 +31,8 @@ class Mini {
   /** Оверлей открыт. */
   overlayOpen = $state(false)
   /** Оверлей открыл сам Sonar («Появляться само») — сам и закроет, когда окно вернётся. */
-  private overlayAuto = false
-  private buildBlocked = false
+  private overlayAuto = $state(false)
+  private buildBlocked = $state(false)
   private started = false
   /** Все `overlay_window` — через одну очередь (lib/overlay.ts), чтобы окно не строилось дважды. */
   private requests = new OverlayRequests((args) => invoke<boolean>('overlay_window', args))
@@ -133,7 +133,13 @@ class Mini {
   start() {
     if (this.started || !isTauri) return
     this.started = true
-    $effect.root(() => {
+    const stopEffects = $effect.root(() => {
+      $effect(() => {
+        if (this.buildBlocked || settings.get('overlay.mode') === 'off') return
+        if (!settings.get('overlay.auto') && !this.overlayAuto) return
+        const timer = setInterval(() => void this.autoCheck().catch(() => {}), AUTO_CHECK_MS)
+        return () => clearInterval(timer)
+      })
       $effect(() => {
         void [player.current?.ref, player.playing, library.liked]
         if (this.open || this.overlayOpen) this.push()
@@ -156,33 +162,39 @@ class Mini {
         void emit('overlay:look', look).catch(() => {})
       })
     })
-    setInterval(() => void this.autoCheck().catch(() => {}), AUTO_CHECK_MS)
-    void listen('overlay:hello', () => {
-      this.overlayOpen = true
-      this.push()
-    })
-    void listen('overlay:bye', () => {
-      this.overlayOpen = false
-      this.overlayAuto = false
-      void this.requests.set(false, this.layout()).catch(() => {})
-    })
-    void listen('mini:hello', () => {
-      this.open = true
-      this.push()
-    })
-    // плашка закрывается — главное окно само добивает её через Rust (на случай, если её страница
-    // зависла и закрыться сама не может)
-    void listen('mini:bye', () => {
-      this.open = false
-      void invoke('mini_window', { show: false }).catch(() => {})
-    })
-    void listen<MiniCmd>('mini:cmd', (e) => {
-      const t = player.current
-      if (e.payload === 'toggle') void player.command('toggle')
-      else if (e.payload === 'next') void player.command('next')
-      else if (e.payload === 'prev') void player.command('prev')
-      else if (e.payload === 'like' && t) void library.toggleLike(t)
-    })
+    const subscriptions = [
+      listen('overlay:hello', () => {
+        this.overlayOpen = true
+        this.push()
+      }),
+      listen('overlay:bye', () => {
+        this.overlayOpen = false
+        this.overlayAuto = false
+        void this.requests.set(false, this.layout()).catch(() => {})
+      }),
+      listen('mini:hello', () => {
+        this.open = true
+        this.push()
+      }),
+      // плашка закрывается — главное окно само добивает её через Rust (на случай, если её страница
+      // зависла и закрыться сама не может)
+      listen('mini:bye', () => {
+        this.open = false
+        void invoke('mini_window', { show: false }).catch(() => {})
+      }),
+      listen<MiniCmd>('mini:cmd', (e) => {
+        const t = player.current
+        if (e.payload === 'toggle') void player.command('toggle')
+        else if (e.payload === 'next') void player.command('next')
+        else if (e.payload === 'prev') void player.command('prev')
+        else if (e.payload === 'like' && t) void library.toggleLike(t)
+      }),
+    ].map(p => p.catch(() => undefined))
+    return () => {
+      this.started = false
+      stopEffects()
+      for (const sub of subscriptions) void sub.then(stop => stop?.())
+    }
   }
 }
 

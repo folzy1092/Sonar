@@ -1,7 +1,31 @@
-import { describe, expect, it } from 'vitest'
-import { AFTER_HOLD_TAU_SEC, gainFor, gainTauSec, MAX_GAIN_DB, MIN_GAIN_DB, rmsDb, smooth, TARGET_DB, tauFor } from './leveler'
+import { describe, expect, it, vi } from 'vitest'
+import { Leveler, AFTER_HOLD_TAU_SEC, gainFor, gainTauSec, MAX_GAIN_DB, MIN_GAIN_DB, rmsDb, smooth, TARGET_DB, tauFor } from './leveler'
 
 describe('нормализация громкости', () => {
+  it('приостанавливает замеры без изменения уровня и не умножает таймеры', () => {
+    vi.useFakeTimers()
+    try {
+      const reset = vi.fn()
+      const leveler = new Leveler({
+        createGain: () => ({ connect() {}, gain: { setTargetAtTime: reset } }),
+        createAnalyser: () => ({}), currentTime: 7,
+      } as unknown as AudioContext)
+      leveler.setEnabled(true, false)
+      expect(vi.getTimerCount()).toBe(0)
+      for (let i = 0; i < 20; i++) {
+        leveler.setEnabled(true, true)
+        leveler.setEnabled(true, true)
+        expect(vi.getTimerCount()).toBe(1)
+        leveler.setEnabled(true, false)
+        expect(vi.getTimerCount()).toBe(0)
+      }
+      expect(leveler.enabled).toBe(true)
+      expect(reset).not.toHaveBeenCalled()
+      leveler.setEnabled(false)
+      expect(reset).toHaveBeenCalledWith(1, 7, 0.4)
+    } finally { vi.useRealTimers() }
+  })
+
   it('тихое поднимает, громкое опускает, с пределами', () => {
     expect(gainFor(TARGET_DB)).toBe(0)
     expect(gainFor(TARGET_DB - 4)).toBe(4)

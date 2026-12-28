@@ -399,3 +399,10 @@ def test_vector_sequence(sequence):
             stored = doc
     assert (stored["revision"], stored["issued_at"]) == (
         sequence["accepted_revision_after"], sequence["accepted_issued_at_after"])
+
+
+def test_macos_uses_existing_desktop_policy(con):
+    put(con, platforms=["windows"])
+    assert ff.is_disabled(con, "blend", "macos", now=NOW)
+    assert not ff.is_disabled(con, "blend", "ios", now=NOW)
+    assert not ff.is_disabled(con, "blend", "macos", now=NOW + DAY_MS)

@@ -30,8 +30,6 @@ internal object PlaybackAudioQuality {
 data class AudioSignal(
     val local: Boolean,
     val service: com.folzy.sonar.core.model.ServiceID?,
-    val requestedKbps: Int?,
-    val high: Boolean?,
     val hls: Boolean,
     val sampleRate: Int? = null,
     val container: String? = null,

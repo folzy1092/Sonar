@@ -164,18 +164,15 @@ impl YouTube<'_> {
     let browse = if list_id == "likes" { parse::LIKES_BROWSE_ID.to_owned() } else { format!("VL{list_id}") };
     let first = self.post("browse", json!({"browseId": browse})).await?;
     let (mut playlist, mut tracks, mut token) = parse::playlist_page(&first, list_id)?;
-    let mut pages = 0;
-    while let Some(t) = token.take() {
-      if tracks.len() >= max || pages >= MAX_PAGES {
-        break;
-      }
+    let mut pages = super::PageCursors::default();
+    for _ in 0..MAX_PAGES {
+      let Some(t) = token.take().filter(|t| tracks.len() < max && pages.follow(t)) else { break };
       let (more, next) = parse::continuation_page(&self.post("browse", json!({"continuation": t})).await?);
       if more.is_empty() {
         break;
       }
       tracks.extend(more);
       token = next;
-      pages += 1;
     }
     tracks.truncate(max);
     if list_id == "likes" {
@@ -250,10 +247,10 @@ impl YouTube<'_> {
     Ok(r.json().await?)
   }
 
-  /// Ссылка на аудио: «Высокое» — Opus 160, «Обычное» — AAC 128.
-  pub async fn stream(&self, video_id: &str, visitor: &str, high: bool) -> Result<Source> {
+  /// Ссылка на лучшее доступное аудио.
+  pub async fn stream(&self, video_id: &str, visitor: &str) -> Result<Source> {
     let formats = parse::player_formats(&self.player(video_id, visitor).await?)?;
-    let f = parse::pick_format(&formats, high).ok_or_else(|| anyhow!("YouTube Music: у трека нет аудио"))?;
+    let f = parse::pick_format(&formats).ok_or_else(|| anyhow!("YouTube Music: у трека нет аудио"))?;
     Ok(Source::File { url: f.url.clone(), quality: parse::quality_label(f) })
   }
 }
@@ -261,6 +258,21 @@ impl YouTube<'_> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn playlist_stops_on_repeated_continuation_without_removing_rows() {
+    let first: Value = serde_json::from_str(include_str!("fixtures/playlist.json")).unwrap();
+    let second: Value = serde_json::from_str(include_str!("fixtures/playlist_cont.json")).unwrap();
+    let (_, mut tracks, token) = parse::playlist_page(&first, "test").unwrap();
+    let (more, next) = parse::continuation_page(&second);
+    let mut pages = super::super::PageCursors::default();
+    assert!(pages.follow(&token.unwrap()));
+    tracks.extend(more);
+    assert_eq!(tracks.len(), 6);
+    let cursor = next.unwrap();
+    assert!(pages.follow(&cursor));
+    assert!(!pages.follow(&cursor));
+  }
 
   #[test]
   fn creds_debug_hides_cookie() {
@@ -312,12 +324,10 @@ mod live {
     let similar = yt.similar(id).await.unwrap();
     println!("похожих: {}", similar.len());
     let vd = visitor_data(&http).await.unwrap();
-    for high in [false, true] {
-      let Source::File { url, quality } = yt.stream(id, &vd, high).await.unwrap() else { panic!("ожидался файл") };
-      let r = http.get(&url).header("User-Agent", UA).header("Range", "bytes=0-65535").send().await.unwrap();
-      println!("поток {quality}: HTTP {}", r.status().as_u16());
-      assert_eq!(r.status().as_u16(), 206);
-    }
+    let Source::File { url, quality } = yt.stream(id, &vd).await.unwrap() else { panic!("ожидался файл") };
+    let r = http.get(&url).header("User-Agent", UA).header("Range", "bytes=0-65535").send().await.unwrap();
+    println!("поток {quality}: HTTP {}", r.status().as_u16());
+    assert_eq!(r.status().as_u16(), 206);
     if let Some(a) = t.artists.first() {
       let p = yt.artist(a.ref_.trim_start_matches("yta:")).await.unwrap();
       println!("исполнитель {}: топ {}, альбомов {}", p.artist.name, p.top.len(), p.albums.len());

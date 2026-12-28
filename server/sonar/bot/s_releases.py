@@ -18,7 +18,9 @@ def _latest_release() -> dict | None:
         return None
 
 
+# Здесь только ссылки на установщики. Пакеты обновления macOS в меню скачивания не попадают.
 VERSION_PLATFORMS = ("windows", "ios", "android")
+_VERSION_BUTTONS = {p: BUILD_PLATFORMS[p] for p in VERSION_PLATFORMS}
 VERSION_NOTES_SHOWN = 1000
 ITEM_NOTES_SHOWN = 3300   # заметки в карточке версии: вместе с остальными строками должны влезть в 4096 знаков Telegram
 URL_SHOWN = 300           # ссылка в карточке версии (в БД лежит целиком)
@@ -56,7 +58,7 @@ def versions(s: Settings, current: dict[str, Build | None] | None = None, owner:
     has_android = cur.get("android") is not None
     if has_android:
         html += quote("Android: скачай APK и поставь, разреши установку из этого источника; дальше Sonar обновляется сам.")
-    kb = [[Btn(name, icon, url=download_url(s, p)) for p, (name, icon) in BUILD_PLATFORMS.items()
+    kb = [[Btn(name, icon, url=download_url(s, p)) for p, (name, icon) in _VERSION_BUTTONS.items()
            if p != "android" or has_android]]
     if owner:
         kb.append([Btn("Выпустить сборку", "download", "bld:list")])
@@ -78,7 +80,8 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
     «релиз»). Общую ссылку показываем, только если по ней есть сборка, иначе — «нет сборки» (ссылка дала бы 404)."""
     published = published or {}
     rows = []
-    for key, name in PLATFORMS.items():
+    for key in VERSION_PLATFORMS:
+        name = PLATFORMS[key]
         r = current.get(key)
         if r:
             rest = f"{h(r.version)} · {_audience(r)}"
@@ -92,8 +95,8 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
         + quote("\n".join(rows), "Сейчас у всех")
         + quote("Закрепи проверенную сборку ссылкой — её увидят в «Версии» и «Скачать». Можно показать только "
                 "списку аккаунтов (тестерам) или скрыть от кого-то; алерт — сообщение всем, кому версия видна."),
-        kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
-            [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
+        kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in _VERSION_BUTTONS.items()],
+            [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in _VERSION_BUTTONS.items()],
             [Btn("Пост в канал", "sent", "post:new")],
             [back("versions")]],
     )

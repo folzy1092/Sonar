@@ -1,6 +1,8 @@
 // Локальная очередь добровольной статистики запусков (API.md §5ж, контракт v2). Здесь нет журнала и сведений о
 // пользователе: идентификатора установки клиент не присылает, псевдоним считает сервер.
 // Правила очереди и вытеснения — общие для ПК, iPhone и Android: менять в обоих местах (ios/…/Reliability*, android/…).
+import { currentDesktop } from './desktop-platform'
+
 export type Outcome = 'start' | 'clean' | 'crash'
 export type CrashCategory = 'native' | 'managed' | 'fatal' | 'other'
 export type LaunchEvent = {
@@ -9,12 +11,12 @@ export type LaunchEvent = {
   kind: Outcome
   occurred_at: number
   observation_started_at: number
-  platform: 'windows'
+  platform: 'windows' | 'macos'
   app_version: string
   build_id: string
   channel: 'release' | 'beta' | 'dev'
   os_major: number
-  device_family: 'windows_pc'
+  device_family: 'windows_pc' | 'mac'
   category?: CrashCategory
   fingerprint?: string
 }
@@ -56,12 +58,12 @@ export function validEvent(v: unknown, now: number): v is LaunchEvent {
     && started >= 0 && now - started <= MAX_AGE_MS
     && started <= v.occurred_at && v.occurred_at <= now + MAX_FUTURE_MS
     && v.occurred_at - started <= MAX_OUTCOME_DELAY_MS
-    && (kind !== 'start' || started === v.occurred_at) && v.platform === 'windows'
+    && (kind !== 'start' || started === v.occurred_at)
     && typeof v.app_version === 'string' && v.app_version.length <= 32 && VERSION.test(v.app_version)
     && typeof v.build_id === 'string' && BUILD.test(v.build_id)
     && (v.channel === 'release' || v.channel === 'beta' || v.channel === 'dev')
     && typeof v.os_major === 'number' && Number.isInteger(v.os_major) && v.os_major >= 0 && v.os_major <= 999
-    && v.device_family === 'windows_pc'
+    && ((v.platform === 'windows' && v.device_family === 'windows_pc') || (v.platform === 'macos' && v.device_family === 'mac'))
     && (kind !== 'crash' || (typeof v.category === 'string' && CATEGORIES.includes(v.category)
       && typeof v.fingerprint === 'string' && HASH.test(v.fingerprint)))
 }
@@ -145,8 +147,8 @@ export type StartMetadata = Pick<LaunchEvent, 'app_version' | 'build_id' | 'chan
 export function startEvent(meta: StartMetadata, eventId: string, observationId: string, startedAt: number): LaunchEvent {
   return {
     event_id: eventId, observation_id: observationId, kind: 'start', occurred_at: startedAt, observation_started_at: startedAt,
-    platform: 'windows', app_version: meta.app_version, build_id: meta.build_id, channel: meta.channel, os_major: meta.os_major,
-    device_family: 'windows_pc',
+    platform: currentDesktop, app_version: meta.app_version, build_id: meta.build_id, channel: meta.channel, os_major: meta.os_major,
+    device_family: currentDesktop === 'macos' ? 'mac' : 'windows_pc',
   }
 }
 

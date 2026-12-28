@@ -122,19 +122,12 @@ final class BlendSectionsTests: XCTestCase {
         XCTAssertEqual(BlendPlanner.plan(a, b, opts: opts), baseline)
     }
 
-    func testNoPenaltyAtExactEndAndNoOverrideOfRequestedTime() {
+    func testNoPenaltyAtExactEnd() {
         let sections = [BlendSection(bar: 48, role: .chorus, confidence: 0.95),
                         BlendSection(bar: 56, role: .outro, confidence: 0.95)]
         XCTAssertEqual(BlendSections.cutFactor(sections, anchor: 48, end: 64), 0.15)
         XCTAssertEqual(BlendSections.cutFactor(sections, anchor: 55, end: 64), 0.15)
         XCTAssertEqual(BlendSections.cutFactor(sections, anchor: 56, end: 64), 1)
         XCTAssertEqual(BlendSections.cutFactor(sections, anchor: 64, end: 64), 1)
-        var a = BlendFixtures.track("a")
-        let b = BlendFixtures.track("b")
-        let opts = BlendFixtures.opts { $0.timing = .startBefore(seconds: 24); $0.cutSec = 8 }
-        let baseline = BlendPlanner.plan(a, b, opts: opts)
-        XCTAssertFalse(baseline.isEmpty)
-        a.sections = [sections[0]]
-        XCTAssertEqual(BlendPlanner.plan(a, b, opts: opts), baseline)
     }
 }

@@ -8,7 +8,6 @@ import { camelot } from './camelot'
 import { trackEnergy } from './party-core'
 
 export type SetCurve = 'flat' | 'rise' | 'wave' | 'fall'
-export const SET_CURVES: readonly SetCurve[] = ['flat', 'rise', 'wave', 'fall']
 
 /** Цена шага по кругу Camelot. */
 export const W_KEY = 1
@@ -211,7 +210,7 @@ function rank(initial: Item[], greedy: Item[], targets: number[]): Item[] {
 
 /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
 export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain',
-  energy?: (index: number) => number, preserveLast = false): SetResult {
+  preserveLast = false): SetResult {
   const seen = new Set<string>()
   const items: Item[] = []
   const without: SetRow[] = []
@@ -236,7 +235,7 @@ export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: S
     sum += it.energy
   }
   const mean = sum / n
-  const target = energy ?? ((i: number) => curveTarget(curve, i, n, lo, hi, mean))
+  const target = (i: number) => curveTarget(curve, i, n, lo, hi, mean)
 
   // старт — ближе всех к кривой в начале
   let first = items[0]

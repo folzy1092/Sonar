@@ -36,7 +36,7 @@ export interface AccountDevice {
   id: string
   name: string
   /** `browser` — веб-сессия сайта; незнакомое значение не ломает разбор. */
-  platform: 'windows' | 'ios' | 'android' | 'browser' | string
+  platform: 'windows' | 'macos' | 'ios' | 'android' | 'browser' | string
   os: string | null
   app_version: string | null
   build: number | null

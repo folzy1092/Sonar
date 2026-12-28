@@ -87,7 +87,7 @@ enum BlendCamelot {
     /// Насколько B совместим с A и какой сдвиг тона B это даёт (§7.4).
     /// - Parameters:
     ///   - driftA, driftB: сдвиг тона A и B от связанной скорости, полутонов (12·log2(rate); 0 — тон сохраняется).
-    ///   - allowShift: `audio.blend_key` — можно сдвигать тон B.
+    ///   - allowShift: допустима коррекция тона B.
     static func keyMatch(_ a: Int?, _ b: Int?, driftA: Double = 0, driftB: Double = 0, allowShift: Bool) -> CamelotMatch {
         guard let a, let b else { return CamelotMatch(score: unknownScore, shift: 0, clash: false) }
         let minorB = b >= 12

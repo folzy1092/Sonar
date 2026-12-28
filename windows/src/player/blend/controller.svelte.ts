@@ -3,6 +3,7 @@
 // Плеер знает о нём только через `BlendHost`, поэтому всё ядро гоняется в тестах на поддельных деках.
 
 import type { TrackSound } from '../../lib/api'
+import { scheduleBlendTick } from './tick'
 import { GLIDE_MS, glideRate } from '../rate-glide'
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
@@ -11,7 +12,6 @@ import type { TransitionStat } from '../../lib/telemetry'
 import { protectedPauseEnd, type VocalTiming } from './tail'
 import { fixedTempoRate, pitchAtUserRate, type FixedTempoTarget } from './fixed-tempo'
 import { barMs, type BlendKind, type BlendTiming, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
-import type { PreviewChoice } from './preview'
 import { newTraceId } from './trace'
 import { preferForPair, type PairBinding, type PairFeedback } from './pair-feedback'
 
@@ -28,6 +28,8 @@ export interface MediaLike {
 }
 
 export interface BlendDeck {
+  /** Секунды между запуском файла и появлением звука в графе. */
+  startDelay?: number
   el: MediaLike
   chain: ChainLike
 }
@@ -64,6 +66,7 @@ export interface BlendVocalSnapshot {
 export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   /** Время аудиоконтекста, с. */
   now(): number
+  readonly backgroundClock?: AudioContext | null
   nyquist: number
   settings(): BlendSettings
   feedback?(a: BlendAnalysis, b: BlendAnalysis): Promise<PairBinding | undefined>
@@ -134,8 +137,6 @@ const START_TIMEOUT_MS = 750
 const HAVE_CURRENT_DATA = 2 // HTMLMediaElement.HAVE_CURRENT_DATA
 /** На сколько тактов раньше входа B начинает играть молча (синк успевает сойтись). */
 const LEAD_BARS = 2
-/** «К переходу»: столько секунд A до начала перехода. */
-const PREVIEW_SEC = 8
 export const MIN_TRACK_MS = 60_000
 const PHASE_OK_MS = 8
 export const PHASE_SEEK_MS = 120
@@ -165,8 +166,6 @@ interface Pair<T, D> {
   deckA: D
   anA: BlendAnalysis
   anB: BlendAnalysis
-  vocalsA?: VocalTiming
-  vocalsB?: VocalTiming
   key: string
   rateA: number
   soundB: OwnSound
@@ -181,24 +180,14 @@ interface Pair<T, D> {
 
 type PairBase<T, D> = Omit<Pair<T, D>, 'plan' | 'curves' | 'gainMul' | 'bStartBar'>
 
-/** Запланированный переход для карточки «Следующий переход»: место плана в топе планировщика. */
+/** Запланированный переход для диагностики и обучения. */
 export interface NextPlan<T> {
   feedback?: PairFeedback
   from: T
   to: T
   plan: TransitionPlan
-  /** File clock of A when deck B begins transport, including rhythmic pre-roll. */
-  bStartAMs: number
-  /** Estimated wall-clock duration of the automation, including any echo tail. */
-  durationMs: number
-  /** Estimated wall-clock overlap of musical entry and the dry outgoing deck. */
-  overlapMs: number
-  /** 1…total. */
-  rank: number
-  total: number
 }
 
-const sameMoment = (x: TransitionPlan, y: TransitionPlan) => x.kind === y.kind && x.outMs === y.outMs && x.inMs === y.inMs
 
 /** Следим, не встал ли элемент дека (время файла не идёт, хотя он должен играть): `DECK_STALL`. */
 interface Watch {
@@ -237,6 +226,7 @@ interface Live<T, D> {
   bStart: StartAttempt | null
   bStartedAt: number
   bClock: number
+  bOrigin?: { time: number; offset: number; rate: number }
   bAdvancedAt: number
   seekCooldownUntil: number
   promoted: boolean
@@ -262,7 +252,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Последняя ошибка фазы, мс (отладка). */
   phaseErrMs = $state(0)
   /** Последний доведённый переход (B стал текущим) — его просят оценить 👍/👎. Новый объект на каждый переход. */
-  done = $state.raw<{ from: T; to: T; kind: BlendKind; choice: PreviewChoice; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
+  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
   /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (lib/telemetry.ts). */
   onFallback: ((stat: TransitionStat) => void) | null = null
 
@@ -273,12 +263,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   // Only for this playback of A: a failed DJ start must not immediately launch another overlap.
   private straightFallback = $state<string | null>(null)
   private noPlan = $state.raw<{ pair: string; key: string; preservePause: boolean } | null>(null)
-  /** Топ планировщика для текущей пары (по нему ходит «Другой момент»). */
+  /** Топ планировщика для диагностики текущей пары. */
   private options: TransitionPlan[] = []
-  /** Момент, выбранный «Другим моментом»: переживает перемотку и пересчёт пары. */
-  private prefer: { pairKey: string; plan: TransitionPlan } | null = null
   private token = 0
-  private timer: ReturnType<typeof setTimeout> | null = null
+  private cancelTick: (() => void) | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
   private pending = new Set<{ run: () => void; timer: ReturnType<typeof setTimeout> }>()
 
@@ -461,7 +449,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return true
   }
 
-  /** Первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом». */
+  /** Лучший план со стартом B впереди (§7.1) с учётом оценок пары. */
   private choose(
     c: Consider<T, D> & { b: T }, key: string, anA: BlendAnalysis, anB: BlendAnalysis,
     soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming, binding?: PairBinding,
@@ -492,16 +480,14 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       fits = plans.filter(playable)
     }
     this.options = plans
-    const prefer = this.prefer
-    const want = prefer?.pairKey === `${c.a.ref}>${c.b.ref}` ? fits.find((plan) => sameMoment(plan, prefer.plan)) : undefined
     const baseline = fits[0]
     if (!baseline) return null
-    const manual = !!want || !!c.tempoTarget || settings.type !== 'auto' || settings.timing?.mode === 'startBefore'
-    const plan = !manual && binding?.note ? preferForPair(fits, binding.note, anA, anB, candidate =>
+    const learn = !c.tempoTarget && settings.type === 'auto'
+    const plan = learn && binding?.note ? preferForPair(fits, binding.note, anA, anB, candidate =>
       plannedWallMs(candidate, candidate.inAtBar, curvesFor(candidate, this.host.nyquist).promoteBar, false))
-      : want ?? baseline
-    const feedback = binding && { binding, baseline, plan, manual }
-    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, vocalsA, vocalsB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget, feedback }, plan)
+      : baseline
+    const feedback = binding && { binding, plan }
+    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget, feedback }, plan)
   }
 
   private build(base: PairBase<T, D>, plan: TransitionPlan): Pair<T, D> {
@@ -516,59 +502,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       from: pair.a,
       to: pair.b,
       plan: pair.plan,
-      bStartAMs: pair.plan.outMs + pair.bStartBar * barMs(pair.anA),
-      durationMs: plannedWallMs(pair.plan, Math.min(0, pair.bStartBar), pair.curves.endBar, pair.fixedTempo),
-      overlapMs: plannedWallMs(pair.plan, Math.max(0, pair.plan.inAtBar), pair.curves.promoteBar, pair.fixedTempo),
-      rank: this.options.indexOf(pair.plan) + 1,
-      total: this.options.length,
     }
-  }
-
-  /** Снимок для прослушивания и отладки. Не меняет выбранный момент и загрузку дек. */
-  previewChoices() {
-    const next = this.next, p = this.pair
-    if (!next || !p || this.phase !== 'planned') return []
-    const other = this.options.filter(plan => plan !== p.plan)
-    const different = other.find(plan => plan.kind !== p.plan.kind)
-    const plans = [p.plan, ...(different ? [different] : other.slice(0, 1))]
-    return plans.map(plan => ({
-      plan, bpmA: p.anA.bpm, bpmB: p.anB.bpm,
-      sourceA: { durationMs: p.anA.durationMs, stable: p.anA.gridStable, timing: p.vocalsA },
-      sourceB: { durationMs: p.anB.durationMs, stable: p.anB.gridStable, timing: p.vocalsB },
-    }))
   }
 
   rankedPlans() { return this.next ? this.options.slice(0, 3) : [] }
 
-  /** «Другой момент»: следующий план из топа (по кругу), у которого старт ещё впереди. Только до перехода. */
-  another(): boolean {
-    const p = this.pair
-    if (!p || this.started()) return false
-    const plans = this.options
-    const posMs = p.deckA.el.currentTime * 1000
-    const from = plans.indexOf(p.plan)
-    for (let k = 1; k < plans.length; k++) {
-      const plan = plans[(from + k) % plans.length]
-      if (!ahead(plan, p.anA, p.anB, posMs, p.rateA)) continue
-      this.prefer = { pairKey: `${p.a.ref}>${p.b.ref}`, plan }
-      // B уже грузится под прежний момент — забыть пару, следующий `consider` соберёт её с новым
-      if (this.live) this.drop()
-      else this.setPair(this.build({ ...p, feedback: p.feedback && { ...p.feedback, plan, manual: true } }, plan))
-      return true
-    }
-    return false
-  }
-
-  /** «К переходу»: куда перемотать A (мс файла), чтобы до старта B осталось 8 с. Синк запускает B на
-   *  `LEAD_BARS` тактов раньше выхода — на медленном треке это дольше 8 с, считать от выхода нельзя. */
-  previewAtMs(): number | null {
-    const p = this.pair
-    if (!p || this.started()) return null
-    const startMs = p.plan.outMs + startBar(p.plan, p.anB) * barMs(p.anA)
-    return Math.max(0, startMs - PREVIEW_SEC * 1000 * p.rateA)
-  }
-
-  /** Не удалось подготовить сведение для пары (карточка следующего перехода). */
+  /** Не удалось подготовить сведение для пары. */
   failedFor(a: string, b: string): boolean {
     return this.failed === `${a}>${b}` || this.noPlan?.pair === `${a}>${b}` || this.needsStraightHandoff(a, b)
   }
@@ -672,16 +611,16 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private loop() {
     this.stopTimer()
-    this.timer = setTimeout(() => {
-      this.timer = null
+    this.cancelTick = scheduleBlendTick(() => {
+      this.cancelTick = null
       this.tick()
       if (this.live && !this.live.paused) this.loop()
-    }, TICK_MS)
+    }, TICK_MS, this.host.backgroundClock)
   }
 
   private stopTimer() {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+    this.cancelTick?.()
+    this.cancelTick = null
   }
 
   private tick() {
@@ -694,7 +633,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!deckB) return
     let join = false
     if (!live.promoted) {
-      if (!live.bPlaying && !live.bStart && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(p, live, deckB)
+      if (!live.bPlaying && !live.bStart) {
+        const delay = deckB.startDelay ?? 0
+        if ((p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC + delay) {
+          this.startB(p, live, deckB, delay, secPerBar)
+        }
+      }
       const attempt = live.bStart
       const recovering = live.bPlaying
       if (attempt) {
@@ -766,9 +710,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       delete watch[key]
       return
     }
-    if (!w || Math.abs(el.currentTime - w.ct) > STALL_EPS_SEC) {
+    const ct = key === 'B' ? this.positionB(live, el, now) : el.currentTime
+    if (!w || Math.abs(ct - w.ct) > STALL_EPS_SEC) {
       if (w?.reported) this.stall(live, key, el, (now - w.since) * 1000, false)
-      watch[key] = { ct: el.currentTime, since: now, reported: false }
+      watch[key] = { ct, since: now, reported: false }
       return
     }
     const ms = (now - w.since) * 1000
@@ -818,8 +763,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   }
 
   /** B стартует чуть раньше своего такта, сразу с позиции под текущий такт; до начала файла — ждём тик. */
-  private startB(p: Pair<T, D>, live: Live<T, D>, deck: D) {
-    const atMs = expectedB(p.plan, p.anB, live.bar)
+  private startB(p: Pair<T, D>, live: Live<T, D>, deck: D, delay: number, secPerBar: number) {
+    const atMs = expectedB(p.plan, p.anB, live.bar + delay / secPerBar)
     if (atMs >= 0) {
       this.host.firstPlay?.(deck)
       this.requestPlay(p, live, deck, atMs / 1000)
@@ -828,6 +773,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private armStart(p: Pair<T, D>, live: Live<T, D>): StartAttempt {
     this.clearStart(live)
+    live.bOrigin = undefined
     live.bAdvancedAt = -Infinity
     const attempt: StartAttempt = {
       timer: setTimeout(() => {
@@ -847,7 +793,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const current = () => this.live === live && live.bStart === attempt
     const reject = () => { if (current()) this.failStart(p, live, 'ошибка_старта_B') }
     try {
-      if (atSec !== undefined) deck.el.currentTime = atSec
+      if (atSec !== undefined) {
+        deck.el.currentTime = atSec
+        if (deck.startDelay) live.bOrigin = { time: attempt.began + deck.startDelay, offset: atSec, rate: deck.el.playbackRate }
+      }
       void deck.el.play().then(() => { if (current()) attempt.playResolved = true }, reject)
     } catch {
       reject()
@@ -858,12 +807,22 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return !el.paused && !el.seeking && el.readyState >= HAVE_CURRENT_DATA && Number.isFinite(el.currentTime)
   }
 
+  /** В начале прямого файла WebKit может показать накопленный буфер раньше звука.
+   * Ограничиваем этот скачок часами графа. Никогда не продвигаемся дальше самого файла. */
+  private positionB(live: Live<T, D>, el: MediaLike, now: number): number {
+    const origin = live.bOrigin
+    if (!origin || now - origin.time >= 0.6) return el.currentTime
+    const rendered = origin.offset + Math.max(0, now - origin.time) * origin.rate
+    return Math.min(rendered, el.currentTime)
+  }
+
   /** Fresh for this seek/play generation, including when a manual or natural next occurs between ticks. */
   private advancing(live: Live<T, D>, deck: D, now: number): boolean {
     const el = deck.el
-    if (!this.mediaReady(el) || el.currentTime < live.bClock - STALL_EPS_SEC) return false
-    if (el.currentTime - live.bClock > STALL_EPS_SEC) {
-      live.bClock = el.currentTime
+    const ct = this.positionB(live, el, now)
+    if (!this.mediaReady(el) || ct < live.bClock - STALL_EPS_SEC) return false
+    if (ct - live.bClock > STALL_EPS_SEC) {
+      live.bClock = ct
       live.bAdvancedAt = now
     }
     return (now - live.bAdvancedAt) * 1000 < STALL_MS
@@ -889,9 +848,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       start.previous = el.currentTime
       return false
     }
-    if (el.currentTime - prev <= STALL_EPS_SEC) return false
+    if (el.currentTime - prev <= STALL_EPS_SEC || (live.bOrigin && now < live.bOrigin.time)) return false
     this.clearStart(live)
-    live.bClock = el.currentTime
+    live.bClock = this.positionB(live, el, now)
     live.bAdvancedAt = now
     if (!live.bPlaying) {
       live.bPlaying = true
@@ -937,7 +896,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       return false
     }
     const wantMs = expectedB(p.plan, p.anB, live.bar)
-    const errMs = (deck.el.currentTime * 1000 - wantMs) / (deck.el.playbackRate || 1)
+    const errMs = (this.positionB(live, deck.el, now) * 1000 - wantMs) / (deck.el.playbackRate || 1)
     this.phaseErrMs = errMs
     // Фазовая поправка нужна в миксе, а не для сольного B. У края перекрытия её вклад плавно исчезает.
     const remain = Math.max(0, p.curves.promoteBar - live.bar) * secPerBar
@@ -986,7 +945,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.promoted = true
     live.promotedRate = live.deckB!.el.playbackRate
     this.phase = 'promoting'
-    this.done = { choice:{ plan:p.plan, bpmA:p.anA.bpm, bpmB:p.anB.bpm }, feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
+    this.done = { feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     // B уже звучит: снимок до передачи показывает, в каком виде дек уходит плееру
     this.emit(live, 'PROMOTE_NEW_DECK_ACTIVATED', '', { active: ['A', 'A'] })
     const t0 = performance.now()
@@ -1034,7 +993,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.host.hold(false)
     live.settleFrom = t
     live.paused = false
-    if (!this.timer) this.loop()
+    if (!this.cancelTick) this.loop()
   }
 
   /** Сдвиг тона B уходит в 0 плавно за 8 тактов (§6.3). */

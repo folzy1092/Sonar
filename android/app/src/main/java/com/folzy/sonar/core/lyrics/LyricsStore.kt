@@ -100,6 +100,7 @@ class LyricsStore(
     private val accountID: () -> String? = { null },
     private val readDrift: (String) -> LyricsDrift? = { null },
     internal val displayRules: suspend () -> LyricsRuleSet = { LyricsRuleSet() },
+    private val editions: LyricEditions? = null,
     private val writeDrift: (String, LyricsDrift?) -> Unit = { _, _ -> },
 ) {
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
@@ -162,15 +163,66 @@ class LyricsStore(
      * ясно, что его нет; смена трека посреди загрузки старый текст не показывает. После сетевого сбоя ([LyricsState.Failed])
      * повторный вызов пробует снова.
      */
+    private val selection = MutableStateFlow<LyricEdition?>(null)
+    val manual = selection.asStateFlow()
+    private var loadedKey: String? = null
+    internal fun editionKey(ref: String) = editions?.key(accountID(), ref)
+
+    internal suspend fun versions(track: Track, key: String): List<LyricEdition> = withContext(io) {
+        if (offline() || key != editionKey(track.ref) || trackRef.value != track.ref) return@withContext emptyList()
+        val results = editions?.search(LyricsQuery.of(track)).orEmpty()
+        if (offline() || key != editionKey(track.ref) || trackRef.value != track.ref) emptyList() else results
+    }
+
+    private val editionWrites = kotlinx.coroutines.sync.Mutex()
+    internal suspend fun choose(track: Track, key: String, version: LyricEdition?): Boolean {
+        val saved = withContext(io) {
+            editionWrites.lock()
+            try {
+                if (trackRef.value != track.ref || key != editionKey(track.ref)) return@withContext false
+                editions?.write(key, version) == true
+            } finally { editionWrites.unlock() }
+        }
+        if (!saved) return false
+        val token = synchronized(lock) {
+            if (trackRef.value != track.ref || key != editionKey(track.ref) || loadedKey != key) return false
+            generation += 1
+            selection.value = version
+            stateFlow.value = version?.let { display(track.ref, it.lyrics) } ?: LyricsState.Loading
+            generation
+        }
+        if (version == null) show(track, token)
+        return true
+    }
+
     suspend fun load(track: Track) {
+        val key = editionKey(track.ref)
         val token = synchronized(lock) {
             val current = state.value
-            if (track.ref == trackRef.value && (refreshToken == generation ||
+            if (loadedKey == key && track.ref == trackRef.value && (refreshToken == generation ||
                     current is LyricsState.Found || current == LyricsState.Loading || current == LyricsState.NotFound)) return
             generation += 1
+            loadedKey = key
+            selection.value = null
             trackRefFlow.value = track.ref
             stateFlow.value = LyricsState.Loading
             generation
+        }
+        if (key != null) {
+            val result = try {
+                withContext(io) { editions?.read(key) }
+            } catch (cancel: CancellationException) {
+                synchronized(lock) { if (generation == token) stateFlow.value = LyricsState.Idle }
+                throw cancel
+            }
+            synchronized(lock) {
+                if (generation != token || key != editionKey(track.ref)) return
+                if (result != null) {
+                    selection.value = result
+                    stateFlow.value = display(track.ref, result.lyrics)
+                    return
+                }
+            }
         }
         show(track, token)
     }
@@ -181,7 +233,7 @@ class LyricsStore(
             val ref = track.ref
             val account = accountID()
             val (token, previous, downloaded, previousState, running) = synchronized(lock) {
-                if (trackRef.value != ref || !isCurrent() || offline() || refreshToken == generation) return@withContext
+                if (selection.value != null || trackRef.value != ref || !isCurrent() || offline() || refreshToken == generation) return@withContext
                 val previousState = state.value
                 val downloaded = nonempty(pinned?.snapshot(ref))
                 val previous = nonempty((previousState as? LyricsState.Found)?.original) ?: nonempty(memory[ref]?.lyrics)
@@ -243,6 +295,8 @@ class LyricsStore(
     fun reset() {
         synchronized(lock) {
             generation += 1
+            loadedKey = null
+            selection.value = null
             trackRefFlow.value = null
             stateFlow.value = LyricsState.Idle
         }
@@ -408,7 +462,7 @@ class LyricsStore(
                     !canRefresh(cached, saved)) return@synchronized
                 cache.put(ref, saved, clock())
                 memory[ref] = Slot(saved)
-                if (trackRefFlow.value == ref) stateFlow.value = display(ref, saved)
+                if (trackRefFlow.value == ref && selection.value == null) stateFlow.value = display(ref, saved)
             }
         }
     }

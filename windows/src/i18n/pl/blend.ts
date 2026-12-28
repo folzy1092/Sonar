@@ -11,22 +11,13 @@ export default {
   'Сведение::Вид': 'Styl',
   'Сведение::Плавно': 'Płynnie',
   'Длина': 'Długość',
-  'Следующий переход': 'Następne przejście',
-  'Другой момент': 'Inny moment',
-  'К переходу': 'Do przejścia',
   'бит в бит': 'bit w bit',
-  'без бита': 'bez bitu',
   'выход из «{a}» на {at}, вход в «{b}» с {from}': 'wyjście z „{a}” o {at}, wejście w „{b}” od {from}',
   'момент {rank} из {total}': 'moment {rank} z {total}',
   'темп {a} → {b} · тон {ka} → {kb}': 'tempo {a} → {b} · tonacja {ka} → {kb}',
   '{n} с': '{n} s',
-  '{n} с, рекомендуется': '{n} s, zalecane',
   'Переход по долям, как у диджея, вместо кроссфейда': 'Przejścia w rytm jak u DJ-a zamiast crossfade’u',
-  'Повтор трека: сведение не работает': 'Powtarzanie utworu: miksowanie nie działa',
-  'Последний трек, перехода не будет': 'Ostatni utwór, nie będzie przejścia',
   'Считаю следующий трек…': 'Analizuję następny utwór…',
-  'Нет анализа, будет кроссфейд': 'Brak analizy, będzie crossfade',
-  'Нет подходящего момента, будет кроссфейд': 'Brak dobrego momentu, będzie crossfade',
   'Подбираю момент…': 'Szukam momentu…',
   // виды и длины
   'Бас': 'Bas',
@@ -51,17 +42,6 @@ export default {
   'Вид сведения': 'Styl miksowania',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, zamiana basu, filtr, echo, płynny lub na drop',
   'Длина сведения': 'Długość miksowania',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
-    'Jak długo utwory grają razem: około 6, 10 lub 16 sekund, dokładnie: w taktach',
-  'Можно срезать': 'Można uciąć',
-  'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
-    'Ile sekund końcówki można pominąć dla lepszego momentu; zalecane 16',
-  'Допуск темпа': 'Tolerancja tempa',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
-    'Jak bardzo można przyspieszyć lub zwolnić następny utwór, by trafić w rytm; dalej, bez bitu',
-  'Подгонять тональность': 'Dopasowywać tonację',
-  'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
-    'Przesuwa ton następnego utworu na czas przejścia, jeśli tonacje się gryzą',
   'Отладочная панель': 'Panel debugowania',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Karta przy odtwarzaczu: analiza utworów, plan przejścia i jego fazy. Tylko dla Dev',

@@ -12,10 +12,9 @@ final class BlendTimingTests: XCTestCase {
             let fade: Bool?
             let lateDrop: Bool?
             let longIntro: Bool?
-            let seconds: Double?
             let rateA: Double?
             let cut: Double?
-            let expectedReason: BlendTimingReason?
+            let expectedReason: String?
             let outMs: Double?
             let endAMs: Double?
         }
@@ -38,13 +37,12 @@ final class BlendTimingTests: XCTestCase {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("windows/src/player/blend/timing.fixture.json")
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
-        for v in fixture.cases {
+        for v in fixture.cases where v.mode != "startBefore" {
             var a = track("a", v.fade == true ? Array(repeating: 0.5, count: 104) + fixture.fade : Array(repeating: 0.5, count: 112))
             let b = track("b", (0..<120).map { v.longIntro == true && $0 < 30 ? 0.01 : 0.5 })
             if v.lateDrop == true { a.phrases.append(.init(bar: 102, kind: .drop)) }
             let timing: BlendTiming = switch v.mode {
             case "auto": .auto
-            case "startBefore": .startBefore(seconds: try XCTUnwrap(v.seconds, v.name))
             default: .cutLimit
             }
             let vocals: BlendVocalTiming? = v.vocals == true ? .init(confidence: 0.9, spans: [
@@ -55,12 +53,11 @@ final class BlendTimingTests: XCTestCase {
                 type: .smooth, lengthSec: 8, cutSec: cutSec, tempoTolPct: 8, keyShift: true,
                 rateA: v.rateA ?? 1, rateB: 1, linkedA: false, linkedB: false, timing: timing, vocalsA: vocals))
             let best = try XCTUnwrap(plans.first, v.name)
-            XCTAssertEqual(best.timingReason, v.expectedReason, v.name)
+            XCTAssertEqual(best.timingReason?.rawValue, v.expectedReason, v.name)
             if let out = v.outMs { XCTAssertEqual(best.outMs, out, v.name) }
             if let end = v.endAMs { XCTAssertEqual(best.endAMs, end, v.name) }
-            // «Начать за N с» может уйти от конца A дальше «Можно срезать», но начало B режет только он
             XCTAssertTrue(plans.allSatisfy { $0.cutInMs <= cutSec * 1000 }, v.name)
-            if v.mode != "startBefore" { XCTAssertTrue(plans.allSatisfy { $0.cutOutMs <= cutSec * 1000 }, v.name) }
+            XCTAssertTrue(plans.allSatisfy { $0.cutOutMs <= cutSec * 1000 }, v.name)
         }
     }
 }

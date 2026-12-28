@@ -196,3 +196,65 @@ def test_cached_signed_reply_checks_both_signatures_and_exact_expiration(client,
     for at in (expires, expires + 1):
         with pytest.raises(update_signing.SigningError, match="истёк"):
             verify(cached, at)
+
+
+def mac_release(gh, tag):
+    name = builds.FILES["macos"]
+    base = f"https://api.github.com/a/{tag}"
+    gh.by_tag[tag] = {"tag_name": tag, "assets": [
+        {"name": name, "url": f"{base}/app", "size": len(EXE)},
+        {"name": f"{name}.sig", "url": f"{base}/sig", "size": 10},
+        {"name": "Sonar.dmg", "url": f"{base}/dmg", "size": 111},
+    ]}
+    return gh.by_tag[tag]
+
+
+def test_macos_universal_update_and_history_are_separate(client, con, tmp_path, gh, signed_releases):
+    from sonar.installed_build_access import identity
+
+    add, ci, server = signed_releases
+    tag = "macos-v1.2.0+42"
+    mac_release(gh, tag)
+    add(tag, 2000, platform="macos")
+    published = pub(con, tmp_path, gh, tag)
+    assert (published.platform, published.display_version, published.display_build) == ("macos", "1.2.0", 42)
+    assert identity("macos", "42", tag) == (42, tag)
+    assert identity("windows", "42", tag) is None
+    assert identity("macos", "41", tag) is None
+    assert identity("macos", "42", "windows-v1.2.0+42") is None
+    installed = "1.2.0+41"
+    known_build(con, "macos", f"macos-v{installed}", 1000, installed, 41)
+    url = "/api/updates/signed/macos/release.json"
+    r = client.get(url, params={"installed": installed})
+    assert r.status_code == 200
+    body = r.json()
+    artifact, decision = update_signing.verify_manifest(
+        {name: body[name] for name in ("artifact", "decision")}, ci, server, now_ms=now_ms(),
+        expected_platform="macos", expected_channel="release",
+        expected_audience=_update_scope("macos", "release", None, installed), download_origin="https://try-sonar.ru")
+    assert artifact["id"] == tag
+    assert body["signature"].startswith("SIGNATURE-")
+    assert decision["url"].endswith(f"/{tag}/Sonar.app.tar.gz")
+    assert client.get(decision["url"]).content == EXE
+    assert client.get(decision["url"].replace("Sonar.app.tar.gz", "Sonar-setup.exe")).status_code == 404
+    assert client.get(url, params={"installed": published.version}).status_code == 204
+    assert client.get(url, params={"installed": "garbage"}).status_code == 400
+    platforms = client.get("/api/updates/macos/release.json").json()["platforms"]
+    assert set(platforms) == {"darwin-aarch64", "darwin-x86_64"}
+    assert all(item == {"signature": body["signature"], "url": decision["url"]} for item in platforms.values())
+    items = client.get("/api/updates/macos/history", params={"since": installed}).json()["items"]
+    assert [(r["version"], r["build"]) for r in items] == [("1.2.0+42", 42)]
+    assert client.get("/api/updates/windows/history").json()["items"] == []
+    assert "macos" not in client.get("/api/builds/site").json()
+
+
+def test_macos_needs_exact_tauri_asset_and_signatures(con, tmp_path, gh, signed_releases):
+    tag = "macos-v1.2.0+42"
+    release = mac_release(gh, tag)
+    assert builds.plan(release).url.endswith("/app")
+    with pytest.raises(builds.BuildError, match="invalid_artifact_signature"):
+        pub(con, tmp_path, gh, tag)
+    release["assets"].pop(1)
+    with pytest.raises(builds.BuildError, match="no_assets"):
+        builds.plan(release)
+    assert not builds.inbox_eligible(release, tag)

@@ -16,10 +16,6 @@ export function signalRows(s: Snapshot): [string, string][] {
   const from = local ? t('Файл на устройстве') : cached
     ? provider ? [t('Из кэша'), title].join(' · ') : t('Из кэша')
     : title
-  const limit = s.signal?.requestedKbps
-  const quality = s.signal?.youtubeHigh != null
-    ? s.signal.youtubeHigh ? t('Высокое') : t('YouTube::Обычное')
-    : limit && limit > 0 ? limit === 1411 ? t('Максимальное') : limit + ' kbps' : null
   const effects = s.effects
   const active = effects && [
     effects.headphones && t('Коррекция наушников'),
@@ -35,7 +31,6 @@ export function signalRows(s: Snapshot): [string, string][] {
     const own = byId(origin)
     if (own) rows.push([s.via?.reason === 'pinned' || s.source ? t('Играть из') : t('Резервный сервис'), t(own.name) + ' → ' + title])
   }
-  if (quality && !local && !cached) rows.push([t('Запрошенное качество'), quality])
   const format = [s.quality.replace(/\s*·\s*(кэш|файл)$/i, ''), s.kind === 'hls' && 'HLS', s.preview && t('Короткий фрагмент')]
   rows.push(
     [t('Формат потока'), format.filter(Boolean).join(' · ')],

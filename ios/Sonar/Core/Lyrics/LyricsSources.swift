@@ -183,6 +183,49 @@ struct Lrclib: Sendable {
     }
 
     /// 404 — nil; другой не-2xx — ошибка.
+    struct Edition: Codable, Equatable, Sendable {
+        let title: String
+        let duration: Double?
+        let lyrics: Lyrics
+        let warnings: [String]
+    }
+
+    static func editions(_ rows: [Record], for query: LyricsQuery, offset: Double) -> [Edition] {
+        var choices: [Edition] = []
+        for row in rows.prefix(50) where !row.instrumental {
+            let title = row.trackName?.isEmpty == false ? (row.trackName ?? query.title) : query.title
+            var lines: [LyricLine] = []
+            if let timed = row.synced, timed.utf8.count <= 131072 {
+                lines = LyricsParser.parseLRC(timed, trackLength: query.duration)
+            }
+            let synced = lines.contains { !$0.isPause }
+            if !synced {
+                guard let plain = row.plain, plain.utf8.count <= 131072 else { continue }
+                lines = LyricsParser.plainLines(plain)
+            }
+            guard lines.count <= 2000, lines.contains(where: { !$0.isPause }) else { continue }
+            let lyrics = Lyrics(lines: lines, synced: synced, source: Lyrics.lrclib)
+            guard !choices.contains(where: { $0.lyrics == lyrics }) else { continue }
+            var warnings: [String] = []
+            if version(title) != version(query.title) { warnings.append("Другая версия трека") }
+            if !fits(row, duration: query.duration) { warnings.append("Другая длительность") }
+            if !synced { warnings.append("Нет синхронизации со словами") }
+            let limit = query.duration + offset + 0.5
+            if synced, query.duration > 0, lines.contains(where: { line in
+                !line.isPause && (line.start > limit || line.words.contains { $0.start > limit })
+            }) { warnings.append("Слова выходят за конец трека") }
+            choices.append(.init(title: String(title.prefix(180)), duration: row.duration, lyrics: lyrics, warnings: warnings))
+        }
+        return Array(choices.sorted { $0.warnings.count < $1.warnings.count }.prefix(8))
+    }
+
+    func alternatives(_ query: LyricsQuery, offset: Double) async throws -> [Edition] {
+        guard !query.key.hasPrefix("local:"), !query.artist.isEmpty, !query.title.isEmpty else { return [] }
+        let title = TrackText.cleanTitle(query.title)
+        let response = try await json("search", [("artist_name", query.artist), ("track_name", title.isEmpty ? query.title : title)])
+        return Self.editions(response?.items.prefix(50).map(Record.init(json:)) ?? [], for: query, offset: offset)
+    }
+
     private func json(_ path: String, _ query: [(String, String)]) async throws -> JSONValue? {
         var request = URLRequest(url: try HTTP.url("\(Self.api)/\(path)", query: query), timeoutInterval: 10)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")

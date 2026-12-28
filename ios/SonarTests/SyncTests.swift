@@ -55,6 +55,19 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(a.library.moods(for: "sc:1"), [], "снятые теги снялись и на другом устройстве")
     }
 
+    func testRetiredAudioSettingsCannotBeAppliedOrRepublished() throws {
+        let device = Device("retired-audio")
+        for (index, key) in RetiredAudioSettings.keys.sorted().enumerated() {
+            XCTAssertFalse(SyncPolicy.settingSyncs(key))
+            device.settings.set(key, .int(1))
+            XCTAssertNil(device.settings.value(key))
+            let change = SyncChange(type: "setting", key: key, value: .int(1), rev: index + 1)
+            XCTAssertEqual(device.engine.apply([change]), 0)
+            XCTAssertNil(device.engine.journal.value("setting", key))
+        }
+        XCTAssertFalse(device.engine.pendingOps().ops.contains { RetiredAudioSettings.keys.contains($0.key) })
+    }
+
     func testTwoDevicesShareLikesSettingsDislikesAndTrackPrefs() async throws {
         let server = MemorySyncServer()
         let a = Device("ios-a"), b = Device("pc-b")
@@ -68,15 +81,12 @@ final class SyncTests: XCTestCase {
         a.offsets["sc:1"] = 250
         a.settings.set("appearance.animations", false)
         a.settings.set("wave.mode", .string("sad"))
-        a.settings.set("audio.quality", .string("high")) // устройство
         a.settings.set("update.channel", .string("beta")) // устройство
 
         let ra = try await a.sync(server)
         XCTAssertGreaterThanOrEqual(ra.pushed, 6, "\(ra)")
         let again = try await a.sync(server)
         XCTAssertEqual(again.pushed, 0, "своё вернулось с сервера и обратно не поехало")
-        let quality = await server.value("setting", "audio.quality")
-        XCTAssertNil(quality, "качество — настройка устройства")
 
         let rb = try await b.sync(server)
         XCTAssertGreaterThanOrEqual(rb.pulled, 6)
@@ -90,7 +100,6 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(b.offsets["sc:1"], 250)
         XCTAssertFalse(b.settings.bool("appearance.animations"))
         XCTAssertEqual(b.settings.string("wave.mode"), "sad")
-        XCTAssertEqual(b.settings.string("audio.quality"), "lossless", "своё качество не перезаписано")
         XCTAssertEqual(b.settings.string("update.channel"), "stable")
         let back = try await b.sync(server)
         XCTAssertEqual(back.pushed, 0, "чужое не отправляется обратно")

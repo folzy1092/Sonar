@@ -25,12 +25,7 @@
   settings.mirror('appearance.mode',q.get('mode')||'dark')
   theme.init()
   settings.mirror('audio.blend', true)
-  settings.mirror('audio.blend_timing', 'auto')
   settings.mirror('audio.blend_type', 'auto')
-  settings.mirror('audio.blend_length', 10)
-  settings.mirror('audio.blend_cut', 16)
-  settings.mirror('audio.blend_tempo',6)
-  settings.mirror('audio.blend_key',true)
   account.user = { id:'owner-a', username:'studio' }
   account.server = 'https://test.invalid'
   account.signedIn = true
@@ -56,21 +51,6 @@
   player.blendHost.vocals = () => undefined
   player.blendHost.sound = async () => ({rate:1,pitch:0,linked:false})
   player.tracks = ['Стеклянный берег', 'Летний дождь'].map((title,i)=>({ref:'sc:'+(i+1),title,artist:'Студия',duration_ms:122000,available:true}))
-  if (q.has('preview')) {
-    player.tracks = player.tracks.map((track,i) => {
-      const ref=(q.has('cache')?'sc:':'local:')+(i+1)
-      analyses[ref] = {...analyses[track.ref],ref}
-      return {...track,ref}
-    })
-    player.audio = new Audio()
-    player.ctx = new AudioContext()
-    player.mix = player.ctx.createGain()
-    player.mix.connect(player.ctx.destination)
-    // Файлы для /file отдаёт локальный сценарий Playwright.
-    api.blendSource = async ref => ({url:location.origin+'/file?ref='+encodeURIComponent(ref),temp:false})
-    api.blendPreviewSource = async ref => ({url:location.origin+'/preview?ref='+encodeURIComponent(ref),temp:false})
-    window.cancelPreview = () => player.audio.dispatchEvent(new Event('seeking'))
-  }
   player.order=[0,1]
   player.pos=0
   const deckA = {el:{currentTime:60}}
@@ -78,7 +58,7 @@
     const a=player.current, b=player.upNext[0]
     player.blend.consider({a,b,deckA,posMs:60000,durMs:122000,enabled:player.blendOn,rateA:1,linkedA:false})
     const next=player.blend.next
-    if (next && !q.has('preview') && !blendRatings.ask && !privateSession.active) {
+    if (next && !blendRatings.ask && !privateSession.active) {
       const feedback=q.get('baseline')==='yes' ? undefined : next.feedback
       blendRatings.open({ from:a,to:b,kind:next.plan.kind,feedback })
     }

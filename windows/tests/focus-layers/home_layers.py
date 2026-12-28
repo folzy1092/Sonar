@@ -92,47 +92,4 @@ with sync_playwright() as pw:
         back()
         expect(mix).to_have_attribute('aria-expanded','false')
         expect(mix).to_be_focused()
-    page.goto(base+'/tests/studio/lists.html', wait_until='commit')
-    page.wait_for_function('window.listFixture && window.fixture?.settings.loaded',timeout=120000)
-    page.evaluate("""async () => {
-      studio.setup()
-      const {api,library,router}=listFixture
-      const {settings}=fixture
-      settings.verifiedProfileStamp=()=>'fixtureA'
-      const lists=['a','b','c'].map(s=>({id:'pl_'+s,name:'Fixture '+s,hidden:false,tracks:[],track_count:0,duration_ms:0,owner:null,collaborators:[],covers:[]}))
-      api.playlist=async id=>lists.find(l=>l.id===id)
-      api.playlists=async()=>lists
-      api.favorites=async()=>[]
-      await library.refreshPlaylists()
-      router.go('playlist','pl_a')
-    }""")
-    compare=page.get_by_role('button',name='Сравнить плейлисты',exact=True)
-    dialog=page.get_by_role('dialog', name='Сравнить плейлисты')
-    select=dialog.locator('[aria-haspopup="listbox"]')
-    for i in range(3):
-        compare.click()
-        select.click()
-        expect(dialog.get_by_role('listbox')).to_be_visible()
-        page.keyboard.press('Escape')
-        expect(select).to_be_focused()
-        page.keyboard.press('Escape')
-        expect(dialog).to_be_hidden()
-        actual=page.evaluate('document.activeElement.tagName')
-        print(f'U4-03 {i+1}: focus={actual}', flush=True)
-        if baseline:
-            assert actual=='BODY'
-        else:
-            expect(compare).to_be_focused()
-    if not baseline:
-        compare.click()
-        select.click()
-        expect(dialog.get_by_role('listbox')).to_be_visible()
-        back()
-        expect(select).to_be_focused()
-        expect(dialog).to_be_visible()
-        back()
-        expect(dialog).to_be_hidden()
-        expect(compare).to_be_focused()
-        page.keyboard.press('Tab')
-        assert page.evaluate("document.activeElement.tagName !== 'BODY'")
     browser.close()

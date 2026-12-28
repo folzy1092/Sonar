@@ -13,9 +13,7 @@ import {
   type BlendSettings,
   type BlendVocalSnapshot,
   type MediaLike,
-  startBar,
   expectedB,
-  plannedWallMs,
 } from './controller.svelte'
 import { curvesFor } from './curves'
 import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
@@ -346,7 +344,6 @@ describe('BlendController', () => {
     expect(listenedMs).toBeGreaterThan(1000)
     // доведённый переход просят оценить
     expect(s.ctl.done?.kind).toBe(plan.kind)
-    expect(s.ctl.done?.choice.plan).toBe(plan)
     expect(s.ctl.done?.stat).not.toHaveProperty('choice')
     expect(s.ctl.done?.to).toBe(s.ctl.current?.to)
     // сведения для суточной сводки: вид, длина, «бит в бит», темп и тон A/B, сдвиг тона — без названий и ref
@@ -637,73 +634,6 @@ describe('BlendController', () => {
     expect(s.ctl.phase).toBe('idle')
   })
 
-  it('«Другой момент» берёт следующий план и не теряет его после перемотки', async () => {
-    const s = setup()
-    s.deckA.el.currentTime = 60
-    await s.advance(STEP)
-    const first = s.ctl.next!
-    expect(first.rank).toBe(1)
-    expect(first.total).toBeGreaterThan(1)
-    expect(s.ctl.another()).toBe(true)
-    const second = s.ctl.next!
-    expect(second.rank).toBeGreaterThan(1)
-    expect([second.plan.kind, second.plan.outMs, second.plan.inMs]).not.toEqual([first.plan.kind, first.plan.outMs, first.plan.inMs])
-    // перемотка сбрасывает план, следующий расчёт берёт выбранный момент
-    s.ctl.cancel()
-    expect(s.ctl.next).toBeNull()
-    s.deckA.el.currentTime = 61
-    await s.advance(STEP)
-    expect(s.ctl.next!.plan.outMs).toBe(second.plan.outMs)
-    expect(s.ctl.next!.plan.inMs).toBe(second.plan.inMs)
-  })
-
-  it('publishes the transport start, audible overlap and wall-clock duration from the engine plan', async () => {
-    const s = setup({ bpmA: 128, bpmB: 128, rateA: 0.9 })
-    s.deckA.el.currentTime = 30
-    await s.advance(STEP)
-    const next = s.ctl.next!
-    const curves = curvesFor(next.plan, NYQUIST)
-    const start = startBar(next.plan, track('b', 128))
-    expect(next.bStartAMs).toBeCloseTo(next.plan.outMs + start * 4 * 60_000 / 128, 6)
-    expect(next.durationMs).toBeCloseTo(plannedWallMs(next.plan, Math.min(0, start), curves.endBar, false), 6)
-    expect(next.overlapMs).toBeCloseTo(plannedWallMs(next.plan, next.plan.inAtBar, curves.promoteBar, false), 6)
-    expect(next.durationMs).toBeGreaterThanOrEqual(next.overlapMs)
-    expect(plannedWallMs(next.plan, 0, 4, true)).toBeCloseTo(960_000 / next.plan.tempoA, 6)
-  })
-
-  it('«Другой момент» в прероллe забывает загруженный B и собирает пару заново', async () => {
-    const s = setup()
-    await s.toPreroll()
-    const before = s.ctl.next!.plan
-    expect(s.ctl.another()).toBe(true)
-    expect(s.ctl.phase).toBe('idle')
-    await s.advance(STEP)
-    expect(s.ctl.next!.plan).not.toBe(before)
-  })
-
-  it.each([128, 64])('«К переходу» на %i BPM: A встаёт за 8 с до старта B, план тот же', async (bpm) => {
-    const s = setup({ bpmA: bpm, bpmB: bpm })
-    s.deckA.el.currentTime = 30
-    await s.advance(STEP)
-    const plan = s.ctl.next!.plan
-    const at = s.ctl.previewAtMs()!
-    const barMs = (4 * 60000) / bpm
-    expect(at).toBeCloseTo(plan.outMs + startBar(plan, track('b', bpm)) * barMs - 8000, 6)
-    s.ctl.cancel()
-    s.deckA.el.currentTime = at / 1000
-    await s.advance(STEP)
-    expect(s.ctl.next!.plan.outMs).toBe(plan.outMs)
-    expect(s.ctl.failedFor('a', 'b')).toBe(false)
-  })
-
-  it('после перехода «Другой момент» и «К переходу» не работают', async () => {
-    const s = setup()
-    await s.toPreroll()
-    await s.until(() => s.ctl.phase === 'running')
-    expect(s.ctl.another()).toBe(false)
-    expect(s.ctl.previewAtMs()).toBeNull()
-  })
-
   it('ошибка B помечает пару для карточки «будет кроссфейд»', async () => {
     const s = setup()
     await s.toPreroll()
@@ -882,6 +812,38 @@ describe('BlendController', () => {
     expect(done.extra).toContain('reason=поздняя_загрузка')
   })
 
+  it('прямой файл WebKit начинает готовиться заранее, при выравнивании часов B не гаснет', async () => {
+    const s = setup()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.startDelay = .35
+    await s.until(s.bUnpaused)
+    await s.advance(.25)
+    expect(s.bPlaying()).toBe(false)
+    await s.advance(.15)
+    expect(s.bPlaying()).toBe(true)
+    s.freeze(b, true)
+    await s.advance(.35)
+    s.freeze(b, false)
+    await s.advance(.25)
+    expect(s.log.events.some(e => e.name === 'DECK_STALL')).toBe(false)
+    await s.until(() => s.log.promoted.length === 1)
+    expect(s.log.promoted[0].deck).toBe(b)
+  })
+
+  it('компенсация задержки не подменяет фактический старт файла', async () => {
+    const s = setup()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.startDelay = .35
+    s.freeze(b, true)
+    await s.until(s.bUnpaused)
+    await s.advance(.85)
+    expect(s.bPlaying()).toBe(false)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.log.events.some(e => e.name === 'TRANSITION_FAILED')).toBe(true)
+  })
+
   it('DECK_STALL: время B стоит ≥150 мс при играющем деке — строка, потом итог', async () => {
     const s = setup()
     await s.toPreroll()
@@ -901,26 +863,6 @@ describe('BlendController', () => {
 })
 
 describe('musical timing inputs', () => {
-  it('пробы двух вариантов не меняют план, позицию, загрузку и передачу', async () => {
-    const s = setup()
-    await s.advance(STEP)
-    const before = s.ctl.next
-    const pos = s.deckA.el.currentTime
-    expect(s.ctl.rankedPlans()).toHaveLength(3)
-    for (let i = 0; i < 12; i++) {
-      const choices = s.ctl.previewChoices()
-      expect(choices).toHaveLength(2)
-      expect(choices[0].plan).toBe(before!.plan)
-      expect(choices[1].plan).not.toBe(before!.plan)
-    }
-    expect(s.ctl.next).toBe(before)
-    expect(s.deckA.el.currentTime).toBe(pos)
-    expect(s.log.loads).toBe(0)
-    expect(s.log.promoted).toHaveLength(0)
-    await s.toPreroll()
-    expect(s.ctl.previewChoices()).toEqual([])
-  })
-
   it('переход на новую карту влияет на план только до подготовки второй деки', async () => {
     const s = setup()
     await s.advance(STEP)
@@ -976,17 +918,7 @@ describe('musical timing inputs', () => {
     expect(s.log.loads).toBe(1)
   })
 
-  it('uses the original late window if all preferred starts have already passed', async () => {
-    const settings = { type: 'smooth' as const, cutSec: 45, lengthSec: 6 }
-    const original = setup({ settings })
-    const requested = setup({ settings: { ...settings, timing: { mode: 'startBefore', seconds: 45 } } })
-    for (const s of [original, requested]) {
-      s.deckA.el.currentTime = 100
-      await s.advance(STEP)
-    }
-    expect(requested.ctl.next?.plan).toEqual(original.ctl.next?.plan)
-    expect(requested.ctl.next?.plan.outMs).toBeGreaterThan(100_000)
-  })
+
 })
 
 describe('one fixed tempo across both decks', () => {
@@ -1219,7 +1151,7 @@ describe('Windows handoff waits for the incoming media clock after the final see
 })
 
 describe('F07 • уточнения по паре', () => {
-  it('Авто меняет вход, очистка возвращает прежний стык, ручной выбор сохраняется', async () => {
+  it('Авто меняет вход, очистка возвращает прежний стык', async () => {
     let reason: 'entry' | undefined
     const s = setup({ settings: { type: 'auto', timing: { mode: 'auto' } },
       feedbackRevision: () => reason ?? '',
@@ -1231,16 +1163,9 @@ describe('F07 • уточнения по паре', () => {
     reason = 'entry'
     await s.advance(STEP)
     expect(s.ctl.next!.plan.inMs).toBeGreaterThan(0)
-    expect(s.ctl.next!.feedback?.baseline).toEqual(initial)
     reason = undefined
     await s.advance(STEP)
     expect(s.ctl.next!.plan).toEqual(initial)
-    expect(s.ctl.another()).toBe(true)
-    const chosen = s.ctl.next!.plan
-    reason = 'entry'
-    await s.advance(STEP)
-    expect(s.ctl.next!.plan).toEqual(chosen)
-    expect(s.ctl.next!.feedback?.manual).toBe(true)
   })
 
   it('переход уже готовится во втором деке, новая оценка его не перезапускает', async () => {
@@ -1267,14 +1192,15 @@ describe('F07 • уточнения по паре', () => {
     expect(JSON.stringify(s.ctl.done?.stat)).not.toContain('entry')
   })
 
-  it('для явно заданного вида и момента уточнение не переставляет план', async () => {
+  it('для явно заданного вида уточнение не переставляет план', async () => {
     const binding = { key: 'pair', current: () => true, note: { reason: 'entry' as const, outMs: 108750, inMs: 0 } }
-    for (const settings of [{ type: 'bass' }, { type: 'auto', timing: { mode: 'startBefore', seconds: 10 } }] as const) {
-      const s = setup({ settings, feedback: async () => binding })
-      await s.advance(STEP)
-      expect(s.ctl.next?.feedback?.manual).toBe(true)
-      expect(s.ctl.next?.plan).toBe(s.ctl.next?.feedback?.baseline)
-    }
+    const settings = { type: 'bass' as const }
+    const plain = setup({ settings })
+    const rated = setup({ settings, feedback: async () => binding })
+    await plain.advance(STEP)
+    await rated.advance(STEP)
+    expect(rated.ctl.next?.feedback?.binding).toBe(binding)
+    expect(rated.ctl.next?.plan).toEqual(plain.ctl.next?.plan)
   })
 })
 

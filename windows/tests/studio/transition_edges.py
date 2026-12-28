@@ -58,7 +58,7 @@ with sync_playwright() as pw:
       layers.account.checked = true
       layers.account.user = {username:'lab',subscription:{dev:true}}
       for (const [k,v] of Object.entries({'audio.blend':true,'audio.blend_type':'auto',
-        'audio.blend_timing':'auto','audio.blend_length':10,'audio.crossfade':6,'audio.blend_debug':true,
+        'audio.crossfade':6,'audio.blend_debug':true,
         'general.similar_autoplay':false,'general.restore':'none'})) settings.mirror(k,v)
       const tracks = lengths.map((s,i)=>({ref:'sc:'+(i+1),title:'Тон '+(i+1),artist:'Тест',artists:[],
           duration_ms:s*1000,available:true,cover_url:null,album:null,url:null,explicit:false}))

@@ -141,12 +141,20 @@ enum SyncError: LocalizedError, Equatable {
     }
 }
 
+/// Устаревшие ключи читаются только при разборе старого файла настроек.
+enum RetiredAudioSettings {
+    static let keys: Set<String> = [
+        "audio.quality", "audio.yt_quality",
+        "audio.blend_length", "audio.blend_cut", "audio.blend_tempo", "audio.blend_key",
+        "audio.blend_timing", "audio.blend_start_before", "audio.blend_debug",
+    ]
+}
+
 /// Какие настройки едут (SETTINGS.md, колонка sync): всё, кроме устройства — как `setting_syncs` на ПК.
 enum SyncPolicy {
-    static let localSettings: Set<String> = [
+    private static let deviceSettings: Set<String> = [
         "general.language",
         "general.offline",
-        "audio.quality",
         "audio.sc_via_yandex",
         "audio.output_device",
         "appearance.scale_window",
@@ -167,6 +175,8 @@ enum SyncPolicy {
         "obs.token",
         "lyrics.view",
     ]
+    static let localSettings = deviceSettings.union(RetiredAudioSettings.keys)
+
     /// `server.` и `account.` — адрес и флаг сервера на этом телефоне. `onboarding.` — первый запуск у каждого устройства
     /// свой (ПК: `src-tauri/src/store/sync.rs` `LOCAL_PREFIXES`) — менять в обоих местах.
     static let localPrefixes = ["system.", "update.", "storage.", "sync.", "server.", "account.", "onboarding."]

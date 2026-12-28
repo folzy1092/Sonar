@@ -30,7 +30,6 @@ struct ServicesView: View {
     @State private var staleToken: String?
     @State private var showYouTubeLogin = false
     @State private var youTubeChange: FirstArtistsStore.ServiceChange?
-    @Environment(SettingsStore.self) private var settings
     @Environment(OfflineMode.self) private var offline
     @Environment(LibraryStore.self) private var library
     @Environment(\.openURL) private var openURL
@@ -161,15 +160,6 @@ struct ServicesView: View {
                     .transition(.opacity)
             }
 
-            if only != .youtube {
-            SettingsSection(title: "Качество") {
-                SettingsToggle(title: "SoundCloud в качестве Яндекса",
-                               subtitle: "Если тот же трек есть на Яндексе, играть оттуда (FLAC / 320)",
-                               isOn: Binding(get: { settings.bool("audio.sc_via_yandex") }, set: { settings.set("audio.sc_via_yandex", $0) }))
-            }
-            .cascade(5)
-            }
-
             if only == nil {
                 ServiceCheckCard()
                     .cascade(6)
@@ -234,7 +224,6 @@ struct ServicesView: View {
             }
             .presentationDragIndicator(.visible)
         }
-        .onChange(of: settings.bool("audio.sc_via_yandex")) { applySettings() }
     }
 
     private func startWebLogin(_ service: Service) {
@@ -344,14 +333,6 @@ struct ServicesView: View {
             }
         }
         .padding(16)
-    }
-
-    private func applySettings() {
-        let kbps = MusicCore.qualityKbps(settings.string("audio.quality"))
-        let viaYandex = settings.bool("audio.sc_via_yandex")
-        let youTubeHigh = MusicCore.youTubeHigh(settings.string(YouTubeQuality.key))
-        let fallback = FallbackSettings(enabled: settings.bool(FallbackPlan.enabledKey), saved: settings.string(FallbackPlan.orderKey))
-        Task { await MusicCore.shared.configure(maxKbps: kbps, soundCloudViaYandex: viaYandex, youTubeHigh: youTubeHigh, fallback: fallback) }
     }
 
     private func field(_ title: String, text: Binding<String>, secure: Bool = false) -> some View {

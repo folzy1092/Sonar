@@ -1,9 +1,10 @@
 // FLAC и MP3 с локального аудио-сервера — через MediaSource, а не прямой ссылкой: движок держит в памяти
 // только окно вокруг позиции (≈20 с позади, 10…60 с впереди), а не весь сыгранный файл, и быстрое
-// перещёлкивание не копит буферы. Эквалайзер, скорость, тон, реверб и пространство висят на том же
-// <audio>, им всё равно, откуда звук. Что-то не так (формат, ошибка разбора, сеть кончилась) — тот же
+// перещёлкивание не копит буферы. В WKWebView у MSE собственный регулятор громкости.
+// Что-то не так (формат, ошибка разбора, сеть кончилась) — тот же
 // файл прямой ссылкой с той же позиции, а адрес запоминается и второй раз через MSE не идёт.
 
+import { setDeckOutput } from '../output-volume'
 import { concatAll } from './bytes'
 import { FlacFramer, MORE, parseFlacHeader, type FlacHeader } from './flac'
 import { FLAC_MP4, flacInit, flacSegment } from './fmp4'
@@ -140,8 +141,16 @@ function until(target: EventTarget, type: string, signal: AbortSignal): Promise<
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const id = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => (clearTimeout(id), reject(new Cancelled())), { once: true })
+    if (signal.aborted) return reject(new Cancelled())
+    const stop = () => {
+      clearTimeout(id)
+      reject(new Cancelled())
+    }
+    const id = setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', stop, { once: true })
   })
 }
 
@@ -304,7 +313,9 @@ class Session {
     const cut = this.fmt.cutter(this.fmt.first, 0)
     const gen = this.gen
     await this.feed(gen, cut(p.head.subarray(this.fmt.first)))
-    void this.pump(gen, p.reader, p.head.length, cut)
+    // probe уже прочитал хотя бы заголовок. Даже если короткий 206 закончился на нём,
+    // это успешная порция, за следующей идём сразу.
+    void this.pump(gen, p.reader, p.head.length, cut, true)
   }
 
   /** Сломалось — тот же файл ссылкой с той же позиции; MSE для адреса больше не пробуем. */
@@ -317,9 +328,8 @@ class Session {
     const at = this.snapTo ?? el.currentTime
     const playing = !el.paused
     this.life.abort()
-    el.src = this.url
+    plain(el, this.url, at)
     fallbacks.set(el, el.src)
-    if (at) el.currentTime = at
     if (playing) void playEl(el).catch(() => {})
   }
 
@@ -390,11 +400,9 @@ class Session {
     await this.remove(evictRange(rangesOf(this.sb.buffered), this.el.currentTime))
   }
 
-  private async pump(gen: number, reader: Reader, pos: number, cut: Cutter) {
+  private async pump(gen: number, reader: Reader, pos: number, cut: Cutter, got = false) {
     this.fetching = true
     let reconnects = 0
-    /** с текущего подключения пришёл хоть байт */
-    let got = false
     // переподключиться с `pos`; бюджет попыток тратится, только пока подряд ничего не приходит
     const reconnect = async (cause: unknown): Promise<boolean> => {
       let error = cause
@@ -510,6 +518,7 @@ export function releaseMse(el: HTMLMediaElement) {
 
 function plain(el: HTMLMediaElement, url: string, atSec: number) {
   el.src = url
+  setDeckOutput(el, 'file')
   if (atSec) el.currentTime = atSec
 }
 
@@ -547,6 +556,7 @@ export async function mountFile(el: HTMLAudioElement, url: string, quality: stri
   const ms = new MediaSource()
   const objectUrl = URL.createObjectURL(ms)
   el.src = objectUrl
+  setDeckOutput(el, 'stream')
   try {
     await until(ms, 'sourceopen', life.signal)
     URL.revokeObjectURL(objectUrl)

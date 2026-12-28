@@ -10,9 +10,7 @@
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
   // «Собрать сет» у всех трёх — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1). «Свести в
   // сет» отсюда убран (владелец 2026-12-07: два почти одинаковых пункта) — быстрый сет остался в «Сведении» плеера.
-  import PlaylistVersions from '../pages/PlaylistVersions.svelte'
   import ImportHistory from '../pages/ImportHistory.svelte'
-  import PlaylistCompare from '../pages/PlaylistCompare.svelte'
   import { settings } from '../lib/settings.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
@@ -47,8 +45,6 @@
   import { importScopeEpoch } from '../lib/import-scope'
   import { importStamp, removeOwnedList, saveToMine } from '../lib/save-mine.svelte'
 
-  let comparing = $state('')
-  let versions = $state('')
   let history = $state('')
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -310,7 +306,6 @@
   const webUrl = $derived(p ? playlistWebUrl(p.ref) : null)
 </script>
 
-{#if versions}<PlaylistVersions id={versions} onclose={() => versions = ''} />{/if}
 {#if history}<ImportHistory id={history} onclose={() => history = ''} />{/if}
 
 <svelte:window onpointerdown={onPointerDown} onblur={() => playlistMenu.close()} />
@@ -374,12 +369,11 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withPlayableFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
-        {@render item('waveform', t('Собрать сет'), () => withPlayableFav((list) => setBuilder.start(list, t('Любимые'), undefined, 'favorites')))}
+        {@render item('waveform', t('Собрать сет'), () => withPlayableFav((list) => setBuilder.start(list, t('Любимые'))))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withPlayableFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
-        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = 'favorites'))}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', 'favorites')
@@ -452,10 +446,6 @@
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }), listShareSource(pl.id) ?? undefined), undefined, true))}
-        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = own.id))}
-        {#if !own.owner && !own.collaborators.length}
-          {@render item('history', t('Версии плейлиста'), () => playlistMenu.runAndClose(() => versions = own.id))}
-        {/if}
         {#if own.source_ref && !own.owner && !own.collaborators.length}
           {@render item('history', t('История импорта'), () => playlistMenu.runAndClose(() => history = own.id))}
         {/if}
@@ -536,7 +526,7 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withTracks((list, pl) => player.playList(list, 0, ctx, pl.title)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withTracks((list, pl) => player.playShuffled(list, ctx, pl.title)))}
-        {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title, undefined, JSON.stringify(['service', pl.ref, pl.owner]))))}
+        {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title)))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withTracks((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
@@ -568,7 +558,6 @@
   </div>
 {/if}
 
-{#if comparing}<PlaylistCompare first={comparing} onclose={() => comparing = ''} />{/if}
 
 <style>
   .menu {

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
+import { uniqueByRef } from './quick-core'
 import { importScopeEpoch, libraryStamp } from './import-scope'
 import { settings } from './settings.svelte'
 import { t } from './i18n.svelte'
@@ -155,13 +156,6 @@ export interface ListTrack extends Track {
 
 /** Участник совместного плейлиста (docs/API.md §4 «Совместные плейлисты»). */
 export interface ImportPreview { stamp: string; playlist: string | null; added: number[] }
-export interface PlaylistVersion { id: string; kind: 'manual' | 'undo' | 'local' | 'conflict'; at: number; name: string; count: number }
-export interface PlaylistReview {
-  stamp: string
-  name: string
-  target: string
-  rows: { id: string; track: string; title: string; before: number | null; after: number | null; previous: string | null }[]
-}
 export interface ImportBatch { id: string; at: number; count: number }
 
 export interface PlaylistMember {
@@ -247,6 +241,14 @@ export interface SearchPage {
   exhausted: boolean
 }
 
+type ArtistPage = { artist: Artist; top: Track[]; albums: Album[] }
+
+// Один ref может прийти сразу с нескольких релизов или соседних страниц.
+// Каталог выводит строку на ref. В альбоме и плейлисте важна каждая позиция.
+function artistCatalog(page: ArtistPage): ArtistPage {
+  return { ...page, top: uniqueByRef(page.top), albums: uniqueByRef(page.albums) }
+}
+
 export interface SearchMore {
   artists: Artist[]
   albums: Album[]
@@ -310,8 +312,6 @@ export interface StreamSignal {
   cached: boolean
   service: ServiceId | null
   container: string | null
-  requestedKbps: number | null
-  youtubeHigh: boolean | null
 }
 
 export interface StreamUrl {
@@ -663,17 +663,19 @@ export const api = {
   recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }, account: string, scopeToken: string) =>
     call<void>('record_play', { play, account, scopeToken }),
 
-  searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }),
+  searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }).then(r => ({
+    artists: uniqueByRef(r.artists), albums: uniqueByRef(r.albums), playlists: uniqueByRef(r.playlists),
+  })),
   artistHeader: (artistRef: string, cachedOnly: boolean, scopeToken: string) =>
     call<Artist | null>('artist_header', { artistRef, cachedOnly, scopeToken }),
-  artistPage: (artistRef: string) => call<{ artist: Artist; top: Track[]; albums: Album[] }>('artist_page', { artistRef }),
+  artistPage: (artistRef: string) => call<ArtistPage>('artist_page', { artistRef }).then(artistCatalog),
   /** Из сохранённого (каталог + кэш треков), когда сервис не отвечает; без сети. */
   artistPageSaved: (artistRef: string) =>
-    call<{ artist: Artist; top: Track[]; albums: Album[] } | null>('artist_page_saved', { artistRef }),
+    call<ArtistPage | null>('artist_page_saved', { artistRef }).then(p => p && artistCatalog(p)),
   /** Все треки исполнителя (до 1000) — сначала самые прослушиваемые; лайки есть только у SoundCloud. */
-  artistTracks: (artistRef: string) => call<ArtistTrack[]>('artist_tracks', { artistRef }),
+  artistTracks: (artistRef: string) => call<ArtistTrack[]>('artist_tracks', { artistRef }).then(uniqueByRef),
   /** Репосты исполнителя SoundCloud; у других сервисов — пусто. */
-  artistReposts: (artistRef: string) => call<Track[]>('artist_reposts', { artistRef }),
+  artistReposts: (artistRef: string) => call<Track[]>('artist_reposts', { artistRef }).then(uniqueByRef),
   /** Похожие исполнители от сервиса (Яндекс, SoundCloud); у остальных и при ошибке — пусто. */
   artistSimilar: (artistRef: string) => call<Artist[]>('artist_similar', { artistRef }),
   albumPage: (albumRef: string) => call<{ album: Album; tracks: Track[] }>('album_page', { albumRef }),
@@ -693,15 +695,6 @@ export const api = {
     call<ImportPreview>('import_preview', { source, tracks, scopeToken, keepRepeats }),
   collectionFolders: (scopeToken: string, expected?: Record<string, string>, changes?: Record<string, string>) =>
     call<[boolean, Record<string, string>]>('collection_folders', { scopeToken, expected, changes }),
-  playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
-    call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
-  reviewVersion: (id: string, key: string, scopeToken: string) =>
-    call<PlaylistReview>('review_version', { id, key, scopeToken }),
-  restoreVersion: async (id: string, key: string, stamp: string, scopeToken: string) => {
-    const epoch = importScopeEpoch()
-    await call<void>('restore_version', { id, key, stamp, scopeToken })
-    if (epoch === importScopeEpoch()) playlistEdited(id)
-  },
   importBatches: (id: string, scopeToken: string) =>
     call<ImportBatch[]>('import_batches', { id, scopeToken }),
   importUndo: async (id: string, batch: string, scopeToken: string) => {
@@ -877,7 +870,6 @@ export const api = {
   storageUsage: (protectedRefs: string[] = []) => call<StorageUsage>('storage_usage', { protectedRefs }),
   clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all', protectedRefs: string[] = []) => call<number>('clear_storage', { kind, protectedRefs }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
-  blendPreviewSource: (trackRef: string) => call<BlendSource | null>('blend_preview_source', { trackRef }),
   blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
   blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),
@@ -902,7 +894,7 @@ export const api = {
   revealStartShortcut: () => call<void>('reveal_start_shortcut'),
   setZoom: (kind: 'window' | 'fullscreen', percent: number) => call<void>('set_zoom', { kind, percent }),
   /** Прозрачность окна: Mica (Windows 11) / Acrylic (Windows 10) под окном; вернёт, что включилось. */
-  setGlass: (on: boolean) => call<'mica' | 'acrylic' | 'off'>('set_glass', { on }),
+  setGlass: (on: boolean) => call<'mica' | 'blur' | 'vibrancy' | 'off'>('set_glass', { on }),
   setAutostart: (on: boolean) => call<void>('set_autostart', { on }),
   autostartEnabled: () => call<boolean>('autostart_enabled'),
   setTrayMode: (on: boolean) => call<void>('set_tray_mode', { on }),

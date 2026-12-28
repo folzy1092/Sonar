@@ -1,0 +1,26 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sonar",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": false,
+        "visible": false,
+        "decorations": false,
+        "backgroundThrottling": "throttle",
+        "transparent": true,
+        "shadow": true
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "macOS": { "minimumSystemVersion": "14.0" }
+  },
+  "plugins": { "updater": { "endpoints": ["https://try-sonar.ru/api/updates/macos/release.json"] } }
+}

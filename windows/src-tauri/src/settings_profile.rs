@@ -118,7 +118,7 @@ fn present(values:Pairs, scope_token:&str)->ProfileV2Effective {
 /// Эти читаются нативно, а не только реактивными компонентами. Список намеренно короткий.
 fn runtime_values(store:&crate::store::Store,overrides:&Pairs)->Pairs {
   const STATE:&[&str]=&["appearance.scale_window","appearance.scale_fullscreen","appearance.app_icon",
-    "system.tray","system.power_saving","audio.sc_via_yandex","audio.fallback","audio.fallback_order","audio.quality","audio.yt_quality"];
+    "system.tray","system.power_saving","audio.sc_via_yandex","audio.fallback","audio.fallback_order"];
   STATE.iter().filter_map(|&key|{
     let safe=overrides.get(key).cloned().or_else(||store.setting(key).ok().flatten().and_then(|v|v2::wire_from_base(key,&v)))
       .or_else(||v2::default_wire(key,None))?;

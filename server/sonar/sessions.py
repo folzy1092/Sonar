@@ -24,7 +24,7 @@ from .db import now_ms, tx
 LINK_TTL_MS = 5 * 60_000
 # Завершать другие сессии можно, только если своя старше суток: защита от того, кто только что вошёл чужим паролем.
 REVOKE_DELAY_MS = 24 * 3600_000
-PLATFORMS = ("ios", "windows", "android")
+PLATFORMS = ("ios", "windows", "android", "macos")
 # Веб-сессия сайта (`web_sessions.py`): приложение назваться браузером не может, платформу ставит только сам сервер.
 WEB_PLATFORM = "browser"
 NAME_MAX = 48
@@ -57,7 +57,7 @@ class DeviceInfo:
         if not isinstance(name, str) or not name.strip():
             raise DeviceError("device.name — непустая строка")
         if platform not in PLATFORMS and not (internal and platform == WEB_PLATFORM):
-            raise DeviceError("device.platform — ios, windows или android")
+            raise DeviceError("device.platform — ios, windows, android или macos")
 
         def text(v) -> str | None:
             return v.strip()[:TEXT_MAX] or None if isinstance(v, str) else None

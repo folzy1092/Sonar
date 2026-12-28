@@ -1,8 +1,10 @@
 // Сессия MSE целиком на фейках: MediaSource / SourceBuffer без браузера, аудио-сервер — fetch,
 // который отдаёт файл кусками (короткий 206), как `serve_cached` в stream.rs.
+import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { decodedHeader, mountFile, recoverMse, playEl } from './mse-stream'
+import { decodedHeader, mountFile, recoverMse, playEl, releaseMse } from './mse-stream'
+import { applyOutputVolume } from '../output-volume'
 
 const file = new Uint8Array(readFileSync(new URL('./fixtures/tone.flac', import.meta.url)))
 /** столько байт аудио-сервер отдаёт за один ответ (заголовок файла — 8286 байт, он целиком в первом) */
@@ -120,6 +122,11 @@ describe('MSE-поток', () => {
   })
 
   it('обрыв посреди ответа — переподключение с позиции, без отката на ссылку', async () => {
+    // Первый контроллер действует всю сессию. Через него видны забытые ожидания старых попыток.
+    const signals: AbortSignal[] = []
+    vi.stubGlobal('AbortController', class extends AbortController {
+      constructor() { super(); signals.push(this.signal) }
+    })
     stubServer((from, call) => serve(from, call === 2 ? PIECE : undefined))
     const el = new FakeAudio()
     await mountFile(el as unknown as HTMLAudioElement, 'http://127.0.0.1/b.flac', 'FLAC', 0, true)
@@ -129,6 +136,31 @@ describe('MSE-поток', () => {
     // второй ответ оборвался после одного куска — третий запрос с байта, где оборвалось
     expect(starts.slice(0, 3)).toEqual([0, SERVE_LIMIT, SERVE_LIMIT + PIECE])
     expect(el.src).toBe('blob:fake')
+    // В норме остаются остановка первого чтения и закрытие сессии, таймер уже завершился.
+    expect(getEventListeners(signals[0], 'abort')).toHaveLength(2)
+    releaseMse(el as unknown as HTMLAudioElement)
+    expect(getEventListeners(signals[0], 'abort')).toHaveLength(0)
+  })
+
+  it('закрытие потока во время ожидания исключает повторный запрос', async () => {
+    vi.useFakeTimers()
+    try {
+      stubServer((from, call) => serve(from, call === 2 ? PIECE : undefined))
+      const el = new FakeAudio() as unknown as HTMLAudioElement
+      const mounting = mountFile(el, 'http://127.0.0.1/stop.flac', 'FLAC', 0, true)
+      await vi.advanceTimersByTimeAsync(100)
+      await mounting
+      // Первый 206 целиком поместился в заголовок. Задержка нужна только после обрыва второго.
+      expect(starts).toEqual([0, SERVE_LIMIT])
+      expect(vi.getTimerCount()).toBe(1)
+      releaseMse(el)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(starts).toEqual([0, SERVE_LIMIT])
+      expect(decodedHeader(el)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('сервер упорно отдаёт пустое — откат на прямую ссылку', async () => {
@@ -142,6 +174,23 @@ describe('MSE-поток', () => {
     // первый ответ + переподключения, все с одного и того же байта
     expect(new Set(starts.slice(1))).toEqual(new Set([SERVE_LIMIT]))
   }, 10_000)
+})
+
+it('на Mac при откате MSE на файл регулятор остаётся только на общем выходе', async () => {
+  stubServer(from => serve(from))
+  const media = new FakeAudio() as unknown as HTMLAudioElement
+  const gain = { value: 0, cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn() }
+  const master = { context: { currentTime: 0, state: 'suspended' }, gain } as unknown as GainNode
+  applyOutputVolume(master, [media], 0.36)
+  await mountFile(media, 'http://127.0.0.1/volume.flac', 'FLAC', 0, true)
+  expect(media.volume).toBe(0.36)
+  applyOutputVolume(master, [media], 0)
+  expect(media.volume).toBe(0)
+  expect(recoverMse(media)).toBe(true)
+  expect(media.volume).toBe(1)
+  applyOutputVolume(master, [media], 0.25)
+  expect(media.volume).toBe(1)
+  expect(gain.setValueAtTime).toHaveBeenLastCalledWith(0.25, 0)
 })
 
 it.each([false, true])('при откате MSE повторяет прерванный play только для актуальной команды: %s', async active => {

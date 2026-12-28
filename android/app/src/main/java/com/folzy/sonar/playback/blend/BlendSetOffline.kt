@@ -14,7 +14,6 @@ import kotlin.math.abs
 class SetFileVersion internal constructor(
     internal val key: Any, internal val bytes: Long, private val changed: FileTime,
 ) {
-    internal fun stamp() = setStamp(key.toString(), bytes.toString(), changed.toString())
     internal fun matches(other: SetFileVersion?): Boolean =
         other != null && key == other.key && bytes == other.bytes && changed == other.changed
 }
@@ -54,16 +53,6 @@ internal class BlendSetOffline(
         } catch (_: SecurityException) {
             null
         }
-    }
-
-    /** В версии храним только описание замены, не путь и не байты самого файла. */
-    fun recover(snapshot: BlendSetState, replacement: SetReplacement): LocalSetTrack? {
-        val card = localTracks().firstOrNull { it.ref == replacement.ref && usable(it) } ?: return null
-        if (card.durationMs != replacement.durationMs || card.title != replacement.title ||
-            card.artist != replacement.artist || card.ref in snapshot.sourceRefs) return null
-        val live = file(card) ?: return null
-        if (live.stamp() != replacement.stamp || live.key in sourceFiles(snapshot) {}) return null
-        return LocalSetTrack(card, savedAnalysis(card.ref)?.takeIf { it.matches(card) }, live)
     }
 
     private fun usable(track: Track): Boolean = track.available && track.durationMs > 0

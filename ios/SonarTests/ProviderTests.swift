@@ -164,9 +164,7 @@ final class ProviderTests: XCTestCase {
 
     func testPicksBestMP3UnderCap() throws {
         let infos = try json(#"[{"codec": "mp3", "bitrateInKbps": 320}, {"codec": "mp3", "bitrateInKbps": 192}, {"codec": "aac", "bitrateInKbps": 256}, {"codec": "mp3", "bitrateInKbps": 128}]"#)
-        XCTAssertEqual(Yandex.pickMP3(infos, maxKbps: 320)?["bitrateInKbps"].int, 320)
-        XCTAssertEqual(Yandex.pickMP3(infos, maxKbps: 256)?["bitrateInKbps"].int, 192)
-        XCTAssertEqual(Yandex.pickMP3(infos, maxKbps: 64)?["bitrateInKbps"].int, 128)
+        XCTAssertEqual(Yandex.pickMP3(infos)?["bitrateInKbps"].int, 320)
     }
 
     func testYandexPlaylistAlbumArtist() throws {
@@ -212,11 +210,6 @@ final class ProviderTests: XCTestCase {
         XCTAssertTrue(MusicCore.isAuthError(ServiceError.http("SoundCloud", 401)))
         XCTAssertTrue(MusicCore.isAuthError(ServiceError.http("SoundCloud", 403)))
         XCTAssertFalse(MusicCore.isAuthError(ServiceError.http("SoundCloud", 404)))
-        XCTAssertEqual(MusicCore.qualityKbps("low"), 192)
-        XCTAssertEqual(MusicCore.qualityKbps("medium"), 256)
-        XCTAssertEqual(MusicCore.qualityKbps("high"), 320)
-        XCTAssertEqual(MusicCore.qualityKbps(nil), 1411)
-        XCTAssertEqual(MusicCore.qualityKbps("lossless"), 1411)
     }
 }
 

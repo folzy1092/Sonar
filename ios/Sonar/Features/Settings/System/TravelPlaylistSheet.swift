@@ -10,7 +10,6 @@ struct TravelRequest: Identifiable {
 struct TravelPlaylistSheet: View {
     let request: TravelRequest
     @Environment(\.dismiss) private var dismiss
-    @Environment(SettingsStore.self) private var settings
     @Environment(Router.self) private var router
     @State private var selected: Set<String> = []
     @State private var preview: TravelPlan?
@@ -19,7 +18,6 @@ struct TravelPlaylistSheet: View {
 
     private struct Input: Equatable, Sendable {
         let source: TravelPlan.Source
-        let quality: String
         let revision: Int
     }
 
@@ -27,7 +25,7 @@ struct TravelPlaylistSheet: View {
 
     private var input: Input {
         Input(source: request.mix.map(TravelPlan.Source.mix) ?? .select(playlists, ids: selected),
-              quality: settings.string("audio.quality"), revision: revision)
+              revision: revision)
     }
 
     var body: some View {
@@ -65,7 +63,7 @@ struct TravelPlaylistSheet: View {
                     .disabled(checking != nil)
                 }
             }
-            if let preview, current.source == preview.source, current.quality == preview.quality {
+            if let preview, current.source == preview.source {
                 summary(preview)
             } else if request.mix != nil || !selected.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 52)
@@ -115,7 +113,7 @@ struct TravelPlaylistSheet: View {
         let scan = Task.detached(priority: .utility) {
             let cache = LyricsCache()
             let pinned = LyricsCache(directory: files.directory.appendingPathComponent("lyrics", isDirectory: true))
-            return try? TravelPlan.estimate(source: current.source, files: files, quality: current.quality) { ref in
+            return try? TravelPlan.estimate(source: current.source, files: files) { ref in
                 let lyrics = pinned.snapshot(ref) ?? cache.snapshot(ref)
                 return lyrics?.lines.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
             }
@@ -134,7 +132,7 @@ struct TravelPlaylistSheet: View {
             let downloads = DownloadStore.shared
             let files = downloads.fileSnapshot
             let pending = await Task.detached(priority: .utility) {
-                plan.confirmed(source: current.source, quality: current.quality, files: files)
+                plan.confirmed(source: current.source, files: files)
             }.value
             guard !Task.isCancelled, current == input, !OfflineFlag.isOn else { return }
             guard request.owner.isCurrent() else { dismiss(); return }

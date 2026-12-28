@@ -106,7 +106,7 @@ internal suspend fun checkOfflineSet(context: Context): String {
         store.download(tracks)
         suspend fun waitFor(test: () -> Boolean) = withTimeout(8_000) { while (!test()) delay(25) }
         waitFor { store.isFailed(tracks.last().ref) && store.downloaded.value.size == 2 }
-        fun plan() = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued, "high",
+        fun plan() = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued,
             budget - bytes(cache) - store.totalBytes)
         check(plan() is DownloadAllPlan.NoSpace)
         val first = withContext(Dispatchers.Main) {

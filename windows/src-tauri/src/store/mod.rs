@@ -32,7 +32,7 @@ mod smart_rules;
 mod snapshot;
 mod stats;
 mod sync;
-pub(crate) mod versions;
+mod playlist_conflicts;
 mod system;
 mod taste;
 mod track_sound;

@@ -59,7 +59,7 @@ class DownloadUiLogicTest {
     }
 
     private fun plan(tracks: List<Track>, downloaded: Set<String> = emptySet(), queued: Set<String> = emptySet(), free: Long? = null) =
-        DownloadAllLogic.plan(tracks, { it in downloaded }, { it in queued }, quality = "high", free = free)
+        DownloadAllLogic.plan(tracks, { it in downloaded }, { it in queued }, free = free)
 
     @Test
     fun queueIsNotAllDone() {
@@ -108,7 +108,7 @@ class DownloadUiLogicTest {
 
     @Test
     fun likedSummaryShowsCountSizeAndLimit() {
-        val batch = DownloadPlan.Batch(listOf(track("ym:1", ms = 8_000_000)), "high", free = null)
+        val batch = DownloadPlan.Batch(listOf(track("ym:1", ms = 8_000_000)), free = null)
         val summary = DownloadClearLogic.likedSummary(batch, limitGB = 5)
         assertEquals("1 трек · ~" + DownloadPlan.bytesText(batch.bytes) + " · лимит 5.0 ГБ", summary)
         assertTrue(DownloadClearLogic.likedConfirmMessage(batch, 5).endsWith("\nНе закрывай Sonar, пока качается"))

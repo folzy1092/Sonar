@@ -337,7 +337,7 @@ pub fn parse_range(h: Option<&str>, total: u64) -> Option<(u64, u64)> {
   if a.is_empty() {
     // последние N байт
     let n: u64 = b.parse().ok()?;
-    return Some((total.saturating_sub(n), last));
+    return (n > 0).then_some((total.saturating_sub(n), last));
   }
   let start: u64 = a.parse().ok()?;
   let end = if b.is_empty() { last } else { b.parse::<u64>().ok()?.min(last) };
@@ -707,6 +707,7 @@ mod tests {
     assert_eq!(parse_range(Some("bytes=10-19"), 100), Some((10, 19)));
     assert_eq!(parse_range(Some("bytes=90-500"), 100), Some((90, 99)));
     assert_eq!(parse_range(Some("bytes=-10"), 100), Some((90, 99)));
+    assert_eq!(parse_range(Some("bytes=-0"), 100), None);
     assert_eq!(parse_range(Some("bytes=200-"), 100), None);
     assert_eq!(parse_range(None, 100), None);
   }

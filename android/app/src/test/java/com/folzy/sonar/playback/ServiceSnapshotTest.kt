@@ -96,6 +96,70 @@ class ServiceSnapshotTest {
     }
 
     @Test
+    fun hundredColdStartsAlternateAccountsWithoutReusingPositionOrOrigin() {
+        val rows = List(2000) { Track(ref = "local:$it", title = "t$it", artist = "x", durationMs = 120000) }
+        val reversed = rows.indices.reversed().toList()
+        repeat(100) { n ->
+            val user = "u${n % 2}"
+            val seq = n + 1L
+            val pos = 500 + n
+            val raw = reversed[pos]
+            val origin = if (n % 2 == 0) QueueOrigins(manual = setOf(raw)) else QueueOrigins(automatic = setOf(raw))
+            val snapshot = PlaybackSnapshot.build(user, seq, seq, rows, reversed, pos, seq * 1000,
+                true, RepeatMode.Off, null, origins = origin)!!
+            assertTrue(store.save(user, seq, PlaybackSnapshot.encode(snapshot)))
+            host.clearQueueForSignOut()
+            host.events.clear()
+            var ready = false
+            var checks = 0
+            val session = ServiceSnapshot(
+                host, PlaybackSnapshotStore(File(root, "player")), CoroutineScope(Dispatchers.Unconfined),
+                { user }, { RestoreMode.QUEUE }, { check(ready); checks++; true }, { true },
+                warn = { warnings += it }, previousExit = { PlaybackExit.LowMemory },
+                awaitLocalIndexes = { ready = true },
+            )
+            try {
+                val done = CountDownLatch(1)
+                session.restoreAtStart {
+                    host.events += "attach"
+                    session.close()
+                    done.countDown()
+                }
+                assertTrue(done.await(5, TimeUnit.SECONDS))
+                assertEquals(listOf("restored", "attach"), host.events)
+                assertEquals(rows.size, checks)
+                assertEquals(raw, host.order[host.pos])
+                assertEquals(seq * 1000, host.offset)
+                assertEquals(origin.manual, host.origins.manual)
+                assertEquals(origin.automatic, host.origins.automatic)
+                assertEquals(PlaybackExit.LowMemory, host.previousExit)
+            } finally {
+                session.close()
+            }
+        }
+        assertTrue(warnings.isEmpty())
+    }
+
+    @Test
+    fun coldOfflineRestoreReadsEachFileOnceAndRetainsTheRightOccurrence() {
+        val tracks = List(2000) { Track(ref = "sc:${it % 100}", title = "t$it", artist = "x", durationMs = 20000) }
+        val snapshot = PlaybackSnapshot.build("u1", 1, 1, tracks, tracks.indices.toList(), 999, 8000,
+            false, RepeatMode.Off, null, origins = QueueOrigins(manual = setOf(1000), automatic = setOf(1100)))!!
+        assertTrue(store.save("u1", 1, PlaybackSnapshot.encode(snapshot)))
+        val checked = mutableListOf<String>()
+        val session = ServiceSnapshot(
+            host, store, CoroutineScope(Dispatchers.Unconfined), { "u1" }, { RestoreMode.QUEUE },
+            { checked += it; it == "sc:0" }, { true },
+        ).also { created += it }
+        restore(session)
+        assertEquals(100, checked.size)
+        assertEquals(1000, host.order[host.pos])
+        assertEquals(0L, host.offset)
+        assertEquals(setOf(1000), host.origins.manual)
+        assertEquals(setOf(1100), host.origins.automatic)
+    }
+
+    @Test
     fun offlineRestoreDoesNotPruneBeforeBothIndexesAreReady() {
         saveSnapshot()
         var loaded = false

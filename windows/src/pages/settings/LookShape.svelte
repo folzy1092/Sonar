@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   // Интерфейс → Вид → «Форма» (SETTINGS_NEXT «Вид»): скругление углов и кнопки окна — с живым примером
   // над выбором, «Показывать площадки», масштаб в окне и на весь экран («Авто» — как в окне), анимации.
+  import { offline } from '../../lib/offline.svelte'
+  import PreviewTiles from '../../components/settings/PreviewTiles.svelte'
+  import { APP_ICONS, appIconSrc, type AppIconId } from '../../lib/app-icons'
   import Icon from '../../components/Icon.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import Switch from '../../components/settings/Switch.svelte'
@@ -91,11 +95,21 @@
   {/snippet}
 </Choice>
 
-<Choice title={t('Масштаб')} hint={t('Ctrl + / Ctrl − / Ctrl 0')} wide fill value={settings.get('appearance.scale_window')} options={scales} onchange={setWindowScale} />
+{#if isMac}
+  {#snippet iconTile(id: AppIconId)}
+    <img src={offline.src(appIconSrc(id))} alt="" width="54" height="54" />
+  {/snippet}
+  <PreviewTiles title={t('Значок приложения')} hint={t('В Dock и строке меню, пока Sonar открыт')}
+    value={settings.get('appearance.app_icon')} tile={iconTile} cols={6}
+    options={APP_ICONS.map(({ id, title }) => ({ id, label: t(title) }))}
+    onchange={(id) => settings.set('appearance.app_icon', id)} />
+{/if}
+
+<Choice title={t('Масштаб')} hint={isMac ? t('⌘ + / ⌘ − / ⌘ 0') : t('Ctrl + / Ctrl − / Ctrl 0')} wide fill value={settings.get('appearance.scale_window')} options={scales} onchange={setWindowScale} />
 
 <Switch
   title={t('Анимации')}
-  hint={t('Плавные переходы, появление списков, всплывашки. Выключено (или «Меньше движения» в Windows): только прозрачность.')}
+  hint={isMac ? t('При включённом уменьшении движения в macOS меняется только прозрачность') : t('Плавные переходы, появление списков, всплывашки. Выключено (или «Меньше движения» в Windows): только прозрачность.')}
   on={settings.get('appearance.animations')}
   onchange={(v) => settings.set('appearance.animations', v)}
 />

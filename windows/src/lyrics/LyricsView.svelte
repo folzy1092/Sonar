@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../lib/desktop-platform'
   // Текст песни (LYRICS.md): синхронный — караоке с автопрокруткой; прозрачность, стили и анимации —
   // формулы из core/motion.ts, «•••» на проигрышах, клик по строке — перемотка. Наведение строку
   // не подсвечивает и размытие не снимает — акцент только на текущей. Обычный (Genius, plain) — просто текст с прокруткой. Правый клик — меню текста.
@@ -105,7 +106,7 @@
 
   function key(e: KeyboardEvent) {
     if (!(e.target instanceof Node) || (!toolbar?.contains(e.target) && !scroller?.contains(e.target))) return
-    if (e.ctrlKey && e.code === 'KeyF' && !lyricPick.on && lines.length) {
+    if ((isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey) && e.code === 'KeyF' && !lyricPick.on && lines.length) {
       e.preventDefault()
       e.stopPropagation()
       openTool('search')

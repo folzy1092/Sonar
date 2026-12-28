@@ -4,13 +4,15 @@ import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
 import { api } from './api'
+import { defaultWindowButtons } from './window-buttons'
 import { migrateSettings } from './settings-migrate'
 import { WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
 import { preferredLanguages, systemLang, type Lang } from './system-lang'
 import type { CoverStrength, Surface, Tint } from '../theme/palette'
 import type { ServiceId, ServiceKey } from './services'
 import type { NickEffect, NickFont, ProfileColor, ProfileLayout, ProfileLink, ShowcaseItem } from './profile-look'
-import type { AppIconId } from './app-icons'
+import { isMac } from './desktop-platform'
+import { isAppIcon, type AppIconId } from './app-icons'
 import type { AnimLike, AnimNav, AnimTrack, CustomStyle, IconStroke, LoadingLook, ProgressLook, TitleStyle } from '../theme/style'
 import type { ArtistPrefs } from './artist-prefs-core'
 import type { PinItem } from '../app/rail-pins'
@@ -122,7 +124,7 @@ export const DEFAULTS = {
   /** Масштаб, когда окно развёрнуто; `0` — «Авто», как в окне. */
   'appearance.scale_fullscreen': 0 as number,
   /** Кнопки окна: `auto` — как в системе (на Windows — Windows), `windows` — значки, `macos` — три кружка. */
-  'appearance.window_buttons': 'windows' as 'auto' | 'windows' | 'macos',
+  'appearance.window_buttons': defaultWindowButtons() as 'auto' | 'windows' | 'macos',
   /** Значок сервиса рядом с длительностью трека в списках («Показывать площадки»). */
   'appearance.show_sources': false,
   /** Шрифт интерфейса; по умолчанию — как в стиле Sonar (theme/style.ts). */
@@ -192,10 +194,7 @@ export const DEFAULTS = {
   /** Папки с музыкой на этом компьютере (local/, «На этом компьютере» в Медиатеке). */
   'storage.music_folders': [] as string[],
   'audio.output_device': '' as string,
-  'audio.quality': 'max' as 'low' | 'medium' | 'high' | 'max',
   'audio.sc_via_yandex': false,
-  /** YouTube Music: обычное — AAC 128 кбит/с, высокое — Opus 160 кбит/с (services/yt.rs, тот же ключ на iPhone). */
-  'audio.yt_quality': 'high' as 'normal' | 'high',
   /** Нормализация громкости (player/leveler.ts) — выравнивание тихих и громких треков. */
   'audio.normalize': false,
   'audio.eq_headroom': false,
@@ -213,16 +212,6 @@ export const DEFAULTS = {
   'audio.blend': false,
   /** Вид перехода сведения: авто или один из пяти (player/blend/planner.ts). */
   'audio.blend_type': 'auto' as 'auto' | 'bass' | 'filter' | 'echo' | 'smooth' | 'drop',
-  /** Длина перехода сведения, с: 6 · 10 · 16. */
-  'audio.blend_length': 10 as number,
-  /** Сколько можно срезать у конца A и начала B, с (0–45). */
-  'audio.blend_cut': 16 as number,
-  'audio.blend_timing': 'auto' as 'auto' | 'cutLimit' | 'startBefore',
-  'audio.blend_start_before': 16 as number,
-  /** Допуск темпа для сведения бит в бит, % (0–12). */
-  'audio.blend_tempo': 8 as number,
-  /** Подгонять тональность B под A на ±2 полутона. */
-  'audio.blend_key': true,
   /** Отладочная панель сведения (видна только подписке Dev). */
   'audio.blend_debug': false,
   /** Тише во время звонков: пока другое приложение пишет с микрофона, музыка на 20 % (calls.rs). */
@@ -323,20 +312,20 @@ export const DEFAULTS = {
    *  в сохранённой карте (новые действия) — берётся отсюда. Всё, что может работать по всей системе, — с
    *  Ctrl+Alt: голый Ctrl+O / Ctrl+T перехватил бы «Открыть» и «Новую вкладку» во всех программах. */
   'hotkeys.map': {
-    toggle: 'Ctrl+Alt+Space',
+    toggle: isMac ? 'Ctrl+Alt+KeyP' : 'Ctrl+Alt+Space',
     next: 'Ctrl+Alt+ArrowRight',
     prev: 'Ctrl+Alt+ArrowLeft',
     seek_back: '',
     seek_fwd: '',
     volume_up: 'Ctrl+Alt+ArrowUp',
     volume_down: 'Ctrl+Alt+ArrowDown',
-    mute: 'Ctrl+Alt+KeyM',
+    mute: isMac ? 'Ctrl+Alt+KeyU' : 'Ctrl+Alt+KeyM',
     shuffle: '',
     repeat: '',
     like: 'Ctrl+Alt+KeyL',
     search: 'Slash',
     lyrics: 'Ctrl+KeyL',
-    queue: 'Ctrl+KeyQ',
+    queue: isMac ? 'Ctrl+KeyJ' : 'Ctrl+KeyQ',
     settings: 'Ctrl+Comma',
     wave: '',
     overlay: 'Ctrl+Alt+KeyO',
@@ -509,7 +498,7 @@ class Settings {
   normalValue(key: string): unknown {
     // Removed choices must not remain hidden, unchangeable customizations on Windows.
     // Keep storage/wire compatibility with legacy profiles, but the effective value is fixed.
-    if (key === 'appearance.app_icon') return 'puff'
+    if (key === 'appearance.app_icon') return isMac && isAppIcon(this.values[key]) ? this.values[key] : 'puff'
     if (key === 'appearance.font_weight') return 'auto'
     const value = this.values[key]
     return value == null && Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key as SettingKey] : value

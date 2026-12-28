@@ -1,7 +1,9 @@
 import { render } from 'svelte/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ImportPage from '../pages/ImportPage.svelte'
-import type { Track } from './api'
+import { api, type Track } from './api'
+import { saveImportReport } from './export-save'
+import { toast } from './toast.svelte'
 import { fromResult, importTracks, type ImportHead } from './import'
 import { importJob } from './import.svelte'
 import { DEFAULTS, settings } from './settings.svelte'
@@ -109,4 +111,21 @@ it('разделяет повтор источника и одинаковую �
   const kept = importSelection(state,true)
   expect(kept.indices).toEqual([0,1,2])
   expect([...kept.ambiguous]).toEqual([3])
+})
+
+it('отчёт уходит в системное окно как CSV, отмена без сообщения, результат только после записи', async () => {
+  settings.mirror('general.language', 'ru')
+  const song = track('sc:12', 'Личное название')
+  const state = fromResult({ head, tracks: [song], steps: [{ index: 0, status: 'kept', track: song }] })
+  const save = vi.spyOn(api, 'exportPlaylist').mockResolvedValueOnce(null)
+    .mockResolvedValueOnce('sonar-import.csv').mockRejectedValueOnce('Не удалось сохранить файл')
+  const show = vi.spyOn(toast, 'show').mockImplementation(() => {})
+  await saveImportReport(state)
+  expect(save).toHaveBeenCalledWith('sonar-import', 'csv', 'Отчёт без личных данных (CSV)',
+    'row,automatic,manual,repeat_of\r\n1,kept,0,\r\n')
+  expect(show).not.toHaveBeenCalled()
+  await saveImportReport(state)
+  expect(show).toHaveBeenCalledWith('Сохранено: sonar-import.csv')
+  await saveImportReport(state)
+  expect(show).toHaveBeenLastCalledWith('Не удалось сохранить файл')
 })

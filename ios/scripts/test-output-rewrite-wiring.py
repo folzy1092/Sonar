@@ -38,9 +38,9 @@ def body(src, decl):
 
 class OwnerOutputEntryTests(unittest.TestCase):
     def test_dev_settings_off_by_default_reach_real_separate_app_root(self):
-        card = source('Features/Settings/Player/BlendSettingsCard.swift')
+        card = source('Features/Settings/Player/AudioSettingsView.swift')
         self.assertIn('@AppStorage(SingleOutputLabLaunch.requestKey) private var labRequested = false', card)
-        self.assertIn('isOn: $labRequested', body(card, 'if isDev'))
+        self.assertIn('isOn: $labRequested', body(card, 'if SonarDeep.amDev'))
         app = source('App/SonarApp.swift')
         entry = body(app, 'struct SonarApp: App')
         self.assertIn('SingleOutputLabLaunch.consumeOnLaunch()', entry)

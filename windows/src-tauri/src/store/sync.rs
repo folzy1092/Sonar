@@ -32,7 +32,15 @@ const LOCAL_SETTINGS: &[&str] = &[
   "general.language",
   "general.offline",
   "general.offline_suggest",
+  // Устаревшие параметры из синка старых клиентов остаются без влияния.
   "audio.quality",
+  "audio.yt_quality",
+  "audio.blend_length",
+  "audio.blend_cut",
+  "audio.blend_timing",
+  "audio.blend_start_before",
+  "audio.blend_tempo",
+  "audio.blend_key",
   "audio.sc_via_yandex",
   "audio.output_device",
   "appearance.scale_window",
@@ -1059,6 +1067,26 @@ mod unpushed_tests {
   }
 
   #[test]
+  fn old_audio_preferences_do_not_override_the_current_mode_or_sync_back() {
+    let mut s = Store::memory().unwrap();
+    s.set_setting("audio.quality", &json!("low")).unwrap();
+    assert!(!s.has_unpushed().unwrap());
+    let batch = [
+      setting_change("audio.quality", json!("medium")),
+      setting_change("audio.yt_quality", json!("normal")),
+      setting_change("audio.blend_timing", json!("startBefore")),
+      setting_change("audio.blend", json!(true)),
+      setting_change("audio.blend_type", json!("filter")),
+    ];
+    assert_eq!(s.apply_changes(&batch).unwrap(), 2);
+    assert_eq!(s.setting("audio.quality").unwrap(), Some(json!("low")));
+    assert_eq!(s.setting("audio.yt_quality").unwrap(), None);
+    assert_eq!(s.setting("audio.blend_timing").unwrap(), None);
+    assert_eq!(s.setting("audio.blend").unwrap(), Some(json!(true)));
+    assert_eq!(s.setting("audio.blend_type").unwrap(), Some(json!("filter")));
+  }
+
+  #[test]
   fn incoming_releases_memory_is_merged_with_local() {
     let mut s = Store::memory().unwrap();
     s.set_setting("notify.releases_seen", &json!(["b", "c", "x"])).unwrap();
@@ -1273,10 +1301,11 @@ mod playlist_apply_tests {
   fn database_failure_still_fails_the_batch_and_keeps_revision() {
     let mut s = Store::memory().unwrap();
     s.db.execute_batch("DROP TABLE likes").unwrap();
-    let batch = [change("like", "sc:1", Some(json!({ "added_at": 1 })), 5), playlist("pl", 6)];
+    let batch = [playlist("pl", 4), change("like", "sc:1", Some(json!({ "added_at": 1 })), 5)];
 
     assert!(s.apply_changes(&batch).is_err());
     assert_eq!(s.pulled_rev().unwrap(), 0);
+    assert!(s.playlist("pl").unwrap().is_none());
   }
 
   #[test]

@@ -140,7 +140,7 @@ pub async fn login_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db
   match by_key(&service).map(|s| s.key).unwrap_or(service.as_str()) {
     // Яндекс — в браузере по умолчанию по коду; вход по коду недоступен — прежнее окно
     "yandex" => {
-      let device = db.0.lock().unwrap().device_id().unwrap_or_else(|_| "sonar-windows".into());
+      let device = db.0.lock().unwrap().device_id().unwrap_or_else(|_| if cfg!(target_os = "macos") { "sonar-macos".into() } else { "sonar-windows".into() });
       match crate::login::yandex_device(&app, &core, &device).await {
         Ok(Some(s)) => Ok(s),
         Ok(None) => crate::login::yandex(app, core).await,
@@ -211,8 +211,6 @@ struct StreamSignal {
   cached: bool,
   service: Option<ServiceId>,
   container: Option<&'static str>,
-  requested_kbps: Option<u32>,
-  youtube_high: Option<bool>,
 }
 
 fn audio_container(mime: &str) -> Option<&'static str> {
@@ -269,7 +267,7 @@ pub(crate) fn cached_stream(db: &Db, port: u16, track_ref: &str, offline: bool) 
     // Кэш под исходным ref мог быть получен из резерва. Без сохранённого источника не угадываем сервис.
     source
   };
-  let signal = StreamSignal { cached: true, service, container: audio_container(&mime), requested_kbps: None, youtube_high: None };
+  let signal = StreamSignal { cached: true, service, container: audio_container(&mime) };
   Some(StreamUrl { signal, preview: false, kind: "file", url, quality: quality.into(), via: None, source })
 }
 
@@ -364,8 +362,6 @@ async fn playable_url(
   };
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
-  let ceiling = core.max_kbps.load(Ordering::Relaxed);
-  let high = core.yt_high.load(Ordering::Relaxed);
   let played = match ended_preview {
     Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
     None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
@@ -403,8 +399,6 @@ async fn playable_url(
   let service = played.via.as_ref().map(|v| v.service).or(own);
   let signal = StreamSignal {
     cached: false, service, container: local_container,
-    requested_kbps: matches!(service, Some(ServiceId::Ym | ServiceId::Sp)).then_some(ceiling),
-    youtube_high: (service == Some(ServiceId::Yt)).then_some(high),
   };
   Ok(StreamUrl { signal, preview: played.preview, kind, url, quality, via: played.via, source })
 }
@@ -662,11 +656,6 @@ pub(crate) fn apply_profile_runtime(
       "audio.sc_via_yandex" => core.sc_via_yandex.store(value.as_bool().unwrap_or(false),Ordering::Relaxed),
       "audio.fallback" => core.fallback.enabled.store(value.as_bool().unwrap_or(true),Ordering::Relaxed),
       "audio.fallback_order" => core.fallback.set_order(crate::services::fallback::parse_order(Some(value))),
-      "audio.quality" => core.max_kbps.store(crate::services::quality_kbps(value.as_str()),Ordering::Relaxed),
-      "audio.yt_quality" => {
-        let high=crate::services::yt_high(value.as_str());
-        if core.yt_high.swap(high,Ordering::Relaxed)!=high {core.forget_streams()}
-      }
       _ => {}
     }
   }
@@ -735,13 +724,6 @@ pub fn set_setting(
   }
   if key == "audio.fallback_order" {
     core.fallback.set_order(crate::services::fallback::parse_order(Some(&value)));
-  }
-  if key == "audio.quality" {
-    core.max_kbps.store(crate::services::quality_kbps(value.as_str()), Ordering::Relaxed);
-  }
-  if key == "audio.yt_quality" {
-    core.yt_high.store(crate::services::yt_high(value.as_str()), Ordering::Relaxed);
-    core.forget_streams();
   }
   {
     let store = db.0.lock().unwrap();
@@ -1468,6 +1450,8 @@ pub async fn list_monitors(app: tauri::AppHandle) -> Res<Vec<crate::monitors::Mo
 /// (RGBA 32×32, рисует интерфейс из наших значков).
 #[tauri::command]
 pub fn thumbbar_init(app: tauri::AppHandle, icons: Vec<Vec<u8>>, playing: bool) -> Res<()> {
+  #[cfg(target_os = "macos")]
+  if !crate::macos::menu::ready() { return Err("Dock".into()); }
   #[cfg(windows)]
   crate::thumbbar::init(&app, icons, playing).map_err(err)?;
   #[cfg(not(windows))]
@@ -1476,7 +1460,11 @@ pub fn thumbbar_init(app: tauri::AppHandle, icons: Vec<Vec<u8>>, playing: bool) 
 }
 
 #[tauri::command]
-pub fn thumbbar_state(app: tauri::AppHandle, playing: bool) {
+pub fn thumbbar_state(app: tauri::AppHandle, playing: bool, labels: Option<[String; 6]>) {
+  #[cfg(target_os = "macos")]
+  if let Some(labels) = labels { crate::macos::menu::update(labels); }
+  #[cfg(not(target_os = "macos"))]
+  let _ = labels;
   #[cfg(windows)]
   crate::thumbbar::set_playing(&app, playing);
   #[cfg(not(windows))]
@@ -1555,7 +1543,12 @@ pub async fn report_send(core: State<'_, Arc<Core>>, db: State<'_, Db>, context:
   let sent = crate::crashlog::send(core.sonar(), Some(&server), &device, &context.unwrap_or_default()).await.map_err(err)?;
   if let crate::crashlog::Sent::Saved { path } = &sent {
     // показать файл в Проводнике — его останется переслать
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::macos::system::open(std::ffi::OsStr::new(path), true) {
+      log::warn!("Finder: {e}");
+    }
   }
   Ok(sent)
 }
@@ -2692,8 +2685,6 @@ pub fn reset_settings(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: Sta
   core.sc_via_yandex.store(false, Ordering::Relaxed);
   core.fallback.enabled.store(true, Ordering::Relaxed);
   core.fallback.set_order(crate::services::fallback::default_order());
-  core.max_kbps.store(crate::services::quality_kbps(None), Ordering::Relaxed);
-  core.yt_high.store(crate::services::yt_high(None), Ordering::Relaxed);
   // значок приложения (`appearance.app_icon`) — снова основной, а не тот, что стоял до сброса
   crate::app_icon::apply(&app, crate::app_icon::DEFAULT);
   Ok(())
@@ -2849,7 +2840,9 @@ pub fn add_to_start_menu() -> Res<bool> {
   {
     ensure_start_shortcut().map(|(_, created)| created)
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "macos")]
+  { crate::macos::system::add_shortcut().map_err(err) }
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     Err("только для Windows".into())
   }
@@ -2865,7 +2858,9 @@ pub fn reveal_start_shortcut() -> Res<()> {
     std::process::Command::new("explorer").arg(format!("/select,{}", lnk.display())).spawn().map_err(err)?;
     Ok(())
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "macos")]
+  { crate::macos::system::open(crate::macos::system::app_bundle().map_err(err)?.as_os_str(), true).map_err(err) }
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     Err("только для Windows".into())
   }
@@ -2930,10 +2925,9 @@ mod tests {
     assert_eq!(audio_container(" Audio/X-FLAC "), Some("FLAC"));
     assert_eq!(audio_container("audio/ogg"), Some("Ogg"));
     assert_eq!(audio_container("application/octet-stream"), None);
-    let signal = StreamSignal { cached: true, service: None, container: None, requested_kbps: None, youtube_high: None };
+    let signal = StreamSignal { cached: true, service: None, container: None };
     let payload = serde_json::to_value(signal).unwrap();
     assert!(payload["cached"].as_bool().unwrap());
-    assert!(payload["requestedKbps"].is_null());
     assert!(payload.get("url").is_none());
   }
 

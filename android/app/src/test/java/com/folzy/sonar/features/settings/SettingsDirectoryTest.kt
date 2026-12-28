@@ -71,8 +71,10 @@ class SettingsDirectoryTest {
     }
     @Test fun newRoutesOpenTheRightSection() {
         fun section(label: String) = SettingsEntry.search(label, { it }).first().section
-        assertEquals(4, section("Вернуть плавно"))
-        assertEquals(4, section("Бесшовное воспроизведение"))
+        assertEquals(3, section("Вернуть плавно"))
+        assertEquals(1, section("Бесшовное воспроизведение"))
+        assertEquals(1, section("Вид сведения"))
+        assertEquals(0, section("Резервный сервис"))
         assertEquals(5, section("Реакции друзей на твой трек"))
         assertEquals(2, section("Платформа"))
         assertEquals(3, section("Добавление"))

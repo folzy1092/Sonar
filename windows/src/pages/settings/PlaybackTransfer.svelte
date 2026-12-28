@@ -10,7 +10,7 @@
   import '../playlist-actions.css'
 
   let { devices }: { devices: AccountDevice[] } = $props()
-  const peers = $derived(devices.filter(d => !d.current && ['windows','ios','android'].includes(d.platform)))
+  const peers = $derived(devices.filter(d => !d.current && ['windows','macos','ios','android'].includes(d.platform)))
   let busy = $state(false)
   let message = $state('')
   let incoming = $state<Offer>()

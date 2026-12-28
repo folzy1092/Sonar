@@ -54,11 +54,11 @@ internal class QueueLibrary(
 ) {
     val generation = store.ownerGeneration()
     val limited = store.limited()
-    private val version = store.versionRevision.value
+    private val version = store.selectionRevision.value
     private val lists = store.playlists.value
     private val byId = mutableMapOf<String, QueuePlaylist?>()
 
-    fun current() = lists === store.playlists.value && version == store.versionRevision.value &&
+    fun current() = lists === store.playlists.value && version == store.selectionRevision.value &&
         generation == store.ownerGeneration() && limited == store.limited()
 
     fun playlist(id: String): QueuePlaylist? {

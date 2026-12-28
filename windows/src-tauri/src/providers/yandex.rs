@@ -13,8 +13,6 @@ const API: &str = "https://api.music.yandex.net";
 const SALT: &str = "XGRlBW9FXlekgbPrRHuSiA";
 /// Ключ подписи `get-file-info` (как в yandex-music-api).
 const SIGN_KEY: &[u8] = b"p93jhgh689SBReK6ghtw62";
-/// «Без потерь» в настройке качества: FLAC, от 1411 кбит/с.
-pub const LOSSLESS_KBPS: u32 = 1411;
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
   use sha2::{Digest, Sha256};
@@ -261,7 +259,7 @@ impl Yandex<'_> {
       .unwrap_or_default())
   }
 
-  /// Без потерь (`audio.quality = lossless`): `get-file-info` с `quality=lossless` → FLAC
+  /// Без потерь: `get-file-info` с `quality=lossless` → FLAC
   /// без шифрования (`transports=raw`). Подпись — HMAC-SHA256 параметров, как в yandex-music-api.
   /// Нет FLAC (нет Плюса, трек не в lossless) — None, дальше обычный mp3.
   pub async fn lossless_info(&self, id: &str) -> Result<Option<(String, String, u32)>> {
@@ -278,18 +276,15 @@ impl Yandex<'_> {
     Ok(full_lossless(&data["downloadInfo"]))
   }
 
-  /// download-info → лучший mp3 не выше `max_kbps` → XML → подписанная ссылка на CDN.
-  /// `max_kbps ≥ 1411` — сначала FLAC без потерь (`lossless_info`).
-  pub async fn stream(&self, id: &str, max_kbps: u32) -> Result<Source> {
-    if max_kbps >= LOSSLESS_KBPS {
-      match self.lossless_info(id).await {
-        Ok(Some((url, _, _))) => return Ok(Source::File { url, quality: "FLAC".into() }),
-        Ok(None) => {}
-        Err(e) => log::warn!("[yandex] lossless: {e}"),
-      }
+  /// Сначала FLAC, затем полный MP3 с наибольшим битрейтом.
+  pub async fn stream(&self, id: &str) -> Result<Source> {
+    match self.lossless_info(id).await {
+      Ok(Some((url, _, _))) => return Ok(Source::File { url, quality: "FLAC".into() }),
+      Ok(None) => {}
+      Err(e) => log::warn!("[yandex] lossless: {e}"),
     }
     let infos = self.get(&format!("{API}/tracks/{id}/download-info"), &[]).await?;
-    let info = pick_mp3(&infos, max_kbps).ok_or_else(|| super::unplayable::unavailable("Яндекс Музыка: нет mp3 для этого трека"))?;
+    let info = pick_mp3(&infos).ok_or_else(|| super::unplayable::unavailable("Яндекс Музыка: нет mp3 для этого трека"))?;
     let xml_url = info["downloadInfoUrl"].as_str().ok_or_else(|| anyhow!("Яндекс Музыка: нет downloadInfoUrl"))?;
     let r = self.req(xml_url).send().await?;
     if !r.status().is_success() {
@@ -326,19 +321,10 @@ pub fn is_preview(info: &Value) -> bool {
   info["preview"].as_bool() == Some(true)
 }
 
-/// Лучший mp3 не выше `max_kbps` (нет такого — самый лёгкий). Полный трек важнее превью:
-/// превью берётся, только если ничего другого нет.
-pub fn pick_mp3(infos: &Value, max_kbps: u32) -> Option<&Value> {
-  let all: Vec<&Value> = infos.as_array()?.iter().filter(|i| i["codec"] == "mp3").collect();
-  let full: Vec<&Value> = all.iter().copied().filter(|i| !is_preview(i)).collect();
-  let mp3 = if full.is_empty() { all } else { full };
-  let kbps = |i: &Value| i["bitrateInKbps"].as_u64().unwrap_or(0) as u32;
-  mp3
-    .iter()
-    .copied()
-    .filter(|i| kbps(i) <= max_kbps)
-    .max_by_key(|i| kbps(i))
-    .or_else(|| mp3.iter().copied().min_by_key(|i| kbps(i)))
+/// Выбирает полный MP3 перед превью, затем сравнивает битрейт.
+fn pick_mp3(infos: &Value) -> Option<&Value> {
+  infos.as_array()?.iter().filter(|info| info["codec"] == "mp3")
+    .max_by_key(|info| (!is_preview(info), info["bitrateInKbps"].as_u64().unwrap_or(0)))
 }
 
 fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
@@ -544,11 +530,11 @@ mod tests {
       {"codec": "mp3", "bitrateInKbps": 320, "preview": true},
       {"codec": "mp3", "bitrateInKbps": 192, "preview": false},
     ]);
-    let got = pick_mp3(&infos, 320).unwrap();
+    let got = pick_mp3(&infos).unwrap();
     assert!(!is_preview(got));
     assert_eq!(got["bitrateInKbps"], 192);
     let only = json!([{"codec": "mp3", "bitrateInKbps": 128, "preview": true}]);
-    assert!(is_preview(pick_mp3(&only, 320).unwrap()));
+    assert!(is_preview(pick_mp3(&only).unwrap()));
   }
 
   #[test]
@@ -606,9 +592,7 @@ mod tests {
       {"codec": "mp3", "bitrateInKbps": 320}, {"codec": "mp3", "bitrateInKbps": 192},
       {"codec": "aac", "bitrateInKbps": 256}, {"codec": "mp3", "bitrateInKbps": 128}
     ]);
-    assert_eq!(pick_mp3(&infos, 320).unwrap()["bitrateInKbps"], 320);
-    assert_eq!(pick_mp3(&infos, 256).unwrap()["bitrateInKbps"], 192);
-    assert_eq!(pick_mp3(&infos, 64).unwrap()["bitrateInKbps"], 128);
+    assert_eq!(pick_mp3(&infos).unwrap()["bitrateInKbps"], 320);
   }
 
   #[test]

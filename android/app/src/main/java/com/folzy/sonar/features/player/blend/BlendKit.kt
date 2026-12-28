@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -106,33 +104,6 @@ internal fun BlendPill(title: String, selected: Boolean, modifier: Modifier = Mo
             style = TypeScale.small.style(FontWeight.SemiBold),
             color = if (selected) Theme.accentInk else Theme.text,
             textAlign = TextAlign.Center,
-        )
-    }
-}
-
-/** Переключатель с названием и пояснением мелко. */
-@Composable
-internal fun BlendToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
-            Text(subtitle, style = TypeScale.meta.style(), color = Theme.textSecondary)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Theme.accentInk,
-                checkedTrackColor = Theme.accent,
-                checkedBorderColor = Theme.accent,
-                uncheckedThumbColor = Theme.textSecondary,
-                uncheckedTrackColor = Theme.raisedHigh,
-                uncheckedBorderColor = Theme.raisedHigh,
-            ),
         )
     }
 }

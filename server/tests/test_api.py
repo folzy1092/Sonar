@@ -50,7 +50,8 @@ def test_version_is_public_and_not_cached(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     body = r.json()
     assert set(body) == {"sha", "started_at", "site", "builds"}
-    assert set(body["builds"]) == {"windows", "ios", "android"} and body["started_at"] > 0
+    assert set(body["builds"]) == {"windows", "macos", "ios", "android"} and body["started_at"] > 0
+    assert body["builds"]["macos"] is None
 
 
 def test_version_caches_updater_current(app, client):

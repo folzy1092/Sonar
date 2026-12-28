@@ -14,13 +14,6 @@ extension SettingsDefaults {
             // сведение (docs/BLEND.md §7.3, зеркало ПК): выключено; длина 6 · 10 · 16 с, срез до 45 с, темп ±12 %
             "audio.blend": .bool(false),
             "audio.blend_type": .string(BlendType.auto.rawValue),
-            "audio.blend_length": .int(10),
-            "audio.blend_cut": .int(16),
-            "audio.blend_timing": .string("auto"),
-            "audio.blend_start_before": .int(16),
-            "audio.blend_tempo": .int(8),
-            "audio.blend_key": .bool(true),
-            "audio.blend_debug": .bool(false),
             "audio.on_interruption": .string(InterruptionMode.fallback.rawValue),
             // эквалайзер: 12 чисел через запятую, пусто — ровно
             "audio.eq": .string(""),
@@ -30,7 +23,6 @@ extension SettingsDefaults {
             HeadphoneEQ.key: .string(""),
             HeadphoneEQ.onKey: .bool(true),
             // YouTube Music: normal (AAC 128) · high (AAC до 256), ключ как на ПК
-            "audio.yt_quality": .string(YouTubeQuality.fallback.rawValue),
             // резервный сервис: включён; порядок — id через запятую, пусто — порядок реестра (FallbackPlan.order)
             FallbackPlan.enabledKey: .bool(true),
             FallbackPlan.orderKey: .string(""),

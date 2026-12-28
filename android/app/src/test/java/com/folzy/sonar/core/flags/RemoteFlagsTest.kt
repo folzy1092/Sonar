@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.flags
 
+import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.playback.blend.BlendSetPlayer
@@ -15,6 +16,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -594,7 +596,7 @@ class RemoteFlagsTest {
     // region точка выполнения: сет
 
     @Test
-    fun `set play does nothing while blend is off remotely and keeps the setting`() {
+    fun `set play does nothing while blend is off remotely and keeps the setting`() = runTest {
         val access = FakeAccess()
         var enabled = 0
         var off = true
@@ -605,13 +607,15 @@ class RemoteFlagsTest {
                 played += list
             }
         }
-        store.start((0 until 3).map { Track(ref = "sc:$it", title = "t$it", artist = "a") }, "Лето")
+        store.start((0 until 3).map { Track(ref = "sc:$it", title = "t$it", artist = "a", durationMs = 180_000) }, "Лето")
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        val result = assertNotNull(store.result())
 
         store.play(player)
         assertEquals(0, enabled, "настройка не пишется")
         assertTrue(played.isEmpty())
-        assertNotNull(store.result(), "сет не потерян")
+        assertSame(result, store.result(), "сет не потерян")
 
         off = false
         store.play(player)

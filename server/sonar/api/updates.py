@@ -50,7 +50,7 @@ NO_CACHE = {"Cache-Control": "no-cache"}
 SIGNED_CACHE = {"Cache-Control": "private, no-store"}
 DECISION_TTL_MS = 15 * 60 * 1000
 PLATFORM_BY_FILE = {name: platform for platform, name in FILES.items()}
-MEDIA_TYPES = {"android": "application/vnd.android.package-archive"}
+MEDIA_TYPES = {"macos": "application/gzip", "android": "application/vnd.android.package-archive"}
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9.-]{1,100}$")
 NAME_MAX = 64
 VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,32}$")
@@ -283,11 +283,11 @@ def _selected(request: Request, b: Build, chan: str) -> bool:
 
 def _installed_at(request: Request, platform: str, chan: str) -> int | None:
     con = request.app.state.con
-    if platform == "windows":
+    if platform in builds.DESKTOP:
         version = request.headers.get("x-sonar-installed", "")
         if not version or len(version) > 80:
             return None
-        tag = f"windows-v{version}"
+        tag = f"{platform}-v{version}"
     else:
         installed = request.query_params.get("installed", "")
         if not installed.isascii() or not installed.isdigit() or len(installed) > 10:
@@ -362,9 +362,9 @@ async def update_capabilities(request: Request):
 def _signed_response(request: Request, platform: str, channel: str, installed: str, *, exact_owner: bool, reviewed: bool = False):
     if platform not in FILES or channel not in builds.CHANNELS:
         return Response(status_code=404, headers=SIGNED_CACHE)
-    tag = f"windows-v{installed}" if platform == "windows" else f"{platform}-build-{installed}"
+    tag = f"{platform}-v{installed}" if platform in builds.DESKTOP else f"{platform}-build-{installed}"
     if (len(tag) > 96 or not update_signing.TAG_RE.fullmatch(tag)
-            or (platform != "windows" and str(int(installed)) != installed)):
+            or (platform in builds.BUILD_NUMBERED and str(int(installed)) != installed)):
         return Response(status_code=400, headers=SIGNED_CACHE)
 
     st = request.app.state
@@ -437,7 +437,7 @@ def _signed_response(request: Request, platform: str, channel: str, installed: s
                 return Response(status_code=204, headers=SIGNED_CACHE)
         mandatory = False
         if b.minimum is not None and not selected:
-            if platform == "windows":
+            if platform in builds.DESKTOP:
                 mandatory = builds.windows_key(installed) < builds.windows_key(b.minimum)
             else:
                 mandatory = int(installed) < int(b.minimum)
@@ -467,7 +467,7 @@ def _app_feed(request: Request, body: dict, platform: str, headers: dict, *, bui
               installed: str | None = None) -> JSONResponse:
     """Personalize only display text after the existing access/target decision."""
     if installed is None:
-        installed = (request.headers.get("x-sonar-installed") if platform == "windows"
+        installed = (request.headers.get("x-sonar-installed") if platform in builds.DESKTOP
                      else request.query_params.get("installed"))
     if installed is None:
         return JSONResponse(body, headers=headers)
@@ -475,9 +475,9 @@ def _app_feed(request: Request, body: dict, platform: str, headers: dict, *, bui
         version, target = build.display_version, build.tag
     else:  # Older dev manifest from GitHub: no database row, never use its arbitrary body.
         version = str(body.get("version") or "").split("+", 1)[0]
-        target = (f"windows-v{body.get('version')}" if platform == "windows"
+        target = (f"{platform}-v{body.get('version')}" if platform in builds.DESKTOP
                   else f"{platform}-build-{body.get('build')}")
-    start = f"windows-v{installed}" if platform == "windows" else f"{platform}-build-{installed}"
+    start = f"{platform}-v{installed}" if platform in builds.DESKTOP else f"{platform}-build-{installed}"
     notes = release_notes.build_range(platform, start, target, version,
                                       public=bool(build and build.channel == "release"))
     lang = _lang(request).lower()[:2]
@@ -486,7 +486,7 @@ def _app_feed(request: Request, body: dict, platform: str, headers: dict, *, bui
     body.pop("sections", None)
     if sections := builds.note_sections(text):
         body["sections"] = sections
-    # Windows can identify its installed build via a header, not just its URL.
+    # Настольные клиенты передают установленную версию в заголовке.
     private = {**headers, "Cache-Control": "private, no-store"}
     response = JSONResponse(body, headers=private)
     # The iPhone accepts at most 64 KiB for the whole signed envelope. Text is
@@ -515,23 +515,35 @@ async def windows_update(request: Request, channel: str):
     chan = _channel(request, channel)
     if feed := await _dev_feed(request, "windows", chan):
         return _app_feed(request, feed, "windows", NO_CACHE)
-    b = _current(request, "windows", chan)
+    return _desktop_update(request, "windows", chan, ("windows-x86_64",))
+
+
+@router.get("/macos/{channel}.json")
+async def macos_update(request: Request, channel: str):
+    # Один пакет Tauri universal2 с общей подписью для двух архитектур.
+    return _desktop_update(request, "macos", _channel(request, channel), ("darwin-aarch64", "darwin-x86_64"))
+
+
+def _desktop_update(request: Request, platform: str, chan: str, targets: tuple[str, ...]):
+    b = _current(request, platform, chan)
+    if not b.signature:
+        return Response(status_code=204, headers=NO_CACHE)
     selected = _selected(request, b, chan)
-    if not selected and (_installed_at(request, "windows", chan) or 0) >= b.published_at:
+    if not selected and (_installed_at(request, platform, chan) or 0) >= b.published_at:
         return Response(status_code=204, headers=NO_CACHE)
     url = file_url(request, b)
     if selected:
         # Tauri exposes the platform URL but no custom fields in the Rust comparator.
         url += ("&" if "?" in url else "?") + "sonar_selected=1"
     body = {"version": b.version, "notes": b.notes_for(_lang(request)), "pub_date": _iso(b.published_at),
-            "platforms": {"windows-x86_64": {"signature": b.signature, "url": url}}}
+            "platforms": {target: {"signature": b.signature, "url": url} for target in targets}}
     if selected:
         body["pinned"] = True
     if b.minimum and not selected:
         body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed; ПК читает из rawJson
-    return _app_feed(request, body, "windows", _feed_cache(b), build=b)
+    return _app_feed(request, body, platform, _feed_cache(b), build=b)
 
 
 @router.get("/ios/{channel}.json")
@@ -661,7 +673,8 @@ async def site_builds(request: Request, response: Response):
     con = request.app.state.con
     channels = _channels(request)
     body: dict = {}
-    for platform in FILES:
+    # Пакет автообновления Mac не является установочным образом для сайта.
+    for platform in builds.FALLBACK:
         own = [_site_item(request, b, True) for b in _viewer_channel_builds(request, platform)]
         body[platform] = own + [_site_item(request, b, is_current) for b, is_current in builds.site_builds(con, platform)]
     body["channels"] = channels
@@ -726,7 +739,7 @@ async def download_current(request: Request, channel: str, name: str):
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         # на *-latest CI кладёт каждую сборку, то есть dev: отдаём её только тем, у кого есть dev
-        if chan != "dev" or builds.has_paused(request.app.state.con, platform, chan):
+        if platform not in builds.FALLBACK or chan != "dev" or builds.has_paused(request.app.state.con, platform, chan):
             return Response(status_code=404)   # сборка на паузе: на GitHub может лежать именно она
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
     if b.channel == "dev" and _selected(request, b, "dev") and not _may_download(request, b):
@@ -762,7 +775,7 @@ async def ci_announce(request: Request):
         data = None
     tag = data.get("tag") if isinstance(data, dict) else None
     if not isinstance(tag, str) or not builds.TAG_RE.fullmatch(tag):
-        raise ApiError(400, "bad_request", "tag: windows-v…, ios-build-… или android-build-…")
+        raise ApiError(400, "bad_request", "tag: windows-v…, macos-v…, ios-build-… или android-build-…")
     # Источник списка — GitHub Releases. Квитанция пригодна для сверки пропущенного уведомления;
     # ни это уведомление, ни его повтор после ручной публикации не изменяют builds, выбор и аудиторию.
     with tx(request.app.state.con):

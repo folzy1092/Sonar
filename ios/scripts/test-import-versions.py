@@ -31,7 +31,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
                  "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
-                 "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
+                 "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistItemIDs",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)

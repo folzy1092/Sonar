@@ -14,6 +14,17 @@ pub mod youtube;
 
 use serde::{Deserialize, Serialize};
 
+/// По кругу могут идти сами страницы, а повтор песни внутри списка допустим.
+/// Сравниваем только указатели продолжения в пределах одного запроса списка.
+#[derive(Default)]
+struct PageCursors(std::collections::HashSet<String>);
+
+impl PageCursors {
+  fn follow(&mut self, cursor: &str) -> bool {
+    !cursor.trim().is_empty() && self.0.insert(cursor.to_owned())
+  }
+}
+
 /// Трек — тот же JSON, что `Track` в docs/API.md §3.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Track {
@@ -169,6 +180,10 @@ pub struct Account {
   pub profile_url: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
+pub const UA: &str =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+#[cfg(not(target_os = "macos"))]
 pub const UA: &str =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
@@ -221,6 +236,17 @@ fn status_in(text: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn page_cursors_stop_on_empty_immediate_and_long_cycles() {
+    let mut pages = PageCursors::default();
+    assert!(!pages.follow("  "));
+    assert!(pages.follow("first"));
+    assert!(pages.follow("second"));
+    assert!(!pages.follow("second"));
+    assert!(!pages.follow("first"));
+    assert!(PageCursors::default().follow("first"));
+  }
 
   #[test]
   fn net_failure_tells_timeout_from_no_network() {

@@ -364,7 +364,7 @@ private fun ListHeader(
             if (find != null) FindButtons(find)
         }
         if (limited) {
-            val cap = com.folzy.sonar.core.library.PlaylistCompare.FREE_ROWS
+            val cap = com.folzy.sonar.core.storage.FREE_PLAYLIST_ROWS
             val reason = if (tracks.isEmpty()) t("За лимитом этого плейлиста")
                 else t("В этом плейлисте можно слушать первые {n} треков", mapOf("n" to cap.toString()))
             Text(reason, style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.padding(top = Sp.s2))

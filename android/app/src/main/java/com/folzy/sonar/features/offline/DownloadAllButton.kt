@@ -100,7 +100,6 @@ internal fun DownloadReport(tracks: List<Track>, modifier: Modifier = Modifier, 
 @Composable
 private fun DownloadAction(tracks: List<Track>, onlyFailed: Boolean, valid: (() -> Boolean)?, content: @Composable (() -> Unit) -> Unit) {
     val context = LocalContext.current
-    val settings = rememberDownloadSettings()
     val store = SonarApp.downloads
     val scope = rememberCoroutineScope()
     val app = context.applicationContext as SonarApp
@@ -128,7 +127,7 @@ private fun DownloadAction(tracks: List<Track>, onlyFailed: Boolean, valid: (() 
                         val list = if (onlyFailed) tracks.filter { store.isFailed(it.ref) } else tracks
                         if (list.isEmpty()) return@withContext null
                         DownloadAllLogic.plan(list, { store.localFile(it) != null }, store::isQueued,
-                            settings.quality, DownloadPlan.freeBytes(store.directory))
+                            DownloadPlan.freeBytes(store.directory))
                     }
                     if (owner != app.accountStore.ownerGeneration.value || plan == null || valid?.invoke() == false) return@launch
                     when (plan) {

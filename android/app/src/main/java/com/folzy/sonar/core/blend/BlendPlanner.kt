@@ -62,11 +62,10 @@ enum class ScorePart(val weight: Double) {
 sealed interface BlendTiming {
     data object Auto : BlendTiming
     data object CutLimit : BlendTiming
-    data class StartBefore(val seconds: Double) : BlendTiming
 }
 
 @Serializable
-enum class BlendTimingReason { AFTER_VOCAL, BEFORE_FADE, REQUESTED_START }
+enum class BlendTimingReason { AFTER_VOCAL, BEFORE_FADE }
 
 data class PlanOpts(
     /** `audio.blend_type`. */
@@ -275,16 +274,9 @@ object BlendPlanner {
         if (!required.all { it.isFinite() && it > 0 }) return emptyList()
         val p = BlendPair(a, b, opts)
         val cutMs = max(0.0, opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
-        val rankTiming = timingRank(a, b, opts)
+        val rankTiming = if (opts.timing == BlendTiming.Auto) tailRank(a, b, opts) else null
         val kinds = kindsFor(opts.type, p.syncOk)
-        // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
-        // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
-        val wanted = requestedStartMs(a, opts)
-        val anchorCutMs = if (wanted == null) cutMs else {
-            val longest = kinds.maxOfOrNull { shapeOf(it, p.base).bars } ?: 0
-            max(cutMs, a.endMs - wanted + longest * barMs(a))
-        }
-        val anchors = anchorsOf(a, anchorCutMs)
+        val anchors = anchorsOf(a, cutMs)
         val entries = if (p.vocalPickup) listOf(0) else entriesOf(b, cutMs)
         val adaptive = opts.type == BlendType.AUTO && opts.timing == BlendTiming.Auto && a.version >= 2 && b.version >= 2
         val byRank = Comparator<RankedPlan> { x, y ->
@@ -311,7 +303,7 @@ object BlendPlanner {
                     // У позднего фильтра подготовка разной длины даёт одинаковое звучание. «+ 0» объединяет ±0.
                     val id = PlanId(kind, (if (late) t.endAMs else t.outMs) + 0.0, t.inMs + 0.0, late)
                     val rank = rankTiming?.invoke(t, entry)
-                    val choice = RankedPlan(if (rank?.reason == null) t else t.copy(timingReason = rank.reason), rank)
+                    val choice = RankedPlan(if (rank == null) t else t.copy(timingReason = rank.reason), rank)
                     val prior = choices[id]
                     if (prior == null || (if (late) t.bars < prior.plan.bars else byRank.compare(choice, prior) < 0)) {
                         choices[id] = choice
@@ -323,7 +315,7 @@ object BlendPlanner {
         fun finish(p: TransitionPlan) = if (adaptive) protectVoice(balanceAmbient(p, a, b), a, b, opts) else p
         if (!adaptive || out.size <= TOP_PLANS) return out.take(TOP_PLANS).map { finish(it.plan) }
 
-        // В «Другом моменте» три лучших всегда на месте, затем по варианту каждой доступной длины.
+        // Первые три плана сохраняют приоритет, дальше остаются варианты разных длин.
         val selected = sortedSetOf(0, 1, 2)
         for (length in listOf(1, 2, 4, 8, 16)) {
             val index = out.indexOfFirst { it.plan.bars == length && it.plan.inAtBar == 0 }
@@ -336,37 +328,8 @@ object BlendPlanner {
         return selected.map { finish(out[it].plan) }
     }
 
-    /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
-    private data class TimingRank(val reason: BlendTimingReason?, val distance: Double)
+    private data class TimingRank(val reason: BlendTimingReason, val distance: Double)
     private data class RankedPlan(val plan: TransitionPlan, val rank: TimingRank?)
-
-    /** Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает). */
-    private const val REQUESTED_SLACK_MS = 1.0
-
-    /** Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `null`. */
-    private fun requestedStartMs(a: BlendAnalysis, opts: PlanOpts): Double? {
-        val timing = opts.timing
-        if (timing !is BlendTiming.StartBefore || !a.gridStable || !timing.seconds.isFinite() || timing.seconds <= 0) return null
-        // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
-        return min(a.endMs, max(a.startMs, a.endMs - timing.seconds * 1000 * opts.rateA))
-    }
-
-    private fun timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {
-        val wanted = requestedStartMs(a, opts)
-        if (wanted != null) {
-            // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
-            // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
-            val tail = tailRank(a, b, opts)
-            val bar = barMs(a)
-            return { plan, entry ->
-                val distance = abs(plan.outMs - wanted)
-                if (distance <= bar + REQUESTED_SLACK_MS) TimingRank(BlendTimingReason.REQUESTED_START, distance)
-                else TimingRank(tail?.invoke(plan, entry)?.reason, distance)
-            }
-        }
-        if (opts.timing != BlendTiming.Auto) return null
-        return tailRank(a, b, opts)
-    }
 
     /** Автоматический момент по хвосту A: после последнего вокала или до затухания. */
     private fun tailRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {

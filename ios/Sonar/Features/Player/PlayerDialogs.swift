@@ -7,7 +7,7 @@ struct PlayerDialogs {
     }
 
     enum Content {
-        case devices, queue, sound, speed, setMap
+        case devices, queue, sound, speed
         case track(TrackMenuItem)
         case lyrics(Track)
         case card(LyricCardRequest)

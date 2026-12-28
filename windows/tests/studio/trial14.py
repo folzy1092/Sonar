@@ -95,7 +95,7 @@ def exercise(root, rust):
         started = time.monotonic()
         while True:
             frame = run("""()=>({ref:p.current?.ref,pos:p.pos,ms:p.positionMs,error:p.error,
-              played:p.setMap.played.length,phase:p.blend.phase,ended:p.ended,offline:offline.on,peak:signal()})""")
+              phase:p.blend.phase,ended:p.ended,offline:offline.on,peak:signal()})""")
             assert frame['offline'] and ordered[frame['pos']] == frame['ref'], frame
             assert not errors and not external and not frame['error'], (errors, external, frame)
             assert time.monotonic() - started < 220
@@ -105,7 +105,7 @@ def exercise(root, rust):
             if frame['ended']:
                 break
             page.wait_for_timeout(500)
-        assert sorted(set(x['pos'] for x in timeline)) == [0, 1, 2] and frame['played'] == 2
+        assert sorted(set(x['pos'] for x in timeline)) == [0, 1, 2]
         assert {x['pos'] for x in timeline if x['peak'] > .001} == {0,1,2}
         assert set(sources) == set(refs + [start['current']])
         browser.close()

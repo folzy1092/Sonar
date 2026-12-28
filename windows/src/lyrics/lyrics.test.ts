@@ -23,7 +23,7 @@ vi.mock('../lib/i18n.svelte', () => ({ lang: () => 'ru', t: (s: string) => s }))
 vi.mock('../lib/toast.svelte', () => ({ toast: { show: vi.fn() } }))
 vi.mock('../lib/tauri', () => ({ isTauri: true }))
 vi.mock('../lib/offline.svelte', () => ({ offline: { on: false } }))
-vi.mock('../lib/account.svelte', () => ({ account: { signedIn: false } }))
+vi.mock('../lib/account.svelte', () => ({ account: { signedIn: false, checked: true } }))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (_name: string, handler: typeof fake.event) => { fake.event = handler; return () => {} },
 }))
@@ -90,6 +90,35 @@ describe('команда «Найти текст заново»', () => {
     fake.setOffset.mockReset().mockResolvedValue(undefined)
     fake.annotations.mockReset().mockResolvedValue([])
     fake.translate.mockReset().mockResolvedValue({ source: 'en', lines: ['перевод'] })
+  })
+
+  it('ручной выбор переживает возврат к треку, устаревший выбор отклоняется', async () => {
+    const data = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+    })
+    try {
+      fake.lyrics.mockResolvedValue(snapshot('auto', 1, true))
+      const { lyrics } = await import('./lyrics.svelte')
+      track(lyrics, 'sc:a')
+      await settle()
+      const owner = lyrics.editionOwner!
+      const row = { title: 'A', duration: 100, warnings: [], lyrics: snapshot('picked', 2, true).lyrics! }
+      expect(lyrics.chooseEdition(row, 'sc:a', owner)).toBe(true)
+      track(lyrics, 'sc:b')
+      expect(lyrics.chooseEdition(null, 'sc:a', owner)).toBe(false)
+      track(lyrics, 'sc:a')
+      await settle()
+      expect(lyrics.data?.lines[0].text).toBe('picked')
+      expect(lyrics.chooseEdition(null, 'sc:a', owner)).toBe(true)
+      await settle()
+      expect(lyrics.data?.lines[0].text).toBe('auto')
+    } finally {
+      vi.unstubAllGlobals()
+      fake.lyrics.mockReset()
+    }
   })
 
   it.each([0, -1.25])('позднее чтение сдвига не отменяет ручной выбор %s с', async sec => {

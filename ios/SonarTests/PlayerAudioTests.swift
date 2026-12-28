@@ -128,7 +128,7 @@ final class PlayerAudioTests: XCTestCase {
         for _ in 0 ..< 20 { _ = state.step(blockDb: -30, dt: 0.05, enabled: true) }
         let level = state.level, gain = state.gain, elapsed = state.elapsed
         // сведение: входящий нарастает от тишины, уходящий затухает — выравниватель стоит
-        for db in [-60.0, -40, -30, -20, -12, -6, -3, -80, -.infinity] {
+        for db: Double in [-60.0, -40, -30, -20, -12, -6, -3, -80, -.infinity] {
             let returned = state.step(blockDb: db, dt: 0.05, enabled: true, held: true)
             XCTAssertEqual(returned, gain)
         }

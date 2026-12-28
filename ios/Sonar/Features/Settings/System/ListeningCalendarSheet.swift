@@ -217,8 +217,8 @@ struct ListeningCalendarSheet: View {
             if !SonarDeep.canCreatePlaylist(count: store.playlists.count, SonarDeep.mine(), quotas: SonarDeep.myQuotasOn) {
                 return t("Без Sonar Deep до {n} своих плейлистов", ["n": String(SonarDeep.freePlaylists)])
             }
-            if SonarDeep.myQuotasOn && songs.count > PlaylistCompare.freeRows {
-                return t("В новый плейлист помещается до {n} треков", ["n": String(PlaylistCompare.freeRows)])
+            if SonarDeep.myQuotasOn && songs.count > PlaylistAccess.freeRows {
+                return t("В новый плейлист помещается до {n} треков", ["n": String(PlaylistAccess.freeRows)])
             }
             return nil
         }()

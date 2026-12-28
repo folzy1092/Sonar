@@ -1,9 +1,8 @@
 // Шторка сет-билдера (docs/PACK_2.md §1): открывается из панели выбора треков и меню плейлиста. Сначала
 // досчитывает анализ сведения тем трекам, у кого его нет («Анализирую 7 из 23»), потом строит порядок
-// (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
+// (`set-builder.ts`) под автоматическую кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
 // Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
-import { setSource, sameSource, versionPoints, writeVersion, type SetVersion } from './set-versions'
 import { playlistRow } from '../playlist-queue'
 import { api, type ListTrack, type SetFile, type Track, type TrackSound } from '../../lib/api'
 import { onLibraryScopeChange } from '../../lib/library-scope'
@@ -12,11 +11,9 @@ import { offline } from '../../lib/offline.svelte'
 import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
-import { BUILT_SET } from './set-map.svelte'
-import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
+import { admittedSlots, anchorFits, gapOrder } from './set-builder-slots'
 import { fileReport, hiddenFiles, matches, replacement, type Replacement, type SetReport } from './set-builder-offline'
-import type { SetEnergy } from './set-builder-energy'
-import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
+import { DEFAULT_SET_LENGTH, timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
 import { importStamp, saveToMine } from '../../lib/save-mine.svelte'
 import { remoteFlags } from '../../lib/remote-flags.svelte'
@@ -28,13 +25,6 @@ import { player } from '../player.svelte'
 import type { BlendAnalysis } from './analysis'
 import { blendAnalysis } from './analyze.svelte'
 import { buildSet, type SetCurve, type SetInput, type SetResult } from './set-builder'
-
-export const CURVE_TEXT: Record<SetCurve, string> = {
-  flat: 'Ровно',
-  rise: 'Разгон',
-  wave: 'Волна',
-  fall: 'На спад',
-}
 
 /** Строка сета для экрана: трек и что о нём знает анализ. */
 export interface SetView {
@@ -48,16 +38,14 @@ export interface SetView {
 
 /** Больше стольких треков сет не собирает: анализ качает каждый трек (Любимые на 2000 — часы трафика). */
 export const SET_MAX = 100
+export const BUILT_SET = 'set:builder'
+const AUTO_CURVE: SetCurve = 'wave'
 
 interface Preview {
   result: SetResult
   timed: TimedSet | null
   timingKey?: string
   minutes: SetLength
-  curve: SetCurve
-  energy: SetEnergy | null
-  order?: string[]
-  pins: ReadonlySet<string>
 }
 
 const inputOf = (ref: string, sourceRef: string, a?: BlendAnalysis | null): SetInput => ({
@@ -66,12 +54,9 @@ const inputOf = (ref: string, sourceRef: string, a?: BlendAnalysis | null): SetI
 
 class SetBuilderStore {
   /** Открытая шторка: имя источника (плейлист, «Выбранное») и треки в порядке экрана. */
-  open = $state<{ name: string; tracks: Track[]; playlist?: string; source: string } | null>(null)
+  open = $state<{ name: string; tracks: Track[]; playlist?: string } | null>(null)
   /** Сколько треков не вошло (больше `SET_MAX`) — шторка говорит об этом. */
   cut = $state(0)
-  curve = $state<SetCurve>('wave')
-  energy = $state.raw<SetEnergy | null>(null)
-  editingEnergy = $state(false)
   #baselines = new Map<SetLength, { key: string; result: TimedSet }>()
   done = $state(0)
   /** Анализы по ref; null — не вышло. */
@@ -80,7 +65,7 @@ class SetBuilderStore {
   #owner = ''
   #revision = 0
   #profiles: Promise<Map<string, TrackSound | null>> | null = null
-  minutes = $state<SetLength>(0)
+  minutes = $state<SetLength>(DEFAULT_SET_LENGTH)
   #preview = $state.raw<Preview | null>(null)
   pins = $state.raw<ReadonlySet<string>>(new Set())
   busy = $state(false)
@@ -140,7 +125,7 @@ class SetBuilderStore {
   }
 
   rebuild() {
-    if (!this.busy && this.canRebuild) this.select(this.minutes, this.curve, true)
+    if (!this.busy && this.canRebuild) this.select(this.minutes, true)
   }
 
   async #admitted(tracks: Track[], playlist: string) {
@@ -150,7 +135,7 @@ class SetBuilderStore {
   }
 
   /** Нумеруем вхождения после допуска и до первой сортировки. Анализ общий для одного ref. */
-  async start(tracks: Track[], name: string, playlist?: string, source = playlist ? 'playlist:' + playlist : 'selection') {
+  async start(tracks: Track[], name: string, playlist?: string) {
     if (!tracks.length) return
     this.close()
     const seq = ++this.#seq
@@ -172,7 +157,7 @@ class SetBuilderStore {
     const selected = admitted.slice(0, SET_MAX)
     this.excluded = tracks.length - admitted.length
     this.cut = admitted.length - selected.length
-    this.open = { name, tracks: selected, playlist, source }
+    this.open = { name, tracks: selected, playlist }
     this.done = 0
     const counts = new Map<string, number>()
     for (const tr of selected) counts.set(tr.ref, (counts.get(tr.ref) ?? 0) + 1)
@@ -184,16 +169,6 @@ class SetBuilderStore {
         if (this.done === this.total) this.select(this.minutes)
       })
     }
-  }
-
-  adjust(points: SetEnergy) {
-    if (points.some(p => !Number.isInteger(p) || p < 0 || p > 100 || p % 5)) return
-    if (this.energy && points.every((p, i) => p === this.energy![i])) return
-    this.select(this.minutes, this.curve, false, points)
-  }
-
-  preset(curve: SetCurve) {
-    this.select(this.minutes, curve, false, null)
   }
 
   #resetReport() {
@@ -271,16 +246,14 @@ class SetBuilderStore {
         if (probe === this.#probe) this.checking = false
       }
     }
-    this.select(this.minutes, this.curve, false, this.energy, undo ? null : change)
+    this.select(this.minutes, false, undo ? null : change)
   }
 
-  select(minutes: SetLength, curve = this.curve, rebuild = false, energy = this.energy, swap = this.swap) {
+  select(minutes: SetLength, rebuild = false, swap = this.swap) {
     if (this.validating || !this.open) return
     this.#resetReport()
     const changing = swap !== this.swap
     const revision = ++this.#revision
-    this.curve = curve
-    this.energy = energy
     this.minutes = minutes
     this.notice = ''
     this.failed = false
@@ -296,19 +269,13 @@ class SetBuilderStore {
     if (changing) {
       // Примеряем одну замену на прежних местах. Автоподбор не может выкинуть соседа.
       order = before
-    } else if (previous?.energy && energy && !rebuild && curve === previous.curve) {
-      // Перемещение узла не даёт предыдущей ручной кривой изменить базовую длину.
-      if (previous.pins === pins) order = previous.order
-      else if (pins.size) order = [...before, ...input.map(row => row.ref).filter(id => !before.includes(id))]
     } else if (rebuild || pins.size) {
       const rest = input.filter(row => !before.includes(row.ref))
-      const reorder = rebuild || curve !== previous?.curve || (previous?.energy && !energy)
       order = [
-        ...(reorder ? gapOrder(input, before, pins, curve, rebuild && !energy) : before),
-        ...buildSet(rest, curve).rows.map(row => row.ref),
+        ...(rebuild ? gapOrder(input, before, pins, AUTO_CURVE, true) : before),
+        ...buildSet(rest, AUTO_CURVE).rows.map(row => row.ref),
       ]
     }
-    const edit = energy && !changing ? { points: energy, pins, before: order ?? [], rebuild } : undefined
     const accept = (result: SetResult, timed: TimedSet | null, timingKey?: string) => {
       if (!current()) return
       this.busy = false
@@ -319,8 +286,6 @@ class SetBuilderStore {
       }
       if (previous && !anchorFits(before, result.rows.map(row => row.ref), this.pins)) {
         this.minutes = previous.minutes
-        this.curve = previous.curve
-        this.energy = previous.energy
         this.notice = t('Закреплённые места не помещаются. Оставили прежний порядок.')
         if (offline.on || this.#monitor) void this.checkFiles()
         return
@@ -332,13 +297,8 @@ class SetBuilderStore {
         this.#profiles = null
         this.#baselines.clear()
       }
-      this.#preview = { result, timed, timingKey, minutes, curve, energy, order: changing ? undefined : order, pins: changing ? new Set<string>() : pins }
+      this.#preview = { result, timed, timingKey, minutes }
       if (offline.on || this.#monitor) void this.checkFiles()
-    }
-    if (!minutes) {
-      const selected = edit ? energyOrder(input, curve, edit, input.length) : order
-      accept(selected ? rankInOrder(input, selected) : buildSet(input, curve), null)
-      return
     }
     this.busy = true
     const profiles = changing ? this.#loadProfiles(tracks, this.#seq)
@@ -346,9 +306,9 @@ class SetBuilderStore {
     void profiles.then(async sounds => {
       if (!current()) return
       const { rows, prefs, crossfadeMs, timingKey } = this.#inputs(tracks, sounds, analysis)
-      const key = JSON.stringify([curve, order, timingKey])
-      const timed = await timeSet(rows, curve, minutes, {
-        settings: prefs, current, order, frozen: changing, crossfadeMs, energy: edit, base: changing ? undefined : { key, cache: this.#baselines },
+      const key = JSON.stringify([order, timingKey])
+      const timed = await timeSet(rows, AUTO_CURVE, minutes, {
+        settings: prefs, current, order, frozen: changing, crossfadeMs, base: changing ? undefined : { key, cache: this.#baselines },
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
       accept(timed, timed, timingKey)
@@ -356,10 +316,8 @@ class SetBuilderStore {
       if (current()) {
         this.#profiles = null
         this.busy = false
-        if (previous && (changing || this.pins.size || energy || previous.energy)) {
+        if (previous && (changing || this.pins.size)) {
           this.minutes = previous.minutes
-          this.curve = previous.curve
-          this.energy = previous.energy
           this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
           if (offline.on || this.#monitor) void this.checkFiles()
         } else this.failed = true
@@ -412,9 +370,7 @@ class SetBuilderStore {
     this.#seq++
     this.#owner = ''
     this.#revision++
-    this.minutes = 0
-    this.energy = null
-    this.editingEnergy = false
+    this.minutes = DEFAULT_SET_LENGTH
     this.#baselines.clear()
     this.#profiles = null
     this.#found = new Map()
@@ -425,84 +381,6 @@ class SetBuilderStore {
     // ещё не начатые анализы этого сета больше не нужны — снять из очереди (идущие доработают)
     if (this.open) blendAnalysis.cancel(this.open.tracks.map((tr) => tr.ref))
     this.open = null
-  }
-
-  async version(key: string, restore?: SetVersion) {
-    const open = this.open, preview = this.#preview
-    if (!open || !preview || !this.result?.rows.length || this.busy || this.validating || this.checking || this.analyzing) return
-    this.validating = true
-    const seq = this.#seq, revision = ++this.#revision
-    const current = () => seq === this.#seq && revision === this.#revision && this.#owner === importStamp()
-    try {
-      if (!this.#owner || !current()) throw new Error('session')
-      const tracks = open.tracks
-      let swap: Replacement | null = null
-      if (restore) {
-        if (!sameSource(restore, tracks)) return 'changed'
-        if (restore.replacement) {
-          const r = restore.replacement
-          swap = await replacement({ slot: String(r.slot), track: tracks[r.slot] },
-            tracks, this.#original, this.#owner, current, r) ?? null
-          if (!current()) return
-          if (!swap) return 'changed'
-        }
-      }
-      const order = this.rows.map(r => Number(r.slot))
-      const effective = tracks.map((t, i) => this.swap?.slot === String(i) ? this.swap.track : t)
-      let forecast = preview.timed
-      if (!forecast) {
-        const sounds = await (this.#profiles ??= this.#loadProfiles(effective, seq))
-        if (!current()) return
-        const rows = this.#timingRows(effective, sounds, ref => this.#found.get(ref))
-        const cf = Number(settings.get('audio.crossfade'))
-        forecast = await timeSet(rows, this.curve, 0, {
-          settings: currentBlendSettings(), current, order: order.map(String), frozen: true,
-          crossfadeMs: Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000,
-          feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
-        })
-      }
-      if (!current()) return
-      const s = this.swap
-      const versions = writeVersion(key, {
-        v: 1, id: crypto.randomUUID(), createdMs: Date.now(), undo: !!restore,
-        source: setSource(tracks), order, pins: [...this.pins].map(Number),
-        baseOrder: preview.order?.map(Number), basePins: [...preview.pins].map(Number),
-        curve: this.curve, minutes: this.minutes, energy: this.energy,
-        replacement: s ? { slot: Number(s.slot), ref: s.track.ref, durationMs: s.track.duration_ms,
-          bytes: s.checked.bytes, stamp: s.checked.stamp } : undefined,
-        estimateMs: forecast.rows.length === order.length ? forecast.durationMs : undefined,
-        transitions: versionPoints(order, forecast),
-      })
-      if (!restore) return versions
-      // Сначала сохраняем черновик. Ни ошибка записи, ни поздний ответ не меняют редактор.
-      this.#resetReport()
-      this.#profiles = null
-      this.#baselines.clear()
-      if (this.swap) this.#found.delete(this.swap.track.ref)
-      if (swap) this.#found.set(swap.track.ref, swap.analysis)
-      this.swap = swap
-      this.curve = restore.curve
-      this.energy = restore.energy
-      this.editingEnergy = !!restore.energy
-      this.minutes = restore.minutes
-      this.pins = new Set(restore.pins.map(String))
-      const pins = restore.basePins.length === this.pins.size && restore.basePins.every(i => this.pins.has(String(i)))
-        ? this.pins : new Set(restore.basePins.map(String))
-      const input = tracks.map((t, i) => inputOf(String(i), t.ref, this.#found.get(swap?.slot === String(i) ? swap.track.ref : t.ref)))
-      const result = rankInOrder(input, restore.order.map(String))
-      this.#preview = { result, timed: null, minutes: this.minutes, curve: this.curve, energy: this.energy,
-        pins, order: restore.baseOrder?.map(String) }
-      this.notice = t('Версия восстановлена')
-      return versions
-    } catch {
-      if (current()) this.#profiles = null
-      return
-    } finally {
-      if (seq === this.#seq) {
-        this.validating = false
-        if ((offline.on || this.#monitor) && !this.report) void this.checkFiles()
-      }
-    }
   }
 
   /** Треки в порядке сета. */

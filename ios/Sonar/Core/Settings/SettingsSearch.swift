@@ -11,7 +11,7 @@ enum SettingsPane: String, CaseIterable, Sendable {
     case profile, stats, security, privacy, subscription
     case look, appIcon, tabs
     case audio, playerView, queue, taste, miniPlayer, gestures
-    case soundcloud, yandex, youtube
+    case soundcloud, yandex, youtube, spotify
     case apiKey
     case community, communityEQ
     case general, updates, storage
@@ -36,6 +36,7 @@ enum SettingsPane: String, CaseIterable, Sendable {
         case .soundcloud: "SoundCloud"
         case .yandex: "Яндекс Музыка"
         case .youtube: "YouTube Music"
+        case .spotify: "Spotify"
         case .apiKey: "Ключ API"
         case .community: "Сообщество"
         case .communityEQ: "Эквалайзер сообщества"
@@ -51,9 +52,9 @@ enum SettingsPane: String, CaseIterable, Sendable {
         case .profile, .stats, .security, .privacy, .subscription: "Аккаунт"
         case .look, .appIcon, .tabs: "Интерфейс"
         case .audio, .playerView, .queue, .taste, .miniPlayer, .gestures: "Плеер"
-        case .soundcloud, .yandex, .youtube: "Сервисы"
+        case .soundcloud, .yandex, .youtube, .spotify: "Сервисы"
         case .apiKey: "Интеграции"
-        case .community, .communityEQ: "Настройки"
+        case .community, .communityEQ: "Сообщество"
         case .general, .updates, .storage: "Система"
         }
     }
@@ -69,7 +70,7 @@ enum SettingsPane: String, CaseIterable, Sendable {
 
     /// Путь до экрана: раздел, промежуточные экраны и сам экран (русские ключи).
     var path: [String] {
-        [section] + (parent.map { [$0.title] } ?? []) + [title]
+        [section] + (parent.flatMap { $0.title == section ? nil : [$0.title] } ?? []) + [title]
     }
 }
 
@@ -153,7 +154,6 @@ enum SettingsSearch {
         ])
         + items(.audio, [
             ("Аудио", "звук sound audio"),
-            ("Качество", "flac 320 битрейт кбит kbps quality youtube"),
             ("SoundCloud в качестве Яндекса", "качество flac yandex"),
             ("Резервный сервис", "резерв замена недоступен превью отрывок fallback"),
             ("Нормализация громкости", "громкость уровень loudness r128"),
@@ -161,7 +161,7 @@ enum SettingsSearch {
             ("Кроссфейд", "переход затухание crossfade"),
             ("Сведение", "dj переход blend микс"),
             ("Эквалайзер", "eq частоты басы equalizer"),
-            ("После звонка и Siri", "звонок будильник пауза прерывание interruption"),
+            ("При прерывании", "звонок будильник пауза прерывание interruption"),
         ])
         + items(.playerView, [
             ("Вид плеера", "плеер player"),
@@ -204,6 +204,7 @@ enum SettingsSearch {
         + items(.soundcloud, [("SoundCloud", "саундклауд client_id oauth токен вход")])
         + items(.yandex, [("Яндекс Музыка", "yandex токен вход y0")])
         + items(.youtube, [("YouTube Music", "ютуб youtube google cookie вход")])
+        + items(.spotify, [("Spotify", "спотифай вход")])
         + items(.apiKey, [("Ключ API", "selfbot токен now playing сейчас играет api key"), ("Вебхуки", "webhook home assistant discord хук post")])
         + items(.community, [("Сообщество", "community настройки поделиться пресеты")])
         + items(.communityEQ, [("Эквалайзер сообщества", "equalizer eq пресеты пресет чужие добавить опубликовать")])

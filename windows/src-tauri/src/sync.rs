@@ -794,7 +794,7 @@ pub async fn background(app: tauri::AppHandle) {
       Access::Unreadable => {
         // вход есть, но Windows его не отдал: молча пропускать нельзя — правки копятся, а синк «стоит»
         if unreadable_warn.due(Instant::now()) {
-          log::warn!("синхронизация пропущена: Windows не отдал сохранённый вход (повторим)");
+          log::warn!("синхронизация пропущена: не удалось получить сохранённый вход (повторим)");
         }
         tokio::time::sleep(NUDGE_TICK).await;
         continue;
@@ -883,6 +883,8 @@ pub fn flush_and_exit(app: &tauri::AppHandle) {
     }
     // короткая память последних треков живёт до выхода (docs/COMMUNITY.md Э8)
     crate::recent_cache::clear();
+    #[cfg(target_os = "macos")]
+    if crate::macos::menu::finish_quit() { return; }
     app.exit(0);
   });
 }

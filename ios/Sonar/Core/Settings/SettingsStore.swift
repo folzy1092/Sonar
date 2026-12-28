@@ -50,8 +50,6 @@ final class SettingsStore {
         "update.auto_check": .bool(true),
         "update.channel": .string("stable"),
         "appearance.animations": .bool(true),
-        // потолок качества Яндекса: low 192 · medium 256 · high 320 · lossless FLAC
-        "audio.quality": .string("lossless"),
         // SoundCloud не подменять Яндексом по умолчанию: на Яндексе треки бывают заблюрены (решение 2026-11-17)
         "audio.sc_via_yandex": .bool(false),
         // «Авто похожие» после очереди, как в SoundCloud
@@ -103,7 +101,7 @@ final class SettingsStore {
         self.storage = storage
         if let data = storage.data(forKey: Self.storageKey),
            let saved = try? JSONDecoder().decode([String: SettingValue].self, from: data) {
-            values = saved
+            values = saved.filter { !RetiredAudioSettings.keys.contains($0.key) }
         } else {
             values = [:]
             if storage.object(forKey: Self.storageKey) != nil { roomVisibilityRevision = nil }
@@ -122,7 +120,7 @@ final class SettingsStore {
             cachedScope = scope
             let saved = storage.data(forKey: scope).flatMap {
                 try? JSONDecoder().decode([String: SettingValue].self, from: $0)
-            }?.filter { SettingsFileV2.valid($0.key, $0.value) } ?? [:]
+            }?.filter { SettingsFileV2.keys.contains($0.key) && SettingsFileV2.valid($0.key, $0.value) } ?? [:]
             cachedOverrides = SettingsFileV2.normalizeSurfaceAliases(saved)
             portable = storage.data(forKey: scope + ".portable").flatMap {
                 try? JSONDecoder().decode(SettingsFileV3.Record.self, from: $0)
@@ -225,6 +223,7 @@ final class SettingsStore {
     }
 
     func set(_ key: String, _ value: SettingValue, fromSync: Bool = false) {
+        guard !RetiredAudioSettings.keys.contains(key) else { return }
         if !fromSync, SettingsFileV2.keys.contains(key) {
             let alias = SettingsFileV2.surfaceAliases[key]
             if overrides[key] != nil || alias.flatMap({ overrides[$0] }) != nil {

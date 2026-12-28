@@ -99,6 +99,8 @@ struct ProfileView: View {
                 link(.yandex)
                 divider
                 link(.youtube)
+                divider
+                link(.spotify)
             }
             section("Интеграции", 6) {
                 link(.apiKey)

@@ -17,17 +17,7 @@ class ListToolsMenuTest {
     @Test
     fun convertIsFirstItemForNonEmptyList() {
         assertEquals(listOf("Конвертировать", "Экспорт", "Плотность списка"), labels(listOf(track(1)), dupes = null))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
-    }
-
-    @Test
-    fun compareCapturesSourceAndOwnerButDoesNotRestoreOldProfile() {
-        val state = ListToolsState()
-        val items = listToolsItems(state, "Список", emptyList(), DupesSource.Liked, ownerGeneration = 42)
-        items.single { it.label == "Сравнить плейлисты" }.onClick()
-        assertEquals(DupesSource.Liked to 42L, state.comparing)
-        val saved = with(ListToolsState.Saver) { SaverScope { true }.save(state) }
-        assertTrue(ListToolsState.Saver.restore(saved!!)!!.comparing == null)
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
     }
 
     @Test
@@ -91,8 +81,8 @@ class ListToolsMenuTest {
     }
 
     @Test
-    fun emptyOwnListCanStillBeCompared() {
-        assertEquals(listOf("Сравнить плейлисты"), labels(emptyList()))
+    fun emptyOwnListHasNoTrackTools() {
+        assertTrue(labels(emptyList()).isEmpty())
     }
 
     @Test
@@ -127,7 +117,7 @@ class ListToolsMenuTest {
         val state = ListToolsState()
         val menu = listToolsItems(state, "Список", full, DupesSource.Playlist("А"),
             setTracks = emptyList(), playable = emptyList())
-        assertEquals(listOf("Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), menu.map { it.label })
+        assertEquals(listOf("Найти дубли", "Экспорт", "Плотность списка"), menu.map { it.label })
         var current = true
         val old = listToolsItems(state, "Список", full, null, playable = full.take(1), valid = { current })
         current = false

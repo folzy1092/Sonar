@@ -1,4 +1,9 @@
 export default {
+  'Версия текста': 'Versión de la letra',
+  'Найти другие версии текста': 'Buscar otras versiones de la letra',
+  'Другая длительность': 'Duración diferente',
+  'Нет синхронизации со словами': 'Sin sincronización por palabras',
+  'Слова выходят за конец трека': 'La letra termina después de la pista',
   'Настроить по двум отметкам': 'Sincronizar con dos marcas',
   'Предыдущая строка': 'Línea anterior',
   'Следующая строка': 'Línea siguiente',

@@ -233,9 +233,9 @@ class YouTube(
     }
 
     /** Ссылка на аудио: «Высокое» — AAC 256, если есть, иначе 128; «Обычное» — AAC 128. */
-    suspend fun stream(videoId: String, visitor: String, high: Boolean): StreamSource {
+    suspend fun stream(videoId: String, visitor: String): StreamSource {
         val formats = YTParse.playerFormats(player(videoId, visitor))
-        val format = YTParse.pickFormat(formats, high) ?: throw ServiceError("YouTube Music: у трека нет аудио AAC")
+        val format = YTParse.pickFormat(formats) ?: throw ServiceError("YouTube Music: у трека нет аудио AAC")
         return StreamSource.File(format.url, YTParse.qualityLabel(format))
     }
 

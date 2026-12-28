@@ -2666,6 +2666,8 @@ checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
 dependencies = [
  "byteorder",
  "log",
+ "security-framework 2.11.1",
+ "security-framework 3.7.0",
  "windows-sys 0.60.2",
  "zeroize",
 ]
@@ -5211,6 +5213,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "cc",
  "discord-rich-presence",
  "futures-util",
  "getrandom 0.3.4",
@@ -5248,6 +5251,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
+ "tokio-util",
  "tower",
  "url",
  "urlencoding",

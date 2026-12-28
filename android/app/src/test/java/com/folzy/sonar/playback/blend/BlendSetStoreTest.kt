@@ -7,8 +7,6 @@ import com.folzy.sonar.core.blend.BlendSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import com.folzy.sonar.core.blend.SetBuilder
-import com.folzy.sonar.core.blend.SetCurve
-import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.BlendPhrase
 import com.folzy.sonar.core.blend.PhraseKind
 import com.folzy.sonar.core.model.Track
@@ -59,7 +57,11 @@ class FakeAccess : BlendAnalysisAccess {
 }
 
 class BlendSetStoreTest {
-    private fun tracks(n: Int) = (0 until n).map { Track(ref = "sc:$it", title = "t$it", artist = "a") }
+    private fun BlendSetStore.preview() = runBlocking {
+        forecast(state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+    }
+
+    private fun tracks(n: Int) = (0 until n).map { Track(ref = "sc:$it", title = "t$it", artist = "a", durationMs = 180_000) }
 
     private class Player : BlendSetPlayer {
         var played: Triple<List<Track>, Int, String>? = null
@@ -107,11 +109,12 @@ class BlendSetStoreTest {
     }
 
     @Test
-    fun resultAppearsAfterAllAnswersAndIsCachedPerState() {
+    fun resultAppearsAfterAllAnswersAndForecast() {
         val access = FakeAccess()
         val store = BlendSetStore(access) {}
         store.start(tracks(3), "Лето")
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.preview()
 
         val result = store.result()
 
@@ -119,9 +122,6 @@ class BlendSetStoreTest {
         assertEquals(3, result.rows.size)
         assertSame(result, store.result(), "шторка читает несколько раз за кадр")
         assertEquals(3, store.rows(result).size)
-        store.setCurve(SetCurve.FLAT)
-        assertEquals(SetCurve.FLAT, store.state.value.curve)
-        assertNotNull(store.result())
     }
 
     @Test
@@ -131,6 +131,7 @@ class BlendSetStoreTest {
         store.start(tracks(2), "Лето")
         access.answer("sc:0", bpm = null)
         access.answer("sc:1")
+        store.preview()
 
         val rows = store.rows(store.result()!!)
 
@@ -176,19 +177,18 @@ class BlendSetStoreTest {
     }
 
     @Test
-    fun restartDropsAnswersOfOldSetAndKeepsCurve() {
+    fun restartDropsAnswersOfOldSetAndRestoresDefaultLength() {
         val access = FakeAccess()
         val store = BlendSetStore(access) {}
         store.start(tracks(2), "Старый")
-        store.setCurve(SetCurve.WAVE)
-        store.setCurve(SetCurve.FLAT)
+        store.setMinutes(90)
         val old = access.answers.getValue("sc:0")
 
         store.start(listOf(Track(ref = "ym:9", title = "n", artist = "a")), "Новый")
         old(BlendFixtures.an("sc:0", -10.0))
 
         assertEquals("Новый", store.state.value.name)
-        assertEquals(SetCurve.FLAT, store.state.value.curve)
+        assertEquals(45, store.state.value.minutes)
         assertEquals(0, store.state.value.done)
         assertEquals("ym:9", store.track("ym:9")?.ref)
         assertNull(store.track("sc:0"))
@@ -206,6 +206,7 @@ class BlendSetStoreTest {
         assertNull(player.played, "пока считается — не играем")
 
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.preview()
         store.play(player)
 
         val (list, at, context) = player.played!!
@@ -225,6 +226,7 @@ class BlendSetStoreTest {
         val player = Player()
         store.start(tracks(3), "Лето")
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.preview()
 
         store.play(player)
 
@@ -238,6 +240,7 @@ class BlendSetStoreTest {
         val open = BlendSetStore(access, deepRefused = { false }) { blend += 1 }
         open.start(tracks(3), "Лето")
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        open.preview()
         open.play(player)
         assertEquals(1, blend)
         assertEquals(3, player.played!!.first.size)
@@ -250,6 +253,7 @@ class BlendSetStoreTest {
         assertNull(store.take())
         store.start(tracks(2), "Лето")
         for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.preview()
 
         val take = store.take()
 
@@ -287,11 +291,11 @@ class BlendSetStoreTest {
                 assertEquals(list.take(6), player.played?.first)
                 assertEquals(1, writes)
             }
-            assertEquals(0, store.state.value.minutes)
+            assertEquals(45, store.state.value.minutes)
         }
     }
 
-    @Test fun staleCalculationCannotReplaceANewCurveOrTheWholeList() = runBlocking {
+    @Test fun staleCalculationCannotReplaceANewDuration() = runBlocking {
         val access = FakeAccess()
         val store = BlendSetStore(access) { error("preview changed settings") }
         store.start(tracks(3), "Север")
@@ -312,17 +316,13 @@ class BlendSetStoreTest {
         assertNull(store.state.value.timed)
         store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
         assertEquals(3, store.result()?.rows?.size)
-        store.setCurve(SetCurve.RISE)
-        assertNull(store.state.value.timed)
-        store.setMinutes(0)
-        assertEquals(3, store.result()?.rows?.size)
         assertTrue(access.cancelled.isEmpty())
     }
 
     @Test fun noKnownLengthMeansNoQueueAndNoEmptyPlaylist() = runBlocking {
         val access = FakeAccess()
         val store = BlendSetStore(access) { error("preview changed settings") }
-        store.start(tracks(2), "Север")
+        store.start(tracks(2).map { it.copy(durationMs = 0) }, "Север")
         access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
         store.setMinutes(45)
         store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
@@ -347,17 +347,18 @@ class BlendSetStoreTest {
             access.answer("sc:0")
             assertEquals(1, store.state.value.done)
             access.answers.keys.drop(1).forEach { access.answer(it) }
+            store.preview()
             val pins = setOf(0, 4, 8, 12)
             for (slot in pins) store.toggle(slot)
             store.toggle(14)
             assertEquals(pins, store.state.value.pins)
             assertTrue(store.canRebuild())
             store.rebuild()
-            store.setCurve(SetCurve.RISE)
+            store.preview()
             val preview = requireNotNull(store.result())
             val items = store.rows(preview)
-            assertEquals(listOf(0, 2, 3, 1, 4, 6, 7, 5, 8, 10, 11, 9, 12), items.map { it.row.slot })
-            assertEquals(list.last(), items.last().track)
+            assertEquals(list.indices.toSet(), items.map { it.row.slot }.toSet())
+            assertEquals(list.last(), items.single { it.row.slot == 12 }.track)
             assertEquals(list, store.state.value.tracks)
             assertEquals(12, access.answers.size)
             assertTrue(access.cancelled.isEmpty())
@@ -380,17 +381,14 @@ class BlendSetStoreTest {
         val store = BlendSetStore(access) { error("preview changed settings") }
         store.start(tracks(13).map { it.copy(durationMs = 180_000) }, "Север")
         access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
+        store.preview()
         store.toggle(11)
         assertFalse(store.canRebuild())
         val before = store.result()
         store.setMinutes(20)
-        val stale = store.state.value
-        store.setCurve(SetCurve.FLAT)
-        store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ -> null }
         assertNull(store.result())
         store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
-        assertEquals(0, store.state.value.minutes)
-        assertEquals(SetCurve.WAVE, store.state.value.curve)
+        assertEquals(45, store.state.value.minutes)
         assertTrue(store.state.value.pinsDoNotFit)
         assertEquals(before, store.result())
         assertEquals(setOf(11), store.state.value.pins)
@@ -427,7 +425,7 @@ class BlendSetStoreTest {
         assertNull(store.result())
         store.forecast(store.state.value, BlendSettings.defaults, 10.0, true) { _, _ -> null }
         val third = store.state.value
-        val settings = BlendSettings.defaults.copy(lengthSec = 16.0)
+        val settings = BlendSettings.defaults.copy(type = com.folzy.sonar.core.blend.BlendType.FILTER)
         assertFalse(store.confirmTiming(third, requireNotNull(third.timed?.inputs).copy(settings = settings)))
         assertNull(store.result())
     }
@@ -480,6 +478,7 @@ class BlendSetStoreTest {
         val list = tracks(3) + tracks(1).single().copy(title = "Повтор")
         store.start(list, "Север")
         access.answers.keys.toList().forEach { access.answer(it) }
+        store.preview()
         val result = requireNotNull(store.result())
         assertNull(store.state.value.issue(result, list, shuffle = true, offline = false) { false })
         store.toggle(3)
@@ -501,6 +500,7 @@ class BlendSetStoreTest {
         val store = BlendSetStore(access) { error("saving changed settings") }
         store.start(tracks(4), "Лето")
         access.answers.keys.toList().forEach { access.answer(it) }
+        store.preview()
         store.toggle(2)
         val state = store.state.value
         assertFalse(store.save { false })
@@ -521,6 +521,7 @@ class BlendSetStoreTest {
         store.start(tracks(4), "Сет", ownerGeneration = 1)
         val old = requireNotNull(store.state.value.session)
         access.answers.keys.toList().forEach { access.answer(it) }
+        store.preview()
         store.toggle(2)
         store.ownerChanged(old, ownerGeneration = 1)
         assertEquals(setOf(2), store.state.value.pins)
@@ -562,100 +563,59 @@ class BlendSetStoreTest {
         return requireNotNull(state.value.timed)
     }
 
-    @Test fun changingLengthDoesNotRebasePinsOnThePreviousManualResult() = runBlocking {
+    @Test fun changingLengthKeepsThePinnedFirstOccurrenceAndItsOrder() = runBlocking {
         val store = energyStore(13, loudness = { it - 18.0 })
-        val source = (0..12).toList()
-        store.setCurve(SetCurve.RISE)
-        store.toggle(0)
-        store.setEnergy(SetEnergy.preset(SetCurve.FALL))
-        assertTrue(store.result()!!.rows.map { it.slot } != source)
-        assertEquals(source, store.state.value.order)
-        store.setMinutes(20)
-        store.setEnergy(SetEnergy.preset(SetCurve.WAVE))
-        assertEquals(0, store.calculate().result.rows.first().slot)
-        assertEquals(source, store.state.value.order)
-        store.setMinutes(0)
-        store.setMinutes(20)
-        assertEquals(0, store.calculate().result.rows.first().slot)
-        assertEquals(source, store.state.value.order)
+        val original = store.calculate().result.rows.map { requireNotNull(it.slot) }
+        assertEquals(13, original.size)
+        store.toggle(original.first())
+        for (minutes in listOf(20, 45, 20)) {
+            store.setMinutes(minutes)
+            val actual = store.calculate().result.rows.map { it.slot }
+            assertEquals(original.first(), actual.first())
+            assertEquals(original.take(actual.size), actual)
+            assertEquals(setOf(original.first()), store.state.value.pins)
+        }
     }
 
     @Test fun alternatingShortAndLongTracksLeaveTheActualRemainder() = runBlocking {
         val store = energyStore { if (it % 2 == 0) 30 else 180 }
         store.setMinutes(20)
         val first = store.calculate()
-        store.setEnergy(SetEnergy.preset(SetCurve.FALL))
-        val changed = store.calculate()
-        for (answer in listOf(first, changed)) {
+        val answer = first
+        run {
             val slots = answer.result.rows.map { requireNotNull(it.slot) }
             assertEquals(slots.size, slots.distinct().size)
             assertEquals(slots.sumOf { if (it % 2 == 0) 60_000.0 else 360_000.0 }, answer.dryMs)
             assertTrue(answer.durationMs in 1.0..1_200_000.0)
             assertEquals(1_200_000.0 - answer.durationMs, answer.remainingMs)
         }
-        store.setCurve(SetCurve.WAVE)
-        assertSame(first, store.calculate())
     }
 
-    @Test fun manualGoalsUseTheActualG01HorizonBeforeAndAfterPinning() = runBlocking {
-        val store = energyStore()
-        store.setEnergy(SetEnergy(0, 100, 0))
-        store.setMinutes(20)
-        val first = store.calculate().result.rows
-        val slot = requireNotNull(first.first().slot)
-        store.toggle(slot)
-        for ((minutes, count) in listOf(20 to 7, 45 to 16, 20 to 7)) {
-            store.setMinutes(minutes)
-            val rows = store.calculate().result.rows
-            val actual = rows.map { levels[requireNotNull(it.slot)] }
-            assertEquals(count, rows.size)
-            assertEquals(slot, rows.first().slot)
-            // Те же уровни, что в android/qa/studio_set.py --energy, включая дробные дБ.
-            assertEquals(
-                if (minutes == 20) listOf(0, 35, 65, 100, 70, 40, 5)
-                else listOf(0, 15, 25, 40, 55, 65, 80, 100, 95, 90, 70, 60, 50, 35, 30, 5),
-                actual,
-            )
-            assertEquals(setOf(slot), store.state.value.pins)
-        }
-        store.setEnergy(SetEnergy(100, 0, 100))
-        val inverted = store.calculate().result.rows
-        assertEquals(slot, inverted.first().slot)
-        assertTrue(levels[requireNotNull(inverted.last().slot)] >= 90)
-    }
-
-    @Test fun baselineIsReusedOnlyWhenItStillMatchesAndPresetClearsTheEdit() = runBlocking {
+    @Test fun automaticForecastIsStableAndRechecksAudioChanges() = runBlocking {
         val store = energyStore()
         store.setMinutes(20)
         val base = store.calculate()
-        store.setEnergy(SetEnergy(100, 0, 100))
-        val custom = store.calculate()
-        assertEquals(100, levels[requireNotNull(custom.result.rows.first().slot)])
-        assertEquals(0, levels[requireNotNull(custom.result.rows[3].slot)])
-        store.setCurve(SetCurve.WAVE)
-        assertNull(store.state.value.energy)
+        assertTrue(base.result.rows.size in 6..7)
         assertSame(base, store.calculate())
-        store.setEnergy(SetEnergy(10, 90, 30))
-        store.calculate(linked = true)
-        store.setCurve(SetCurve.WAVE)
-        assertTrue(base !== store.calculate(linked = true))
+        val linked = requireNotNull(base.inputs).copy(linked = true)
+        assertFalse(store.confirmTiming(store.state.value, linked))
+        assertNull(store.result())
+        val updated = store.calculate(linked = true)
+        assertEquals(linked, updated.inputs)
+        assertTrue(store.confirmTiming(store.state.value, linked))
+        assertSame(updated, store.calculate(linked = true))
     }
 
     @Test fun listMayEndBeforeTheTargetAndAnOldOwnerCannotPublishTheDraft() = runBlocking {
         val store = energyStore(4)
         store.setMinutes(90)
-        store.setEnergy(SetEnergy(100, 0, 100))
         val answer = store.calculate()
         assertEquals(4, answer.result.rows.size)
         assertTrue(answer.remainingMs > 0)
-        assertEquals(80, levels[requireNotNull(answer.result.rows.first().slot)])
-        store.setMinutes(0)
-        assertEquals(4, store.result()?.rows?.size)
         store.setMinutes(20)
         val stale = store.state.value
         store.ownerChanged(requireNotNull(stale.session), ownerGeneration = 5)
         store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ -> error("stale") }
         assertFalse(store.save { error("stale copy") })
-        assertNull(store.state.value.energy)
     }
 }

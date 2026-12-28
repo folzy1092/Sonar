@@ -5,7 +5,7 @@
   import Choice from '../components/settings/Choice.svelte'
   import { api, type Track } from '../lib/api'
   import { account } from '../lib/account.svelte'
-  import { batchBytes, bytesText, type Quality } from '../lib/downloads-core'
+  import { batchBytes, bytesText } from '../lib/downloads-core'
   import { downloads } from '../lib/downloads.svelte'
   import { tracksText } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
@@ -110,11 +110,9 @@
     }
     if (!current()) return
     if (!write && task.kind==='save') {
-      const quality = await api.getSetting<Quality>('audio.quality').catch(()=>null)
-      if (!current()) return
       const free = await api.diskFree().catch(()=>null)
       if (!current()) return
-      const bytes = batchBytes(next.filter(row=>row.state==='ready').map(row=>row.track),quality??'max')
+      const bytes = batchBytes(next.filter(row=>row.state==='ready').map(row=>row.track))
       size = bytes ? '~'+bytesText(bytes)+(free==null?'':' · '+t('свободно {n}',{n:bytesText(free)})) : ''
     }
     rows = next

@@ -64,7 +64,8 @@ internal fun ChoiceRow(title: String, icon: Int, options: List<Pair<String, Stri
 @Composable
 internal fun ChoiceTiles(
     options: List<Pair<String, String>>, selected: String,
-    icons: List<Int> = emptyList(), subtitles: List<String> = emptyList(), onPick: (String) -> Unit,
+    icons: List<Int> = emptyList(), subtitles: List<String> = emptyList(),
+    disabled: Set<String> = emptySet(), onPick: (String) -> Unit,
 ) {
     val columns = if (options.size == 3 && LocalDensity.current.fontScale <= 1.2f) 3 else 2
     Column(Modifier.fillMaxWidth().padding(Sp.s2).selectableGroup(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
@@ -72,9 +73,10 @@ internal fun ChoiceTiles(
             for ((id, label) in pair) {
                 val on = id == selected
                 val index = options.indexOfFirst { it.first == id }
-                val ink = if (on) Theme.text else Theme.textSecondary
+                val enabled = id !in disabled
+                val ink = if (!enabled) Theme.textTertiary else if (on) Theme.text else Theme.textSecondary
                 Column(Modifier.weight(1f).background(if (on) Theme.raisedHigh else Theme.raised, RoundedCornerShape(22.dp))
-                    .selectable(on, role = Role.RadioButton) { onPick(id) }.heightIn(min = 80.dp).padding(Sp.s2),
+                    .selectable(on, enabled = enabled, role = Role.RadioButton) { onPick(id) }.heightIn(min = 80.dp).padding(Sp.s2),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
                     icons.getOrNull(index)?.let { Icon(painterResource(it), null, tint = ink, modifier = Modifier.size(28.dp)) }
                     Text(t(label), style = TypeScale.small.style(), color = ink, textAlign = TextAlign.Center)

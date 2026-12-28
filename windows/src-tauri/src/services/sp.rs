@@ -82,7 +82,7 @@ impl Core {
   pub async fn spotify_ogg(&self, id: &str) -> Result<(std::sync::Arc<Vec<u8>>, String)> {
     let s = self.sp_stored().await?;
     let token = Spotify { http: &self.http(), creds: &s.creds, secret: &self.sp_totp, cache: &self.sp_token }.token(false).await?;
-    crate::spotify_play::ogg(&token, id, self.max_kbps.load(std::sync::atomic::Ordering::Relaxed)).await
+    crate::spotify_play::ogg(&token, id).await
   }
 
   /// Отключение: ключ и токен забыть.

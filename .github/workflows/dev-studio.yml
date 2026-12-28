@@ -22,8 +22,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # Для сравнения планировщиков нужен закреплённый коммит Windows 1.1.1+430.
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -37,14 +35,11 @@ jobs:
           mkdir -p evidence
           git rev-parse HEAD > evidence/commit.txt
           npm ci --prefix windows --no-audit --no-fund
-      - name: Передача дек на двух синтетических сигналах
+      - name: Библиотека и наложение ударных
         working-directory: windows
         run: |
           node --test ../shared/studio/library.test.mjs
-          node tests/studio/build.mjs ../evidence/compare.html
-          python tests/studio/check.py ../evidence/compare.html
-          node tests/studio/listen.mjs ../evidence/listen.html
-          python -u tests/studio/listen.py ../evidence/listen.html
+          python tests/studio/drum_overlap.py ../evidence/drums
       - name: Девять кадров и переключение композиции
         working-directory: windows
         run: |
@@ -55,9 +50,7 @@ jobs:
           python tests/studio/screens.py ../evidence/screens
           node tests/studio/album.mjs ../evidence/screens
           python -u tests/studio/queue_actions.py
-          python -u tests/studio/adjust.py ../evidence/transition
           python -u tests/studio/feedback.py ../evidence/feedback
-          python -u tests/studio/preview.py ../evidence/preview --export
           python -u tests/studio/low.py ../evidence/low
           python -u tests/studio/set_time.py ../evidence/set_time
           python -u tests/studio/set_pins.py ../evidence/set_pins
@@ -66,7 +59,6 @@ jobs:
           python -u tests/studio/large_cover.py ../evidence/large_cover
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/library_density.py ../evidence/library_density
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/relocation.py ../evidence/relocation
-          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/playlist_versions.py ../evidence/playlist_versions
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/palette_commands.py ../evidence/palette_commands
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/eq_response.py ../evidence/eq_response
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/listening_history.py ../evidence/listening_history
@@ -77,7 +69,6 @@ jobs:
           python -u tests/studio/search_edges.py ../evidence/search_edges
           python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import
-          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/compare_lists.py ../evidence/compare_lists
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/smart_history.py ../evidence/smart_history
           python -u tests/studio/layout.py ../evidence/layout
           python -u tests/studio/sync.py ../evidence/sync

@@ -182,13 +182,6 @@ class MusicCore(
     /** «Все треки» исполнителей, открытых последними. */
     private val artistTracksCache = HashMap<String, List<ArtistTrack>>()
 
-    /** Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC). */
-    private var maxKbps = Yandex.LOSSLESS_KBPS
-
-    /** Потолок битрейта Яндекса сейчас — для `downloadSource` (скачивание берёт то же качество, что плеер). */
-    internal val streamMaxKbps: Int get() = locked { maxKbps }
-    internal val streamYouTubeHigh: Boolean get() = locked { youTubeState.high }
-
     /** Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`): читает резерв (A2). */
     @Volatile
     var soundCloudViaYandex: Boolean = false
@@ -265,17 +258,11 @@ class MusicCore(
     // Подключение
 
     /**
-     * Потолок битрейта Яндекса, «SoundCloud через Яндекс», качество YouTube Music (`youTubeHigh`, см. [youTubeHigh]; null —
-     * прежнее) и настройки резерва. `fallback` — null: оставить прежние. Поменялись правила — прежние замены не годятся,
+     * «SoundCloud через Яндекс» и настройки резерва. `fallback` — null: оставить прежние.
+     * Поменялись правила — прежние замены не годятся,
      * следующий трек решит заново.
      */
-    fun configure(maxKbps: Int, soundCloudViaYandex: Boolean, fallback: FallbackSettings? = null, youTubeHigh: Boolean? = null) {
-        locked {
-            val high = youTubeHigh ?: youTubeState.high
-            if (maxKbps != this.maxKbps || high != youTubeState.high) streams.clear()
-            this.maxKbps = maxKbps
-            youTubeState.high = high
-        }
+    fun configure(soundCloudViaYandex: Boolean, fallback: FallbackSettings? = null) {
         val viaYandexChanged = soundCloudViaYandex != this.soundCloudViaYandex
         this.soundCloudViaYandex = soundCloudViaYandex
         fallbackState.configure(fallback, rulesChanged = viaYandexChanged)
@@ -690,7 +677,7 @@ class MusicCore(
         val id = parts[1]
         val source = when (parts[0]) {
             "sc" -> soundCloudStream(ref, id, scGeneration)
-            "ym" -> yandex().stream(id, if (safe) minOf(locked { maxKbps }, SAFE_MAX_KBPS) else locked { maxKbps })
+            "ym" -> yandex().stream(id, if (safe) SAFE_MAX_KBPS else Yandex.LOSSLESS_KBPS)
             "yt" -> youTubeStream(id, fresh = fresh || safe)
             else -> if (safe) soundCloudStream(ref, id, scGeneration) else throw ServiceError("Неизвестный источник в $ref")
         }
@@ -825,17 +812,6 @@ class MusicCore(
 
         /** 401/403 — ключ не подошёл (публичный client_id SoundCloud время от времени меняется). */
         fun isAuthError(error: Throwable): Boolean = SoundCloudRepair.isAuthError(error)
-
-        /** `audio.quality` → потолок битрейта Яндекса. По умолчанию — максимум (FLAC, если есть). */
-        fun qualityKbps(value: String?): Int = when (value) {
-            "low" -> 192
-            "medium" -> 256
-            "high" -> 320
-            else -> Yandex.LOSSLESS_KBPS
-        }
-
-        /** `audio.yt_quality` → «Высокое»: всё, кроме `normal` (как `youTubeHigh` на iPhone). */
-        fun youTubeHigh(value: String?): Boolean = value != "normal"
 
         /** Есть ли у сервиса полный список треков исполнителя («Все треки · N»): SoundCloud и Яндекс. */
         fun hasAllTracks(ref: String): Boolean = ref.startsWith("sca:") || ref.startsWith("yma:")

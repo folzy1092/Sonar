@@ -11,9 +11,12 @@ import kotlinx.serialization.json.*
 /** Плоские, проверенные значения. Передача по ссылке остаётся на v1. */
 internal object SettingsFileV2 {
     const val LIMIT = 65536
+    val retiredAudioKeys = setOf(
+        "audio.quality", "audio.yt_quality", "audio.blend_length", "audio.blend_timing",
+        "audio.blend_start_before", "audio.blend_cut", "audio.blend_tempo", "audio.blend_key", "audio.blend_debug",
+    )
     private val choices = MobileLook.choices + mapOf(
         "audio.on_interruption" to "duck pause none",
-        "audio.quality" to "lossless high medium low", "audio.yt_quality" to "high normal",
         "appearance.glass_type" to "ultra balance no_blur",
         "player.surface_material" to "matte glass", "look.library_density" to "normal compact roomy",
         "gestures.library.left" to "play_next enqueue like delete off", "gestures.library.right" to "play_next enqueue like delete off",
@@ -26,12 +29,9 @@ internal object SettingsFileV2 {
         "wave.mode" to "own fun calm sad hard night sleep popular focus fresh",
         "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
         "audio.blend_type" to "auto bass filter echo smooth drop",
-        "audio.blend_timing" to "auto cutLimit startBefore",
     ) + LyricsOption.entries.associate { it.key to it.profileValues() }
     private val ranges = MobileLook.ranges + mapOf(
         "player.surface_opacity" to 5..100, "audio.crossfade" to 0..12,
-        "audio.blend_length" to 6..16, "audio.blend_start_before" to 1..45, "audio.blend_cut" to 0..45,
-        "audio.blend_tempo" to 0..12,
     )
     val defaults: Map<String, Any> = MobileLook.numbers + MobileLook.bools + choices.mapValues { it.value.substringBefore(' ') } + mapOf(
         "queue.add_following" to true, "player.wave_why" to false, "general.haptics" to true,
@@ -41,8 +41,7 @@ internal object SettingsFileV2 {
         "home.sections" to HomeLayout().encode(),
         "player.pitch_linked" to false, "player.surface_opacity" to 35, "player.sleep_button" to false,
         "audio.gapless" to true, "general.similar_autoplay" to true,
-        "audio.blend" to false, "audio.blend_key" to true, "audio.crossfade" to 0,
-        "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
+        "audio.blend" to false, "audio.crossfade" to 0,
     )
 
     // JsonPrimitive.double допускает и записи, которых в JSON нет (например, +2).
@@ -83,7 +82,7 @@ internal object SettingsFileV2 {
         require(!v.isString && v !== JsonNull)
         if (key in ranges) {
             val n = v.checkedNumber().int
-            require(n in ranges.getValue(key) && (key != "audio.blend_length" || n in listOf(6, 10, 16)))
+            require(n in ranges.getValue(key))
             return n
         }
         if (key == "player.pitch") return v.checkedNumber().double.also { require(it in -12.0..12.0) }
@@ -155,6 +154,7 @@ internal object SettingsFileV2 {
             val pair = entry.jsonArray
             require(pair.size == 2 && pair[0].jsonPrimitive.isString)
             val key = pair[0].jsonPrimitive.content
+            if (key in retiredAudioKeys) continue
             require(key !in out)
             out[key] = native(key, pair[1])
         }

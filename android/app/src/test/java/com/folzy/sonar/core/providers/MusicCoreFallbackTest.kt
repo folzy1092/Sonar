@@ -188,7 +188,7 @@ class MusicCoreFallbackTest {
     fun disabledFallbackPlaysPreviewOnly() = runBlocking<Unit> {
         scPolicy = "SNIP"
         val core = core()
-        core.configure(maxKbps = 320, soundCloudViaYandex = false, fallback = FallbackSettings(enabled = false))
+        core.configure(soundCloudViaYandex = false, fallback = FallbackSettings(enabled = false))
         val played = core.playable(song)
         assertNull(played.via)
         assertEquals(0, count("/ym/search"))
@@ -242,7 +242,7 @@ class MusicCoreFallbackTest {
     @Test
     fun soundCloudViaYandexPrefersYandexWithoutToast() = runBlocking<Unit> {
         val core = core()
-        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        core.configure(soundCloudViaYandex = true)
         val played = core.playable(song)
         assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preferred, YM_77_URL), played.via)
         assertNull(FallbackPlan.toast(played.via))
@@ -251,7 +251,7 @@ class MusicCoreFallbackTest {
     @Test
     fun safeModeSkipsSoundCloudViaYandex() = runBlocking<Unit> {
         val core = core()
-        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        core.configure(soundCloudViaYandex = true)
         val played = core.playable(song, safe = true)
         assertEquals(scStream, played.source)
         assertNull(played.via)

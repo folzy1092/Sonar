@@ -13,13 +13,12 @@ class DownloadPlanTest {
     private fun track(ref: String, ms: Int = 1000) = Track(ref = ref, title = ref, artist = "a", durationMs = ms)
 
     @Test
-    fun trackBytesByServiceAndQuality() {
-        // Яндекс high — 320 кбит/с, остальные — 160; секунда = кбит/с × 1000 / 8
-        assertEquals(40_000, DownloadPlan.trackBytes(track("ym:1"), "high"))
-        assertEquals(20_000, DownloadPlan.trackBytes(track("sc:1"), "high"))
-        assertEquals(125_000, DownloadPlan.trackBytes(track("ym:1"), "что-то"), "неизвестное — как FLAC")
-        assertEquals(210_000L * 160 / 8, DownloadPlan.trackBytes(track("sc:1", ms = 0), "high"), "без длительности — средняя песня")
-        assertEquals(60_000, DownloadPlan.batchBytes(listOf(track("ym:1"), track("sc:1")), "high"))
+    fun trackBytesByService() {
+        // Яндекс FLAC — 1000 кбит/с, остальные — 160; секунда = кбит/с × 1000 / 8
+        assertEquals(125_000, DownloadPlan.trackBytes(track("ym:1")))
+        assertEquals(20_000, DownloadPlan.trackBytes(track("sc:1")))
+        assertEquals(210_000L * 160 / 8, DownloadPlan.trackBytes(track("sc:1", ms = 0)), "без длительности — средняя песня")
+        assertEquals(145_000, DownloadPlan.batchBytes(listOf(track("ym:1"), track("sc:1"))))
     }
 
     @Test
@@ -32,15 +31,15 @@ class DownloadPlanTest {
     @Test
     fun batchFitsFreeSpace() {
         val tracks = listOf(track("sc:1"), track("sc:2"))
-        assertTrue(DownloadPlan.Batch(tracks, "high", free = null).fits, "место не узнали — пробуем")
-        assertTrue(DownloadPlan.Batch(tracks, "high", free = 1L shl 20).fits)
-        assertFalse(DownloadPlan.Batch(tracks, "high", free = 30_000).fits)
-        assertFalse(DownloadPlan.Batch(tracks, "high", free = null).needsConfirm)
+        assertTrue(DownloadPlan.Batch(tracks, free = null).fits, "место не узнали — пробуем")
+        assertTrue(DownloadPlan.Batch(tracks, free = 1L shl 20).fits)
+        assertFalse(DownloadPlan.Batch(tracks, free = 30_000).fits)
+        assertFalse(DownloadPlan.Batch(tracks, free = null).needsConfirm)
     }
 
     @Test
     fun batchSummaryNamesCountSizeAndFree() {
-        val summary = DownloadPlan.Batch(listOf(track("sc:1")), "high", free = 5L shl 30).summary
+        val summary = DownloadPlan.Batch(listOf(track("sc:1")), free = 5L shl 30).summary
         assertTrue(summary.contains("1 трек") && summary.contains("5.0"), summary)
     }
 
@@ -54,11 +53,11 @@ class DownloadPlanTest {
     @Test
     fun fitToLimitStopsAtFirstMisfit() {
         val small = (1..3).map { track("sc:$it") } // по 20 000
-        assertEquals(listOf("sc:1", "sc:2"), DownloadPlan.fitToLimit(small, used = 0, limit = 50_000, quality = "high").map { it.ref })
-        assertEquals(emptyList(), DownloadPlan.fitToLimit(small, used = 40_000, limit = 50_000, quality = "high"))
+        assertEquals(listOf("sc:1", "sc:2"), DownloadPlan.fitToLimit(small, used = 0, limit = 50_000).map { it.ref })
+        assertEquals(emptyList(), DownloadPlan.fitToLimit(small, used = 40_000, limit = 50_000))
         // большой свежий лайк не влез — мелкие старые за ним не обгоняют
         val order = listOf(track("sc:big", ms = 10_000), track("sc:old"))
-        assertEquals(emptyList(), DownloadPlan.fitToLimit(order, used = 0, limit = 100_000, quality = "high"))
+        assertEquals(emptyList(), DownloadPlan.fitToLimit(order, used = 0, limit = 100_000))
     }
 
     @Test
@@ -145,18 +144,17 @@ class DownloadPlanTest {
     fun likedPlanSkipsHaveAndCountsQueued() {
         // час FLAC ≈ 450 МБ; скачан a, в очереди b — новые c, d влезают в 2 ГБ, e уже нет
         val liked = listOf("ym:a", "ym:b", "ym:c", "ym:d", "ym:e").map { track(it, ms = 3_600_000) }
-        val one = DownloadPlan.trackBytes(liked[0], "lossless")
+        val one = DownloadPlan.trackBytes(liked[0])
         val plan = LikedAutoDownload.plan(
             liked = liked,
             isDownloaded = { it == "ym:a" },
             isQueued = { it == "ym:b" },
             downloadedBytes = one,
             limitGB = 2,
-            quality = "lossless",
         )
         assertEquals(listOf("ym:c", "ym:d"), plan.map { it.ref })
 
-        val full = LikedAutoDownload.plan(liked, { false }, { false }, downloadedBytes = 2L shl 30, limitGB = 2, quality = "lossless")
+        val full = LikedAutoDownload.plan(liked, { false }, { false }, downloadedBytes = 2L shl 30, limitGB = 2)
         assertEquals(emptyList(), full, "лимит уже занят")
     }
 
@@ -169,7 +167,6 @@ class DownloadPlanTest {
             isQueued = { false },
             downloadedBytes = 0,
             limitGB = 5,
-            quality = "lossless",
             isFailed = { it == "ym:b" },
         )
         assertEquals(listOf("ym:a", "sc:f"), plan.map { it.ref })

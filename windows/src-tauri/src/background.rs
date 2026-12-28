@@ -37,6 +37,7 @@ pub struct Plan {
 impl Plan {
   const AWAKE: Plan = Plan { visible: true, low_memory: false };
 
+  #[cfg(any(not(target_os = "macos"), test))]
   fn code(self) -> u8 {
     self.visible as u8 | (self.low_memory as u8) << 1
   }
@@ -88,6 +89,7 @@ pub fn wake<R: Runtime>(w: &WebviewWindow<R>) {
   send(w, Plan::AWAKE);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn send<R: Runtime>(w: &WebviewWindow<R>, plan: Plan) {
   if LAST.swap(plan.code(), Ordering::Relaxed) != plan.code() {
     apply(w, plan);
@@ -128,7 +130,32 @@ fn apply<R: Runtime>(w: &WebviewWindow<R>, plan: Plan) {
   }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+static PLAYING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub fn playback<R: Runtime>(w: &WebviewWindow<R>, playing: bool) {
+  if PLAYING.swap(playing, Ordering::Relaxed) != playing {
+    send(w, Plan::AWAKE);
+  }
+}
+
+#[cfg(target_os = "macos")]
+fn send<R: Runtime>(w: &WebviewWindow<R>, _: Plan) {
+  unsafe extern "C" {
+    fn sonar_schedule_media(webview: *mut std::ffi::c_void, throttle: bool);
+  }
+  let throttle = || ENABLED.load(Ordering::Relaxed) && !PLAYING.load(Ordering::Relaxed);
+  let code = u8::from(throttle());
+  if LAST.swap(code, Ordering::Relaxed) == code { return; }
+  // Вызываем на основном потоке. Пока ожидали AppKit, трек мог смениться или встать на паузу.
+  if let Err(error) = w.with_webview(move |web| unsafe { sonar_schedule_media(web.inner(), throttle()) }) {
+    LAST.store(NEVER, Ordering::Relaxed);
+    log::warn!("Расписание WebKit недоступно: {error}");
+  }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn apply<R: Runtime>(_w: &WebviewWindow<R>, _plan: Plan) {}
 
 #[cfg(test)]

@@ -4,15 +4,15 @@ import type { BlendAnalysis } from './analysis'
 import { MIN_TRACK_MS, expectedB, plannedWallMs, startBar, type BlendSettings } from './controller.svelte'
 import { curvesFor } from './curves'
 import { preferForPair, type PairBinding } from './pair-feedback'
-import { barMs, plan, type BlendKind, type TransitionPlan } from './planner'
+import { barMs, plan, type TransitionPlan } from './planner'
 import { buildSet, isJump, type SetCurve, type SetResult } from './set-builder'
 import { fallbackOverlapMs, protectedPauseEnd, type VocalTiming } from './tail'
-import type { EnergyEdit } from './set-builder-energy'
-import { energyOrder, rankInOrder } from './set-builder-slots'
+import { rankInOrder } from './set-builder-slots'
 import { streamExtent } from '../truncated'
 
-export const SET_LENGTHS = [0, 20, 45, 90] as const
+export const SET_LENGTHS = [20, 45, 90] as const
 export type SetLength = typeof SET_LENGTHS[number]
+export const DEFAULT_SET_LENGTH: SetLength = 45
 
 export interface TimedTrack {
   ref: string
@@ -24,12 +24,7 @@ export interface TimedTrack {
   vocals?: VocalTiming
   first?: { rate: number; linked: boolean }
 }
-export type SetPoint<T = number> = { from: T; to: T } & (
-  | { kind: 'unknown' }
-  | { kind: BlendKind | 'crossfade'; outMs: number; inMs: number; overlapMs: number }
-)
 export interface TimedSet extends SetResult {
-  points: Array<SetPoint<string>>
   durationMs: number
   remainingMs: number
   overlapMs: number
@@ -45,9 +40,8 @@ interface Options {
   order?: readonly string[]
   /** После замены хвост измеряем только для прогноза, не добавляя соседей. */
   frozen?: boolean
-  energy?: EnergyEdit
   /** В рамках одной шторки исходные карты неизменны. Ключ включает режимы, скорости,
-   * текст, отметки пары, порядок и доступность до ручной правки. */
+   * текст, отметки пары, порядок и доступность. */
   base?: { key: string; cache: Map<SetLength, { key: string; result: TimedSet }> }
   crossfadeMs: number
   feedback?: (a: BlendAnalysis, b: BlendAnalysis) => Promise<PairBinding | undefined>
@@ -75,7 +69,7 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
     }
   }
   if (!plans.length) return
-  const binding = settings.type === 'auto' && settings.timing?.mode !== 'startBefore'
+  const binding = settings.type === 'auto'
     ? await opts.feedback?.(a, b) : undefined
   const promote = (p: TransitionPlan) => curvesFor(p, 24_000).promoteBar
   const chosen = binding?.note && binding.current()
@@ -86,7 +80,7 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
   if (!(next >= 0 && next < b.durationMs) || chosen.outMs < cursor) return
   const heard = plannedWallMs(chosen, 0, end, false)
   return {
-    next, kind: chosen.kind, outMs: chosen.outMs, inMs: chosen.inMs,
+    next,
     // Включаем тишину до вступления и после ухода, у «Эха» учитываем полтакта затухания.
     skippedMs: Math.max(0, a.durationMs - chosen.outMs - end * barMs(a)) / left.rate + chosen.inMs / right.rate,
     overlapMs: plannedWallMs(chosen, Math.max(0, chosen.inAtBar), end, false),
@@ -99,7 +93,7 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
 export async function timeSet(
   tracks: readonly TimedTrack[], curve: SetCurve, minutes: SetLength, opts: Options,
 ): Promise<TimedSet> {
-  const target = minutes ? minutes * 60_000 : Number.MAX_SAFE_INTEGER
+  const target = minutes * 60_000
   const seen = new Set<string>()
   const pool = new Map<string, TimedTrack>()
   for (const track of tracks) {
@@ -120,17 +114,14 @@ export async function timeSet(
   const baseline = cached && cached.key === opts.base?.key
     ? cached.result : await measure(ranked, pool, target, seen.size - pool.size, opts)
   if (opts.base && (!opts.current || opts.current())) opts.base.cache.set(minutes, { key: opts.base.key, result: baseline })
-  if (!opts.energy || !baseline.rows.length || (opts.current && !opts.current())) return baseline
-  const edited = energyOrder(input, curve, opts.energy, baseline.rows.length)
-  if (edited.every((id, i) => ranked.rows[i]?.ref === id)) return baseline
-  return measure(rankInOrder(input, edited), pool, target, baseline.unknown, opts)
+  return baseline
 }
 
 async function measure(
   ranked: SetResult, pool: Map<string, TimedTrack>, target: number, unknown: number, opts: Options,
 ): Promise<TimedSet> {
   const result: TimedSet = {
-    points: [], rows: [], jumps: 0, analyzed: 0, unknown,
+    rows: [], jumps: 0, analyzed: 0, unknown,
     durationMs: 0, remainingMs: target, overlapMs: 0, dryMs: 0, fallbacks: 0,
     skippedMs: 0, tempoMs: 0, nextMs: null,
   }
@@ -166,12 +157,6 @@ async function measure(
     result.rows.push({ ...row, jump })
     if (jump) result.jumps++
     if (row.analyzed) result.analyzed++
-    if (previous) {
-      const from = previous.ref, to = track.ref
-      result.points.push(blend
-        ? { from, to, kind: blend.kind, outMs: blend.outMs, inMs: blend.inMs, overlapMs: blend.overlapMs }
-        : { from, to, kind: 'crossfade', outMs: Math.max(0, previous.durationMs - fallback * previous.rate), inMs: 0, overlapMs: fallback })
-    }
     if (previous && !blend) result.fallbacks++
     result.overlapMs += blend?.overlapMs ?? fallback
     result.skippedMs += blend?.skippedMs ?? 0

@@ -86,13 +86,15 @@ export class Leveler {
     return this.pre
   }
 
-  setEnabled(on: boolean) {
+  /** На паузе сохраняем поправку громкости, но не читаем анализатор. */
+  setEnabled(on: boolean, playing = true) {
     this.on = on
-    if (on && !this.timer) this.timer = setInterval(() => this.step(), STEP_MS)
-    if (!on) {
-      if (this.timer) clearInterval(this.timer)
+    if (on && playing) {
+      this.timer ??= setInterval(() => this.step(), STEP_MS)
+    } else {
+      if (this.timer !== null) clearInterval(this.timer)
       this.timer = null
-      this.node.gain.setTargetAtTime(1, this.ctx.currentTime, 0.4)
+      if (!on) this.node.gain.setTargetAtTime(1, this.ctx.currentTime, 0.4)
     }
   }
 

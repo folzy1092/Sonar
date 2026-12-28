@@ -24,6 +24,7 @@ extension SettingsPane {
         case .soundcloud: .soundcloud
         case .yandex: Service.yandex.icon
         case .youtube: Service.youtube.icon
+        case .spotify: .spotify
         case .apiKey: .link
         case .community: .globe
         case .communityEQ: .sliders
@@ -36,6 +37,7 @@ extension SettingsPane {
 
 /// Экран настроек по пункту. «Безопасность» и «Ключ API» без входа сами предлагают войти.
 struct SettingsDestination: View {
+    @Environment(OfflineMode.self) private var offline
     let pane: SettingsPane
 
     var body: some View {
@@ -62,6 +64,15 @@ struct SettingsDestination: View {
         case .soundcloud: ServicesView(only: .soundcloud)
         case .yandex: ServicesView(only: .yandex)
         case .youtube: ServicesView(only: .youtube)
+        case .spotify:
+            SettingsScreen(title: pane.title) {
+                if offline.isOn {
+                    HintCard(icon: .cloudOff, text: t("Сервисы подключаются только с сетью."))
+                }
+                SpotifyServiceSection()
+                    .disabled(offline.isOn)
+                    .opacity(offline.isOn ? 0.5 : 1)
+            }
         case .apiKey:
             ApiKeyView()
         case .community: CommunitySettingsView()

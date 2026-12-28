@@ -63,7 +63,9 @@
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
   import { watchSharedLinks } from './lib/track-link-live'
   import { afterWorkspacePaint } from './lib/workspace-start'
-  import { isTauri } from './lib/tauri'
+  import { isMac } from './lib/desktop-platform'
+  import { isTauri, toggleMaximizeWindow } from './lib/tauri'
+  import { nativeMacAudio } from './player/mac-output'
   import { mini } from './lib/mini.svelte'
   import { watchQueueFiles } from './player/queue-files'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -73,7 +75,6 @@
   import { onMount, tick, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
   import { player } from './player/player.svelte'
-  import SetMapDialog from './app/SetMapDialog.svelte'
   import FullPlayer from './player/FullPlayer.svelte'
   import BlendDebug from './player/BlendDebug.svelte'
   import { lyrics } from './lyrics/lyrics.svelte'
@@ -242,6 +243,7 @@
     }) : undefined
     refreshProfileScope = unwatchProfile?.refresh
     let started = false
+    let stopWorkspace: (() => void) | undefined
     pruneAfterStart = async () => {
       await unwatchProfile?.firstScope
       const scopeToken = settings.verifiedProfileStamp()
@@ -251,7 +253,7 @@
     startWorkspace = () => {
       if (started || disposed) return
       started = true
-      startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
+      stopWorkspace = startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
       if (!isTauri) void library.load()
     }
     if (isTauri) {
@@ -263,6 +265,7 @@
     return () => {
       pruneAfterStart = undefined
       if (started) {
+        stopWorkspace?.()
         dmLive.stopGlobal()
         groups.stopGlobal()
         inbox.stopGlobal()
@@ -304,16 +307,30 @@
     updater.init()
     hotkeys.init()
     remote.init()
-    mini.start()
+    const stopMini = mini.start()
     reupload.start()
     // SoundCloud: ключи не починились — плашка «Войди в SoundCloud заново»
     initScRelogin()
     // «Тише во время звонков» (calls.rs): микрофон занят другим приложением — музыка стихает
-    if (isTauri) void listen<boolean>('call:active', (e) => player.setCall(e.payload))
-    // кнопки в превью на панели задач — когда окно уже показано
-    setTimeout(() => void startThumbbar(), 1500)
-    // плашка OBS: строка караоке и акцент обложки
+    let stopped = false, receivedCall = false
+    const callEvents = isTauri ? listen<boolean>('call:active', e => {
+      receivedCall = true
+      if (!stopped) player.setCall(e.payload)
+    }).catch(() => undefined) : undefined
+    if (nativeMacAudio) void callEvents?.then(async stop => {
+      if (!stop || stopped || receivedCall) return
+      // Если во время запроса пришло событие, оно свежее исходного состояния.
+      const active = await invoke<boolean>('mac_call_active')
+      if (!stopped && !receivedCall) player.setCall(active)
+    }).catch(() => {})
+    const thumbbar = isTauri && !isMac ? setTimeout(() => void startThumbbar(), 1500) : undefined
     startObsFeed()
+    return () => {
+      stopped = true
+      clearTimeout(thumbbar)
+      void callEvents?.then(stop => stop?.())
+      stopMini?.()
+    }
   }
 
   // При повороте окна фокус остаётся внутри того же экземпляра плеера.
@@ -445,6 +462,11 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || hasLayer()) return
+    if (isMac && e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') {
+      e.preventDefault()
+      if (!e.repeat) void toggleMaximizeWindow()
+      return
+    }
     const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
     if (scale !== undefined) {
       e.preventDefault()
@@ -550,7 +572,6 @@
 <PlaylistMenu />
 <ConfirmDialog />
 <SetBuilder />
-<SetMapDialog />
 <SmartEditor />
 <QuickOpen />
 <RecapViewer />

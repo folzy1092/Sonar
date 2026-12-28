@@ -99,7 +99,7 @@ struct StorageSettingsView: View {
             guard on else { return settings.set(LikedAutoDownload.enabledKey, false) }
             let missing = LikedAutoDownload.missing(LibraryStore.shared.liked)
             guard missing.isEmpty else {
-                likedBatch = DownloadPlan.Batch(missing, quality: settings.string("audio.quality"), free: nil)
+                likedBatch = DownloadPlan.Batch(missing, free: nil)
                 return
             }
             enableLiked()

@@ -703,7 +703,7 @@ public static class SonarWindow {
 }
 '@
       $p = @(Get-Process -Name sonar | Where-Object { $_.Path -eq $env:SONAR_CHECK_EXE })
-      if ($p.Count -ne 1 -or $p[0].MainWindowHandle -eq 0) {throw "Missing test window"}
+      if ($p.Count -ne 1 -or $p[0].MainWindowHandle -eq [IntPtr]::Zero) {throw "Missing test window"}
       $hwnd = $p[0].MainWindowHandle
       $exe = [Drawing.Icon]::ExtractAssociatedIcon($env:SONAR_CHECK_EXE)
       $ico = [Drawing.Icon]::new($env:SONAR_CHECK_ICO, $exe.Size)
@@ -748,7 +748,7 @@ def installed_process(exe, state):
             if ($ps.Count -eq 0 -and $env:SONAR_STATE -eq "closed") { "null"; exit 0 }
             if ($ps.Count -eq 1) {
                 $p = $ps[0]
-                $state = if ($p.MainWindowHandle -eq 0) { "hidden" } else { "shown" }
+                $state = if ($p.MainWindowHandle -eq [IntPtr]::Zero) { "hidden" } else { "shown" }
                 if ($state -eq $env:SONAR_STATE) {
                     @{pid=$p.Id; started=([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress
                     exit 0

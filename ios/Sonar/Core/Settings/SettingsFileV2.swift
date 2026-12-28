@@ -59,7 +59,9 @@ enum SettingsFileV2 {
         "appearance.mini_background": .string("cover_color"), "appearance.corner_radius": .string("pill"),
         "appearance.cover_shape": .string("circle"), "appearance.progress_indicator": .string("ring")
     ]
-    static let keys = flags.union(options.keys).union(ranges.keys).union(axisDefaults.keys).union([CustomStyles.key, "audio.eq_presets", "audio.eq", "player.pitch", "player.reverb"])
+    private static let readableKeys = flags.union(options.keys).union(ranges.keys).union(axisDefaults.keys).union([CustomStyles.key, "audio.eq_presets", "audio.eq", "player.pitch", "player.reverb"])
+    static let keys = readableKeys.subtracting(RetiredAudioSettings.keys)
+
     // Те же оси и шрифты, что в settings_profile_v2_codec.rs. Никаких URL или имён файлов.
     private static let fonts = Set((
         "default|Segoe UI Variable Display|Bahnschrift|Segoe UI|Arial|Verdana|Trebuchet MS|" +
@@ -206,7 +208,7 @@ enum SettingsFileV2 {
             while !rows.isAtEnd {
                 var pair = try rows.nestedUnkeyedContainer()
                 let key = try pair.decode(String.self)
-                guard keys.contains(key), out[key] == nil else { throw error }
+                guard readableKeys.contains(key), out[key] == nil else { throw error }
                 let value: SettingValue
                 if key == CustomStyles.key {
                     let styles = try pair.decode([SavedStyle].self)
@@ -224,7 +226,7 @@ enum SettingsFileV2 {
                 out[key] = value
             }
             guard selectionExists(out) else { throw error }
-            values = out
+            values = out.filter { !RetiredAudioSettings.keys.contains($0.key) }
         }
         func encode(to encoder: Encoder) throws {
             var header = encoder.unkeyedContainer()

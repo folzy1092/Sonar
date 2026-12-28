@@ -145,7 +145,6 @@ internal fun PlaylistPack(
     if (!open) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings = rememberDownloadSettings()
     val all by playlists.playlists.collectAsState()
     val lists = remember(all) { all.filter { !it.hidden && it.tracks.isNotEmpty() } }
     var ids by remember { mutableStateOf(emptySet<String>()) }
@@ -157,7 +156,7 @@ internal fun PlaylistPack(
 
     suspend fun estimate(): TravelPlaylists = withContext(Dispatchers.IO) {
         store.load()
-        TravelPlaylists.estimate(owner, selected, settings.quality, DownloadPlan.freeBytes(store.directory),
+        TravelPlaylists.estimate(owner, selected, DownloadPlan.freeBytes(store.directory),
             have = { store.isQueued(it) || store.localFile(it) != null },
             hasCover = { store.localCover(it)?.let { file -> file.isFile && file.length() > 0 } == true },
             hasLyrics = SonarApp.lyrics::hasLocalText)
@@ -208,7 +207,7 @@ internal fun PlaylistPack(
                         val count = withContext(Dispatchers.IO) {
                             SonarApp.account.withCurrentOwner(owner) {
                                 val current = playlists.playlists.value.filter { !it.hidden && it.id in ids }
-                                if (current != plan.source || !plan.accepts(now) || settings.quality != plan.quality) null
+                                if (current != plan.source || !plan.accepts(now)) null
                                 else store.enqueueReviewed(now.pending)
                             }?.also { if (it > 0) store.resume() }
                         }

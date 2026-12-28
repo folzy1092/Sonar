@@ -7,6 +7,7 @@ import { isTauri } from './tauri'
 import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { settings } from './settings.svelte'
+import { macNotify } from './mac-notifications'
 import { toast } from './toast.svelte'
 import { errorText, type Track } from './api'
 import { t } from './i18n.svelte'
@@ -133,7 +134,9 @@ class Inbox {
   }
 
   private toastReaction(item: InboxItem) {
-    if (settings.get('notify.reactions')) toast.show(reactionText(item), TOAST_MS, null, null, item.from.username)
+    if (!settings.get('notify.reactions')) return
+    macNotify('reaction')
+    toast.show(reactionText(item), TOAST_MS, null, null, item.from.username)
   }
 
   async markRead(item: InboxItem) {

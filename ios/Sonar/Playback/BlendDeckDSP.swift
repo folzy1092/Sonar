@@ -353,6 +353,7 @@ final class BlendDeckDSP: @unchecked Sendable {
 
     /// Кусок блока в 64 кадра: значения на его конце и откуда идём.
     private struct Sub {
+        var frameScale: Float = 1
         var gain0: Float = 1, gain1: Float = 1
         var filters = Filters()
         var send: Float = 0, feedback: Float = 0
@@ -505,6 +506,7 @@ final class BlendDeckDSP: @unchecked Sendable {
     private var lastValues = BlendDeckAutomation.rest
     private var lastFilters = Filters()
     private var echoHp = FloatBiquad(.identity)
+    private var echoSeconds = 0.0
     private var delaySamples = 0
     private var delayLength = 1
     private var delayWrite = 0
@@ -717,7 +719,8 @@ final class BlendDeckDSP: @unchecked Sendable {
         delay?.initialize(repeating: 0, count: delayLength * max(1, channels))
         shifters = (0 ..< channels).map { _ in PitchShifter() }
         echoHp = FloatBiquad(.highPass(frequency: BlendChain.echoHpHz, q: BlendMix.qRest, sampleRate: sampleRate))
-        delaySamples = min(delayLength - 1, delaySamples)
+        // Выход мог сменить частоту при той же активной программе.
+        updateDelay()
         clear()
         lastFilters = Self.filters(lastValues, sampleRate: sampleRate)
         ready = channels > 0
@@ -771,6 +774,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             let echoOn = values.echoSend > 0 || values.feedback > 0
             tailFrames = echoOn ? delaySamples * Self.echoTailRepeats : max(0, tailFrames - count)
             subs[k] = Sub(
+                frameScale: 1 / Float(count),
                 gain0: (gain ?? Float(values.gain)) * dip0, gain1: Float(values.gain) * dipGain, filters: lastFilters,
                 send: Float(values.echoSend), feedback: Float(min(BlendMix.echoFeedback, max(0, values.feedback))),
                 echo: delaySamples > 0 && (echoOn || tailFrames > 0),
@@ -789,7 +793,8 @@ final class BlendDeckDSP: @unchecked Sendable {
     func process(_ x: Float, channel: Int, frame: Int) -> Float {
         guard channel < channels, let subs, subCount > 0 else { return x }
         let s = subs[min(frame / Self.subFrames, subCount - 1)]
-        let t = Float(frame % Self.subFrames) / Float(Self.subFrames)
+        // Последний кусок блока может содержать меньше 64 кадров.
+        let t = Float(frame % Self.subFrames) * s.frameScale
         let st = states + channel * Self.filterSlots
         var y = x * (s.gain0 + (s.gain1 - s.gain0) * t)
         let f = s.filters
@@ -826,7 +831,8 @@ final class BlendDeckDSP: @unchecked Sendable {
         if box.restart {
             automation.start(box.program)
             fresh = true
-            delaySamples = min(delayLength - 1, max(0, Int((box.echoDelaySec * sampleRate).rounded())))
+            echoSeconds = box.echoDelaySec.isFinite ? max(0, min(box.echoDelaySec, BlendChain.echoMaxSec)) : 0
+            updateDelay()
             clear()
         }
         for ramp in box.ramps { automation.enqueue(ramp) }
@@ -836,6 +842,10 @@ final class BlendDeckDSP: @unchecked Sendable {
             let now = mach_absolute_time()
             if request.at >= graphBegan, now >= request.at, BlendClock.seconds(ticks: now - request.at) <= 0.1 { edge = request.delta }
         }
+    }
+
+    private func updateDelay() {
+        delaySamples = min(delayLength - 1, Int((echoSeconds * sampleRate).rounded()))
     }
 
     private func clear() {

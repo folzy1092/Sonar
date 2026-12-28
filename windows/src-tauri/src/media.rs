@@ -3,13 +3,21 @@
 //! нажатие → событие `media-control` в интерфейс; интерфейс → `media_update` с названием и статусом.
 
 use serde::Deserialize;
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
+#[cfg(target_os = "macos")]
+pub use crate::macos::media::{Attached, attach, update};
+#[cfg(not(target_os = "macos"))]
+use souvlaki::{MediaControlEvent, MediaControls, MediaPlayback, MediaPosition, PlatformConfig};
+#[cfg(any(not(target_os = "macos"), test))]
+use souvlaki::MediaMetadata;
 use std::sync::Mutex;
+#[cfg(any(not(target_os = "macos"), test))]
 use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
 use tauri::{AppHandle, Emitter, WebviewWindow};
 
 pub struct Media(pub Mutex<Option<Attached>>);
 
+#[cfg(not(target_os = "macos"))]
 pub struct Attached {
   controls: MediaControls,
   #[cfg(windows)]
@@ -26,6 +34,7 @@ fn window_display(hwnd: *mut std::ffi::c_void) -> windows::core::Result<windows:
   controls.DisplayUpdater()
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Attached {
   fn clear_card(&self) {
     #[cfg(windows)]
@@ -39,9 +48,12 @@ impl Attached {
 }
 
 // SMTC-объекты Windows «agile» — ими можно пользоваться из любого потока.
+#[cfg(not(target_os = "macos"))]
 unsafe impl Send for Media {}
+#[cfg(not(target_os = "macos"))]
 unsafe impl Sync for Media {}
 
+#[cfg(not(target_os = "macos"))]
 pub fn attach(app: &AppHandle, window: &WebviewWindow) -> Option<Attached> {
   // окно нужно только SMTC Windows; на других системах (тесты в Linux) — без него
   #[cfg(windows)]
@@ -104,12 +116,14 @@ fn one() -> f64 {
 
 /// Обложка для SMTC: система не откроет адрес `sonarcover` из WebView — локальному файлу отдаём
 /// путь к обложке в кэше (`file://…`, souvlaki читает его с диска); нет файла — без обложки.
+#[cfg(any(not(target_os = "macos"), test))]
 fn smtc_cover(url: &str, cover_dir: Option<&std::path::Path>) -> Option<String> {
   let Some(name) = crate::local::cover_name_from_url(url) else { return Some(url.to_owned()) };
   let path = cover_dir?.join(name);
   path.is_file().then(|| format!("file://{}", path.display()))
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn card<'a>(info: &'a MediaInfo, cover: Option<&'a str>) -> MediaMetadata<'a> {
   let text = |value: Option<&'a str>| Some(if info.active { value.unwrap_or_default() } else { "" });
   MediaMetadata {
@@ -121,6 +135,7 @@ fn card<'a>(info: &'a MediaInfo, cover: Option<&'a str>) -> MediaMetadata<'a> {
   }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn update(media: &Media, info: &MediaInfo) {
   let mut guard = media.0.lock().unwrap();
   let Some(c) = guard.as_mut() else { return };

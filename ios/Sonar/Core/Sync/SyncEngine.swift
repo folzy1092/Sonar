@@ -463,6 +463,10 @@ final class SyncEngine {
         var touched: [SyncKey: SyncAdapter] = [:]
         for change in changes.sorted(by: { $0.rev < $1.rev }) {
             let key = SyncKey(change.type, change.key)
+            if key.type == "setting", RetiredAudioSettings.keys.contains(key.key) {
+                journal.clearBlob(key)
+                continue
+            }
             // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
             if change.rev > 0 || change.value.isNull { journal.clearBlob(key) }
             if journal.isPending(key) {

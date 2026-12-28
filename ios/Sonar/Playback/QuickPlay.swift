@@ -23,10 +23,8 @@ enum QuickPlay {
     static func play(_ target: PlayTarget) async throws {
         let engine = PlaybackEngine.shared
         let settings = SettingsStore.shared
-        // запуск из Siri мог обойти `.task` приложения — качество из настроек на всякий случай
-        await MusicCore.shared.configure(maxKbps: MusicCore.qualityKbps(settings.string("audio.quality")),
-                                         soundCloudViaYandex: settings.bool("audio.sc_via_yandex"),
-                                         youTubeHigh: MusicCore.youTubeHigh(settings.string(YouTubeQuality.key)),
+        // запуск из Siri мог обойти `.task` приложения — применяем настройки резервных источников
+        await MusicCore.shared.configure(soundCloudViaYandex: settings.bool("audio.sc_via_yandex"),
                                          fallback: FallbackSettings(enabled: settings.bool(FallbackPlan.enabledKey),
                                                                     saved: settings.string(FallbackPlan.orderKey)))
         switch target {

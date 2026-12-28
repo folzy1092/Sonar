@@ -18,9 +18,7 @@ export interface PairBinding {
 }
 export interface PairFeedback {
   binding: PairBinding
-  baseline: TransitionPlan
   plan: TransitionPlan
-  manual: boolean
 }
 
 // Не жертвуем соответствием тональности, длине и фразам ради одной оценки.

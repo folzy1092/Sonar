@@ -7,8 +7,6 @@ export default {
   'music.youtube.com → F12 → Сеть → любой запрос к': 'music.youtube.com → F12 → Netzwerk → eine beliebige Anfrage an',
   'значение заголовка': 'den Wert des Headers',
   'Заменить cookie': 'Cookie ersetzen',
-  'Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше': 'Qualität der YouTube-Music-Titel: normal spart Daten, hoch klingt besser',
-  'YouTube::Обычное': 'Normal',
   'AAC · {n} кбит/с': 'AAC · {n} kbps',
   'Opus · {n} кбит/с': 'Opus · {n} kbps',
   'Opus · кэш': 'Opus · Cache',

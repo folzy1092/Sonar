@@ -66,12 +66,11 @@ struct TravelPlan: Sendable {
     }
 
     let source: Source
-    let quality: String
     let batch: DownloadPlan.Batch
     let missingCovers: Int
     let missingLyrics: Int
 
-    static func estimate(source: Source, files: DownloadStore.FileSnapshot, quality: String,
+    static func estimate(source: Source, files: DownloadStore.FileSnapshot,
                          hasLyrics: (String) -> Bool) throws -> Self {
         var seen = files.queued
         var pending: [Track] = []
@@ -92,15 +91,15 @@ struct TravelPlan: Sendable {
             if !hasLyrics(ref) { missingLyrics += 1 }
         }
         let absent = covers.filter { !StoredAudio.readable(directory.appendingPathComponent($0)) }.count
-        let batch = DownloadPlan.Batch(pending, quality: quality, free: DownloadPlan.freeBytes(at: files.directory))
-        return Self(source: source, quality: quality, batch: batch, missingCovers: absent, missingLyrics: missingLyrics)
+        let batch = DownloadPlan.Batch(pending, free: DownloadPlan.freeBytes(at: files.directory))
+        return Self(source: source, batch: batch, missingCovers: absent, missingLyrics: missingLyrics)
     }
 
     /// После показа оценки набор может только уменьшиться. Новые строки требуют нового предпросмотра.
-    func confirmed(source: Source, quality: String, files: DownloadStore.FileSnapshot) -> [Track]? {
-        guard source == self.source, quality == self.quality, batch.fits else { return nil }
+    func confirmed(source: Source, files: DownloadStore.FileSnapshot) -> [Track]? {
+        guard source == self.source, batch.fits else { return nil }
         let pending = batch.tracks.filter { !files.queued.contains($0.ref) && !files.hasAudio($0.ref) }
-        guard DownloadPlan.Batch(pending, quality: quality, free: DownloadPlan.freeBytes(at: files.directory)).fits else {
+        guard DownloadPlan.Batch(pending, free: DownloadPlan.freeBytes(at: files.directory)).fits else {
             return nil
         }
         return pending

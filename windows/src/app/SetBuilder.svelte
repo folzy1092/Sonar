@@ -1,12 +1,9 @@
 <script lang="ts">
   import { focusLayer } from '../lib/focus-layer'
-  // Шторка сет-билдера (docs/PACK_2.md §1, player/blend/set-builder.svelte.ts): кривая энергии, прогресс
+  // Шторка сет-билдера (docs/PACK_2.md §1, player/blend/set-builder.svelte.ts): длительность, прогресс
   // анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия.
   // Закрывается кликом мимо, Esc или «Отмена» — как окно подтверждения.
-  import SetVersions from './SetVersions.svelte'
-  import { tick } from 'svelte'
   import { fade } from 'svelte/transition'
-  import SetEnergyEditor from './SetEnergyEditor.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -18,12 +15,10 @@
   import { remoteFlags } from '../lib/remote-flags.svelte'
   import { deepReason, mySubscription } from '../lib/my-subscription.svelte'
   import { deepLocked } from '../lib/subscription'
-  import { camelotName } from '../player/blend/camelot'
-  import { SET_CURVES } from '../player/blend/set-builder'
   import { SET_LENGTHS } from '../player/blend/set-builder-time'
   import { formatTime, player } from '../player/player.svelte'
   import { tracksText } from '../lib/format'
-  import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
+  import { SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
 
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
@@ -36,7 +31,6 @@
   const offlineBytes = $derived(!report?.bytes ? t('{n} МБ', { n: 0 }) : bytesText(report.bytes))
   const over = $derived(timed?.nextMs ? timed.nextMs - setBuilder.minutes * 60_000 : null)
   const clock = (ms: number) => formatTime(Math.round(Math.abs(ms) / 1000) * 1000)
-  const signed = (ms: number) => (ms < 0 ? '−' : '+') + clock(ms)
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): «Играть со сведением» неактивна. */
   const blendOff = $derived(remoteFlags.off('blend'))
   const blendLocked = $derived(deepLocked(mySubscription()))
@@ -64,32 +58,17 @@
     buttons[index]?.closest('li')?.scrollIntoView({ block: 'nearest' })
   }
 
-  let historyFor = $state.raw<typeof open>(null)
-  let versionsButton: HTMLButtonElement | undefined = $state()
-  const history = $derived(!!open && open === historyFor)
-  function back() {
-    historyFor = null
-    void tick().then(() => versionsButton?.focus())
-  }
 </script>
 
 {#if open}
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => setBuilder.close()} role="presentation"></div>
   <div class="wrap" role="presentation">
-    <div class="sheet" role="dialog" use:focusLayer={{kind:'sheet', back:() => history ? back() : setBuilder.close()}} aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
+    <div class="sheet" role="dialog" use:focusLayer={{kind:'sheet', back:() => setBuilder.close()}} aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
       <header>
-        <h2 id="set-title">{history ? t('Версии сета') : t('Сет · {name}', { name: open.name })}</h2>
-        {#if !history}
-          <button class="btn ghost versions" bind:this={versionsButton} disabled={!enabled} onclick={() => historyFor = open}>
-            <Icon name="history" size={15}/>{t('Версии сета')}
-          </button>
-        {/if}
+        <h2 id="set-title">{t('Сет · {name}', { name: open.name })}</h2>
         <button class="close" aria-label={t('Отмена')} title={t('Отмена')} onclick={() => setBuilder.close()}><Icon name="x" size={16} /></button>
       </header>
 
-      {#if history}
-        <div class="rows versions-list"><SetVersions {back}/></div>
-      {:else}
       {#if setBuilder.cut > 0}
         <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
       {/if}
@@ -101,37 +80,10 @@
         <div class="pills" role="group" aria-label={t('Длина сета')} use:indicator={{ key: setBuilder.minutes, kind: 'pill' }}>
           {#each SET_LENGTHS as m (m)}
             <button disabled={setBuilder.validating} class:on={setBuilder.minutes === m} aria-pressed={setBuilder.minutes === m}
-              onclick={() => setBuilder.select(m)}>{m ? t('{m} мин', { m }) : t('Весь список')}</button>
+              onclick={() => setBuilder.select(m)}>{t('{m} мин', { m })}</button>
           {/each}
         </div>
       </div>
-      <div class="control energy" class:editing={setBuilder.editingEnergy}>
-        <div class="energy-title">
-          <span class="label">{t('Кривая энергии')}</span>
-          {#if result?.analyzed || setBuilder.editingEnergy || setBuilder.energy}
-            <button class="btn ghost energy-mode" disabled={setBuilder.validating}
-              aria-expanded={setBuilder.editingEnergy} onclick={() => setBuilder.editingEnergy = !setBuilder.editingEnergy}>
-              {#if setBuilder.editingEnergy}
-                {t('Пресеты')}
-              {:else}
-                <Icon name="pencil" size={14} />{setBuilder.energy ? t('Вручную') : t('Изменить')}
-              {/if}
-            </button>
-          {/if}
-        </div>
-        {#if setBuilder.editingEnergy}
-          <SetEnergyEditor />
-        {:else}
-          <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.energy ?? setBuilder.curve, kind: 'pill' }}>
-            {#each SET_CURVES as c (c)}
-              {@const selected = !setBuilder.energy && setBuilder.curve === c}
-              <button disabled={setBuilder.validating} class:on={selected} aria-pressed={selected}
-                onclick={() => setBuilder.preset(c)}>{t(CURVE_TEXT[c])}</button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
       {#if setBuilder.analyzing}
         <div class="progress" in:fade={{ duration: 160 }}>
           <span>{t('Анализирую {done} из {total}', { done: setBuilder.done, total: setBuilder.total })}</span>
@@ -151,16 +103,9 @@
           <div class="time" role="status">
             <b>≈ {clock(timed.durationMs)} · {tracksText(timed.rows.length)} ·
               {t('Осталось {time}', { time: clock(timed.remainingMs) })}</b>
-            <small>{t('Внахлёст {time}', { time: clock(timed.overlapMs) })} ·
-              {t('Срезы {time}', { time: clock(timed.skippedMs) })}
-              {#if Math.abs(timed.tempoMs) >= 500}
-                · {t('Темп {time}', { time: signed(timed.tempoMs) })}
-              {/if}
-              · {t('Без переходов {time}', { time: clock(timed.dryMs) + ' (' + signed(timed.dryMs - timed.durationMs) + ')' })}</small>
             {#if over !== null && over > 0 && timed.nextMs}
               <small>{t('Ещё один трек даст {time}, на {extra} дольше цели.', { time: clock(timed.nextMs), extra: clock(over) })}</small>
             {/if}
-            {#if timed.fallbacks}<small>{t('Запасных переходов: {n}', { n: timed.fallbacks })}</small>{/if}
             {#if timed.unknown}<small>{t('Пропущено без длительности: {n}', { n: timed.unknown })}</small>{/if}
             {#if player.shuffle || player.repeat !== 'off'}<small>{t('Расчёт для одного прохода по порядку. Проверь перемешивание и повтор.')}</small>{/if}
           </div>
@@ -214,26 +159,19 @@
           </div>
         {/if}
         {#if setBuilder.notice}<p class="summary" role="status">{setBuilder.notice}</p>{/if}
-        <ol class="rows" use:cascade={setBuilder.curve}>
+        <ol class="rows" use:cascade={setBuilder.minutes}>
           {#each setBuilder.rows as row, i (row.slot)}
             {@const pinned = setBuilder.pins.has(row.slot)}
             {@const label = pinned
               ? t('Открепить «{title}» с места {n}', { title: row.track.title, n: i + 1 })
               : t('Закрепить «{title}» на месте {n}', { title: row.track.title, n: i + 1 })}
-            <li class:pinned class:jump={row.jump} class:dim={!row.analyzed}>
+            <li class:pinned>
               <span class="n">{i + 1}</span>
               <Cover url={row.track.cover_url} size={40} />
               <span class="meta">
                 <b title={row.track.title}>{row.track.title}</b>
                 <small title={row.track.artist}>{row.track.artist}</small>
               </span>
-              {#if row.analyzed}
-                <span class="tag" title={t('Темп')}>{Math.round(row.bpm ?? 0)}</span>
-                <span class="tag key" title={t('Тональность')}>{camelotName(row.key)}</span>
-              {:else}
-                <span class="tag none">{t('без анализа')}</span>
-              {/if}
-              {#if row.jump}<span class="warn" title={t('Скачок по темпу или тональности')} aria-label={t('Скачок по темпу или тональности')}></span>{/if}
               <button class="pin" title={label} aria-label={label} aria-pressed={pinned}
                 disabled={locked} onkeydown={movePin} onclick={() => setBuilder.toggle(row.slot)}>
                 <Icon name="pin" size={18} filled={pinned} />
@@ -262,14 +200,11 @@
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
-      {/if}
     </div>
   </div>
 {/if}
 
 <style>
-  .versions { min-height: var(--ctl-s); height: auto; font-size: calc(var(--fs-2) * var(--fs, 1)); white-space: normal; }
-  .versions-list { gap: var(--sp-3); padding: var(--sp-1); }
   .build {
     display: flex;
     justify-content: space-between;
@@ -375,36 +310,6 @@
     flex-wrap: wrap;
     gap: var(--sp-2);
   }
-  .energy-title {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--sp-1);
-    flex: 1 0 auto;
-  }
-  .editing .energy-title { flex-grow: 0; }
-  .energy .energy-mode {
-    height: var(--ctl-s);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-    padding-inline: var(--sp-3);
-  }
-  .control > .label {
-    flex: 1 0 auto;
-  }
-  .time {
-    display: grid;
-    gap: var(--sp-1);
-    font-size: calc(var(--fs-2) * var(--fs, 1));
-    font-variant-numeric: tabular-nums;
-  }
-  .time small {
-    color: var(--text-2);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-  }
-  .label {
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-    color: var(--text-3);
-  }
   .pills {
     position: relative;
     display: flex;
@@ -479,7 +384,6 @@
   li:hover {
     background: var(--hover);
   }
-  li.dim .meta { opacity: 0.75; }
   .n {
     width: 2ch;
     text-align: right;
@@ -507,29 +411,6 @@
     color: var(--text-2);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
-  .tag {
-    min-width: 3.2em;
-    padding: 2px var(--sp-2);
-    border-radius: 999px;
-    background: var(--plate);
-    color: var(--text-2);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-  }
-  .tag.key {
-    color: var(--text);
-  }
-  .tag.none {
-    color: var(--text-3);
-  }
-  /* скачок — точка у строки, в которую ведёт неровный переход */
-  .warn {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--danger);
-  }
   .lock { display: flex; align-items: center; gap: var(--sp-2); }
   footer {
     display: flex;
@@ -538,7 +419,7 @@
     gap: var(--sp-2);
     padding-top: var(--sp-2);
   }
-  .btn, .versions-list :global(.btn) {
+  .btn {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
@@ -551,21 +432,21 @@
       opacity var(--fast) var(--ease),
       transform var(--fast) var(--ease);
   }
-  .btn:active:not(:disabled), .versions-list :global(.btn:active:not(:disabled)) {
+  .btn:active:not(:disabled) {
     transform: scale(0.96);
   }
-  .btn:disabled, .versions-list :global(.btn:disabled) {
+  .btn:disabled {
     opacity: 0.5;
     cursor: default;
   }
-  .ghost, .versions-list :global(.ghost) {
+  .ghost {
     background: var(--hover);
     color: var(--text);
   }
-  .ghost:hover:not(:disabled), .versions-list :global(.ghost:hover:not(:disabled)) {
+  .ghost:hover:not(:disabled) {
     background: var(--press);
   }
-  .main, .versions-list :global(.main) {
+  .main {
     background: var(--text);
     color: var(--bg, #000);
   }
@@ -583,7 +464,6 @@
   @media (max-width: 520px) {
     .build .check-files { margin-inline-start: 0; }
     .build:has(.check-files) .summary { flex-basis: 100%; }
-    .energy .energy-title { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
     .pills {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -596,16 +476,8 @@
       overflow-wrap: anywhere;
     }
     li { gap: var(--sp-2); padding-inline: var(--sp-1); }
-    .tag { min-width: 0; padding-inline: var(--sp-1); }
     footer .btn { padding-inline: var(--sp-2); }
     .rows { min-height: 96px; }
-  }
-  @media (max-width: 520px) {
-    .sheet:has(.editing) { gap: var(--sp-2); }
-    .sheet:has(.editing) .rows { min-height: 64px; }
-  }
-  @media (max-width: 380px), (max-width: 520px) and (max-height: 730px) {
-    .sheet:has(.editing) .rows { overflow: visible; flex-shrink: 0; }
   }
   @media (max-width: 520px), (max-height: 740px) {
     .sheet:has(.availability) { gap: var(--sp-2); max-height: calc(100vh - 24px); overflow-y: auto; }

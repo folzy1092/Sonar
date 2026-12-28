@@ -171,8 +171,6 @@ targets:
         buildPhase: resources
       - path: ../windows/src/player/blend/set-builder-time.fixture.json
         buildPhase: resources
-      - path: ../windows/src/player/blend/set-builder-energy.fixture.json
-        buildPhase: resources
     dependencies:
       - target: Sonar
     settings:

@@ -170,9 +170,9 @@ final class FallbackTests: XCTestCase {
 
     func testYandexPrefersFullTrackOverPreview() throws {
         let infos = try json(#"[{"codec": "mp3", "bitrateInKbps": 320, "preview": true}, {"codec": "mp3", "bitrateInKbps": 192}]"#)
-        XCTAssertEqual(Yandex.pickMP3(infos, maxKbps: 320)?["bitrateInKbps"].int, 192)
+        XCTAssertEqual(Yandex.pickMP3(infos)?["bitrateInKbps"].int, 192)
         let onlyPreview = try json(#"[{"codec": "mp3", "bitrateInKbps": 128, "preview": true}]"#)
-        let picked = try XCTUnwrap(Yandex.pickMP3(onlyPreview, maxKbps: 320))
+        let picked = try XCTUnwrap(Yandex.pickMP3(onlyPreview))
         XCTAssertTrue(Yandex.isPreview(picked))
     }
 

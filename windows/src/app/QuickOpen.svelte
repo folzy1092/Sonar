@@ -12,6 +12,7 @@
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { reservedSystemShortcut } from '../lib/hotkeys-core'
   import { comboFrom, comboLabel, hotkeys, typing } from '../lib/hotkeys.svelte'
   import { jumpGroup, step } from '../lib/quick-core'
   import { QUICK_HINTS } from '../lib/quick-catalog'
@@ -53,7 +54,7 @@
   function onWindowKey(e: KeyboardEvent) {
     const combo = settings.get('hotkeys.quick')
     if (e.isComposing || e.defaultPrevented || !allowQuickOpen()) return
-    if (combo && !hotkeys.suspended && !typing(e.target) && comboFrom(e) === combo) {
+    if (combo && !reservedSystemShortcut(combo) && !hotkeys.suspended && !typing(e.target) && comboFrom(e) === combo) {
       e.preventDefault()
       e.stopPropagation()
       // зажатое сочетание повторяется — окно не должно мигать

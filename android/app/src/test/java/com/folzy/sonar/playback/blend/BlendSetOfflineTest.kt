@@ -3,7 +3,6 @@ package com.folzy.sonar.playback.blend
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendSettings
-import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.LocalAudio
 import com.folzy.sonar.playback.LocalSources
@@ -41,6 +40,7 @@ class BlendSetOfflineTest {
     private fun open(list: List<Track>) {
         store.start(list, "сет", ownerGeneration = 3)
         for (ref in list.map { it.ref }.distinct()) access.answers.getValue(ref)(maps[ref])
+        runBlocking { forecast() }
     }
     private fun check() = offline.check(store.state.value, requireNotNull(store.result()))
     private suspend fun replace(
@@ -93,6 +93,7 @@ class BlendSetOfflineTest {
         store.start(list, "длинный сет")
         assertEquals(setOf("sc:1", "sc:2"), access.answers.keys)
         access.answers.values.forEach { it(null) }
+        forecast()
         assertEquals(100, store.state.value.tracks.size)
         assertNull(check().alternative, "101-е место не считается новой записью")
         val other = local(4, seconds = 185)
@@ -167,6 +168,7 @@ class BlendSetOfflineTest {
         assertEquals(SetSwap.STALE, replace(0, offer))
         store.start(listOf(list.last(), alt), "два имени")
         access.answers.values.forEach { it(null) }
+        forecast()
         assertEquals(2, check().ready)
         assertEquals(5L, check().bytes)
     }
@@ -177,6 +179,7 @@ class BlendSetOfflineTest {
         val alt = local(4)
         store.start(listOf(track(1)) + List(99) { shown } + tail, "длинный сет")
         access.answers.values.forEach { it(null) }
+        forecast()
         val offer = assertNotNull(check().alternative)
         val hidden = files.getValue(tail.ref).toPath()
         val candidate = files.getValue(alt.ref).toPath()
@@ -322,7 +325,6 @@ class BlendSetOfflineTest {
         assertEquals(setOf(1), store.state.value.pins)
         store.setMinutes(45)
         forecast()
-        store.setEnergy(SetEnergy(0, 100, 0))
         forecast()
         assertEquals(shorter, store.state.value.tracks.first())
         assertTrue(check().missing.isEmpty())

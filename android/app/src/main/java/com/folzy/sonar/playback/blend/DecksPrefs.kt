@@ -4,7 +4,6 @@ import com.folzy.sonar.core.share.LocalSettings
 
 import android.content.SharedPreferences
 import com.folzy.sonar.core.blend.BlendKeyNames
-import com.folzy.sonar.core.blend.BlendKeys
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendSettings
 
@@ -20,17 +19,7 @@ internal class DecksPrefs(private val read: (String) -> Any?) {
     val crossfadeSec: Double
         get() = (number(read(BlendKeyNames.CROSSFADE)) ?: 0.0).coerceIn(0.0, MAX_CROSSFADE_SEC)
 
-    fun blendSettings(): BlendSettings = BlendPrefs.blendSettings(
-        BlendKeys(
-            type = read(BlendKeyNames.TYPE),
-            length = read(BlendKeyNames.LENGTH),
-            cut = read(BlendKeyNames.CUT),
-            tempo = read(BlendKeyNames.TEMPO),
-            key = read(BlendKeyNames.KEY),
-            timing = read(BlendKeyNames.TIMING),
-            startBefore = read(BlendKeyNames.START_BEFORE),
-        ),
-    )
+    fun blendSettings(): BlendSettings = BlendPrefs.blendSettings(read(BlendKeyNames.TYPE))
 
     private fun number(raw: Any?): Double? = when (raw) {
         is Number -> raw.toDouble()

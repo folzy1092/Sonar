@@ -111,17 +111,6 @@ struct FullPlayerView: View {
             entryFocus = nil
         }
         .onChange(of: RemoteControl.shared.isActive) { _, _ in dialogs.route = nil }
-        .onChange(of: pendingSet, initial: true) { _, id in
-            guard id != nil else { return }
-            present(.setMap, from: .sound)
-        }
-    }
-
-    private var pendingSet: UUID? {
-        guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
-              !RemoteControl.shared.isActive, scenePhase == .active,
-              !LyricPick.shared.on, !readingTools else { return nil }
-        return engine.finishedSet
     }
 
     private func present(_ content: PlayerDialogs.Content, from source: PlayerDialogs.Source) {
@@ -203,9 +192,6 @@ struct FullPlayerView: View {
             SpeedSheet()
                 .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
                 .presentationBackground(.ultraThinMaterial)
-        case .setMap:
-            SetTransitionSheet()
-                .presentationBackground(Theme.background)
         case .sound:
             PlayerSoundPanel(selection: $soundPanel.selection)
                 .soundPanelPresentation()
@@ -999,7 +985,8 @@ struct FullPlayerView: View {
                 .transition(flip(width: proxy.size.width))
             ZStack {
                 Color.black
-                cover.coverDestination(.player, ref: engine.current?.ref, radius: 0)
+                // В большом виде обложка уже заполняет фон. Показываем весь плеер одним слоем.
+                cover
                 cover
                     .blur(radius: Self.largeBlurRadius)
                     // край размытия не должен светлеть прозрачной каймой

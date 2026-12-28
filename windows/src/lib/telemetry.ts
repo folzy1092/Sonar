@@ -7,6 +7,7 @@
 //
 // Менять в обоих местах: iPhone — ios/Sonar/Core/Telemetry/DailySummary.swift,
 // Android — android/app/src/main/java/com/folzy/sonar/core/telemetry/DailySummary.kt
+import { currentDesktop } from './desktop-platform'
 import { camelotName } from '../player/blend/camelot'
 import { sessionEnded } from './account-ban'
 import { serviceOf } from './services'
@@ -71,7 +72,7 @@ export type DayStore = Record<string, DaySummary>
 
 export interface SummaryBody {
   v: typeof SCHEMA_V
-  platform: 'windows'
+  platform: 'windows' | 'macos'
   app_version: string
   day: string
   mix?: { modes: Record<string, ModeCount>; tracks: TrackEntry[] }
@@ -376,7 +377,7 @@ export function buildBody(day: string, s: DaySummary, appVersion: string): Summa
   for (const [k, c] of Object.entries(s.modes).slice(0, MAX_MODES)) modes[k] = { served: c.served, skipped: c.skipped, finished: c.finished }
   const tracks = s.tracks.slice(0, MAX_TRACKS).map((t) => ({ ...t }))
   const blend = s.blend.slice(0, MAX_BLEND).map((b) => ({ ...b }))
-  const body: SummaryBody = { v: SCHEMA_V, platform: 'windows', app_version: appVersion.slice(0, 32) || '0', day }
+  const body: SummaryBody = { v: SCHEMA_V, platform: currentDesktop, app_version: appVersion.slice(0, 32) || '0', day }
   if (Object.keys(modes).length || tracks.length) body.mix = { modes, tracks }
   if (blend.length) body.blend = blend
   return body

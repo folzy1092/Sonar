@@ -2115,3 +2115,7 @@ HTTPS, 12 ч). Подробно — `docs/ADMIN.md` §0–0б.
 Страница проверки — `GET /diag` **в корне сайта**, не под `/api`: один HTML без внешних ресурсов (CSP `default-src 'none'`),
 гоняет `payload` 1…1024 КБ по три раза и 6 параллельных по 32 КБ, показывает таблицу и «Скопировать результат».
 То же с компьютера — `python server/tools/diag_probe.py [адрес] [--json]`.
+
+### Обновления macOS
+
+Лента `/api/updates/macos/{channel}.json` и подписанный вариант `/api/updates/signed/macos/{channel}.json` используют отдельные теги `macos-vX.Y.Z+N`. Для darwin-aarch64 и darwin-x86_64 выдаётся один подписанный универсальный пакет Sonar.app.tar.gz. Номер и история учитываются отдельно от Windows.

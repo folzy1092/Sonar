@@ -11,14 +11,13 @@ final class BlendSetStore {
     static let shared = BlendSetStore()
 
     // У каждого окна редактора один источник карт и снимков файлов. Сами
-    // снимки читаем заново перед заменой и перед восстановлением версии.
-    private let ownerRoot: URL
+    // снимки читаем заново перед заменой.
     private let mapsDirectory: URL
     private let files: @MainActor () -> [DownloadStore.FileSnapshot]
     private let request: @MainActor (String, @escaping @MainActor (BlendAnalysis?) -> Void) -> Void
     private let cancel: @MainActor ([String]) -> Void
 
-    init(ownerRoot: URL = ListeningOwner.root, maps: URL = BlendAnalysisFiles.directory,
+    init(maps: URL = BlendAnalysisFiles.directory,
          files: @escaping @MainActor () -> [DownloadStore.FileSnapshot] = {
              [DownloadStore.shared.fileSnapshot, WaveCache.shared.fileSnapshot]
          },
@@ -26,7 +25,6 @@ final class BlendSetStore {
              BlendAnalysisHub.shared.requestLow($0, done: $1)
          },
          cancel: @escaping @MainActor ([String]) -> Void = { BlendAnalysisHub.shared.cancel($0) }) {
-        self.ownerRoot = ownerRoot
         mapsDirectory = maps
         self.files = files
         self.request = request
@@ -38,12 +36,7 @@ final class BlendSetStore {
         let id = UUID()
         let owner: ListeningSession
         let service: RemoteLibraryScope?
-        let source: SetVersion.Source
-        let ownerRoot: URL
-
-        var archive: SetVersionArchive? {
-            owner.owner.directory(in: ownerRoot).map { SetVersionArchive(ownerDirectory: $0, sourceKey: source.key) }
-        }
+        let source: SetSource
 
         @MainActor var current: Bool {
             owner == .current && service?.isCurrent() != false
@@ -78,7 +71,6 @@ final class BlendSetStore {
     }
 
     var analyzing: Bool { !tracks.isEmpty && done < total }
-    var curve: SetCurve { draft.curve }
     var length: SetLength { draft.length }
     var calculating: Bool { draft.calculating || replacing }
     var result: SetResult? { replacing ? nil : draft.result }
@@ -106,8 +98,8 @@ final class BlendSetStore {
     }
 
     func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?,
-               source: SetVersion.Source) -> Session? {
-        let token = Session(owner: owner, service: service, source: source, ownerRoot: ownerRoot)
+               source: SetSource) -> Session? {
+        let token = Session(owner: owner, service: service, source: source)
         guard !list.isEmpty, token.current else { return nil }
         if let session { close(session) }
         session = token
@@ -144,8 +136,7 @@ final class BlendSetStore {
 
     /// Снимок настроек и уже известных строк берём на главном потоке. Планировщик пар
     /// не запрашивает сеть и не меняет настройки, очередь или активный переход.
-    func select(_ token: Session, curve: SetCurve? = nil, length: SetLength? = nil, rebuild: Bool = false,
-                energy: SetEnergy? = nil) {
+    func select(_ token: Session, length: SetLength? = nil, rebuild: Bool = false) {
         guard isCurrent(token), !rebuild || draft.canRebuild else { return }
         timingTask?.cancel()
         timingTask = nil
@@ -153,11 +144,8 @@ final class BlendSetStore {
         clearCheck()
         let list = applying(replacement, to: tracks)
         let candidates = analyzing ? nil : input(list, replacement: replacement)
-        let shape = curve ?? self.curve, target = length ?? self.length
-        let points = curve == nil ? (energy ?? draft.energy) : nil
-        guard let forecast = draft.select(candidates, curve: shape, length: target, rebuild: rebuild, energy: points) else { return }
-        measure(token, list: list, replacement: replacement, order: forecast.order, energy: forecast.energy,
-                baseline: forecast.baseline) { store, result in
+        guard let forecast = draft.select(candidates, curve: .wave, length: length ?? self.length, rebuild: rebuild) else { return }
+        measure(token, list: list, replacement: replacement, order: forecast.order) { store, result in
             if let result { store.draft.accept(result, for: forecast) }
         }
     }
@@ -198,17 +186,15 @@ final class BlendSetStore {
     }
 
     private func measure(_ token: Session, list: [Track], replacement: SetOffline.Choice?, order: [Int]?,
-                         energy: SetEnergy?, baseline: TimedSet.Baseline?,
                          finish: @escaping @MainActor (BlendSetStore, TimedSet?) -> Void) {
-        let curve = draft.curve, length = draft.length, pins = draft.pins
+        let curve = draft.curve, length = draft.length
         let snapshot = timing(list, replacement: replacement)
         timingTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) { () -> TimedSet? in
                 guard let items = snapshot.items() else { return nil }
                 return SetBuilderTime.build(items, curve: curve, length: length, settings: snapshot.settings,
-                                            crossfadeMs: snapshot.crossfadeMs, order: order, preserveOccurrences: true,
-                                            energy: energy, pins: pins, previous: baseline)
+                                            crossfadeMs: snapshot.crossfadeMs, order: order, preserveOccurrences: true)
             }
             let result = await withTaskCancellationHandler {
                 await worker.value
@@ -292,7 +278,7 @@ final class BlendSetStore {
                     }
                 }
                 let candidates = store.input(list, replacement: next)
-                guard store.draft.replace(choice.slot, input: candidates, timed: timed) else {
+                guard let timed, store.draft.replace(choice.slot, input: candidates, timed: timed) else {
                     store.checkFailure = .tooLong
                     return
                 }
@@ -300,72 +286,7 @@ final class BlendSetStore {
                 store.checkOffline(token)
             }
         }
-        if length == .all {
-            finish(self, nil)
-        } else {
-            // Ровно видимые позиции. Ручная кривая уже учтена в их порядке.
-            measure(token, list: list, replacement: next, order: slots, energy: nil, baseline: nil, finish: finish)
-        }
-    }
-
-    enum VersionFailure: Error { case changed, unavailable }
-
-    /// Единственная запись на диске перед восстановлением — резервная версия текущего
-    /// черновика. До успешной записи и проверки все действия остаются обратимыми.
-    func saveVersion(_ token: Session, restoring target: SetVersion?,
-                     current: @MainActor () -> SetVersion.Source) async throws -> SetVersion {
-        guard isCurrent(token), let archive = token.archive, let result, !result.rows.isEmpty,
-              !checking, current() == token.source, target?.matches(token.source) != false,
-              replacement?.isCurrent(in: localFiles) != false else { throw VersionFailure.changed }
-        let before = draft, previous = replacement
-        let order = result.rows.compactMap(\.slot)
-        let points = before.restoredTransitions ?? before.timed?.transitions
-        let snapshot = points == nil ? timing(applying(previous, to: tracks), replacement: previous) : nil
-        let files = localFiles, maps = mapsDirectory
-        let worker = Task.detached(priority: .userInitiated) { () throws -> (SetVersion, SetOffline.Choice?) in
-            if let target {
-                guard try archive.read(target.id) == target else { throw VersionFailure.changed }
-            }
-            let next = try target?.replacement.map { saved in
-                guard let choice = SetOffline.restore(saved, files: files, maps: maps) else { throw VersionFailure.changed }
-                return choice
-            }
-            let cues: [SetTransitionPoint]
-            if let points { cues = points }
-            else if let snapshot, let items = snapshot.items(),
-                    let predicted = SetBuilderTime.points(items, order: order, settings: snapshot.settings,
-                                                          crossfadeMs: snapshot.crossfadeMs) {
-                cues = predicted
-            } else { throw VersionFailure.unavailable }
-            let swap = previous.map { SetVersion.Replacement(slot: $0.slot, track: $0.track, stamp: $0.stamp) }
-            return (SetVersion(source: token.source, draft: before, replacement: swap,
-                               transitions: cues, beforeRestore: target != nil), next)
-        }
-        let (saved, next) = try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-        try Task.checkCancellation()
-        guard isCurrent(token), current() == token.source, draft.revision == before.revision,
-              !checking, !calculating, previous?.isCurrent(in: localFiles) != false,
-              next?.isCurrent(in: localFiles) != false else { throw VersionFailure.changed }
-        let restored = try target.map { version in
-            let candidates = input(applying(next, to: tracks), replacement: next)
-            guard let restored = version.restored(in: token.source, input: candidates, revision: before.revision + 1)
-            else { throw VersionFailure.changed }
-            return restored
-        }
-        try archive.append(saved)
-        if let restored {
-            timingTask?.cancel()
-            timingTask = nil
-            clearCheck()
-            draft = restored
-            replacement = next
-            if next != nil || OfflineMode.shared.isOn { checkOffline(token) }
-        }
-        return saved
+        measure(token, list: list, replacement: next, order: slots, finish: finish)
     }
 
     func close(_ token: Session) {
@@ -432,20 +353,10 @@ final class BlendSetStore {
         let source = applying(replacement, to: current)
         let list = result.rows.compactMap { $0.slot.map { source[$0] } }
         guard !list.isEmpty else { return false }
-        let slots = result.rows.compactMap { row -> SetTransition.Slot? in
-            guard let index = row.slot, token.source.rows.indices.contains(index) else { return nil }
-            let item = token.source.rows[index]
-            return .init(source[index], index: index, sourceRef: item.ref, itemID: item.itemId)
-        }
-        let key = token.source.key.hasPrefix("sonar:") ? token.source.key : nil
         let context = title
-        let previous = engine.roomQueueGeneration
         SettingsStore.shared.set("audio.blend", .bool(true))
         close(token)
         engine.play(list, at: 0, context: context)
-        if previous != engine.roomQueueGeneration, slots.count == list.count {
-            engine.bindPlayedSet(.init(source: key, slots: slots), owner: token.owner, service: token.service)
-        }
         return true
     }
 

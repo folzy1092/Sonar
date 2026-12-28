@@ -4,13 +4,9 @@
 
 extension I18n {
     static let youtubeEN: [String: String] = [
-        "AAC · 128 кбит/с": "AAC · 128 kbps",
-        "AAC · до 256 кбит/с": "AAC · up to 256 kbps",
         "Вход в YouTube Music": "Sign in to YouTube Music",
         "Войти в YouTube Music": "Sign in to YouTube Music",
-        "Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше": "YouTube Music track quality: normal saves data, high sounds better",
         "Cookie music.youtube.com": "music.youtube.com cookie",
-        "YouTube::Обычное": "Normal",
         // ошибки (ServiceError) — экран «Сервисы» и плашка «Не играет» пропускают их через t()
         "Не играет «{title}»: {reason}": "Can’t play “{title}”: {reason}",
         "Вставь cookie YouTube Music": "Paste your YouTube Music cookie",
@@ -30,13 +26,9 @@ extension I18n {
     ]
 
     static let youtubeUK: [String: String] = [
-        "AAC · 128 кбит/с": "AAC · 128 кбіт/с",
-        "AAC · до 256 кбит/с": "AAC · до 256 кбіт/с",
         "Вход в YouTube Music": "Вхід у YouTube Music",
         "Войти в YouTube Music": "Увійти в YouTube Music",
-        "Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше": "Якість треків YouTube Music: звичайна береже трафік, висока звучить краще",
         "Cookie music.youtube.com": "Cookie music.youtube.com",
-        "YouTube::Обычное": "Звичайна",
         // помилки (ServiceError) — екран «Сервіси» і плашка «Не грає» пропускають їх через t()
         "Не играет «{title}»: {reason}": "Не грає «{title}»: {reason}",
         "Вставь cookie YouTube Music": "Встав cookie YouTube Music",

@@ -133,7 +133,7 @@ class BlendDiagnosticRow(BlendRow):
 
 class Summary(_Strict):
     v: Literal[1]
-    platform: Literal["windows", "ios", "android"]
+    platform: Literal["windows", "ios", "android", "macos"]
     app_version: str
     day: str
     mix: Mix = Field(default_factory=Mix)

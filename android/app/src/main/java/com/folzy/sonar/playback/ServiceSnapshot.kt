@@ -194,10 +194,12 @@ internal class ServiceSnapshot(
                             }
                             if (ready && canApply()) apply(picked, restoreMode, exit)
                         }
+                        // onDone может тут же закрыть сервис. Ставим сброс в очередь до передачи
+                        // управления, иначе следующий запуск примет штатный выход за аварию.
+                        if (picked != null && readFor != null && current()) onIo { store.restored(readFor) }
                     } finally {
                         onDone()
                     }
-                    if (picked != null && readFor != null) onIo { if (current()) store.restored(readFor) }
                 }
             }
         }
@@ -231,8 +233,10 @@ internal class ServiceSnapshot(
 
     private fun apply(snapshot: PlaybackSnapshot, restoreMode: RestoreMode, exit: PlaybackExit) {
         val offlineNow = offline()
+        // Общий только факт наличия файла. Доступность и источник сохраняются у каждой строки.
+        val local = HashMap<String, Boolean>()
         val queue = QueueRestore.plan(snapshot, restoreMode, pruneUnavailable = offlineNow) { track ->
-            track.available && (!offlineNow || isLocal(track.ref))
+            track.available && (!offlineNow || local.getOrPut(track.ref) { isLocal(track.ref) })
         } ?: return
         host.applyRestored(queue, exit)
         // то, что только что подняли, заново не пишем: пишем со следующей перемены

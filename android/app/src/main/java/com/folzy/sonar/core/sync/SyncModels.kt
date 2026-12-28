@@ -136,7 +136,6 @@ object SyncPolicy {
     val localSettings: Set<String> = setOf(
         "general.language",
         "general.offline",
-        "audio.quality",
         "audio.sc_via_yandex",
         "audio.output_device",
         "appearance.scale_window",
@@ -156,7 +155,7 @@ object SyncPolicy {
         "audio.headphones_on",
         "obs.token",
         "lyrics.view",
-    )
+    ) + com.folzy.sonar.core.share.SettingsFileV2.retiredAudioKeys
 
     /**
      * `server.` и `account.` — адрес и флаг сервера на этом телефоне. `onboarding.` — первый запуск у каждого устройства

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import cases from '../../../../shared/studio/set-repeats.json'
 import { trackEnergy } from './party-core'
 import { gapOrder } from './set-builder-slots'
-import { bpmDiffPct, buildSet, camelotDistance, curveTarget, SET_CURVES, type SetCurve, type SetInput } from './set-builder'
+import { bpmDiffPct, buildSet, camelotDistance, curveTarget, type SetCurve, type SetInput } from './set-builder'
 
 /** Одинаковые данные с телефонами. Ранжируем номера, сравниваем настоящие источники. */
 const slots = (input: SetInput[]) => input.map((t, i) => ({ ...t, ref: String(i), sourceRef: t.ref }))
@@ -38,7 +38,7 @@ describe('G04 · разные вхождения одного трека', () =>
       const oldInput = refs.map((r, i) => ({ ...r, ref: String(i) }))
       const levels = refs.map(t => trackEnergy(t))
       const lo = Math.min(...levels), hi = Math.max(...levels), mean = levels.reduce((a,b) => a+b) / refs.length
-      for (const curve of SET_CURVES) {
+      for (const curve of (['flat', 'rise', 'wave', 'fall'] as const)) {
         const measure = (name: keyof typeof report) => {
           const start = performance.now()
           const result = name === 'before' ? buildSet(oldInput, curve) : buildSet(input, curve, name)

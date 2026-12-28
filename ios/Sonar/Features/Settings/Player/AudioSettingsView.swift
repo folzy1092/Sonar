@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
-/// Профиль → Аудио (по ПК `pages/settings/Audio.svelte`, SETTINGS.md «Аудио»): качество, SoundCloud через
-/// Яндекс, качество YouTube Music, нормализация, бесшовность, кроссфейд, эквалайзер, что делать после звонка. Всё применяется
+/// Профиль → Аудио (по ПК `pages/settings/Audio.svelte`, SETTINGS.md «Аудио»): SoundCloud через
+/// Яндекс, нормализация, бесшовность, кроссфейд, эквалайзер, что делать после звонка. Всё применяется
 /// сразу — `PlaybackEngine` следит за настройками сам.
 struct AudioSettingsView: View {
     private enum Pick: String, Identifiable {
@@ -16,8 +16,7 @@ struct AudioSettingsView: View {
     @State private var picker: Pick?
     @State private var showEqualizer = false
     @State private var showHeadphones = false
-
-    private var quality: AudioQuality { .current(settings) }
+    @AppStorage(SingleOutputLabLaunch.requestKey) private var labRequested = false
 
     private func flag(_ key: String) -> Binding<Bool> {
         Binding(get: { settings.bool(key) }, set: { settings.set(key, $0) })
@@ -45,37 +44,14 @@ struct AudioSettingsView: View {
 
     var body: some View {
         PlayerSettingsPage(title: "Аудио") {
-            PlayerCard(title: "Качество", footer: "Потолок для Яндекса: на «Максимальном» FLAC, если он есть, иначе 320. "
-                + "SoundCloud отдаёт свой максимум сам: AAC 160 кбит/с, с Go+ 256.") {
-                VStack(spacing: 10) {
-                    let items = AudioQuality.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: $0.title, subtitle: $0.subtitle) }
-                    ChoiceTiles(items: Array(items.prefix(2)), selected: quality.rawValue, height: 96) { pickQuality($0) }
-                    ChoiceTiles(items: Array(items.suffix(2)), selected: quality.rawValue, height: 96) { pickQuality($0) }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-            .cascade(0)
-
             PlayerCard(footer: "Если тот же трек есть на Яндексе (исполнитель, название и длительность совпадают), "
                 + "играть его оттуда, в качестве выше. Иначе SoundCloud.") {
                 PlayerToggleRow(icon: .soundcloud, title: "SoundCloud в качестве Яндекса", isOn: flag("audio.sc_via_yandex"))
             }
-            .cascade(1)
+            .cascade(0)
 
             FallbackSettingsCard()
-                .cascade(2)
-
-            PlayerCard(title: "YouTube Music", footer: t("Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше")
-                + " " + t("На iPhone AAC: высокое даёт 256 кбит/с, если YouTube его отдаёт, иначе 128.")) {
-                let items = YouTubeQuality.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: t($0.title), subtitle: t($0.subtitle)) }
-                ChoiceTiles(items: items, selected: YouTubeQuality.current(settings).rawValue, height: 96) {
-                    YouTubeQuality.from($0).save(settings)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-            .cascade(3)
+                .cascade(1)
 
             PlayerCard(title: "Громкость и переходы", footer: transitionsFooter) {
                 PlayerToggleRow(icon: .volume, title: "Нормализация громкости",
@@ -93,11 +69,20 @@ struct AudioSettingsView: View {
                 }
             }
             .animation(Motion.spring, value: mode)
-            .cascade(4)
+            .cascade(2)
 
             if mode == .blend {
                 BlendSettingsCard()
                     .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if SonarDeep.amDev {
+                BlendDebugCard()
+                PlayerCard {
+                    PlayerToggleRow(icon: .wave, title: t("Тест единого аудиовыхода"),
+                                    subtitle: t("Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера."),
+                                    isOn: $labRequested)
+                }
             }
 
             PlayerCard(title: "Звук") {
@@ -105,22 +90,22 @@ struct AudioSettingsView: View {
                 PlayerRowDivider()
                 PlayerPickRow(title: t("Наушники"), value: headphonesSummary, icon: .headphone) { showHeadphones = true }
                 PlayerRowDivider()
-                PlayerPickRow(title: "После звонка и Siri", value: InterruptionMode.current(settings).title,
+                PlayerPickRow(title: t("При прерывании"), value: InterruptionMode.current(settings).title,
                               icon: InterruptionMode.current(settings).icon) { picker = .interruption }
             }
-            .cascade(5)
+            .cascade(3)
 
             Text("Звонок, Siri и будильник ставят музыку на паузу сами: так устроен iPhone. Здесь выбираешь, что делать, когда они закончатся.")
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
-                .cascade(6)
+                .cascade(4)
             StereoCheckCard()
-                .cascade(7)
+                .cascade(5)
         }
         .animation(Motion.spring, value: mode)
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(InterruptionMode.allCases.count, subtitles: true) }) { _ in
-            ChoiceSheet(title: "После звонка и Siri",
+            ChoiceSheet(title: t("При прерывании"),
                         items: InterruptionMode.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: $0.title, subtitle: $0.subtitle) },
                         selected: InterruptionMode.current(settings).rawValue) { InterruptionMode.from($0).save(settings) }
         }
@@ -162,6 +147,7 @@ struct AudioSettingsView: View {
                 let next = BlendPrefs.applyMode(picked, crossfadeSec: Double(crossfade))
                 settings.set("audio.blend", next.blend)
                 settings.set("audio.crossfade", .int(Int(next.crossfade)))
+                if !next.blend, BlendPartyStore.shared.isActive { BlendPartyStore.shared.end() }
             }
             Text(blendOff
                 ? t("Сведение временно отключено. Ваша настройка сохранится.")
@@ -199,9 +185,6 @@ struct AudioSettingsView: View {
         .animation(Motion.spring, value: crossfade)
     }
 
-    private func pickQuality(_ raw: String) {
-        AudioQuality.from(raw).save(settings)
-    }
 }
 
 /// Проверку включаем только при открытой панели на активном экране.

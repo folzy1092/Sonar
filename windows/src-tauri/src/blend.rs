@@ -88,16 +88,6 @@ pub fn blend_cancel(ticket: String) {
   REQUESTS.lock().unwrap().cancel(ticket);
 }
 
-/// Только имеющиеся на устройстве копии. Повторная проверка при чтении — в /preview.
-#[tauri::command]
-pub async fn blend_preview_source(port: State<'_, StreamPort>, track_ref: String) -> Res<Option<BlendSource>> {
-  if crate::local::is_local_ref(&track_ref) || track_cache::track_audio_storage(track_ref.clone()).await == "online" {
-    return Ok(None);
-  }
-  let base = stream::track_url(port.0, "preview", &track_ref);
-  Ok(Some(BlendSource { url: format!("{base}&k={}", stream::local_key()), temp: false }))
-}
-
 #[tauri::command]
 pub async fn blend_source(
   core: State<'_, Arc<Core>>,

@@ -29,8 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,8 +46,6 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.FreeTestMode
-import com.folzy.sonar.core.blend.SetCurve
-import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.model.Track
@@ -68,16 +64,11 @@ import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
-// Лист сет-билдера (docs/PACK_2.md §1) — порт `ios/Sonar/Features/Player/SetBuilderSheet.swift` ↔
-// `windows/src/app/SetBuilder.svelte`: кривая энергии, прогресс анализа, порядок с темпом и тональностью у каждой строки,
-// «гладкий / есть скачки» и действия. Логика — `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК). **Менять во всех
-// местах.** Сет живёт, пока лист открыт: закрыли — `BlendSetStore.close()` бросает недосчитанные анализы.
-// Отличие от iPhone: после «В мои плейлисты» вместо плашки с «Открыть» — тост (на Android общей плашки над листами нет).
+// Состав сета, прогноз длительности и проверка локальных файлов.
 
 private const val COVER_SIDE_DP = 40
 private const val COVER_RADIUS_DP = 6
 private const val INDEX_WIDTH_DP = 22
-private const val DOT_DP = 6
 private const val TAG_ALPHA = 0.06f
 private const val DISABLED_ALPHA = 0.4f
 private const val UNANALYZED_ALPHA = 0.6f
@@ -99,7 +90,7 @@ fun SetBuilderSheet(session: String, source: () -> List<Track>, onDismiss: () ->
         return
     }
     val activity = LocalActivity.current
-    // Поворот меняет только окно. Анализ, кривая и порядок остаются у того же стора.
+    // Поворот меняет только окно. Анализ и порядок остаются у того же стора.
     DisposableEffect(activity, session) {
         onDispose { if (activity?.isChangingConfigurations != true) store.close(session) }
     }
@@ -116,13 +107,12 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
     val store = SonarApp.blendSets
     // Обработчики должны сверять именно показанный снимок, а не читать новое значение делегата.
     val state = store.state.collectAsState().value
-    var editing by rememberSaveable(state.session) { mutableStateOf(state.energy != null) }
     val shuffled by remember { PlaybackService.state.map { it.shuffle }.distinctUntilChanged() }
         .collectAsState(PlaybackService.state.value.shuffle)
     val offline by SonarApp.offline.state.collectAsState()
     val context = LocalContext.current
     LaunchedEffect(state.session, state.revision, state.analyzing) {
-        if (state.minutes > 0 && !state.analyzing && state.timed == null && !state.timeFailed) {
+        if (!state.analyzing && state.timed == null && !state.timeFailed) {
             val bridge = SonarApp.blendBridge
             store.forecast(state, bridge.settings(), bridge.crossfadeSec, bridge.pitchLinked) { ref, duration ->
                 SonarApp.lyrics.blendVocals(ref, duration)?.timing
@@ -134,14 +124,6 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
     val review = rememberSetFileReview(state, result, offline, source)
     val issue = state.issue(result, source(), shuffled, offline) { review?.allows(it) == true }
     val ready = result != null && issue != SetIssue.ORDER && review?.busy != true
-    var showPairs by rememberSaveable(state.session) { mutableStateOf(false) }
-    var versions by rememberSaveable(state.session) { mutableStateOf(false) }
-    if (versions && state.sourceList != null && result != null) {
-        SetVersionsSheet(state, source, onDismiss = { versions = false }) {
-            editing = store.state.value.energy != null
-            versions = false
-        }
-    }
     fun valid(play: Boolean): Boolean {
         if (state !== store.state.value) return false
         if (offline != SonarApp.offline.isOn) return false
@@ -165,30 +147,11 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         val rebuildMaxWidth = maxWidth * 0.48f
         val header: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
-                        Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        BlendLabel(t("Кривая энергии"))
-                    }
-                    BlendPill(
-                        if (editing) t("Пресеты") else t("Изменить"), selected = false,
-                        modifier = Modifier.widthIn(max = rebuildMaxWidth).heightIn(min = ACTION_HEIGHT_DP.dp),
-                    ) { editing = !editing }
-                }
-                if (editing) {
-                    SetEnergyEditor(state.energy ?: SetEnergy.preset(state.curve)) {
-                        if (state.session == store.state.value.session) store.setEnergy(it)
-                    }
-                } else {
-                    // Переключение панели не сбрасывает правки, только явный выбор пресета.
-                    Curves(selected = state.curve.takeIf { state.energy == null }) {
-                        if (state.session == store.state.value.session) store.setCurve(it)
-                    }
-                }
+                Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 BlendLabel(t("Длина сета"))
                 BlendChoices(
                     BlendSetTime.lengths,
-                    { if (it == 0) t("Весь список") else t("{n} мин", mapOf("n" to it.toString())) },
+                    { t("{n} мин", mapOf("n" to it.toString())) },
                     { it == state.minutes }, { if (state.session == store.state.value.session) store.setMinutes(it) },
                 )
                 BlendScreensLogic.cutNote(state.cut, SetBuilder.MAX_TRACKS)?.let {
@@ -203,7 +166,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                 }
                 if (state.analyzing) {
                     Analyzing(state.done, state.total)
-                } else if (state.minutes != 0) {
+                } else {
                     val forecast = state.timed
                     when {
                         forecast == null && state.timeFailed -> Unit
@@ -253,11 +216,6 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                         }
                     }
                     if (review != null && issue != SetIssue.ORDER) SetOfflinePanel(review, rebuildMaxWidth)
-                    SetMapButton(showPairs, !blendOff && !blendLocked, { showPairs = it })
-                    if (state.sourceList != null) {
-                        BlendPill(t("Версии сета"), false, Modifier.fillMaxWidth().heightIn(min = ACTION_HEIGHT_DP.dp),
-                            enabled = ready) { versions = true }
-                    }
                 }
             }
         }
@@ -314,7 +272,6 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         // Одна область прокрутки. При малой высоте или крупном тексте не перекрываем список кнопками.
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val inline = maxHeight < (340 * scale).dp
-        val stackTags = maxWidth < (312 * scale).dp
         val rows = remember(visible, state.session) { visible?.let { store.rows(it) }.orEmpty() }
         Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
             // Высота листа не меняется, пока вместо списка идёт расчёт длительности.
@@ -322,7 +279,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                 item(key = "builder-controls") { Box(Modifier.padding(bottom = Sp.s3)) { header() } }
                 itemsIndexed(rows, key = { _, item -> requireNotNull(item.row.slot) }) { index, item ->
                     val slot = requireNotNull(item.row.slot)
-                    SetRow(index, item, pinned = slot in state.pins, stackTags = stackTags, enabled = result != null) {
+                    SetRow(index, item, pinned = slot in state.pins, enabled = result != null) {
                         if (state === store.state.value) store.toggle(slot)
                     }
                 }
@@ -331,11 +288,6 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
             if (!inline) footer()
         }
     }
-}
-
-@Composable
-private fun Curves(selected: SetCurve?, onPick: (SetCurve) -> Unit) {
-    BlendChoices(SetCurve.entries, { t(it.title) }, { it == selected }, onPick)
 }
 
 @Composable
@@ -353,7 +305,7 @@ private fun Analyzing(done: Int, total: Int) {
 }
 
 @Composable
-private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: Boolean, enabled: Boolean, toggle: () -> Unit) {
+private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, enabled: Boolean, toggle: () -> Unit) {
     val row = item.row
     val track = item.track
     val description = t(
@@ -378,16 +330,6 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
         Column(Modifier.weight(1f)) {
             Text(track.title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (stackTags) Row(horizontalArrangement = Arrangement.spacedBy(Sp.s1)) { Tags(item) }
-        }
-        if (!stackTags) Tags(item)
-        if (row.jump) {
-            Box(
-                Modifier
-                    .size(DOT_DP.dp)
-                    .background(Theme.danger, CircleShape)
-                    .semantics { contentDescription = t("Скачок по темпу или тональности") },
-            )
         }
         CircleButton(
             icon = if (pinned) R.drawable.ic_pin_fill else R.drawable.ic_pin,
@@ -395,30 +337,6 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
             modifier = Modifier.semantics { selected = pinned }, size = ACTION_HEIGHT_DP.dp,
         )
     }
-}
-
-@Composable
-private fun Tags(item: BlendSetItem) {
-    val row = item.row
-    if (row.analyzed) {
-        Tag(BlendScreensLogic.bpmText(row.bpm), Theme.textSecondary)
-        Tag(BlendScreensLogic.keyText(row.key), Theme.text)
-    } else {
-        Tag(t("без анализа"), Theme.textTertiary)
-    }
-}
-
-@Composable
-private fun Tag(text: String, color: androidx.compose.ui.graphics.Color) {
-    Text(
-        text,
-        style = TypeScale.meta.style(mono = true),
-        color = color,
-        maxLines = 1,
-        modifier = Modifier
-            .background(Theme.text.copy(alpha = TAG_ALPHA), CircleShape)
-            .padding(horizontal = Sp.s2, vertical = 2.dp),
-    )
 }
 
 @Composable

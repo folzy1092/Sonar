@@ -312,3 +312,13 @@ def test_repeat_poll_of_someone_elses_or_unapproved_link_gives_nothing(client):
     client.post(f"/api/auth/link/{other}/approve", headers=bearer(tok))
     client.get(f"/api/auth/link/{other}/poll")
     assert client.get(f"/api/auth/link/{code}/poll").json() == {"status": "pending"}           # чужой токен не подмешивается
+
+
+@pytest.mark.parametrize("initial", ["windows", "macos"])
+def test_macos_device_and_upgrade_on_same_session(client, initial):
+    assert set(client.get("/api/config").json()["device_platforms"]) == {"windows", "ios", "android", "macos"}
+    mac = {**PC, "name": "Mac", "os": "macOS 15", "platform": "macos"}
+    h = bearer(register(client, device={**mac, "platform": initial})["session"])
+    assert client.put("/api/me/device", json={"device": mac}, headers=h).status_code == 200
+    (device,) = client.get("/api/me/devices", headers=h).json()
+    assert (device["id"], device["current"], device["platform"], device["os"]) == (mac["id"], True, "macos", mac["os"])

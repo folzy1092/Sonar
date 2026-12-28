@@ -11,7 +11,7 @@ const { t } = useT(Astro.props.lang)
 <div class="demo" data-transition-demo data-start={t('Послушать переход')} data-stop={t('Пауза')}>
   <div class="sheet"><span class="badge pill pill--deep"><Icon name="sonar:deep" size={14}/> Sonar Deep</span><small>ONDA ANDAR</small></div>
   <div class="credit"><Image src={cover} width={92} height={92} format="webp" alt="" loading="lazy"/><div><b>no one → 7 stars</b><strong data-now>no one</strong></div><small class="source-pos">{clock(clip.start)}</small></div>
-  <div class="chips"><span>{t('Плавный')}</span><span>{t('Без бита')}</span><span>{t('{n} с',{n:clip.blend})}</span><span>87 → 130 BPM</span></div>
+  <div class="chips"><span>{t('Плавный')}</span></div>
   <div class="graph" aria-hidden="true">
     <svg viewBox="0 0 360 52" preserveAspectRatio="none">
       <path d={curve(0)} fill="none" stroke="var(--a)" stroke-width="2.3" vector-effect="non-scaling-stroke"/>

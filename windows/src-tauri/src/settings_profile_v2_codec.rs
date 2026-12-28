@@ -193,9 +193,7 @@ catalog!(
   ("wave.discovery","mix","Незнакомое",Enum("low|medium|high"),r#""medium""#),
   ("wave.track_language","mix","Язык треков",Enum("any|en|ru"),r#""any""#),
   ("wave.genre","mix","Жанр",Enum("any|rap"),r#""any""#),
-  ("audio.quality","audio","Качество звука",Enum("low|medium|high|max"),r#""max""#),
   ("audio.sc_via_yandex","audio","SoundCloud через Яндекс",Bool,"false"),
-  ("audio.yt_quality","audio","Качество YouTube Music",Enum("normal|high"),r#""high""#),
   ("audio.normalize","audio","Нормализация громкости",Bool,"false"),
   ("audio.space","audio","Пространство",Int(0,16),"0"),
   ("audio.headphones_on","audio","Коррекция",Bool,"true"),
@@ -203,12 +201,6 @@ catalog!(
   ("audio.gapless","audio","Бесшовное воспроизведение",Bool,"true"),
   ("audio.blend","audio","Сведение",Bool,"false"),
   ("audio.blend_type","audio","Вид сведения",Enum("auto|bass|filter|echo|smooth|drop"),r#""auto""#),
-  ("audio.blend_length","audio","Длина перехода",IntSet(&[6,10,16]),"10"),
-  ("audio.blend_cut","audio","Можно срезать",Int(0,45),"16"),
-  ("audio.blend_timing","audio","Момент перехода",Enum("auto|cutLimit|startBefore"),r#""auto""#),
-  ("audio.blend_start_before","audio","До конца трека",Int(1,45),"16"),
-  ("audio.blend_tempo","audio","Допуск темпа",Int(0,12),"8"),
-  ("audio.blend_key","audio","Подгонять тональность",Bool,"true"),
   ("audio.duck_calls","audio","Тише во время звонков",Bool,"true"),
   ("audio.mse","audio","Потоковая загрузка",Bool,"true"),
   ("audio.fallback","audio","Резервный сервис",Bool,"true"),
@@ -303,14 +295,28 @@ fn valid(rule: Rule, v: &Value) -> bool {
   }
 }
 
-/// Retired Windows-only preferences are still recognized on the wire, so old files
-/// remain readable. They have no configurable runtime representation now.
+// Разбираем старые .sonarprefs по исходным правилам. Эти поля исключены
+// из штатных настроек, экспорта и плана применения.
+const RETIRED_FIELDS: &[(&str, Rule)] = &[
+  ("audio.quality", Enum("low|medium|high|max")),
+  ("audio.yt_quality", Enum("normal|high")),
+  ("audio.blend_length", IntSet(&[6, 10, 16])),
+  ("audio.blend_cut", Int(0, 45)),
+  ("audio.blend_timing", Enum("auto|cutLimit|startBefore")),
+  ("audio.blend_start_before", Int(1, 45)),
+  ("audio.blend_tempo", Int(0, 12)),
+  ("audio.blend_key", Bool),
+];
+
 pub(crate) fn fixed_preference(key: &str) -> bool {
   matches!(key, "appearance.app_icon" | "appearance.font_weight")
+    || RETIRED_FIELDS.iter().any(|(k, _)| *k == key)
 }
 
 pub(crate) fn valid_wire(key: &str, value: &Value) -> bool {
-  field(key).is_some_and(|f| valid(f.rule,value))
+  let rule = field(key).map(|f| f.rule)
+    .or_else(|| RETIRED_FIELDS.iter().find(|(k, _)| *k == key).map(|(_, rule)| *rule));
+  rule.is_some_and(|rule| valid(rule, value))
 }
 
 /// Старый выбор должен совпадать и в превью, и при чтении уже применённого файла.
@@ -335,7 +341,7 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Pairs, ProfileError> {
     Some("android") => return Err(ProfileError::WrongPlatform("android")),
     _ => return Err(ProfileError::Invalid),
   }
-  let Some(rows) = fields.as_array().filter(|v| !v.is_empty() && v.len() <= FIELDS.len()) else { return Err(ProfileError::Invalid) };
+  let Some(rows) = fields.as_array().filter(|v| !v.is_empty() && v.len() <= FIELDS.len() + RETIRED_FIELDS.len()) else { return Err(ProfileError::Invalid) };
   let mut pairs=Pairs::new();
   for row in rows {
     let Some([key,value]) = row.as_array().map(Vec::as_slice) else { return Err(ProfileError::Invalid) };
@@ -486,7 +492,10 @@ mod tests {
     let old: Pairs = Pairs::from([
       ("appearance.app_icon".into(),json!("echo")),
       ("appearance.font_weight".into(),json!("700")),
-      ("appearance.mode".into(),json!("light"))
+      ("appearance.mode".into(),json!("light")),
+      ("audio.quality".into(),json!("low")),
+      ("audio.yt_quality".into(),json!("normal")),
+      ("audio.blend_timing".into(),json!("startBefore")),
     ]);
     let bytes=encode(&old).unwrap();
     assert_eq!(parse(&bytes).unwrap(),old);

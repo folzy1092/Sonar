@@ -45,7 +45,7 @@ struct Decision {
 }
 
 fn interpret(d: Decision, build: u64, tag: &str, authenticated: bool, now: u64) -> Access {
-  if d.platform != "windows" || d.build != build || d.tag != tag || d.fallback_channel != "release" {
+  if d.platform != crate::desktop::PLATFORM || d.build != build || d.tag != tag || d.fallback_channel != "release" {
     return Access::state("unavailable");
   }
   if (d.reason != "entitled" || !d.allowed) && d.offline_until_ms.is_some() {
@@ -116,14 +116,14 @@ pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
     return Access::denied("unpublished");
   };
   if version.build.as_str() != build.to_string() { return Access::denied("unpublished"); }
-  let tag = format!("windows-v{version}");
+  let tag = format!("{}{version}", crate::desktop::CURRENT.tag);
   let path = app.path().app_data_dir().ok().map(|dir| dir.join("public-installed-build-v1").join(&tag));
   // Public promotion is durable on the server. Cache only the exact current public build, never a private lease.
   if let Some(local) = local_access(path.as_deref(), &tag, crate::offline::guard().is_err()) { return local; }
 
   // Never send a token belonging to a configured custom account server to the official origin.
   let session = official_session(&app);
-  let request = crate::net::update_client().get(format!("{ORIGIN}/api/updates/access/windows/{build}"))
+  let request = crate::net::update_client().get(format!("{ORIGIN}/api/updates/access/{}/{build}", crate::desktop::PLATFORM))
     .query(&[("tag", &tag)]).timeout(Duration::from_secs(8));
   let request = if let Some(token) = session.as_deref() { request.bearer_auth(token) } else { request };
   let mut response = match request.send().await {
@@ -160,8 +160,10 @@ pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
 mod tests {
   use super::*;
 
+  const TAG: &str = if cfg!(target_os = "macos") { "macos-v1.2.0+42" } else { "windows-v1.2.0+42" };
+
   fn pending() -> Decision {
-    Decision { platform: "windows".into(), build: 42, tag: "windows-v1.2.0+42".into(),
+    Decision { platform: crate::desktop::PLATFORM.into(), build: 42, tag: TAG.into(),
       allowed: true, reason: "entitled".into(), channel: Some("beta".into()), valid_until_ms: Some(1700),
       offline_until_ms: None, fallback_channel: "release".into() }
   }
@@ -169,7 +171,7 @@ mod tests {
   #[test]
   fn restart_offline_remembers_only_exact_public_build_and_rechecks_private_on_return() {
     const CHILD: &str = "SONAR_TEST_ACCESS_RESTART";
-    let tag = "windows-v1.2.0+42";
+    let tag = TAG;
     if let Some(root) = std::env::var_os(CHILD) {
       let dir = std::path::PathBuf::from(root);
       let public = dir.join("release").join(tag);
@@ -196,7 +198,7 @@ mod tests {
   #[test]
   fn offline_window_is_bounded_and_cannot_override_contradictory_response() {
     let now = 1500;
-    let tag = "windows-v1.2.0+42";
+    let tag = TAG;
     let lease = Decision { offline_until_ms: Some(now + MAX_OFFLINE_MS * 2), ..pending() };
     assert_eq!(interpret(lease, 42, tag, true, now).offline_until_ms, Some(now + MAX_OFFLINE_MS));
     let old = interpret(pending(), 42, tag, true, now);
@@ -207,11 +209,14 @@ mod tests {
 
   #[test]
   fn only_exact_public_or_current_authenticated_lease_is_allowed() {
-    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", true, 1500).valid_for_ms, Some(200));
-    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", true, 1700).kind, "unavailable");
-    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", false, 1500).kind, "unavailable");
+    let other = if cfg!(target_os = "macos") { "windows" } else { "macos" };
+    let foreign = Decision { platform: other.into(), ..pending() };
+    assert_eq!(interpret(foreign, 42, TAG, true, 1500).kind, "unavailable");
+    assert_eq!(interpret(pending(), 42, TAG, true, 1500).valid_for_ms, Some(200));
+    assert_eq!(interpret(pending(), 42, TAG, true, 1700).kind, "unavailable");
+    assert_eq!(interpret(pending(), 42, TAG, false, 1500).kind, "unavailable");
     assert_eq!(interpret(pending(), 42, "windows-v9.2.0+42", true, 1500).kind, "unavailable");
     let public = Decision { reason: "public".into(), channel: Some("release".into()), valid_until_ms: None, ..pending() };
-    assert_eq!(interpret(public, 42, "windows-v1.2.0+42", false, 1500).kind, "public");
+    assert_eq!(interpret(public, 42, TAG, false, 1500).kind, "public");
   }
 }

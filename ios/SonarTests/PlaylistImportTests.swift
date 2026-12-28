@@ -648,7 +648,7 @@ final class PlaylistImportTests: XCTestCase {
         let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
         let id = try XCTUnwrap(store.create(name: "Set", tracks: [a, b, a], sourceRef: "scpl:1",
                                            preserveOccurrences: true, importRun: UUID()))
-        let last = try XCTUnwrap(store.playlist(id).map { PlaylistVersion.keys($0)[2] })
+        let last = try XCTUnwrap(store.playlist(id).map { PlaylistItemIDs.keys($0)[2] })
         var changed = a
         changed.title = "Изменённый повтор"
         store.applyEditedTracks([a, b, changed], in: id)
@@ -658,7 +658,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertTrue(restored.undoImport(plan))
         let result = try XCTUnwrap(restored.playlist(id))
         XCTAssertEqual(result.tracks, [changed])
-        XCTAssertEqual(PlaylistVersion.keys(result), [last])
+        XCTAssertEqual(PlaylistItemIDs.keys(result), [last])
     }
 
     func testUndoTargetsOneImportAndKeepsSubsequentEditsAfterReopen() async throws {

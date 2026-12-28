@@ -34,8 +34,8 @@ struct SonarPlaylist {
     var keys=(0..<510).map {"slot\($0)"}
     func personalLimit(_ limit:Int?)->Int? {limit}
 }
-enum PlaylistVersion {static func keys(_ list:SonarPlaylist)->[String] {list.keys}}
-enum PlaylistCompare {static let freeRows=500}
+enum PlaylistItemIDs {static func keys(_ list:SonarPlaylist)->[String] {list.keys}}
+enum PlaylistAccess {static let freeRows=500}
 @MainActor final class PlaylistStore {
     static let shared=PlaylistStore()
     var list=SonarPlaylist(), playbackRevision:UInt64=0

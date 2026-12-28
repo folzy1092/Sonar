@@ -135,17 +135,15 @@ class YouTubeParseTest {
         assertEquals(listOf(139, 140, 249, 250, 251), formats.map { it.itag })
         assertTrue(formats.all { it.mime.startsWith("audio/") })
         // ExoPlayer с AAC-выбором как на iPhone: и «Высокое», и «Обычное» без 141 — AAC 128
-        assertEquals(140, YTParse.pickFormat(formats, true)?.itag)
-        assertEquals(140, YTParse.pickFormat(formats, false)?.itag)
-        assertEquals("AAC 128", YTParse.qualityLabel(assertNotNull(YTParse.pickFormat(formats, true))))
+        assertEquals(140, YTParse.pickFormat(formats)?.itag)
+        assertEquals("AAC 128", YTParse.qualityLabel(assertNotNull(YTParse.pickFormat(formats))))
         val premium = formats + YtFormat(141, "u", "audio/mp4; codecs=\"mp4a.40.2\"", 256_000)
-        assertEquals(141, YTParse.pickFormat(premium, true)?.itag)
-        assertEquals(140, YTParse.pickFormat(premium, false)?.itag)
+        assertEquals(141, YTParse.pickFormat(premium)?.itag)
         assertEquals("AAC 256", YTParse.qualityLabel(premium.last()))
         val opusOnly = listOf(YtFormat(251, "u", "audio/webm; codecs=\"opus\"", 160_000))
-        assertNull(YTParse.pickFormat(opusOnly, true))
+        assertNull(YTParse.pickFormat(opusOnly))
         val otherAac = listOf(YtFormat(139, "u", "audio/mp4", 48_000))
-        assertEquals("AAC 48", YTParse.pickFormat(otherAac, false)?.let(YTParse::qualityLabel))
+        assertEquals("AAC 48", YTParse.pickFormat(otherAac)?.let(YTParse::qualityLabel))
     }
 
     @Test

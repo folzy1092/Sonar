@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 
 internal enum class VersionKind { Manual, BeforeSync, Conflict, BeforeRestore }
 
-/** Не передаётся другим устройствам. Восстановление меняет только название и строки, не доступ и не владельца. */
+/** Локальные снимки при синхронизации. Manual и BeforeRestore остаются для чтения старых файлов. */
 @Serializable
 internal data class PlaylistVersion(
     val kind: VersionKind,
@@ -43,37 +43,6 @@ internal data class PlaylistHistory(
                 (it.name == next.name && it.ids == next.ids && it.tracks == next.tracks))
         }
         return copy(versions = listOf(next) + keep)
-    }
-}
-
-internal data class VersionReview(
-    val before: SonarPlaylist,
-    val currentIds: List<String>,
-    val selected: PlaylistVersion,
-) {
-    enum class Change { Added, Removed, Moved, Changed, Same }
-    data class Row(val from: Int?, val to: Int?, val track: Track, val change: Change)
-
-    /** Обычный сдвиг после вставки соседней песни не помечает весь остаток как перемещённый. */
-    fun rows(): List<Row> {
-        val current = currentIds.withIndex().associate { it.value to it.index }
-        val oldPositions = selected.ids.map(current::get)
-        val unmoved = PlaylistOrder.longestIncreasing(oldPositions.map { it?.toDouble() }).toHashSet()
-        val remaining = selected.ids.toHashSet()
-        return buildList {
-            selected.tracks.forEachIndexed { index, track ->
-                val from = oldPositions[index]
-                add(Row(from, index, track, when {
-                    from == null -> Change.Added
-                    before.tracks[from] != track -> Change.Changed
-                    index !in unmoved -> Change.Moved
-                    else -> Change.Same
-                }))
-            }
-            before.tracks.forEachIndexed { index, track ->
-                if (currentIds[index] !in remaining) add(Row(index, null, track, Change.Removed))
-            }
-        }
     }
 }
 

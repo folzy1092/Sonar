@@ -65,7 +65,7 @@ fun PlaylistScreen(
     val playlist by remember(store, id) { store.playlistFlow(id) }.collectAsState(initial = store.playlist(id))
     val playing by currentRef.collectAsState(initial = null)
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
-    val revision by store.versionRevision.collectAsState()
+    val revision by store.selectionRevision.collectAsState()
     val context = LocalContext.current
     val current = playlist
     // плейлиста нет (удалили здесь или синк): закрыть экран
@@ -181,7 +181,6 @@ private fun PlaylistMenu(
     var menu by remember { mutableStateOf(false) }
     var renaming by remember(valid) { mutableStateOf(false) }
     var deleting by remember(valid) { mutableStateOf(false) }
-    var showVersions by remember(playlist.id) { mutableStateOf(false) }
     var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
@@ -212,8 +211,6 @@ private fun PlaylistMenu(
                 MenuItem(t("Переименовать"), onClick = { renaming = true }),
                 if (PublicPlaylist.source(playlist) != null)
                     MenuItem(t("Публичная карточка"), onClick = { edit { publicCard = true } }) else null,
-                if (playlist.owner == null && !playlist.isCollab)
-                    MenuItem(t("Версии плейлиста"), onClick = { showVersions = true }) else null,
                 MenuItem(
                     label = if (playlist.hidden) t("Показать в «Все»") else t("Скрыть из «Все»"),
                     onClick = {
@@ -238,7 +235,6 @@ private fun PlaylistMenu(
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove, setList)
     if (publicCard && PublicPlaylist.source(playlist) != null)
         PublicPlaylistSheet(playlist, store.limited(), valid) { publicCard = false }
-    if (showVersions) PlaylistVersionsSheet(store, playlist, owner) { showVersions = false }
     undoImport?.let { preview ->
         ImportUndoDialog(
             preview,

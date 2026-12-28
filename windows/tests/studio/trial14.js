@@ -12,7 +12,7 @@ export async function start(initial) {
   await p.pendingQueueRestore
   for (const name of ['play','pause','seek','toggle']) delete p[name]
   for (const [key,value] of Object.entries({'audio.blend':true,'audio.blend_type':'auto',
-    'audio.blend_timing':'auto','audio.blend_length':8,'audio.crossfade':6,
+    'audio.crossfade':6,
     'general.similar_autoplay':false,'general.restore':'none','storage.cache_tracks':true})) settings.mirror(key,value)
   settings.verifiedProfileStamp = () => 'trial14'
   account.checked = true

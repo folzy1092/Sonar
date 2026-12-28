@@ -24,13 +24,13 @@ final class DownloadPlanTests: XCTestCase {
 
     // MARK: оценка и подтверждение
 
-    func testTrackBytesByServiceAndQuality() {
-        // Яндекс high — 320 кбит/с, остальные — 160; секунда = кбит/с × 1000 / 8
-        XCTAssertEqual(DownloadPlan.trackBytes(track("ym:1"), quality: "high"), 40_000)
-        XCTAssertEqual(DownloadPlan.trackBytes(track("sc:1"), quality: "high"), 20_000)
-        XCTAssertEqual(DownloadPlan.trackBytes(track("ym:1"), quality: "что-то"), 125_000, "неизвестное — как FLAC")
-        XCTAssertEqual(DownloadPlan.trackBytes(track("sc:1", ms: 0), quality: "high"), 210_000 * 160 / 8, "без длительности — средняя песня")
-        XCTAssertEqual(DownloadPlan.batchBytes([track("ym:1"), track("sc:1")], quality: "high"), 60_000)
+    func testTrackBytesByService() {
+        // Яндекс FLAC — около 1000 кбит/с, YouTube — до 256, SoundCloud — 160; секунда = кбит/с × 1000 / 8
+        XCTAssertEqual(DownloadPlan.trackBytes(track("ym:1")), 125_000)
+        XCTAssertEqual(DownloadPlan.trackBytes(track("sc:1")), 20_000)
+        XCTAssertEqual(DownloadPlan.trackBytes(track("yt:1")), 32_000)
+        XCTAssertEqual(DownloadPlan.trackBytes(track("sc:1", ms: 0)), 210_000 * 160 / 8, "без длительности — средняя песня")
+        XCTAssertEqual(DownloadPlan.batchBytes([track("ym:1"), track("sc:1")]), 145_000)
     }
 
     func testNeedsConfirmThresholds() {
@@ -41,19 +41,19 @@ final class DownloadPlanTests: XCTestCase {
 
     func testBatchFitsFreeSpace() {
         let tracks = [track("sc:1"), track("sc:2")]
-        XCTAssertTrue(DownloadPlan.Batch(tracks, quality: "high", free: nil).fits, "место не узнали — пробуем")
-        XCTAssertTrue(DownloadPlan.Batch(tracks, quality: "high", free: 1 << 20).fits)
-        XCTAssertFalse(DownloadPlan.Batch(tracks, quality: "high", free: 30_000).fits)
-        XCTAssertFalse(DownloadPlan.Batch(tracks, quality: "high", free: nil).needsConfirm)
+        XCTAssertTrue(DownloadPlan.Batch(tracks, free: nil).fits, "место не узнали — пробуем")
+        XCTAssertTrue(DownloadPlan.Batch(tracks, free: 1 << 20).fits)
+        XCTAssertFalse(DownloadPlan.Batch(tracks, free: 30_000).fits)
+        XCTAssertFalse(DownloadPlan.Batch(tracks, free: nil).needsConfirm)
     }
 
     func testFitToLimitStopsAtFirstMisfit() {
         let small = (1...3).map { track("sc:\($0)") } // по 20 000
-        XCTAssertEqual(DownloadPlan.fitToLimit(small, used: 0, limit: 50_000, quality: "high").map(\.ref), ["sc:1", "sc:2"])
-        XCTAssertEqual(DownloadPlan.fitToLimit(small, used: 40_000, limit: 50_000, quality: "high"), [])
+        XCTAssertEqual(DownloadPlan.fitToLimit(small, used: 0, limit: 50_000).map(\.ref), ["sc:1", "sc:2"])
+        XCTAssertEqual(DownloadPlan.fitToLimit(small, used: 40_000, limit: 50_000), [])
         // большой свежий лайк не влез — мелкие старые за ним не обгоняют
         let order = [track("sc:big", ms: 10_000), track("sc:old")]
-        XCTAssertEqual(DownloadPlan.fitToLimit(order, used: 0, limit: 100_000, quality: "high"), [])
+        XCTAssertEqual(DownloadPlan.fitToLimit(order, used: 0, limit: 100_000), [])
     }
 
     // MARK: HLS
@@ -325,19 +325,18 @@ final class DownloadPlanTests: XCTestCase {
     func testLikedPlanSkipsHaveAndCountsQueued() {
         // час FLAC ≈ 450 МБ; скачан a, в очереди b — новые c, d влезают в 2 ГБ, e уже нет
         let liked = ["ym:a", "ym:b", "ym:c", "ym:d", "ym:e"].map { track($0, ms: 3_600_000) }
-        let one = DownloadPlan.trackBytes(liked[0], quality: "lossless")
+        let one = DownloadPlan.trackBytes(liked[0])
         let plan = LikedAutoDownload.plan(
             liked: liked,
             isDownloaded: { $0 == "ym:a" },
             isQueued: { $0 == "ym:b" },
             downloadedBytes: one,
-            limitGB: 2,
-            quality: "lossless"
+            limitGB: 2
         )
         XCTAssertEqual(plan.map(\.ref), ["ym:c", "ym:d"])
 
         let full = LikedAutoDownload.plan(liked: liked, isDownloaded: { _ in false }, isQueued: { _ in false },
-                                          downloadedBytes: 2 << 30, limitGB: 2, quality: "lossless")
+                                          downloadedBytes: 2 << 30, limitGB: 2)
         XCTAssertEqual(full, [], "лимит уже занят")
     }
 

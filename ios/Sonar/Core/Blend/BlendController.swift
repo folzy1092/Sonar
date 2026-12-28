@@ -254,15 +254,6 @@ final class BlendController {
 
         var pairKey: String { "\(a)>\(b)" }
 
-        func with(plan: TransitionPlan) -> Pair {
-            Pair(
-                a: a, b: b, deckA: deckA, anA: anA, anB: anB, key: key, settings: settings, rateA: rateA,
-                soundB: soundB, fixedTempo: fixedTempo, plan: plan,
-                curves: BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist),
-                gainMul: pow(10, plan.gainDb / 20),
-                bStartBar: BlendTimeline.startBar(plan, anB)
-            )
-        }
     }
 
     private enum Cue { case idle, pending, ready, failed }
@@ -339,7 +330,6 @@ final class BlendController {
     @ObservationIgnored var onFallback: (@MainActor (TransitionStat) -> Void)?
 
     /// Строго внутри подтверждения B, до сдвига позиции в очереди.
-    @ObservationIgnored var onAccepted: (@MainActor (TransitionPlan, BlendCurves, BlendAnalysis, BlendAnalysis) -> Void)?
 
     @ObservationIgnored private unowned let host: any BlendHost
     @ObservationIgnored private var pair: Pair?
@@ -359,7 +349,6 @@ final class BlendController {
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
     @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double, preservePause: Bool)?
     @ObservationIgnored private var options: [TransitionPlan] = []
-    @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
     @ObservationIgnored private var timer: BlendTimer?
     @ObservationIgnored private var jobs: [Int: (timer: BlendTimer, run: @MainActor () -> Void)] = [:]
@@ -555,39 +544,6 @@ final class BlendController {
         return false
     }
 
-    /// «Другой момент»: следующий план из топа, у которого старт ещё впереди.
-    @discardableResult
-    func another() -> Bool {
-        guard let pair, !started() else { return false }
-        let posMs = pair.deckA.currentTime * 1000
-        let plans = options
-        let n = plans.count
-        guard let from = plans.firstIndex(of: pair.plan), n > 1 else { return false }
-        for k in 1 ..< n {
-            let p = plans[(from + k) % n]
-            guard Self.ahead(p, pair.anA, pair.anB, posMs: posMs, rateA: pair.rateA) else { continue }
-            prefer = (pair.pairKey, p)
-            if live != nil {
-                drop()
-            } else {
-                setPair(pair.with(plan: p))
-            }
-            return true
-        }
-        return false
-    }
-
-    var previewAlternative: TransitionPlan? {
-        guard phase == .planned, let next else { return nil }
-        return options.first { $0 != next.plan }
-    }
-
-    /// С какой мс A слушать предпросмотр перехода (за 8 с до старта B).
-    func previewAtMs() -> Double? {
-        guard let pair, !started() else { return nil }
-        return max(0, Self.prerollAtMs(pair))
-    }
-
     /// Переход идёт (B играет или уже текущий).
     var isActive: Bool { started() }
 
@@ -655,7 +611,7 @@ final class BlendController {
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
-        // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
+        // Первый из подходящих планов, старт которого ещё впереди.
         var fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
         let pause = settings.type == .auto && settings.timing == .auto ? BlendTailAnalysis.protectedPauseEnd(anA) : nil
         if fits.isEmpty, settings.timing != .cutLimit {
@@ -664,8 +620,7 @@ final class BlendController {
             if let pause { options.removeAll { $0.outMs < pause } }
             fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
         }
-        let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
-        guard let plan = wanted ?? fits.first else {
+        guard let plan = fits.first else {
             setPair(nil)
             // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
             noPlan = (pairKey, key, settings, anB.durationMs, pause.map { anA.durationMs - $0 <= 12_000 * c.rateA } ?? false)
@@ -706,10 +661,6 @@ final class BlendController {
     private func prerollDue(_ posMs: Double) -> Bool {
         guard let pair else { return false }
         return posMs >= Self.prerollAtMs(pair)
-    }
-
-    static func sameMoment(_ x: TransitionPlan, _ y: TransitionPlan) -> Bool {
-        x.kind == y.kind && x.outMs == y.outMs && x.inMs == y.inMs
     }
 
     /// Старт B ещё впереди хотя бы на полторы секунды.
@@ -1229,7 +1180,6 @@ final class BlendController {
             var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
             stat.bClockStall = l.bClockStall
             done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
-            onAccepted?(pair.plan, pair.curves, pair.anA, pair.anB)
             event("PROMOTE_NEW_DECK_ACTIVATED")
         }
         guard l.promoted else {

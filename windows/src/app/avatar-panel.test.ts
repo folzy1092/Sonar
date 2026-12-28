@@ -33,8 +33,8 @@ describe('friendRows', () => {
     const rows = friendRows(['a', 'b', 'c'].map((n) => friend(n, true)), [member('z')])
     expect(names(rows)).toEqual(['a', 'b', 'c'])
   })
-  it('у играющего есть трек и он в сети, у остальных трека нет', () => {
-    const [p, q] = friendRows([friend('p', true)], [member('q')], 10)
+  it.each(['windows', 'macos', 'ios', 'android', null] as const)('показывает текущий трек друга и его статус при device=%s', (device) => {
+    const [p, q] = friendRows([{ ...friend('p', true), device }], [member('q')], 10)
     expect(p.track).toEqual({ title: 'T', artist: 'A' })
     expect(p.online).toBe(true)
     expect(q.track).toBeNull()

@@ -276,30 +276,6 @@ class MusicCoreYouTubeTest {
     }
 
     @Test
-    fun youTubeQualityChangeDropsCachedStreams() = runBlocking<Unit> {
-        handler = ::routes
-        val core = core()
-        core.stream("yt:dQw4w9WgXcQ")
-
-        core.configure(maxKbps = 320, soundCloudViaYandex = false, youTubeHigh = false)
-        core.stream("yt:dQw4w9WgXcQ")
-
-        assertEquals(2, hits.count { it.path == "/ytp" })
-    }
-
-    @Test
-    fun qualitySettingKeepsHighUnlessNormal() {
-        assertTrue(MusicCore.youTubeHigh(null))
-        assertTrue(MusicCore.youTubeHigh("high"))
-        assertTrue(MusicCore.youTubeHigh("opus"))
-        assertFalse(MusicCore.youTubeHigh("normal"))
-    }
-
-    // endregion
-
-    // region Плейлисты
-
-    @Test
     fun myPlaylistsStartWithLikesWhenSignedIn() = runBlocking<Unit> {
         handler = ::routes
         val core = core()

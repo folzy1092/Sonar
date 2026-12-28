@@ -35,16 +35,16 @@ class BlendTimingTest {
         val fixture = Json.decodeFromString<Fixture>(file.readText())
         val reasonNames = mapOf(
             "afterVocal" to BlendTimingReason.AFTER_VOCAL, "beforeFade" to BlendTimingReason.BEFORE_FADE,
-            "requestedStart" to BlendTimingReason.REQUESTED_START,
         )
-        for (v in fixture.cases) {
+        // Ручное начало осталось в Windows. На телефонах проверяем авто и предел среза.
+        for (v in fixture.cases.filterNot { it.mode == "startBefore" }) {
             var a = track("a", if (v.fade) List(104) { 0.5 } + fixture.fade else List(112) { 0.5 })
             val b = track("b", List(120) { if (v.longIntro && it < 30) 0.01 else 0.5 })
             if (v.lateDrop) a = a.copy(phrases = listOf(BlendPhrase(102, PhraseKind.DROP)))
             val timing = when (v.mode) {
                 "auto" -> BlendTiming.Auto
-                "startBefore" -> BlendTiming.StartBefore(checkNotNull(v.seconds))
-                else -> BlendTiming.CutLimit
+                "cutLimit" -> BlendTiming.CutLimit
+                else -> error("Неизвестный режим: ${v.mode}")
             }
             val vocals = if (v.vocals) BlendVocalTiming(0.9, listOf(
                 BlendVocalTiming.Span(fixture.vocalEnd.startMs, fixture.vocalEnd.endMs, BlendVocalTiming.Role.MAIN),
@@ -58,9 +58,8 @@ class BlendTimingTest {
             assertEquals(v.expectedReason?.let(reasonNames::getValue), best.timingReason, v.name)
             v.outMs?.let { assertEquals(it, best.outMs, v.name) }
             v.endAMs?.let { assertEquals(it, best.endAMs, v.name) }
-            // «Начать за N с» может уйти от конца A дальше «Можно срезать», но начало B режет только он
             assertTrue(plans.all { it.cutInMs <= v.cut * 1000 }, v.name)
-            if (v.mode != "startBefore") assertTrue(plans.all { it.cutOutMs <= v.cut * 1000 }, v.name)
+            assertTrue(plans.all { it.cutOutMs <= v.cut * 1000 }, v.name)
         }
     }
 }

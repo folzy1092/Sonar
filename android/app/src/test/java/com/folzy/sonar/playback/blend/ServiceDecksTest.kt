@@ -1308,37 +1308,6 @@ class ServiceDecksBlendTest {
     }
 
     @Test
-    fun pausedPlannedPreviewRequiresTheSameUpcomingPair() {
-        for (repeatCurrent in listOf(false, true)) {
-            val r = rig()
-            r.main.durationMs = 122_000
-            r.seekMain(20.0)
-            r.decks.tick(1.0, false)
-            val initial = r.decks.previewAtMs()
-            assertNotNull(initial)
-            r.main.pause()
-            r.decks.onPause()
-            val c = FakeHost.track("c", 122_000)
-            r.host.tracks += c // append behind B: preserve the valid preview without starting anything
-            r.decks.onQueueChanged()
-            assertEquals(initial, r.decks.previewAtMs())
-            assertEquals("b", r.decks.snapshot().next?.to)
-            if (repeatCurrent) r.host.repeatOne = true else r.host.tracks = listOf(r.host.tracks[0], c)
-            // Even a callback racing the re-publication must not send PlaybackService a seek target.
-            assertNull(r.decks.previewAtMs())
-            assertFalse(r.decks.another())
-            r.decks.onQueueChanged()
-            assertNull(r.host.states.last().next)
-            assertEquals(BlendPhase.IDLE, r.decks.snapshot().phase)
-            assertNull(r.decks.previewAtMs())
-            assertTrue(r.main.isPaused)
-            assertTrue(r.standby.isPaused)
-            assertEquals(20_000L, r.main.positionMs)
-            assertTrue(r.host.prepares.isEmpty() && r.host.promotions.isEmpty())
-        }
-    }
-
-    @Test
     fun missedMomentIsVisibleForThisPairAndNeverCarriedToAnotherPair() {
         val r = rig()
         r.main.durationMs = 122_000

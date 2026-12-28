@@ -173,7 +173,7 @@ data class BlendUiState(
     val phaseErrMs: Double = 0.0,
     /** Для текущей пары планировщик не нашел подходящего момента. Ошибка загрузки или вывода B — другая причина. */
     val failed: Boolean = false,
-    val alternate: com.folzy.sonar.core.blend.TransitionPlan? = null,
+
     val plain: PlainTransition? = null,
 ) {
     fun plainReason(a: String?, b: String?): PlainReason? =
@@ -647,17 +647,14 @@ internal class ServiceDecks(
     // MARK: - команды сведения с экрана
 
     /** «Свести сейчас». */
-    fun finishNow(): Boolean = blend.finishNow()
 
     private fun planMatchesQueue(): Boolean = blend.next?.let {
         !host.repeatOne && it.from == host.currentTrack?.ref && it.to == host.upcoming?.ref
     } == true
 
     /** «Другой момент». */
-    fun another(): Boolean = planMatchesQueue() && blend.another()
 
     /** С какой мс слушать предпросмотр перехода. */
-    fun previewAtMs(): Double? = if (planMatchesQueue()) blend.previewAtMs() else null
 
     fun release() {
         roomPair?.close()
@@ -677,7 +674,7 @@ internal class ServiceDecks(
             phase = blend.phase,
             active = blend.isActive,
             next = next,
-            alternate = next?.let { chosen -> blend.options.firstOrNull { it != chosen.plan } },
+
             current = blend.current,
             done = blend.done,
             phaseErrMs = blend.phaseErrMs,

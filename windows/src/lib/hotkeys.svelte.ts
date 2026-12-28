@@ -5,6 +5,7 @@
 // очередь и настройки — только внутри окна (можно голую клавишу, `/`).
 import { untrack } from 'svelte'
 import { api, onHotkey } from './api'
+import { isMac } from './desktop-platform'
 import { isTauri } from './tauri'
 import { DEFAULTS, settings } from './settings.svelte'
 import { library } from './library.svelte'
@@ -15,7 +16,7 @@ import { lyrics } from '../lyrics/lyrics.svelte'
 import { router } from '../app/router.svelte'
 import { lyricsAvail, sidePane } from '../app/side-pane.svelte'
 import { settingsPanel } from '../pages/settings-section.svelte'
-import { actionFor, comboFrom, globalMap, keyboardCode, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
+import { reservedSystemShortcut, actionFor, comboFrom, globalMap, keyboardCode, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
 import { clips } from './clips/session.svelte'
 
 export { comboFrom, comboLabel, HOTKEY_ACTIONS, isLocalAction, isOutsideAction, windowOnly, type HotkeyAction, type HotkeyScope } from './hotkeys-core'
@@ -25,7 +26,14 @@ const VOLUME_STEP = 0.05
 
 /** Сочетания с поправкой на действия, которых не было в сохранённой карте (новые — по умолчанию). */
 export function effectiveMap(): Record<string, string> {
-  return { ...DEFAULTS['hotkeys.map'], ...settings.get('hotkeys.map') }
+  const map = { ...DEFAULTS['hotkeys.map'], ...settings.get('hotkeys.map') }
+  // Старые назначения из Windows могут совпадать с выходом, блокировкой и поиском macOS.
+  if (isMac) for (const [action, combo] of Object.entries(map)) {
+    if (!reservedSystemShortcut(combo)) continue
+    const fallback = DEFAULTS['hotkeys.map'][action] ?? ''
+    map[action] = Object.values(map).includes(fallback) || settings.get('hotkeys.quick') === fallback ? '' : fallback
+  }
+  return map
 }
 
 /** При вводе не отнимаем у редактора даже сочетания с модификаторами. */
@@ -49,8 +57,6 @@ class Hotkeys {
   suspended = $state(false)
   /** Что сейчас стоит по всей системе — внутри окна их не дублируем (Rust пришлёт сам). */
   private global = $state<Record<string, string>>({})
-  /** Громкость до «Без звука» — второе нажатие её возвращает. */
-  private unmuted: number | null = null
   /** Клавиша, нажатие которой стало командой: её отпускание не должно «нажать» кнопку в фокусе (пробел, Enter). */
   private eatUp: string | null = null
   private started = false
@@ -137,7 +143,7 @@ class Hotkeys {
       case 'volume_down':
         return player.setVolume(player.volume - VOLUME_STEP)
       case 'mute':
-        return this.toggleMute()
+        return player.toggleMute()
       case 'shuffle':
         return player.toggleShuffle()
       case 'repeat':
@@ -158,13 +164,6 @@ class Hotkeys {
       case 'overlay':
         return void mini.overlay()
     }
-  }
-
-  private toggleMute() {
-    if (player.volume > 0) {
-      this.unmuted = player.volume
-      player.setVolume(0)
-    } else player.setVolume(this.unmuted ?? 0.5)
   }
 
   private focusSearch() {

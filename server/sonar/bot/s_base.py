@@ -10,7 +10,7 @@ from .ui import Btn, Screen, code, quote   # noqa: F401  (Screen, code, e — д
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
 DAYS = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"]
 PERIODS = {"day": ("День", 1), "week": ("Неделя", 7), "month": ("Месяц", 30), "half": ("Полгода", 182), "year": ("Год", 365)}
-PLATFORMS = {"windows": "Windows", "ios": "iOS", "android": "Android"}
+PLATFORMS = {"windows": "Windows", "macos": "macOS", "ios": "iOS", "android": "Android"}
 
 
 def back(cb: str) -> Btn:
@@ -27,4 +27,5 @@ def notice(s: Settings | None) -> str:
     return "\n" + quote(h(s.bot_notice)) if s and s.bot_notice.strip() else ""
 
 
-BUILD_PLATFORMS = {"windows": ("Windows", "logo_windows"), "ios": ("iPhone", "logo_apple"), "android": ("Android", "logo_android")}
+BUILD_PLATFORMS = {"windows": ("Windows", "logo_windows"), "ios": ("iPhone", "logo_apple"), "android": ("Android", "logo_android"),
+                   "macos": ("macOS", "logo_apple")}

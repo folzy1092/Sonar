@@ -17,7 +17,7 @@ export default {
   "Своя волна под настроение. Дизлайк подсказывает ей, что тебе не подходит.": "Deine eigene Welle für deine Stimmung. Ein Dislike sagt ihr, was nicht zu dir passt.",
   "Свои списки из разных сервисов. Плейлисты сервисов можно перенести к себе.": "Deine eigenen Listen aus verschiedenen Diensten. Playlists der Dienste kannst du zu dir übernehmen.",
   "Тексты песен, свой звук для каждого трека и очередь.": "Songtexte, ein eigener Sound für jeden Titel und die Warteschlange.",
-  "Качество звука, переходы между треками, тема под обложку и сведение.": "Klangqualität, Übergänge zwischen Titeln, Thema nach Cover und Mixing.",
+  "Переходы между треками, тема под обложку и сведение.": "Übergänge zwischen Titeln, Thema nach Cover und Mixing.",
   "iPhone и ПК видят одно и то же, а телефон работает пультом для ПК.": "iPhone und PC sehen dasselbe, und das Handy dient als Fernbedienung für den PC.",
   "Пропустить": "Überspringen",
   "{n} из {total}": "{n} von {total}",

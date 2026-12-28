@@ -1,5 +1,6 @@
-//! Проверка подписанных метаданных и файла обновления Windows. Сетевой код передаёт сюда
+//! Проверка подписанных метаданных и файла обновления настольного клиента. Сетевой код передаёт сюда
 //! ровно тот ответ, который получил без перенаправлений от сервера Sonar.
+use crate::desktop::{CURRENT, Desktop};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -170,17 +171,17 @@ impl Trust {
   pub(crate) fn verify(
     &self, feed: &SignedFeed, account_id: Option<&str>, channel: &str, installed: &str, now_ms: u64,
   ) -> Result<VerifiedUpdate, Error> {
-    let audience = expected_audience(account_id, channel, installed);
-    self.verify_for(feed, &audience, channel, now_ms, DOWNLOAD_ROOT)
+    let audience = expected_audience(CURRENT, account_id, channel, installed);
+    self.verify_for(CURRENT, feed, &audience, channel, now_ms, DOWNLOAD_ROOT)
   }
 
   fn verify_for(
-    &self, feed: &SignedFeed, audience: &str, channel: &str, now_ms: u64, root: &str,
+    &self, desktop: Desktop, feed: &SignedFeed, audience: &str, channel: &str, now_ms: u64, root: &str,
   ) -> Result<VerifiedUpdate, Error> {
     let artifact: Artifact = verify_jws(&feed.artifact, ARTIFACT_TYPE, &self.ci_keys)?;
     let decision: Decision = verify_jws(&feed.decision, DECISION_TYPE, &self.decision_keys)?;
-    if artifact.platform != "windows"
-      || decision.platform != "windows"
+    if artifact.platform != desktop.platform
+      || decision.platform != desktop.platform
       || artifact.id != decision.artifact_id
       || artifact.sha256 != decision.sha256
       || !is_lower_hex_digest(&artifact.sha256)
@@ -193,10 +194,10 @@ impl Trust {
     {
       return Err(Error::Metadata);
     }
-    let version = artifact.id.strip_prefix("windows-v")
+    let version = artifact.id.strip_prefix(desktop.tag)
       .filter(|value| value.len() <= 80)
       .and_then(|value| Version::parse(value).ok()).ok_or(Error::Metadata)?;
-    let url = download_url(&decision.url, &artifact.id, &decision.channel, root)?;
+    let url = download_url(desktop, &decision.url, &artifact.id, &decision.channel, root)?;
     let pinned = decision.mode == Mode::Pinned;
 
     // Временные параметры ссылки и срок могут обновиться при той же ревизии.
@@ -255,7 +256,7 @@ fn channel_rank(channel: &str) -> Option<u8> {
   }
 }
 
-fn download_url(value: &str, artifact_id: &str, decision_channel: &str, root: &str) -> Result<Url, Error> {
+fn download_url(desktop: Desktop, value: &str, artifact_id: &str, decision_channel: &str, root: &str) -> Result<Url, Error> {
   let path = value.strip_prefix(root).ok_or(Error::Metadata)?
     .split('?').next().ok_or(Error::Metadata)?;
   let (file_channel, name) = path.split_once('/').ok_or(Error::Metadata)?;
@@ -263,7 +264,7 @@ fn download_url(value: &str, artifact_id: &str, decision_channel: &str, root: &s
   let rank = channel_rank(file_channel).ok_or(Error::Metadata)?;
   let max_rank = channel_rank(decision_channel).ok_or(Error::Metadata)?;
   if rank > max_rank
-    || file != "Sonar-setup.exe"
+    || file != desktop.package
     || tag.replace("%2B", "+") != artifact_id
     || value.bytes().any(|byte| byte.is_ascii_control() || byte == b' ')
   {
@@ -276,7 +277,7 @@ fn download_url(value: &str, artifact_id: &str, decision_channel: &str, root: &s
   Ok(url)
 }
 
-fn expected_audience(account_id: Option<&str>, channel: &str, installed: &str) -> String {
+fn expected_audience(desktop: Desktop, account_id: Option<&str>, channel: &str, installed: &str) -> String {
   let mut digest = Sha256::new();
   digest.update(b"sonar-update-v1\0");
   if let Some(id) = account_id {
@@ -285,7 +286,9 @@ fn expected_audience(account_id: Option<&str>, channel: &str, installed: &str) -
   } else {
     digest.update(b"guest");
   }
-  digest.update(b"\0windows\0");
+  digest.update(b"\0");
+  digest.update(desktop.platform.as_bytes());
+  digest.update(b"\0");
   digest.update(channel.as_bytes());
   digest.update(b"\0");
   digest.update(installed.as_bytes());
@@ -311,7 +314,7 @@ impl VerifiedUpdate {
   pub(crate) fn check_context(
     &self, account_id: Option<&str>, channel: &str, installed: &str, now_ms: u64,
   ) -> Result<(), Error> {
-    self.check_scope(&expected_audience(account_id, channel, installed), channel, now_ms)
+    self.check_scope(&expected_audience(CURRENT, account_id, channel, installed), channel, now_ms)
   }
 
   fn check_scope(&self, audience: &str, channel: &str, now_ms: u64) -> Result<(), Error> {
@@ -388,6 +391,7 @@ impl VerifiedUpdate {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::desktop::{MACOS, WINDOWS};
 
   #[derive(Deserialize)]
   struct Vectors {
@@ -442,7 +446,7 @@ mod tests {
     let root = format!("{}/downloads/", vectors.origin);
     for case in vectors.cases.iter().filter(|case| case.expected_platform == "windows") {
       let verified = trust.verify_for(
-        &feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root,
+        WINDOWS, &feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root,
       );
       assert_eq!(verified.is_ok(), case.valid, "{}", case.name);
       if let Ok(verified) = verified {
@@ -455,11 +459,34 @@ mod tests {
     }
   }
 
+  #[test]
+  fn signed_macos_package_is_bound_to_the_right_platform_and_file() {
+    // Проверочные данные получены из серверного update_signing на одноразовых тестовых ключах.
+    let sample: Value = serde_json::from_str(include_str!("../../../updates/macos-signing-vector.json")).unwrap();
+    let trust = Trust::new(sample["ci"].as_str().unwrap(), sample["server"].as_str().unwrap()).unwrap();
+    let mut feed: SignedFeed = serde_json::from_value(sample["feed"].clone()).unwrap();
+    let scope = expected_audience(MACOS, None, "release", "1.2.0+41");
+    let verify = |platform, f: &SignedFeed| trust.verify_for(platform, f, &scope, "release", 3000, DOWNLOAD_ROOT);
+    let policy = verify(MACOS, &feed).unwrap();
+    assert_eq!(policy.version.to_string(), "1.2.0+42");
+    assert_eq!(policy.url.path(), "/downloads/release/macos-v1.2.0+42/Sonar.app.tar.gz");
+    assert!(verify(WINDOWS, &feed).is_err());
+    assert!(policy.verify_bytes(b"Mac universal fixture").is_ok());
+    assert!(policy.verify_bytes(b"Mac universal changed").is_err());
+    assert!(trust.verify_for(MACOS, &feed, &scope, "release", 5000, DOWNLOAD_ROOT).is_err());
+    feed.signature.clear();
+    assert!(verify(MACOS, &feed).is_err());
+    let (windows_trust, vectors) = windows_vectors();
+    let case = &vectors.cases[0];
+    assert!(windows_trust.verify_for(MACOS, &self::feed(case), &case.expected_audience, &case.expected_channel,
+                                     vectors.now_ms, &format!("{}/downloads/", vectors.origin)).is_err());
+  }
+
   fn verified_windows_case() -> VerifiedUpdate {
     let (trust, vectors) = windows_vectors();
     let case = &vectors.cases[0];
     let root = format!("{}/downloads/", vectors.origin);
-    trust.verify_for(&feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root).unwrap()
+    trust.verify_for(WINDOWS, &feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root).unwrap()
   }
 
   #[test]
@@ -512,7 +539,7 @@ mod tests {
     let case = &vectors.cases[0];
     let root = format!("{}/downloads/", vectors.origin);
     let mut verified = trust.verify_for(
-      &feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root,
+      WINDOWS, &feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root,
     ).unwrap();
     let mut random = [0; 16];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).unwrap();
@@ -525,7 +552,7 @@ mod tests {
     verified.accept_revision(&path).unwrap();
     verified.revision -= 1;
     assert_eq!(verified.accept_revision(&path), Err(Error::Revision));
-    verified.audience = expected_audience(Some("another-account"), "beta", "1.0.0");
+    verified.audience = expected_audience(WINDOWS, Some("another-account"), "beta", "1.0.0");
     verified.accept_revision(&path).unwrap();
     std::fs::remove_file(path).unwrap();
   }
@@ -534,7 +561,7 @@ mod tests {
   fn download_checks_origin_exact_path_and_channel() {
     let id = "windows-v1.2.3+4";
     let path = "https://try-sonar.ru/downloads/release/windows-v1.2.3%2B4/Sonar-setup.exe";
-    assert!(download_url(path, id, "beta", DOWNLOAD_ROOT).is_ok());
+    assert!(download_url(WINDOWS, path, id, "beta", DOWNLOAD_ROOT).is_ok());
     for bad in [
       path.replace("https:", "http:"),
       path.replace("try-sonar.ru", "try-sonar.ru.example.test"),
@@ -544,17 +571,18 @@ mod tests {
       format!("{path}#skip"),
       format!("{path}?unexpected=1"),
     ] {
-      assert_eq!(download_url(&bad, id, "beta", DOWNLOAD_ROOT), Err(Error::Metadata), "{bad}");
+      assert_eq!(download_url(WINDOWS, &bad, id, "beta", DOWNLOAD_ROOT), Err(Error::Metadata), "{bad}");
     }
   }
 
   #[test]
   fn account_and_channel_are_part_of_audience() {
-    let scope = expected_audience(Some("a"), "beta", "1.2.3+4");
+    let scope = expected_audience(WINDOWS, Some("a"), "beta", "1.2.3+4");
     assert_eq!(scope, "09ec3b0bdb0df917857e6205a39b5e3b4ea1d63e498c84500a3cc6c495615057");
-    assert_ne!(scope, expected_audience(None, "beta", "1.2.3+4"));
-    assert_ne!(scope, expected_audience(Some("b"), "beta", "1.2.3+4"));
-    assert_ne!(scope, expected_audience(Some("a"), "release", "1.2.3+4"));
-    assert_ne!(scope, expected_audience(Some("a"), "beta", "1.2.3+3"));
+    assert_ne!(scope, expected_audience(MACOS, Some("a"), "beta", "1.2.3+4"));
+    assert_ne!(scope, expected_audience(WINDOWS, None, "beta", "1.2.3+4"));
+    assert_ne!(scope, expected_audience(WINDOWS, Some("b"), "beta", "1.2.3+4"));
+    assert_ne!(scope, expected_audience(WINDOWS, Some("a"), "release", "1.2.3+4"));
+    assert_ne!(scope, expected_audience(WINDOWS, Some("a"), "beta", "1.2.3+3"));
   }
 }

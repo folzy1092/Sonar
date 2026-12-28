@@ -53,7 +53,7 @@ export interface KeyMatchOpts {
   /** Сдвиг тона A и B от связанной скорости, полутонов (12·log2(rate); 0 — тон сохраняется). */
   driftA?: number
   driftB?: number
-  /** `audio.blend_key`: можно сдвигать тон B. */
+  /** Можно сдвигать тон B. */
   allowShift: boolean
 }
 

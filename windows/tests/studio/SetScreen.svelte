@@ -19,12 +19,7 @@
   for (const [key, value] of Object.entries(style.axes)) settings.mirror('appearance.' + key, value)
   settings.mirror('appearance.mode', q.get('mode') || 'dark')
   theme.init()
-  settings.mirror('audio.blend_timing', 'auto')
   settings.mirror('audio.blend_type', 'auto')
-  settings.mirror('audio.blend_length', 10)
-  settings.mirror('audio.blend_cut', 16)
-  settings.mirror('audio.blend_tempo', 8)
-  settings.mirror('audio.blend_key', true)
   settings.mirror('audio.crossfade', 6)
   account.checked = true
   account.server = 'https://example.invalid'
@@ -52,12 +47,11 @@
     pair: [player.blend.current?.from.item_id, player.blend.current?.to.item_id],
     tracks: player.tracks.map(track => track.item_id),
   })
-  const levels = [65,10,80,35,50,25,90,0,60,15,95,40,55,20,100,5,70,30]
   function profile(ref) {
     const n = 90
     const fill = v => Array(n).fill(v)
     return {version:2,ref,durationMs:180000,startMs:0,endMs:180000,bpm:120,bpmConf:.9,beatMs:500,
-      firstBeatMs:0,downbeat:0,gridStable:true,key:0,keyConf:.8,loudness:q.has('energy') ? -18 + .12 * levels[(Number(ref.slice(3))-1) % levels.length] : -10,
+      firstBeatMs:0,downbeat:0,gridStable:true,key:0,keyConf:.8,loudness:-10,
       bars:{energy:fill(.5),low:fill(.5),mid:fill(.3),onsets:fill(.5),kicks:fill(0x1111)},
       phrases:['intro','body','build','drop','body','outro'].map((kind,i)=>({bar:i*16,kind}))}
   }
@@ -111,7 +105,7 @@
   }
   const noop = () => {}
   window.audit = {
-    calls, setBuilder, tracks, snapshot, levels, absent,
+    calls, setBuilder, tracks, snapshot, absent,
     release: () => held.splice(0).forEach(f=>f()),
     account: () => accountScopeChanged(true),
   }

@@ -24,7 +24,7 @@ with sync_playwright() as pw:
         page.goto(base+"/tests/studio/set.html?"+params, wait_until="domcontentloaded")
         trigger.click()
         dialog.wait_for()
-        if 'wait' not in params:
+        if not any(k in params for k in ('wait','delay','unknown','error','huge')):
             dialog.locator("li").first.wait_for()
 
     def shot(name):
@@ -45,21 +45,21 @@ with sync_playwright() as pw:
         refs = [row['ref'] for row in timed['rows']]
         assert len(refs) == len(set(refs)) == dialog.locator("li").count()
         assert timed['remainingMs'] >= 0
-        assert timed['durationMs'] + timed['remainingMs'] == [0,20,45,90][index]*60000
+        assert timed['durationMs'] + timed['remainingMs'] == [20,45,90][index]*60000
         assert abs(timed['durationMs'] + timed['skippedMs'] + timed['overlapMs'] - timed['tempoMs'] - timed['dryMs']) < .1
         assert page.evaluate('audit.calls.writes.filter(([k])=>k.startsWith("audio."))') == []
         assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
-        print('target', [0,20,45,90][index], 'tracks', len(refs), dialog.locator('.time').inner_text().replace('\n', ' | '))
+        print('target', [20,45,90][index], 'tracks', len(refs), dialog.locator('.time').inner_text().replace('\n', ' | '))
         return timed
 
     load()
-    assert shot('all') == 48
-    timed = target(1)
+    assert options.count() == 3 and shot('default') == 16
+    timed = target(0)
     assert timed['durationMs'] == 1140000 and timed['skippedMs'] == 24000
     assert timed['nextMs'] == 1300000 and timed['overlapMs'] == 96000
     assert 'Ещё один трек даст 21:40, на 1:40 дольше цели.' in dialog.locator('.time').inner_text()
     assert shot('classic') == 7
-    timed = target(3)
+    timed = target(2)
     assert shot('ninety') == 33
     assert timed['durationMs'] == 5300000
     ordered = [row['ref'] for row in timed['rows']]
@@ -69,7 +69,7 @@ with sync_playwright() as pw:
     assert page.evaluate('audit.calls.plays') == []
     print('ordered playlist reached createPlaylist')
     load('theme=sonar&mode=light')
-    timed = target(2)
+    timed = target(1)
     assert timed['nextMs'] == 2740000 and timed['durationMs'] == 2580000
     assert shot('sonar') == 16
     ordered = [row['ref'] for row in timed['rows']]
@@ -82,7 +82,7 @@ with sync_playwright() as pw:
     else:
         print('play unavailable under current local access rules')
     load('own&none&n=10')
-    assert target(1)['durationMs'] == 1134000
+    assert target(0)['durationMs'] == 1134000
     page.evaluate('''async () => {
         const {api}=await import('/src/lib/api.ts')
         api.trackSound=async()=>({rate:.5, linked:false, pitch:0, reverb:0, eq:null})
@@ -99,27 +99,25 @@ with sync_playwright() as pw:
         assert page.evaluate('audit.calls.plays') == [['sc:'+str(i) for i in range(1,6)]]
         print('changed speed confirmed separately before playback')
     load('rate=1.25&own&none&n=2000')
-    timed = target(1)
+    timed = target(0)
     assert page.evaluate('audit.calls.requests') == 100
     assert page.evaluate('audit.setBuilder.cut') == 1900
     assert timed['durationMs'] == 1194000 and timed['fallbacks'] == 8
     assert shot('uncached') == 9
     assert page.evaluate('audit.calls.reads') == 1
-    target(2)
+    target(1)
     assert page.evaluate('audit.calls.reads') == 1
-    options.first.click()
-    assert dialog.locator("li").count() == 100
     print('2000 rows, 100 analysis requests, one saved speed read across two lengths')
     load('rate=1.25&once&none&n=2')
-    assert target(1)['durationMs'] == 318000
+    assert target(0)['durationMs'] == 318000
     load('wait&n=6')
-    options.nth(1).click()
+    options.nth(0).click()
     assert play.is_disabled() and save.is_disabled()
     page.evaluate('audit.release()')
     dialog.locator('.time').wait_for()
     load('own&delay')
-    options.nth(1).click()
-    options.nth(3).click()
+    options.nth(0).click()
+    options.nth(2).click()
     page.evaluate('audit.release()')
     dialog.locator('.time').wait_for()
     assert page.evaluate('audit.setBuilder.minutes') == 90
@@ -132,7 +130,7 @@ with sync_playwright() as pw:
     print('late profile after target or session change ignored')
     for mode in ['unknown', 'error', 'huge']:
         load(mode)
-        options.nth(1).click()
+        options.nth(0).click()
         dialog.get_by_role('status').wait_for()
         assert play.is_disabled() and save.is_disabled()
         assert shot(mode) == 0
@@ -142,7 +140,7 @@ with sync_playwright() as pw:
         load('lang='+lang+'&n=26&theme='+('sonar' if i%2 else 'classic'))
         if lang == 'de':
             page.evaluate("document.documentElement.style.setProperty('--fs', '1.25')")
-        target(2)
+        target(1)
         assert 'Кривая' not in dialog.inner_text()
         assert all(b.evaluate('el=>el.scrollWidth<=el.clientWidth+1') for b in dialog.locator('button').all())
         assert play.evaluate('el => el.getBoundingClientRect().bottom <= window.innerHeight')

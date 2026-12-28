@@ -396,7 +396,15 @@ pub fn downloads_clear(app: AppHandle) {
 #[tauri::command]
 pub fn downloads_reveal() -> Res<()> {
   let dir = track_cache::pinned_dir().ok_or("папки скачанного нет")?;
+  #[cfg(windows)]
   std::process::Command::new("explorer").arg(dir).spawn().map_err(err)?;
+  #[cfg(target_os = "macos")]
+  {
+    std::fs::create_dir_all(dir).map_err(err)?;
+    crate::macos::system::open(dir.as_os_str(), false).map_err(err)?;
+  }
+  #[cfg(not(any(windows, target_os = "macos")))]
+  return Err("Finder".into());
   Ok(())
 }
 
@@ -418,7 +426,10 @@ fn free_bytes(dir: &std::path::Path) -> Option<u64> {
   Some(free)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::macos::system::free_bytes;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn free_bytes(_dir: &std::path::Path) -> Option<u64> {
   None
 }

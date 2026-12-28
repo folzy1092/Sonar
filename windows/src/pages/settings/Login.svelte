@@ -271,7 +271,7 @@
                 <b>{d.name}{#if d.current}<em>{t('это устройство')}</em>{/if}</b>
               {/if}
               <small>
-                {[d.os, d.app_version ? `Sonar ${d.platform === 'windows' ? stripBuild(d.app_version) : d.app_version}` : null].filter(Boolean).join(' · ')}
+                {[d.os, d.app_version ? `Sonar ${d.platform === 'windows' || d.platform === 'macos' ? stripBuild(d.app_version) : d.app_version}` : null].filter(Boolean).join(' · ')}
                 · {t('вход {date}', { date: day(d.created_at) })}
               </small>
             </span>

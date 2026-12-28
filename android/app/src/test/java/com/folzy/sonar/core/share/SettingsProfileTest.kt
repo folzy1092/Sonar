@@ -9,6 +9,17 @@ class SettingsProfileTest {
     private val raw = "v1.android.mode=focus~discovery=low~language=en~genre=rap~pitchLinked=off"
     private val expected = mapOf("mode" to "focus", "discovery" to "low", "language" to "en", "genre" to "rap", "pitchLinked" to "off")
 
+    @Test fun retiredAudioValuesDoNotDiscardTheOtherPreferences() {
+        val raw = """["sonarprefs",2,"android",[["audio.quality","low"],["audio.blend_length",16],["audio.blend_type","filter"],["audio.crossfade",8]]]"""
+        val expected = mapOf("audio.blend_type" to "filter", "audio.crossfade" to 8)
+        assertEquals(expected, SettingsFileV2.decode(raw))
+        assertEquals(expected, SettingsFileV2.decode(SettingsFileV2.encode(expected)))
+        for (key in SettingsFileV2.retiredAudioKeys) {
+            assertFalse(key in SettingsFileV2.defaults)
+            assertFalse(com.folzy.sonar.core.sync.SyncPolicy.settingSyncs(key))
+        }
+    }
+
     @Test fun siteToAppFileAndPartial() {
         assertEquals(raw, SettingsProfile.encode(expected))
         assertEquals(expected, SettingsProfile.fromLink(SettingsProfile.SCHEME + raw))

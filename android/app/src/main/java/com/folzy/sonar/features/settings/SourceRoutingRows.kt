@@ -28,19 +28,20 @@ internal fun SourceRoutingRows() {
     var via by remember(prefs) { mutableStateOf(prefs.getBoolean("audio.sc_via_yandex", false)) }
     var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(FallbackPlan.ENABLED_KEY, true)) }
     var order by remember(prefs) { mutableStateOf(FallbackPlan.order(prefs.getString(FallbackPlan.ORDER_KEY, null))) }
-    SettingsSection(t("Резервный сервис"), footer = t("Яндекс Музыка ищется, только если подключена.")) {
+    SettingsSection(title = null, footer = t("Если тот же трек есть на Яндексе (исполнитель, название и длительность совпадают), играть его оттуда, в качестве выше. Иначе SoundCloud.")) {
         ToggleRow(R.drawable.ic_soundcloud, t("SoundCloud в качестве Яндекса"), null, via, onChange = {
             via = it
             prefs.edit().putBoolean("audio.sc_via_yandex", it).apply()
-            app.refreshSourceQuality()
+            app.refreshSourceRouting()
         })
-        RowDivider()
+    }
+    SettingsSection(t("Резервный сервис"), footer = t("Яндекс Музыка ищется, только если подключена.")) {
         ToggleRow(R.drawable.ic_transfer, t("Резервный сервис"),
             t("Трек недоступен, есть только отрывок или нужна подписка. Sonar найдёт его в другом сервисе (исполнитель, название и длительность совпадают) и скажет, откуда играет."),
             enabled, onChange = {
                 enabled = it
                 prefs.edit().putBoolean(FallbackPlan.ENABLED_KEY, it).apply()
-                app.refreshSourceQuality()
+                app.refreshSourceRouting()
             })
         InfoRow(R.drawable.ic_list_check, t("Порядок резервных сервисов"), null)
         order.forEachIndexed { index, id ->
@@ -52,7 +53,7 @@ internal fun SourceRoutingRows() {
                     IconButton(enabled = available, onClick = {
                         order = FallbackPlan.moved(order, index, by)
                         prefs.edit().putString(FallbackPlan.ORDER_KEY, FallbackPlan.encode(order)).apply()
-                        app.refreshSourceQuality()
+                        app.refreshSourceRouting()
                     }) {
                         Icon(painterResource(if (by < 0) R.drawable.ic_arrow_up else R.drawable.ic_arrow_down),
                             name + " · " + t(if (by < 0) "Выше" else "Ниже"), Modifier.size(20.dp),

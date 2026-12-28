@@ -12,17 +12,22 @@ test('the actual iPhone profile and Android directory expose identical groups an
   const indexed = new Map();
   for (const [,id,group] of android.matchAll(/^    (\w+)\("([^"]+)",/gm)) {
     if (!indexed.has(group)) indexed.set(group, []);
-    if (id !== 'Spotify') indexed.get(group).push(id === 'Mini' ? 'miniplayer' : id.toLowerCase());
+    indexed.get(group).push(id === 'Mini' ? 'miniplayer' : id.toLowerCase());
   }
   assert.deepEqual([...indexed], sections);
 });
 test('settings directory never eagerly initializes audio, credentials or integration actions', () => {
   const settings = file(mobile+'features/settings/SettingsScreen.kt');
   const rootOnly = settings.split('private fun DirectoryRow')[0];
-  for (const name of ['SoundSection()', 'TransitionSection()', 'IntegrationKeySection(', 'ServicesScreen(', 'QualitySettings()']) {
+  for (const name of ['SoundSection()', 'TransitionSection()', 'IntegrationKeySection(', 'ServicesScreen(', 'SourceRoutingRows()']) {
     assert.ok(!rootOnly.includes(name), name);
   }
-  assert.match(settings,/SettingsEntry\.Audio -> \{[\s\S]*?QualitySettings\(\)[\s\S]*?TransitionSection\(\)/);
+  assert.match(settings,/SettingsEntry\.Audio -> audioRows\(\)/);
+  assert.match(settings,/fun LazyListScope\.audioRows\(\) \{[\s\S]*?SourceRoutingRows\(\)[\s\S]*?TransitionSection\(\)[\s\S]*?SoundSection\(\)/);
+  assert.doesNotMatch(settings,/QualitySettings\(/);
+  const blend = file(mobile+'features/player/blend/BlendSheet.kt');
+  assert.match(blend,/SettingsList\(.*\{ audioRows\(\) \}/);
+  assert.doesNotMatch(blend,/BlendToggle\(|OptionsCard\(|setType\(/);
   assert.match(settings,/SettingsEntry\.Queue -> \{[\s\S]*?QueueOfflineWaveSection\(\)/);
 });
 test('native Android screens stay reachable separately and global services link is preserved',()=>{

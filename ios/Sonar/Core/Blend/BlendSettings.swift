@@ -19,17 +19,6 @@ struct BlendSettings: Hashable, Sendable {
     static let defaults = BlendSettings(type: .auto, lengthSec: 10, cutSec: 16, tempoTolPct: 8, keyShift: true)
 }
 
-/// Сырые значения ключей `audio.blend_type|length|cut|tempo|key` — что лежит в настройках, может быть старым или битым.
-struct BlendKeys {
-    var type: Any?
-    var length: Any?
-    var cut: Any?
-    var tempo: Any?
-    var key: Any?
-    var timing: Any? = nil
-    var startBefore: Any? = nil
-}
-
 /// «Переход между треками».
 enum TransitionMode: String, Sendable, CaseIterable {
     case normal, crossfade, blend
@@ -38,23 +27,13 @@ enum TransitionMode: String, Sendable, CaseIterable {
 enum BlendPrefs {
     static let types = BlendType.allCases
     static let lengths: [Double] = [6, 10, 16]
-    static let cutMaxSec = 45.0
-    /// Отметка на ползунке «Можно срезать».
-    static let cutRecommendedSec = 16.0
-    static let tempoTolMaxPct = 12.0
     /// Кроссфейд, который включается выбором «Кроссфейд», если длины ещё нет, с.
     static let crossfadeDefaultSec = 6.0
 
-    static func blendSettings(_ k: BlendKeys) -> BlendSettings {
-        let type = (k.type as? String).flatMap(BlendType.init(rawValue:)) ?? .auto
-        return BlendSettings(
-            type: type,
-            lengthSec: nearestLength(number(k.length) ?? 10),
-            cutSec: BlendMath.clamp(BlendMath.jsRound(number(k.cut) ?? cutRecommendedSec), 0, cutMaxSec),
-            tempoTolPct: BlendMath.clamp(BlendMath.jsRound(number(k.tempo) ?? 8), 0, tempoTolMaxPct),
-            keyShift: !isExplicitFalse(k.key),
-            timing: (k.timing as? String) == "startBefore" ? .startBefore(seconds: BlendMath.clamp((number(k.startBefore) ?? 16).rounded(), 1, cutMaxSec)) : ((k.timing as? String) == "cutLimit" ? .cutLimit : .auto)
-        )
+    static func blendSettings(type: String) -> BlendSettings {
+        var settings = BlendSettings.defaults
+        settings.type = BlendType(rawValue: type) ?? .auto
+        return settings
     }
 
     static func transitionMode(blend: Bool, crossfadeSec: Double) -> TransitionMode {
@@ -69,27 +48,5 @@ enum BlendPrefs {
         case .crossfade: return (false, crossfadeSec > 0 ? crossfadeSec : crossfadeDefaultSec)
         case .normal: return (false, 0)
         }
-    }
-
-    /// Ближайшая из трёх длин.
-    private static func nearestLength(_ sec: Double) -> Double {
-        lengths.reduce(10) { best, l in abs(l - sec) < abs(best - sec) ? l : best }
-    }
-
-    /// Конечное число, но не логическое (`true` в NSNumber — тоже число, а на ПК `typeof true !== 'number'`).
-    private static func number(_ v: Any?) -> Double? {
-        guard let n = v as? NSNumber, !isBool(n) else { return nil }
-        let d = n.doubleValue
-        return d.isFinite ? d : nil
-    }
-
-    /// Только явное `false` выключает: на ПК `key !== false`.
-    private static func isExplicitFalse(_ v: Any?) -> Bool {
-        guard let n = v as? NSNumber, isBool(n) else { return false }
-        return !n.boolValue
-    }
-
-    private static func isBool(_ n: NSNumber) -> Bool {
-        CFGetTypeID(n) == CFBooleanGetTypeID()
     }
 }

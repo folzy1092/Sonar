@@ -13,10 +13,7 @@ import java.net.URI
 // `windows/src-tauri/src/blend.rs`; менять во всех местах. Готовый анализ — JSON по треку в `filesDir/blend/analysis/`
 // (формат — `BlendAnalysis.toJson` / `fromJson`, тот же, что на ПК и iPhone).
 
-/**
- * Почему анализа нет. Текст исключения — имя случая как на iPhone: `BlendAnalyzeQueue.failure` хранит его, а
- * `BlendView.failureText` по нему выбирает подпись.
- */
+/** Причина сбоя анализа для журнала. */
 enum class BlendAnalysisError(val raw: String) {
     NO_TRACK(BlendAnalyzeQueue.NO_TRACK_FAILURE),
     HLS("hls"),

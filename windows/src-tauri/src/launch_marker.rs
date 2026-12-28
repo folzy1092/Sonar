@@ -6,6 +6,7 @@
 //! Исход пишется только если маркер принадлежит этому запуску (`begin` вызван) и исхода ещё нет: повторный
 //! `clean` не затирает `crash`, паника до `begin` не пачкает маркер прошлого запуска.
 
+use crate::desktop::PLATFORM;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,7 @@ use std::thread::ThreadId;
 
 const FILE: &str = "launch.json";
 const FILE_TMP: &str = "launch.json.tmp";
-/// Платформа в отпечатке и категория Rust-паники по API.md §5ж.
-const PLATFORM: &str = "windows";
+/// Категория Rust-паники по API.md §5ж.
 const CATEGORY_PANIC: &str = "managed";
 /// Допуск часов у `observation_started_at`: интерфейс шлёт «сейчас», но не из далёкого прошлого и не из будущего.
 const START_PAST_MS: i64 = 24 * 3600 * 1000;
@@ -219,8 +219,12 @@ fn current_os_major() -> u32 {
   os_major(v.major, v.build)
 }
 
-/// Не Windows — только тесты и проверочные сборки: версии ОС для контракта нет.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn current_os_major() -> u32 {
+  crate::macos::system::os_major()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn current_os_major() -> u32 {
   0
 }
@@ -403,10 +407,10 @@ mod tests {
   fn fingerprint_is_sha256_hex_of_contract_string() {
     let f = fingerprint("managed", "panic", &["src/player/queue.rs".to_string()]);
     assert!(is_sha256_hex(&f));
-    let expected = format!("{:x}", Sha256::digest(b"v1|windows|managed|panic|src/player/queue.rs"));
+    let expected = format!("{:x}", Sha256::digest(format!("v1|{PLATFORM}|managed|panic|src/player/queue.rs")));
     assert_eq!(f, expected);
     // кадров нет — строка заканчивается на `|<type>|`
-    assert_eq!(fingerprint("managed", "panic", &[]), format!("{:x}", Sha256::digest(b"v1|windows|managed|panic|")));
+    assert_eq!(fingerprint("managed", "panic", &[]), format!("{:x}", Sha256::digest(format!("v1|{PLATFORM}|managed|panic|"))));
   }
 
   #[test]

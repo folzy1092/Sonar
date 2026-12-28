@@ -30,105 +30,41 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
-import com.folzy.sonar.SonarApp
-import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.settings.LinkRow
-import com.folzy.sonar.features.settings.RowDivider
 import com.folzy.sonar.features.settings.SettingsSection
-import com.folzy.sonar.features.settings.ToggleRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Профиль → Настройки → «Звук» → «Сведение» (docs/BLEND.md §10.2) — порт `ios/Sonar/Features/Settings/Player/
-// BlendSettingsCard.swift` ↔ ПК `pages/settings/BlendSettings.svelte`: вид, длина, «Можно срезать», допуск темпа, тональность
-// и отладочная панель для Dev. Значения — те же ключи `audio.blend_*`, что читает плеер (`BlendPrefsState`).
-// **Менять во всех местах.** Вид и длина выбираются в листе (`ChoiceSheet` iPhone).
-
 private const val CHECK_SIDE_DP = 22
 private const val ICON_SIDE_DP = 24
-
-private enum class Pick { Kind, Length }
 
 @Composable
 internal fun BlendSettingsCard() {
     val (prefs, editor) = rememberBlendPrefs()
     val current = prefs.settings
-    var pick by remember { mutableStateOf<Pick?>(null) }
-    val isDev = SonarDeep.mineReal(SonarApp.account.user).tier == SonarDeep.Tier.Dev
+    var pickingKind by remember { mutableStateOf(false) }
 
     SettingsSection(title = t("Сведение")) {
         LinkRow(
             icon = BlendScreensLogic.kindIcon(current.type),
             title = t("Вид сведения"),
             value = BlendScreensLogic.kindName(current.type),
-            onClick = { pick = Pick.Kind },
+            onClick = { pickingKind = true },
         )
         Hint(BlendScreensLogic.kindAbout(current.type))
-        RowDivider()
-        LinkRow(
-            icon = R.drawable.ic_clock,
-            title = t("Длина сведения"),
-            value = BlendScreensLogic.lengthName(current.lengthSec),
-            onClick = { pick = Pick.Length },
-        )
-        Hint(t("Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам"))
-        RowDivider()
-        BlendSliderRow(
-            title = t("Можно срезать"),
-            hint = t("Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16"),
-            value = current.cutSec.toInt(),
-            range = 0..BlendPrefs.CUT_MAX_SEC.toInt(),
-            shown = t("{n} с", mapOf("n" to current.cutSec.toInt().toString())),
-            onChange = editor::setCut,
-        )
-        RowDivider()
-        BlendSliderRow(
-            title = t("Допуск темпа"),
-            hint = t("Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита"),
-            value = current.tempoTolPct.toInt(),
-            range = 0..BlendPrefs.TEMPO_TOL_MAX_PCT.toInt(),
-            shown = "${current.tempoTolPct.toInt()} %",
-            onChange = editor::setTempo,
-        )
-        RowDivider()
-        ToggleRow(
-            icon = R.drawable.ic_music,
-            title = t("Подгонять тональность"),
-            subtitle = t("Сдвигает тон следующего трека на время перехода, если тональности не дружат"),
-            checked = current.keyShift,
-            onChange = editor::setKeyShift,
-        )
-        if (isDev) {
-            RowDivider()
-            ToggleRow(
-                icon = R.drawable.ic_sliders,
-                title = t("Отладочная панель"),
-                subtitle = t("Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev"),
-                checked = prefs.debug,
-                onChange = editor::setDebug,
-            )
-        }
     }
-    when (pick) {
-        Pick.Kind -> ChoiceSheet(
+    if (pickingKind) {
+        ChoiceSheet(
             title = t("Вид сведения"),
             items = BlendPrefs.types.map { Choice(it.raw, BlendScreensLogic.kindIcon(it), BlendScreensLogic.kindName(it), BlendScreensLogic.kindAbout(it)) },
             selected = current.type.raw,
             onPick = editor::setType,
-            onDismiss = { pick = null },
+            onDismiss = { pickingKind = false },
         )
-        Pick.Length -> ChoiceSheet(
-            title = t("Длина сведения"),
-            items = BlendPrefs.lengths.map { Choice(it.toInt().toString(), R.drawable.ic_clock, BlendScreensLogic.lengthName(it), null) },
-            selected = current.lengthSec.toInt().toString(),
-            onPick = { editor.setLength(it.toIntOrNull() ?: BlendScreensLogic.DEFAULT_LENGTH_SEC) },
-            onDismiss = { pick = null },
-        )
-        null -> Unit
     }
 }
 
@@ -171,12 +107,12 @@ internal fun BlendSliderRow(title: String, hint: String?, value: Int, range: Int
     }
 }
 
-private class Choice(val id: String, @DrawableRes val icon: Int, val title: String, val subtitle: String?)
+internal class Choice(val id: String, @DrawableRes val icon: Int, val title: String, val subtitle: String?)
 
 /** Выбор из списка (`ChoiceSheet` iPhone): значок, название, пояснение, галочка у выбранного; выбор закрывает лист. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChoiceSheet(title: String, items: List<Choice>, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun ChoiceSheet(title: String, items: List<Choice>, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
         Column(Modifier.navigationBarsPadding().padding(bottom = Sp.s4)) {
             Text(

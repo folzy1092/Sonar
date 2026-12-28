@@ -237,9 +237,15 @@ fn place(app: &AppHandle, w: &WebviewWindow, layout: &Layout) {
     let (x, y, pw, ph) = crate::monitors::overlay_rect(m, layout.width, layout.height, &layout.anchor, MARGIN, layout.fullscreen);
     // сначала переезд (на мониторе с другим DPI Windows сама поменяет размер), потом размер, и ещё раз
     // место — у клеток справа и снизу оно зависит от размера
-    let _ = w.set_position(PhysicalPosition::new(x, y));
-    let _ = w.set_size(PhysicalSize::new(pw, ph));
-    let _ = w.set_position(PhysicalPosition::new(x, y));
+    if cfg!(target_os = "macos") {
+      // AppKit переводит физические координаты по старому экрану до завершения переезда.
+      let _ = w.set_position(LogicalPosition::new(x as f64 / m.scale, y as f64 / m.scale));
+      let _ = w.set_size(LogicalSize::new(pw as f64 / m.scale, ph as f64 / m.scale));
+    } else {
+      let _ = w.set_position(PhysicalPosition::new(x, y));
+      let _ = w.set_size(PhysicalSize::new(pw, ph));
+      let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
     return;
   }
   // Tauri не дал список мониторов — по-старому, у монитора главного окна
