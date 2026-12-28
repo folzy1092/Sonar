@@ -1,6 +1,5 @@
 export default {
   'Длина сета': 'Duración del set',
-  'Весь список': 'Toda la lista',
   'Не удалось узнать скорость треков. Выбери длительность ещё раз.': 'No se pudo leer la velocidad de las pistas. Vuelve a elegir la duración.',
   'Нет доступных треков с известной длительностью.': 'No hay pistas disponibles con duración conocida.',
   'Осталось {time}': 'Quedan {time}',

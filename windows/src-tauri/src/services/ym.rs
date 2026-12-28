@@ -5,7 +5,6 @@ use super::{Core, PlaylistPage};
 use crate::providers::registry::ServiceId;
 use crate::providers::{yandex, Album, AlbumPage, ArtistPage, ArtistTrack, SearchResults, ServicePlaylist, Source, Track};
 use anyhow::{anyhow, Result};
-use std::sync::atomic::Ordering;
 
 /// Все треки исполнителя для вкладки «Треки».
 const MAX: usize = 1000;
@@ -82,7 +81,7 @@ impl Provider for YmProvider<'_> {
   async fn stream(&self, id: &str, _fresh: bool) -> Result<Source> {
     let guard = self.core.ym.read().await;
     let s = guard.as_ref().ok_or_else(|| anyhow!("Яндекс Музыка не подключена"))?;
-    yandex::Yandex { http: &self.core.http(), creds: &s.creds }.stream(id, self.core.max_kbps.load(Ordering::Relaxed)).await
+    yandex::Yandex { http: &self.core.http(), creds: &s.creds }.stream(id).await
   }
 
   async fn playlists(&self) -> Result<Vec<ServicePlaylist>> {

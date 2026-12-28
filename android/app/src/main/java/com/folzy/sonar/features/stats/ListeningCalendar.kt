@@ -40,7 +40,7 @@ import com.folzy.sonar.core.history.ListeningReport
 import com.folzy.sonar.core.history.ListeningSample
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.core.library.PlaylistCompare
+import com.folzy.sonar.core.storage.FREE_PLAYLIST_ROWS
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.storage.PlaylistMath
 import com.folzy.sonar.features.library.LibrarySearchField
@@ -320,8 +320,8 @@ private fun PrivatePlaylist(
         tracks.size != load.report.rediscoveries.size -> t("Трек не найден")
         limited && lists.size >= DeepAccess.FREE_PLAYLISTS ->
             t("Без Sonar Deep до {n} своих плейлистов", mapOf("n" to DeepAccess.FREE_PLAYLISTS.toString()))
-        limited && tracks.size > PlaylistCompare.FREE_ROWS ->
-            t("В новый плейлист помещается до {n} треков", mapOf("n" to PlaylistCompare.FREE_ROWS.toString()))
+        limited && tracks.size > FREE_PLAYLIST_ROWS ->
+            t("В новый плейлист помещается до {n} треков", mapOf("n" to FREE_PLAYLIST_ROWS.toString()))
         else -> null
     }
     Column {

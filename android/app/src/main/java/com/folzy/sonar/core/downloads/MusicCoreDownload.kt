@@ -10,6 +10,7 @@ import com.folzy.sonar.core.providers.FallbackReason
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.SoundCloud
 import com.folzy.sonar.core.providers.Unplayable
+import com.folzy.sonar.core.providers.Yandex
 import com.folzy.sonar.core.providers.aliasRef
 import com.folzy.sonar.core.providers.fallbackMatch
 
@@ -29,7 +30,7 @@ suspend fun MusicCore.downloadSource(ref: String): DownloadSource {
     val (kind, id) = MusicCore.split(ref)
     return when (kind) {
         "sp" -> throw Unplayable(FallbackReason.Premium, SPOTIFY_NEEDS_FALLBACK)
-        "ym" -> DownloadSource.from(yandexClient().stream(id, streamMaxKbps)) ?: throw ServiceError(CANNOT_DOWNLOAD)
+        "ym" -> DownloadSource.from(yandexClient().stream(id, Yandex.LOSSLESS_KBPS)) ?: throw ServiceError(CANNOT_DOWNLOAD)
         "sc" -> soundCloudDownload(ref, id)
         // ссылка на googlevideo живёт недолго — берём свежую, не из кэша плеера
         "yt" -> DownloadSource.from(stream(ref, fresh = true)) ?: throw ServiceError(CANNOT_DOWNLOAD)

@@ -155,13 +155,6 @@ export interface ListTrack extends Track {
 
 /** Участник совместного плейлиста (docs/API.md §4 «Совместные плейлисты»). */
 export interface ImportPreview { stamp: string; playlist: string | null; added: number[] }
-export interface PlaylistVersion { id: string; kind: 'manual' | 'undo' | 'local' | 'conflict'; at: number; name: string; count: number }
-export interface PlaylistReview {
-  stamp: string
-  name: string
-  target: string
-  rows: { id: string; track: string; title: string; before: number | null; after: number | null; previous: string | null }[]
-}
 export interface ImportBatch { id: string; at: number; count: number }
 
 export interface PlaylistMember {
@@ -310,8 +303,6 @@ export interface StreamSignal {
   cached: boolean
   service: ServiceId | null
   container: string | null
-  requestedKbps: number | null
-  youtubeHigh: boolean | null
 }
 
 export interface StreamUrl {
@@ -693,15 +684,6 @@ export const api = {
     call<ImportPreview>('import_preview', { source, tracks, scopeToken, keepRepeats }),
   collectionFolders: (scopeToken: string, expected?: Record<string, string>, changes?: Record<string, string>) =>
     call<[boolean, Record<string, string>]>('collection_folders', { scopeToken, expected, changes }),
-  playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
-    call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
-  reviewVersion: (id: string, key: string, scopeToken: string) =>
-    call<PlaylistReview>('review_version', { id, key, scopeToken }),
-  restoreVersion: async (id: string, key: string, stamp: string, scopeToken: string) => {
-    const epoch = importScopeEpoch()
-    await call<void>('restore_version', { id, key, stamp, scopeToken })
-    if (epoch === importScopeEpoch()) playlistEdited(id)
-  },
   importBatches: (id: string, scopeToken: string) =>
     call<ImportBatch[]>('import_batches', { id, scopeToken }),
   importUndo: async (id: string, batch: string, scopeToken: string) => {
@@ -877,7 +859,6 @@ export const api = {
   storageUsage: (protectedRefs: string[] = []) => call<StorageUsage>('storage_usage', { protectedRefs }),
   clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all', protectedRefs: string[] = []) => call<number>('clear_storage', { kind, protectedRefs }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
-  blendPreviewSource: (trackRef: string) => call<BlendSource | null>('blend_preview_source', { trackRef }),
   blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
   blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),

@@ -139,7 +139,7 @@ struct AddToPlaylistSheet: View {
             guard owner == .current, stillCurrent(), store.playlist(playlist.id) == playlist,
                   issue(playlist, matches: matches.count) == nil else { return }
             if let index = matches.first {
-                let spot = PlaylistSpot(index: index, track: playlist.tracks[index], itemID: PlaylistVersion.keys(playlist)[index])
+                let spot = PlaylistSpot(index: index, track: playlist.tracks[index], itemID: PlaylistItemIDs.keys(playlist)[index])
                 guard store.removeAt([spot], from: playlist.id).count == 1 else { return }
                 Haptics.select()
                 done(t("Убрано из «{name}»", ["name": playlist.name]))

@@ -10,7 +10,6 @@
   //   local — файлы из «Папок с музыкой» (Система → Хранилище), обновляется сам после скана.
   import LibraryBatch from './LibraryBatch.svelte'
   import { removedTracks } from '../lib/removed-tracks.svelte'
-  import PlaylistCompare from './PlaylistCompare.svelte'
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -63,7 +62,6 @@
             ? 'own'
             : 'service'
 
-  let comparing = $state(false)
   let title = $state('')
   /** Заголовок на экране: «Любимые» и «На этом компьютере» переводятся на лету, остальное — как есть. */
   const heading = $derived(
@@ -540,9 +538,6 @@
       <!-- «Удалить скачанное» (IOS_COMPACT §4 = Э7): подтверждение со счётом треков и местом -->
       <button class="tool" onclick={clearDownloads}><Icon name="trash" size={16} /> {t('Удалить скачанное')}</button>
     {/if}
-    {#if kind === 'own' || kind === 'favorites'}
-      <button class="tool" onclick={() => comparing = true}><Icon name="stack" size={16} /> {t('Сравнить плейлисты')}</button>
-    {/if}
     {#if kind === 'own'}
       <button class="tool plain" aria-label={t('Сделать копию')} title={t('Сделать копию')} disabled={importing || !items.length} onclick={saveMine}>
         <Icon name="addCircle" size={16} />
@@ -674,7 +669,6 @@
 </div>
 
 {#if repairing}<LibraryBatch repair tracks={repairable} excluded={broken.length-repairable.length} onclose={() => repairing=false}/>{/if}
-{#if comparing}<PlaylistCompare first={id} onclose={() => comparing = false} />{/if}
 
 <style>
   .find {

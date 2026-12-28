@@ -2,15 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { batchBytes, bytesText, fitToLimit, likedPlan, needsConfirm, progress, toDownload, trackBytes } from './downloads-core'
 
 describe('trackBytes', () => {
-  it('Яндекс считает по качеству, остальные — средним битрейтом', () => {
-    // 60 с × 320 кбит/с = 2 400 000 байт
-    expect(trackBytes({ ref: 'ym:1', duration_ms: 60_000 }, 'high')).toBe(2_400_000)
-    expect(trackBytes({ ref: 'ym:1', duration_ms: 60_000 }, 'max')).toBe(7_500_000)
-    expect(trackBytes({ ref: 'sc:1', duration_ms: 60_000 }, 'max')).toBe(1_200_000)
+  it('Яндекс оценивает по FLAC, остальные — средним битрейтом', () => {
+    expect(trackBytes({ ref: 'ym:1', duration_ms: 60_000 })).toBe(7_500_000)
+    expect(trackBytes({ ref: 'sc:1', duration_ms: 60_000 })).toBe(1_200_000)
   })
 
   it('без длительности берёт среднюю песню', () => {
-    expect(trackBytes({ ref: 'sc:1', duration_ms: 0 }, 'high')).toBe(trackBytes({ ref: 'sc:1', duration_ms: 210_000 }, 'high'))
+    expect(trackBytes({ ref: 'sc:1', duration_ms: 0 })).toBe(trackBytes({ ref: 'sc:1', duration_ms: 210_000 }))
   })
 })
 
@@ -24,7 +22,7 @@ describe('needsConfirm', () => {
 
   it('пачка из 124 треков по 4 минуты во FLAC — спрашивает', () => {
     const tracks = Array.from({ length: 124 }, (_, i) => ({ ref: `ym:${i}`, duration_ms: 240_000 }))
-    expect(needsConfirm(tracks.length, batchBytes(tracks, 'max'))).toBe(true)
+    expect(needsConfirm(tracks.length, batchBytes(tracks))).toBe(true)
   })
 })
 
@@ -55,17 +53,17 @@ describe('fitToLimit', () => {
   const tr = (ref: string) => ({ ref, duration_ms: 60_000 })
 
   it('берёт по порядку, пока занятое плюс новое не больше лимита', () => {
-    const got = fitToLimit([tr('sc:1'), tr('sc:2'), tr('sc:3')], 1_000_000, 3_500_000, 'max')
+    const got = fitToLimit([tr('sc:1'), tr('sc:2'), tr('sc:3')], 1_000_000, 3_500_000)
     expect(got.map((t) => t.ref)).toEqual(['sc:1', 'sc:2'])
   })
 
   it('лимит уже выбран — ничего, всё влезает — всё', () => {
-    expect(fitToLimit([tr('sc:1')], 5_000_000, 5_000_000, 'max')).toEqual([])
-    expect(fitToLimit([tr('sc:1'), tr('sc:2')], 0, 10_000_000, 'max')).toHaveLength(2)
+    expect(fitToLimit([tr('sc:1')], 5_000_000, 5_000_000)).toEqual([])
+    expect(fitToLimit([tr('sc:1'), tr('sc:2')], 0, 10_000_000)).toHaveLength(2)
   })
 
   it('крупный трек останавливает подбор: следующие мелкие не обгоняют свежий лайк', () => {
-    const got = fitToLimit([tr('sc:1'), { ref: 'ym:big', duration_ms: 600_000 }, tr('sc:2')], 0, 3_000_000, 'max')
+    const got = fitToLimit([tr('sc:1'), { ref: 'ym:big', duration_ms: 600_000 }, tr('sc:2')], 0, 3_000_000)
     expect(got.map((t) => t.ref)).toEqual(['sc:1'])
   })
 })
@@ -76,12 +74,12 @@ describe('likedPlan', () => {
   const liked = ['sc:a', 'sc:b', 'sc:c', 'sc:d'].map(tr)
 
   it('скачанное пропускает, стоящее в очереди считает занятым местом', () => {
-    const got = likedPlan(liked, new Set(['sc:a']), new Set(['sc:b']), 1_200_000, 3_600_000, 'max')
+    const got = likedPlan(liked, new Set(['sc:a']), new Set(['sc:b']), 1_200_000, 3_600_000)
     expect(got.map((t) => t.ref)).toEqual(['sc:c'])
   })
 
   it('only — только этот лайк, но с учётом очереди', () => {
-    expect(likedPlan(liked, new Set(), new Set(['sc:a', 'sc:b']), 0, 3_600_000, 'max', 'sc:d').map((t) => t.ref)).toEqual(['sc:d'])
-    expect(likedPlan(liked, new Set(), new Set(['sc:a', 'sc:b', 'sc:c']), 0, 3_600_000, 'max', 'sc:d')).toEqual([])
+    expect(likedPlan(liked, new Set(), new Set(['sc:a', 'sc:b']), 0, 3_600_000, 'sc:d').map((t) => t.ref)).toEqual(['sc:d'])
+    expect(likedPlan(liked, new Set(), new Set(['sc:a', 'sc:b', 'sc:c']), 0, 3_600_000, 'sc:d')).toEqual([])
   })
 })

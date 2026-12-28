@@ -11,23 +11,21 @@ import kotlinx.coroutines.ensureActive
 internal data class TravelPlaylists(
     val owner: Long,
     val source: List<SonarPlaylist>,
-    val quality: String,
     val pending: List<Track>,
     val covers: Int,
     val lyrics: Int,
     val free: Long?,
 ) {
-    val batch = DownloadPlan.Batch(pending, quality, free)
+    val batch = DownloadPlan.Batch(pending, free)
 
     fun accepts(now: TravelPlaylists): Boolean =
-        owner == now.owner && source == now.source && quality == now.quality &&
+        owner == now.owner && source == now.source &&
             batch.fits && now.batch.fits && pending == now.pending && covers == now.covers && lyrics == now.lyrics
 
     companion object {
         suspend fun estimate(
             owner: Long,
             source: List<SonarPlaylist>,
-            quality: String,
             free: Long?,
             have: (String) -> Boolean,
             hasCover: (String) -> Boolean,
@@ -52,7 +50,7 @@ internal data class TravelPlaylists(
                 }
                 if (!hasLyrics(ref)) missingLyrics++
             }
-            return TravelPlaylists(owner, source, quality, pending, missingCovers.size, missingLyrics, free)
+            return TravelPlaylists(owner, source, pending, missingCovers.size, missingLyrics, free)
         }
     }
 }

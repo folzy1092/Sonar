@@ -47,7 +47,7 @@ final class TravelSetTests: XCTestCase {
         let saved = track("ym:saved")
         try Data([1]).write(to: dir.appendingPathComponent("saved.mp3"))
         let files = DownloadStore.FileSnapshot(directory: dir, entries: [
-            saved.ref: .init(track: saved, file: "saved.mp3", quality: "MP3", bytes: 1)
+            saved.ref: .init(track: saved, file: "saved.mp3", bytes: 1)
         ], queued: ["yt:queued"])
         func list(_ id: String, _ tracks: [Track]) -> SonarPlaylist {
             SonarPlaylist(id: id, name: id, tracks: tracks, hidden: false, createdAt: 0, updatedAt: 0)
@@ -59,25 +59,24 @@ final class TravelSetTests: XCTestCase {
         ]
         let source = TravelPlan.Source.select(lists, ids: ["one", "two"])
         var checked: [String] = []
-        let plan = try TravelPlan.estimate(source: source, files: files, quality: "high") { ref in
+        let plan = try TravelPlan.estimate(source: source, files: files) { ref in
             checked.append(ref)
             return ref == a.ref
         }
         XCTAssertEqual(checked, [a.ref, b.ref, c.ref])
         XCTAssertEqual(plan.batch.tracks, [a, b, c])
-        XCTAssertEqual(plan.batch.bytes, 7_800_000)
+        XCTAssertEqual(plan.batch.bytes, 15_420_000)
         XCTAssertEqual(plan.missingCovers, 1)
         XCTAssertEqual(plan.missingLyrics, 2)
-        XCTAssertEqual(plan.confirmed(source: source, quality: "high", files: files), [a, b, c])
-        XCTAssertNil(plan.confirmed(source: source, quality: "lossless", files: files))
-        XCTAssertNil(plan.confirmed(source: .select(lists, ids: ["two"]), quality: "high", files: files))
+        XCTAssertEqual(plan.confirmed(source: source, files: files), [a, b, c])
+        XCTAssertNil(plan.confirmed(source: .select(lists, ids: ["two"]), files: files))
 
         // Между расчётом и подтверждением один файл пропал, другой трек уже поставили в очередь.
         try Data().write(to: cover)
         try FileManager.default.removeItem(at: dir.appendingPathComponent("saved.mp3"))
         let changed = DownloadStore.FileSnapshot(directory: dir, entries: files.entries, queued: ["yt:queued", a.ref])
-        XCTAssertEqual(plan.confirmed(source: source, quality: "high", files: changed), [b, c])
-        let next = try TravelPlan.estimate(source: source, files: changed, quality: "high") { _ in false }
+        XCTAssertEqual(plan.confirmed(source: source, files: changed), [b, c])
+        let next = try TravelPlan.estimate(source: source, files: changed) { _ in false }
         XCTAssertEqual(next.batch.tracks, [b, saved, c])
         XCTAssertEqual(next.missingCovers, 2)
     }
@@ -87,13 +86,13 @@ final class TravelSetTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let files = DownloadStore.FileSnapshot(directory: dir, entries: [:], queued: [])
         let list = SonarPlaylist(id: "x", name: "", tracks: [track("ym:x")], hidden: false, createdAt: 0, updatedAt: 0)
-        let plan = try TravelPlan.estimate(source: .select([list], ids: []), files: files, quality: "medium") { _ in
+        let plan = try TravelPlan.estimate(source: .select([list], ids: []), files: files) { _ in
             XCTFail("Ничего не выбрано")
             return false
         }
         XCTAssertEqual(plan.batch.bytes, 0)
         XCTAssertTrue(plan.batch.tracks.isEmpty)
-        XCTAssertNil(plan.confirmed(source: .mix(list.tracks), quality: "medium", files: files))
+        XCTAssertNil(plan.confirmed(source: .mix(list.tracks), files: files))
     }
 
     func testStringsTranslated() {

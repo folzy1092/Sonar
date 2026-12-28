@@ -54,12 +54,10 @@ struct PlaylistScreen: View {
     @State private var showDupes = false
     @State private var libraryBatch: LibraryBatchSheet.Request?
     @State private var editions: SongEditionsSheet.Request?
-    @State private var comparison: PlaylistCompareSheet.Request?
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
     @State private var renaming = false
     @State private var nameDraft = ""
-    @State private var versions: PlaylistVersionsSheet.Request?
     @State private var confirmDelete = false
     private struct RecoAction: Equatable {
         let origin: String
@@ -131,7 +129,7 @@ struct PlaylistScreen: View {
         offline.isOn ? offline.filter.tracks(allTracks) : allTracks
     }
 
-    private func setSource(_ tracks: [Track]) -> SetVersion.Source {
+    private func setSource(_ tracks: [Track]) -> SetSource {
         let key: String
         var ids: [String]?
         switch source {
@@ -142,7 +140,7 @@ struct PlaylistScreen: View {
         case .service(let list): key = "service:" + list.ref
         case .sonar(let id):
             key = "sonar:\(id):\(own?.createdAt ?? 0)"
-            ids = own.map(PlaylistVersion.keys)
+            ids = own.map(PlaylistItemIDs.keys)
         }
         return .init(key: key, tracks: tracks, itemIds: ids)
     }
@@ -167,7 +165,7 @@ struct PlaylistScreen: View {
 
     private var limitHint: String? {
         guard allowedIndices != nil else { return nil }
-        return t("В этом плейлисте можно слушать первые {n} треков", ["n": String(PlaylistCompare.freeRows)])
+        return t("В этом плейлисте можно слушать первые {n} треков", ["n": String(PlaylistAccess.freeRows)])
     }
 
     private func excluded(_ count: Int) -> String {
@@ -385,7 +383,7 @@ struct PlaylistScreen: View {
                 guard batchOwner == .current, !offline.isOn, batchSource == own else { return }
                 let available = availableQueue.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
                 guard available == batch.tracks else {
-                    router.say(t("Состав изменился. Сравни версии ещё раз."))
+                    router.say(t("Плейлист изменился. Открой его заново."))
                     return
                 }
                 startDownloads(available)
@@ -450,13 +448,6 @@ struct PlaylistScreen: View {
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
         }
-        .sheet(item: $versions) { request in
-            PlaylistVersionsSheet(request: request)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-        }
         .sheet(isPresented: $addAllToPlaylist) {
             let scope = loadedRemoteScope
             AddToPlaylistSheet(tracks: tracks, stillCurrent: {
@@ -491,13 +482,6 @@ struct PlaylistScreen: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
-        .sheet(item: $comparison) { request in
-            PlaylistCompareSheet(request: request)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-        }
         .sheet(isPresented: $showDupes) {
             if let dupes = dupesSource {
                 DupesSheet(source: dupes, title: title)
@@ -508,7 +492,7 @@ struct PlaylistScreen: View {
             }
         }
         .sheet(item: $setSession) { session in
-            SetBuilderSheet(session: session, currentSource: { setSource(allTracks) }) {
+            SetBuilderSheet(session: session) {
                 let list = allTracks
                 guard setSource(list) == session.source else { return [] }
                 return Array(list.prefix(SetBuilder.maxTracks))
@@ -1285,7 +1269,7 @@ struct PlaylistScreen: View {
             router.say(t("Уже скачано"))
             return
         }
-        let plan = DownloadPlan.Batch(missing, quality: SettingsStore.shared.string("audio.quality"),
+        let plan = DownloadPlan.Batch(missing,
                                       free: DownloadPlan.freeBytes(at: downloads.directory))
         guard plan.fits else {
             router.say(t("Не хватит места: {n}", ["n": plan.summary]))
@@ -1348,18 +1332,11 @@ struct PlaylistScreen: View {
                 addAllToPlaylist = true
             })
         }
-        if case let .sonar(id) = source, let own, own.owner == nil, !own.isCollab {
-            let session = ListeningSession.current
-            rows.append(.init(icon: .history, title: t("Версии плейлиста"), subtitle: t("Сохранить версию")) {
-                guard session == .current else { return }
-                versions = .init(id: id, session: session)
-            })
-        }
         // У проверки сета должны остаться исходные места даже без сети.
         let sourceTracks = allTracks
         if sourceTracks.count >= 2 {
             let owner = ListeningSession.current
-            rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
+            rows.append(.init(icon: .crossfade, title: t("Собрать сет")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
                 let tracks = allTracks
                 setSession = BlendSetStore.shared.start(tracks, name: title, owner: owner, service: remoteScope,
@@ -1374,10 +1351,6 @@ struct PlaylistScreen: View {
                     editions = SongEditionsSheet.Request(source: first, owner: owner)
                 })
             }
-            rows.append(.init(icon: .copy, title: t("Сравнить плейлисты"), subtitle: t("Общие треки")) {
-                guard owner == .current else { return }
-                comparison = PlaylistCompareSheet.Request(first: first, owner: owner)
-            })
         }
         // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
         if dupesSource != nil, editable, list.count >= 2 {

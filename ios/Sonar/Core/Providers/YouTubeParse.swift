@@ -481,14 +481,16 @@ enum YTParse {
         return formats
     }
 
-    /// AVPlayer не играет Opus в WebM, поэтому на iPhone только AAC: «Высокое» — 256, если есть, иначе 128;
-    /// «Обычное» — 128. Нет нужной — самая плотная из AAC (`audio/mp4`).
-    static func pickFormat(_ formats: [Format], high: Bool) -> Format? {
-        let order = high ? [itagAAC256, itagAAC128] : [itagAAC128]
-        for itag in order {
-            if let hit = formats.first(where: { $0.itag == itag }) { return hit }
+    /// Лучший AAC с прямой ссылкой, который может воспроизвести AVPlayer.
+    static func pickFormat(_ formats: [Format]) -> Format? {
+        func bitrate(_ format: Format) -> Int {
+            switch format.itag {
+            case itagAAC256: 256_000
+            case itagAAC128: 128_000
+            default: format.bitrate
+            }
         }
-        return formats.filter { $0.mime.hasPrefix("audio/mp4") }.max { $0.bitrate < $1.bitrate }
+        return formats.filter { $0.mime.hasPrefix("audio/mp4") }.max { bitrate($0) < bitrate($1) }
     }
 
     /// Плашка качества в плеере.

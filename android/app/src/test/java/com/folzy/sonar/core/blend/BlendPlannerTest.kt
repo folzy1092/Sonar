@@ -101,7 +101,7 @@ class BlendPlannerTest {
     @Test
     fun shortNormLongDifferAtAnyTempo() {
         for (bpm in listOf(60.0, 70.0, 93.0, 128.0, 145.0, 174.0)) {
-            val bars = BlendPrefs.lengths.map { BlendPlanner.lengthBars(it, bpm) }
+            val bars = listOf(6.0, 10.0, 16.0).map { BlendPlanner.lengthBars(it, bpm) }
             assertTrue(bars[0] < bars[1], "$bpm")
             assertTrue(bars[1] < bars[2], "$bpm")
         }
@@ -110,7 +110,7 @@ class BlendPlannerTest {
     @Test
     fun lengthChangesEveryKind() {
         for (kind in BlendKind.entries) {
-            val bars = BlendPrefs.lengths.map { BlendPlanner.shapeOf(kind, BlendPlanner.lengthBars(it, 145.0)).bars }
+            val bars = listOf(6.0, 10.0, 16.0).map { BlendPlanner.shapeOf(kind, BlendPlanner.lengthBars(it, 145.0)).bars }
             assertTrue(bars[0] < bars[2], "$kind")
         }
     }

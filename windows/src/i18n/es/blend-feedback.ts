@@ -1,8 +1,4 @@
 export default {
-  'Сравнить бас': 'Comparar graves',
-  'Вернуться к переходам': 'Volver a las transiciones',
-  'Один переход. Коррекция баса звучит только в пробе B.': 'Misma transición. Solo la prueba B ajusta los graves.',
-  'С коррекцией': 'Con ajuste',
   'Как сейчас': 'Actual',
   'Неудачный вход': 'Mala entrada',
   'Голоса перекрылись': 'Voces superpuestas',

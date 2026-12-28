@@ -250,7 +250,7 @@ class MusicCoreTest {
     fun configureKeepsSoundCloudViaYandexFlag() {
         val core = core()
         assertFalse(core.soundCloudViaYandex)
-        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        core.configure(soundCloudViaYandex = true)
         assertTrue(core.soundCloudViaYandex)
     }
 
@@ -886,19 +886,6 @@ class MusicCoreTest {
     }
 
     @Test
-    fun configureWithNewQualityDropsStreamCache() = runBlocking<Unit> {
-        streamHandler()
-        val core = core()
-        core.stream("sc:9")
-        core.configure(maxKbps = 192, soundCloudViaYandex = false)
-        core.stream("sc:9")
-        assertEquals(2, count("/v2/media/9"))
-        core.configure(maxKbps = 192, soundCloudViaYandex = true)
-        core.stream("sc:9")
-        assertEquals(3, count("/v2/media/9"))
-    }
-
-    @Test
     fun snippetOnlyTrackIsUnplayableWithPreview() = runBlocking<Unit> {
         streamHandler(policy = "SNIP")
         val error = assertFailsWith<Unplayable> { core().stream("sc:9") }
@@ -1140,10 +1127,6 @@ class MusicCoreTest {
 
     @Test
     fun helpers() {
-        assertEquals(192, MusicCore.qualityKbps("low"))
-        assertEquals(256, MusicCore.qualityKbps("medium"))
-        assertEquals(320, MusicCore.qualityKbps("high"))
-        assertEquals(Yandex.LOSSLESS_KBPS, MusicCore.qualityKbps(null))
         assertTrue(MusicCore.hasAllTracks("sca:1"))
         assertTrue(MusicCore.hasAllTracks("yma:1"))
         assertFalse(MusicCore.hasAllTracks("yta:1"))

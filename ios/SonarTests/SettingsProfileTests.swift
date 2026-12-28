@@ -6,6 +6,14 @@ final class SettingsProfileTests: XCTestCase {
     private let fixture = "v1.ios.mode=focus~discovery=high~language=en~genre=rap~lyricsSize=XL~lyricsMode=lines~lyricsStyle=cinema~animations=off"
 
     @MainActor
+    func testV2DropsRetiredAudioSettingsAndKeepsCurrentChoices() throws {
+        let old = #"["sonarprefs",2,"ios",[["audio.quality","low"],["audio.yt_quality","normal"],["audio.blend_length",16],["audio.blend_type","filter"]]]"#
+        let profile = try XCTUnwrap(SettingsProfile(file: Data(old.utf8)))
+        XCTAssertEqual(profile.updates, ["audio.blend_type": .string("filter")])
+        XCTAssertTrue(SettingsFileV2.keys.isDisjoint(with: RetiredAudioSettings.keys))
+    }
+
+    @MainActor
     func testFullProfileV2PreviewCancelApplyRestartAndRestore() throws {
         let suite = "local-profile-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -11,7 +11,6 @@ import { curvesFor, paramsAt, tempoAt } from './curves'
 import { plannedWallMs } from './controller.svelte'
 import { preferForPair, type Issue } from './pair-feedback'
 import type { TransitionPlan } from './planner'
-import { BLEND_LENGTHS } from './settings'
 
 interface TrackSpec {
   bpm?: number
@@ -80,7 +79,7 @@ describe('lengthBars', () => {
 
   it('«Коротко · Норм · Длинно» дают разную длину при любом темпе', () => {
     for (const bpm of [60, 70, 93, 128, 145, 174]) {
-      const [s, n, l] = BLEND_LENGTHS.map((sec) => lengthBars(sec, bpm))
+      const [s, n, l] = [6, 10, 16].map((sec) => lengthBars(sec, bpm))
       expect(s).toBeLessThan(n)
       expect(n).toBeLessThan(l)
     }
@@ -88,7 +87,7 @@ describe('lengthBars', () => {
 
   it('длина меняет каждый вид', () => {
     for (const kind of BLEND_KINDS) {
-      const bars = BLEND_LENGTHS.map((sec) => shapeOf(kind, lengthBars(sec, 145)).bars)
+      const bars = [6, 10, 16].map((sec) => shapeOf(kind, lengthBars(sec, 145)).bars)
       expect(bars[0]).toBeLessThan(bars[2])
     }
   })
@@ -282,17 +281,6 @@ describe('transition timing', () => {
     expect(plan(a, b, { ...opts, vocalsA: verse })).toEqual(original)
     const drop = { ...a, phrases: [...a.phrases, { bar: 102, kind: 'drop' as const }] }
     expect(plan(drop, b, { ...opts, vocalsA: cue })).toEqual(plan(drop, b, { ...opts, timing: { mode: 'cutLimit' } }))
-  })
-
-  it('aims at the overlap start in playback time; the setting does not widen either cut cap', () => {
-    const a = aCoda()
-    const b = steadyB()
-    const opts = { ...OPTS, type: 'smooth' as const, lengthSec: 8, cutSec: 10, rateA: 1.25, timing: { mode: 'startBefore' as const, seconds: 20.8 } }
-    const plans = plan(a, b, opts)
-    expect(plans[0]).toMatchObject({ timingReason: 'requestedStart', outMs: 198_000 })
-    expect(plans.every((p) => p.cutInMs <= 10_000 && p.cutOutMs <= 10_000)).toBe(true)
-    const unsteady = { ...a, gridStable: false }
-    expect(plan(unsteady, b, opts)).toEqual(plan(unsteady, b, { ...opts, timing: { mode: 'cutLimit' } }))
   })
 
   it('does not prioritize an early fade handoff into a long beatless intro', () => {
@@ -556,7 +544,7 @@ describe('F07 • влияние замечаний на варианты «Ав
     const { first, result, choose } = example('entry')
     expect(choose([first])).toBe(first)
     expect(choose([first, { ...result, score: first.score - 0.09 }])).toBe(first)
-    expect(choose([first, { ...result, timingReason: 'requestedStart' }])).toBe(first)
+    expect(choose([first, { ...result, timingReason: 'beforeFade' }])).toBe(first)
   })
 })
 
@@ -689,13 +677,7 @@ describe('Защита концовки в «Авто»', () => {
     a.sections = [{bar:56,role:'unknown',confidence:0}]
     expect(outgoing(a, opts)).toEqual(baseline)
   })
-  it('сохраняет приоритет «Начать за N с»', () => {
-    const a = track('a')
-    const requested: PlanOpts = { ...opts, timing: {mode:'startBefore',seconds:24} }
-    const baseline = outgoing(a,requested)
-    a.sections = [{bar:48,role:'chorus',confidence:.95}]
-    expect(outgoing(a,requested)).toEqual(baseline)
-  })
+
 })
 
 it('плотные 100 → 71 с фильтром на один такт не разрешают сдвиг по неслышимой части B', () => {
@@ -739,15 +721,13 @@ describe('Длина стыка по доступной записи и по г�
         for (const point of keys) expect(point.bar).toBeGreaterThanOrEqual(0)
     }
   })
-  it('две плотные реплики сокращают наложение, ручное время имеет приоритет', () => {
+  it('две плотные реплики сокращают наложение', () => {
     const a = fresh('a', .9), b = fresh('b', .9)
     const voices = (startMs: number, endMs: number) => ({confidence:.95,spans:[{startMs,endMs,role:'main' as const}]})
     const dense = { ...opts, lengthSec:10, vocalsA:voices(90_000,128_000), vocalsB:voices(0,25_000) }
     const best = plan(a,b,dense)[0]
     // У эха собственный хвост звучит и после ухода сухого A.
     expect(curvesFor(best, 24000).promoteBar - best.inAtBar).toBeLessThanOrEqual(2)
-    const exact:PlanOpts = { ...dense, timing:{mode:'startBefore',seconds:16} }
-    expect(plan(a,b,exact)).toEqual(plan({...a,version:1},{...b,version:1},exact))
     expect(plan(a,b,{...dense,type:'smooth'})[0].bars).toBe(shapeOf('smooth',lengthBars(10,120)).bars)
   })
   it('исключает варианты за краем B даже со сменой скорости', () => {

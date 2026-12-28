@@ -11,22 +11,13 @@ export default {
   'Сведение::Вид': 'Style',
   'Сведение::Плавно': 'Smooth',
   'Длина': 'Length',
-  'Следующий переход': 'Next transition',
-  'Другой момент': 'Another moment',
-  'К переходу': 'Jump to transition',
   'бит в бит': 'beat-matched',
-  'без бита': 'no beat',
   'выход из «{a}» на {at}, вход в «{b}» с {from}': 'out of “{a}” at {at}, into “{b}” from {from}',
   'момент {rank} из {total}': 'moment {rank} of {total}',
   'темп {a} → {b} · тон {ka} → {kb}': 'tempo {a} → {b} · key {ka} → {kb}',
   '{n} с': '{n} s',
-  '{n} с, рекомендуется': '{n} s, recommended',
   'Переход по долям, как у диджея, вместо кроссфейда': 'Beat-matched transitions like a DJ, instead of a crossfade',
-  'Повтор трека: сведение не работает': 'Repeat one is on: no blending',
-  'Последний трек, перехода не будет': 'Last track, no transition',
   'Считаю следующий трек…': 'Analyzing the next track…',
-  'Нет анализа, будет кроссфейд': 'No analysis, will crossfade',
-  'Нет подходящего момента, будет кроссфейд': 'No good moment, will crossfade',
   'Подбираю момент…': 'Picking the moment…',
   // виды и длины
   'Бас': 'Bass',
@@ -51,17 +42,6 @@ export default {
   'Вид сведения': 'Blend style',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, bass swap, filter, echo, smooth or into the drop',
   'Длина сведения': 'Blend length',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
-    'How long the tracks play together: about 6, 10 or 16 seconds, exactly: in bars',
-  'Можно срезать': 'Allowed cut',
-  'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
-    'How many seconds of the track’s ending can be skipped for a better moment; 16 is recommended',
-  'Допуск темпа': 'Tempo tolerance',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
-    'How much the next track may be sped up or slowed down to match the beat; beyond that, no beatmatch',
-  'Подгонять тональность': 'Match the key',
-  'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
-    'Shifts the pitch of the next track during the transition if the keys clash',
   'Отладочная панель': 'Debug panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'A card by the player: track analysis, the transition plan and its phases. Dev only',

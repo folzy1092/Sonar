@@ -269,9 +269,9 @@ struct YouTube: Sendable {
     }
 
     /// Ссылка на аудио: «Высокое» — AAC 256, если есть, иначе 128; «Обычное» — AAC 128.
-    func stream(_ videoID: String, visitor: String, high: Bool) async throws -> StreamSource {
+    func stream(_ videoID: String, visitor: String) async throws -> StreamSource {
         let formats = try YTParse.playerFormats(await player(videoID, visitor: visitor))
-        guard let format = YTParse.pickFormat(formats, high: high), let url = URL(string: format.url) else {
+        guard let format = YTParse.pickFormat(formats), let url = URL(string: format.url) else {
             throw ServiceError(message: "YouTube Music: у трека нет аудио AAC")
         }
         return .file(url: url, quality: YTParse.qualityLabel(format))

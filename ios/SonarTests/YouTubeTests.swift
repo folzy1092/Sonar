@@ -117,17 +117,15 @@ final class YouTubeTests: XCTestCase {
         XCTAssertEqual(formats.map(\.itag), [139, 140, 249, 250, 251])
         XCTAssertTrue(formats.allSatisfy { $0.mime.hasPrefix("audio/") })
         // AVPlayer не играет Opus: и «Высокое», и «Обычное» без 141 — AAC 128
-        XCTAssertEqual(YTParse.pickFormat(formats, high: true)?.itag, 140)
-        XCTAssertEqual(YTParse.pickFormat(formats, high: false)?.itag, 140)
-        XCTAssertEqual(YTParse.qualityLabel(try XCTUnwrap(YTParse.pickFormat(formats, high: true))), "AAC 128")
+        XCTAssertEqual(YTParse.pickFormat(formats)?.itag, 140)
+        XCTAssertEqual(YTParse.qualityLabel(try XCTUnwrap(YTParse.pickFormat(formats))), "AAC 128")
         let premium = formats + [YTParse.Format(itag: 141, url: "u", mime: "audio/mp4; codecs=\"mp4a.40.2\"", bitrate: 256_000)]
-        XCTAssertEqual(YTParse.pickFormat(premium, high: true)?.itag, 141)
-        XCTAssertEqual(YTParse.pickFormat(premium, high: false)?.itag, 140)
+        XCTAssertEqual(YTParse.pickFormat(premium)?.itag, 141)
         XCTAssertEqual(YTParse.qualityLabel(premium.last!), "AAC 256")
         let opusOnly = [YTParse.Format(itag: 251, url: "u", mime: "audio/webm; codecs=\"opus\"", bitrate: 160_000)]
-        XCTAssertNil(YTParse.pickFormat(opusOnly, high: true))
+        XCTAssertNil(YTParse.pickFormat(opusOnly))
         let otherAAC = [YTParse.Format(itag: 139, url: "u", mime: "audio/mp4", bitrate: 48_000)]
-        XCTAssertEqual(YTParse.pickFormat(otherAAC, high: false).map(YTParse.qualityLabel), "AAC 48")
+        XCTAssertEqual(YTParse.pickFormat(otherAAC).map(YTParse.qualityLabel), "AAC 48")
     }
 
     func testPlayerErrorHasReason() throws {
@@ -234,36 +232,14 @@ final class YouTubeTests: XCTestCase {
         XCTAssertEqual(DownloadSource.from(.file(url: url, quality: "FLAC · Яндекс"))?.fileExtension, "flac")
         XCTAssertEqual(DownloadSource.from(.file(url: url, quality: "MP3 320"))?.fileExtension, "mp3")
         XCTAssertNil(DownloadSource.from(.hls(url: url, quality: "AAC 160")))
-        XCTAssertTrue(MusicCore.youTubeHigh(nil))
-        XCTAssertTrue(MusicCore.youTubeHigh("high"))
-        XCTAssertFalse(MusicCore.youTubeHigh("normal"))
         XCTAssertEqual(MusicCore.youTubeLikesRef, "ytpl:likes")
         XCTAssertEqual(QuickPlaylist(setting: "ytpl:likes"), .service("ytpl:likes"))
         XCTAssertEqual(QuickPlaylist(setting: "ytpl:PL123"), .service("ytpl:PL123"))
         XCTAssertEqual(QuickPlaylist(setting: "ytpl:"), .liked)
     }
 
-    /// `audio.yt_quality` — тот же ключ и значения, что на ПК; незнакомое (например, Opus с ПК) — «Высокое».
-    func testQualitySettingMatchesWindows() {
-        XCTAssertEqual(YouTubeQuality.key, "audio.yt_quality")
-        XCTAssertEqual(YouTubeQuality.allCases.map(\.rawValue), ["normal", "high"])
-        XCTAssertEqual(YouTubeQuality.from("normal"), .normal)
-        XCTAssertEqual(YouTubeQuality.from("opus"), .high)
-        XCTAssertEqual(SettingsDefaults.player[YouTubeQuality.key], .string("high"))
-        for choice in YouTubeQuality.allCases {
-            XCTAssertEqual(MusicCore.youTubeHigh(choice.rawValue), choice == .high)
-        }
-    }
-
-    /// Строки YouTube Music: en и uk — одни ключи, контекст `YouTube::` по-русски не виден.
     func testStringsTranslated() {
         XCTAssertEqual(Set(I18n.youtubeEN.keys), Set(I18n.youtubeUK.keys))
-        XCTAssertEqual(I18n.translate("YouTube::Обычное", lang: .ru), "Обычное")
-        XCTAssertEqual(I18n.translate("YouTube::Обычное", lang: .en), "Normal")
         XCTAssertEqual(I18n.translate("Войти в YouTube Music", lang: .uk), "Увійти в YouTube Music")
-        for choice in YouTubeQuality.allCases {
-            XCTAssertNotNil(I18n.dictionaries[.en]?[choice.title], choice.title)
-            XCTAssertNotNil(I18n.dictionaries[.uk]?[choice.subtitle], choice.subtitle)
-        }
     }
 }

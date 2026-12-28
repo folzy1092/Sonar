@@ -45,7 +45,7 @@ final class PlaylistQueueTests: XCTestCase {
         var binding = try start(list)
         var tracks = list.tracks
         tracks.append(list.tracks[500])
-        let keys = PlaylistVersion.keys(list)
+        let keys = PlaylistItemIDs.keys(list)
         binding.links[600] = PlaylistQueue.Link(list, itemID: keys[600], primary: false)
         let saved = PlaybackSnapshot(tracks: tracks, order: [49, 499, 500, 900, 600], pos: 2, position: 12.5,
                                      context: list.name, shuffle: false, repeatMode: .one, autoRefs: [], playlistQueue: binding)
@@ -125,7 +125,7 @@ final class PlaylistQueueTests: XCTestCase {
 
     func testRevisionPromotes501AndRestoresVisibleTailOnly() throws {
         var list = makeList()
-        let keys = PlaylistVersion.keys(list)
+        let keys = PlaylistItemIDs.keys(list)
         var state = try start(list, free: true)
         var tracks = Array(list.tracks.prefix(500))
         let origin = state.links[498]?.queueID
@@ -201,7 +201,7 @@ final class PlaylistQueueTests: XCTestCase {
 
     func testResumePlaylistRechecksOccurrenceAndVisibilityAfterRestart() throws {
         var list = makeList()
-        let keys = PlaylistVersion.keys(list)
+        let keys = PlaylistItemIDs.keys(list)
         let queue = try start(list)
         let saved = PlaybackSnapshot(tracks: list.tracks, order: [49, 499, 500, 501], pos: 2, position: 42,
             context: list.name, shuffle: false, repeatMode: .one, autoRefs: [], playlistQueue: queue, origin: .playlist)

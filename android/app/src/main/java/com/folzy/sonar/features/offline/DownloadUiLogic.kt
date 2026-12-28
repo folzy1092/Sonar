@@ -102,14 +102,13 @@ object DownloadAllLogic {
         tracks: List<Track>,
         isDownloaded: (String) -> Boolean,
         isQueued: (String) -> Boolean,
-        quality: String,
         free: Long?,
     ): DownloadAllPlan {
         val pending = tracks.distinctBy { it.ref }.filter { ServiceRegistry.serviceOf(it.ref) != ServiceID.Local && !isDownloaded(it.ref) }
         if (pending.isEmpty()) return DownloadAllPlan.AllDone
         val missing = pending.filterNot { isQueued(it.ref) }
         if (missing.isEmpty()) return DownloadAllPlan.Queued
-        val batch = DownloadPlan.Batch(missing, quality, free)
+        val batch = DownloadPlan.Batch(missing, free)
         return when {
             !batch.fits -> DownloadAllPlan.NoSpace(batch.summary)
             batch.needsConfirm -> DownloadAllPlan.Confirm(batch)

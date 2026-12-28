@@ -1,7 +1,7 @@
 # Реестр мобильных значений
 
 Одна строка на ключ из SettingsStore.base, SettingsDefaults и явно перечисленных динамических семейств. В ID входит постоянный ключ. Проверка статическая. Область применения указана файлом потребителя или местом чтения. Внешние действия без ключа и скрытые переключатели сверяются отдельно. Статус «частично» не доказывает совпадения поведения.
-Ключей в реестре — 121. Частично сопоставлено 120, отсутствуют в проверенном экране 1, ручная сверка 0. Полностью подтверждено на двух устройствах 0.
+Ключей в реестре — 112. Частично сопоставлено 111, отсутствуют в проверенном экране 1, ручная сверка 0. Полностью подтверждено на двух устройствах 0.
 
 
 | ID | iPhone → Android | Файл iPhone | Android, экран и чтение | Тип и значения | По умолчанию iOS | Условие | Хранение и синхронизация | Статус |
@@ -27,13 +27,6 @@
 | M.appearance.tab_style | Вкладки / Стиль вкладок → Вкладки / Стиль вкладок | SettingsDefaults+Look.swift | MobileLookRows.kt · BottomChrome.kt | выбор · floating standard rounded compact | floating | уточнить | локально, без синка | Частично |
 | M.appearance.tint | Вид / Подкраска → Вид / Подкраска | SettingsDefaults+Look.swift | MobileLookRows.kt · SettingsProfileUi.kt, MobileLook.kt | выбор · duo calm full | duo | уточнить | SharedPreferences, локально | Частично |
 | M.audio.blend | Аудио / Сведение → Аудио / Сведение | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | переключатель · да/нет | false | уточнить | детали не сверены | Частично |
-| M.audio.blend_cut | Аудио / Обрезка → Аудио / Обрезка | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | int · int | 16 | уточнить | детали не сверены | Частично |
-| M.audio.blend_debug | Аудио / Диагностика → Аудио / Диагностика | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendPrefsState.kt | переключатель · да/нет | false | уточнить | детали не сверены | Частично |
-| M.audio.blend_key | Аудио / Тональность → Аудио / Тональность | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | переключатель · да/нет | true | уточнить | детали не сверены | Частично |
-| M.audio.blend_length | Аудио / Длина сведения → Аудио / Длина сведения | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | int · int | 10 | уточнить | детали не сверены | Частично |
-| M.audio.blend_start_before | Аудио / До конца трека → Аудио / До конца трека | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | int · int | 16 | уточнить | детали не сверены | Частично |
-| M.audio.blend_tempo | Аудио / Темп → Аудио / Темп | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | int · int | 8 | уточнить | детали не сверены | Частично |
-| M.audio.blend_timing | Аудио / Момент начала → Аудио / Момент начала | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | string · string | auto | уточнить | детали не сверены | Частично |
 | M.audio.blend_type | Аудио / Тип сведения → Аудио / Тип сведения | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | string · string | BlendType.auto.rawValue | уточнить | детали не сверены | Частично |
 | M.audio.crossfade | Аудио / Кроссфейд → Аудио / Кроссфейд | SettingsDefaults+Player.swift | SettingsScreen.kt · BlendSettings.kt, SettingsProfileUi.kt | int · int | 0 | уточнить | детали не сверены | Частично |
 | M.audio.eq | Аудио / Эквалайзер → Аудио / Эквалайзер | SettingsDefaults+Player.swift | SettingsScreen.kt · SyncModels.kt, SettingsProfileUi.kt | string · string | пусто | уточнить | детали не сверены | Частично |
@@ -44,10 +37,8 @@
 | M.audio.gapless | Аудио / Бесшовное воспроизведение → Аудио / Бесшовное воспроизведение | SettingsDefaults+Player.swift | InterruptionRows.kt · PlaybackService.kt | переключатель · да/нет | true | обычная очередь без сведения | локально, без синка | Частично |
 | M.audio.normalize | Аудио / Нормализация громкости → Аудио / Нормализация громкости | SettingsDefaults+Player.swift | SettingsScreen.kt · SoundPrefs.kt | переключатель · да/нет | true | уточнить | детали не сверены | Частично |
 | M.audio.on_interruption | Аудио / После звонка и Siri → Аудио / При прерывании | SettingsDefaults+Player.swift | InterruptionRows.kt · PlaybackService.kt | выбор · duck, pause, none | duck | временная потеря аудиофокуса | локально, без синка | Частично |
-| M.audio.quality | Аудио / Качество звука → Аудио / Качество звука | SettingsStore.swift | QualitySettings.kt · DownloadSettings.kt, SyncModels.kt | string · low, medium, high, max | lossless | уточнить | детали не сверены | Частично |
 | M.audio.sc_via_yandex | Аудио / SoundCloud в качестве Яндекса → Аудио / SoundCloud в качестве Яндекса | SettingsStore.swift | SourceRoutingRows.kt · SonarApp.kt, SyncModels.kt | переключатель · да/нет | false | уточнить | SharedPreferences, локально | Частично |
 | M.audio.space | Аудио / Пространство → Аудио / Пространство | SettingsDefaults+Player.swift | SettingsScreen.kt · SyncModels.kt, SoundPrefs.kt | double · double | 0 | уточнить | детали не сверены | Частично |
-| M.audio.yt_quality | Аудио / Качество YouTube Music → Аудио / Качество YouTube Music | SettingsDefaults+Player.swift | QualitySettings.kt · DownloadSettings.kt | string · string | high | уточнить | детали не сверены | Частично |
 | M.general.add_position | Общее / Добавление → Общее / Добавление | SettingsDefaults+System.swift | SourceRoutingRows.kt · AddToPlaylistSheet.kt, SourceRoutingRows.kt | string · start, end | start | уточнить | SharedPreferences, локально | Частично |
 | M.general.haptics | Общее / Тактильный отклик → Общее / Тактильный отклик | SettingsDefaults+System.swift | SettingsScreen.kt · PlayerParityOptions.kt | переключатель · да/нет | true | уточнить | детали не сверены | Частично |
 | M.general.language | Общее / Язык интерфейса → Общее / Язык интерфейса | I18n.swift | SettingsScreen.kt · I18n.kt | выбор · система, ru, en, uk, de, pl, es | система | системный или ручной выбор | локально, без синка | Частично |

@@ -7,7 +7,6 @@ use crate::providers::registry::ServiceId;
 use crate::providers::youtube::{self, YouTube};
 use crate::providers::{Album, AlbumPage, ArtistPage, ArtistTrack, SearchResults, ServicePlaylist, Source, Track};
 use anyhow::{anyhow, Result};
-use std::sync::atomic::Ordering;
 
 /// Все треки исполнителя для вкладки «Треки».
 const MAX: usize = 1000;
@@ -104,8 +103,7 @@ impl Provider for YtProvider<'_> {
   /// Поток берётся гостем (клиент VISIONOS cookie не принимает); `fresh` — новая visitorData.
   async fn stream(&self, id: &str, fresh: bool) -> Result<Source> {
     let visitor = self.visitor(fresh).await?;
-    let high = self.core.yt_high.load(Ordering::Relaxed);
-    YouTube { http: &self.core.http(), creds: None }.stream(id, &visitor, high).await
+    YouTube { http: &self.core.http(), creds: None }.stream(id, &visitor).await
   }
 
   async fn playlists(&self) -> Result<Vec<ServicePlaylist>> {

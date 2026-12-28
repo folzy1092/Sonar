@@ -101,11 +101,6 @@ class BlendViewTest {
     }
 
     @Test
-    fun lengthNames() {
-        assertEquals(listOf("Коротко", "Норм", "Длинно"), BlendPrefs.lengths.map { BlendView.lengthText(it) })
-    }
-
-    @Test
     fun analysisLine() {
         val a = BlendFixtures.track("a", key = aMinor).copy(loudness = -9.84)
         fun two(x: Double) = String.format(Locale.US, "%.2f", x)

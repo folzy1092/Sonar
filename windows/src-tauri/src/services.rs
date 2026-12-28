@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -145,8 +145,6 @@ pub struct Core {
   yt: RwLock<Option<Stored<youtube::Creds>>>,
   /// `visitorData` гостя YouTube Music для `player` — одна на сессию.
   yt_visitor: RwLock<Option<String>>,
-  /// «YouTube Music: Высокое» (`audio.yt_quality`, по умолчанию): Opus вместо AAC 128.
-  pub yt_high: AtomicBool,
   sp: RwLock<Option<Stored<spotify::Creds>>>,
   /// Токен веб-плеера Spotify (живёт около часа) — общий для всех запросов.
   sp_token: tokio::sync::Mutex<Option<spotify::WebToken>>,
@@ -172,8 +170,6 @@ pub struct Core {
   /// Для тестов: чем сервис отвечает по этому ref (`true` — только отрывок).
   #[cfg(test)]
   own_stub: Mutex<HashMap<String, (Source, bool)>>,
-  /// Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC без потерь).
-  pub max_kbps: AtomicU32,
   /// Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`) — через резерв.
   pub sc_via_yandex: AtomicBool,
   /// Резервный сервис: порядок, найденные пары, что играет вместо чего (services/fallback.rs).
@@ -233,7 +229,6 @@ impl Core {
       ym: RwLock::new(secrets::load(ServiceId::Ym.key())),
       yt: RwLock::new(secrets::load(ServiceId::Yt.key())),
       yt_visitor: RwLock::new(None),
-      yt_high: AtomicBool::new(yt_high(None)),
       sp: RwLock::new(secrets::load(ServiceId::Sp.key())),
       sp_token: tokio::sync::Mutex::new(None),
       sp_totp: spotify::TotpStore::default(),
@@ -249,7 +244,6 @@ impl Core {
       streams: Mutex::new(HashMap::new()),
       #[cfg(test)]
       own_stub: Mutex::default(),
-      max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       // по умолчанию выключено (решение владельца 2026-11-17): на Яндексе треки бывают заблюрены
       sc_via_yandex: AtomicBool::new(false),
       fallback: fallback::Fallback::default(),
@@ -331,7 +325,6 @@ impl Core {
       ym: RwLock::new(None),
       yt: RwLock::new(None),
       yt_visitor: RwLock::new(None),
-      yt_high: AtomicBool::new(yt_high(None)),
       sp: RwLock::new(None),
       sp_token: tokio::sync::Mutex::new(None),
       sp_totp: spotify::TotpStore::default(),
@@ -347,7 +340,6 @@ impl Core {
       streams: Mutex::new(HashMap::new()),
       #[cfg(test)]
       own_stub: Mutex::default(),
-      max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       sc_via_yandex: AtomicBool::new(false),
       fallback: fallback::Fallback::default(),
       local: crate::local::Index::default(),
@@ -1321,21 +1313,6 @@ pub fn retries_resolve(track_ref: &str) -> bool {
   crate::providers::registry::is_kind(track_ref, ServiceId::Yt, RefKind::Track)
 }
 
-/// `audio.quality` → потолок битрейта Яндекса. По умолчанию — максимум (FLAC, если есть).
-pub fn quality_kbps(v: Option<&str>) -> u32 {
-  match v {
-    Some("low") => 192,
-    Some("medium") => 256,
-    Some("high") => 320,
-    _ => crate::providers::yandex::LOSSLESS_KBPS,
-  }
-}
-
-/// `audio.yt_quality`: «high» (по умолчанию) — Opus, «normal» — AAC 128.
-pub fn yt_high(v: Option<&str>) -> bool {
-  v != Some("normal")
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1761,13 +1738,6 @@ mod tests {
     assert!(core.service_playlists("youtube").await.unwrap().is_empty());
     assert_eq!(err_text(core.service_playlist("ytpl:likes").await), "YouTube Music не подключён — открой Настройки → Сервисы");
     assert!(!core.status().await.youtube.connected);
-  }
-
-  #[test]
-  fn yt_quality_values() {
-    assert!(yt_high(None));
-    assert!(yt_high(Some("high")));
-    assert!(!yt_high(Some("normal")));
   }
 
   #[test]

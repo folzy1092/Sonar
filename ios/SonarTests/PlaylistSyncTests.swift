@@ -184,7 +184,7 @@ final class PlaylistSyncTests: XCTestCase {
             active.engine.apply(changes)
             let reopened = Phone("ios", dir: phone.dir)
             let list = try XCTUnwrap(reopened.store.playlist("pl_1"))
-            let ids = PlaylistVersion.keys(list)
+            let ids = PlaylistItemIDs.keys(list)
             if ids != expected {
                 return XCTFail("\(phase) разные ключи, получено \(ids.count), первое расхождение \(zip(ids, expected).prefix(while: ==).count)")
             }
@@ -505,51 +505,7 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(other.store.playlist(id)?.versionKeys, [key + "_r2", key])
     }
 
-    func testVersionKeepsExactRepeatedItemAndRollsBackAfterRestart() async throws {
-        let server = MemorySyncServer()
-        let phone = Phone("versions")
-        defer { try? FileManager.default.removeItem(at: phone.dir) }
-        let a = makeTrack("sc:1", "A")
-        let b = makeTrack("sc:2", "B", available: false)
-        let tracks = [a, a, b]
-        let id = try XCTUnwrap(phone.store.create(name: "Первый", tracks: tracks, preserveOccurrences: true))
-        try await phone.sync(server)
-        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
-        XCTAssertTrue(phone.store.saveVersion(id, session: .current))
-        let target = try XCTUnwrap(phone.store.versions(of: id).first)
-        XCTAssertEqual(target.list.versionKeys?.prefix(2), [key, key + "_r2"])
-        phone.tick()
-        _ = phone.store.removeAt([PlaylistSpot(index: 0, track: a)], from: id)
-        phone.store.rename(id, to: "Затем")
-        try await phone.sync(server)
-        let current = try XCTUnwrap(phone.store.playlist(id))
-        let restore = PlaylistRestore(current: current, target: target, session: .current)
-        let diff = restore.compare()
-        XCTAssertEqual(diff.map(\.before), [nil, 0, 1])
-        XCTAssertEqual(diff.map(\.after), [0, 1, 2])
-        XCTAssertFalse(diff[2].track.available)
-        XCTAssertFalse(diff.contains(where: \.moved))
-        phone.tick()
-        XCTAssertTrue(phone.store.restoreVersion(restore))
-        XCTAssertEqual(phone.store.playlist(id)?.tracks, tracks)
-        XCTAssertFalse(phone.store.restoreVersion(restore))
-        try await phone.sync(server)
-        let revived = await server.value("playlist_item", key)
-        XCTAssertEqual(revived?["ref"].string, a.ref)
-        let reopened = Phone("versions", dir: phone.dir)
-        let previous = try XCTUnwrap(reopened.store.versions(of: id).first { $0.kind == .beforeRestore })
-        let restored = try XCTUnwrap(reopened.store.playlist(id))
-        XCTAssertTrue(reopened.store.restoreVersion(.init(current: restored, target: previous, session: .current)))
-        XCTAssertEqual(reopened.store.playlist(id)?.name, "Затем")
-        XCTAssertEqual(reopened.store.playlist(id)?.versionKeys?.first, key + "_r2")
-        try await reopened.sync(server)
-        let first = await server.value("playlist_item", key)
-        let second = await server.value("playlist_item", key + "_r2")
-        XCTAssertEqual(first, .null)
-        XCTAssertEqual(second?["ref"].string, a.ref)
-    }
-
-    func testPendingConflictOffersRemoteAndKeepsLocalBeforeAcceptance() async throws {
+    func testPendingEditsKeepLocalPlaylistAgainstConflict() async throws {
         let phone = Phone("pending")
         defer { try? FileManager.default.removeItem(at: phone.dir) }
         let server = MemorySyncServer()
@@ -575,42 +531,23 @@ final class PlaylistSyncTests: XCTestCase {
         let local = try XCTUnwrap(phone.store.playlist(id))
         XCTAssertEqual(local.name, "На телефоне")
         XCTAssertEqual(local.tracks, [a, b])
-        let choice = try XCTUnwrap(phone.store.versions(of: id).first { $0.kind == .conflict })
-        XCTAssertEqual(choice.list.name, "На компьютере")
-        XCTAssertEqual(choice.list.tracks, [a, b, remote])
-        let plan = PlaylistRestore(current: local, target: choice, session: .current)
-        XCTAssertEqual(plan.compare().last?.id, key)
-        XCTAssertTrue(phone.store.restoreVersion(plan))
-        let backup = try XCTUnwrap(phone.store.versions(of: id).first)
-        XCTAssertEqual(backup.kind, .beforeRestore)
-        XCTAssertEqual(backup.list.tracks, local.tracks)
-        let accepted = try XCTUnwrap(phone.store.playlist(id))
-        XCTAssertEqual(accepted.tracks, choice.list.tracks)
-        XCTAssertTrue(phone.store.restoreVersion(.init(current: accepted, target: backup, session: .current)))
-        XCTAssertEqual(phone.store.playlist(id)?.tracks, [a, b])
-        XCTAssertEqual(phone.store.playlist(id)?.name, "На телефоне")
+
     }
 
-    func testRestoreRequiresFreshPreviewAndAtomicWriteBeforeCursorAdvance() async throws {
+    func testSyncRequiresAtomicWriteBeforeCursorAdvance() async throws {
         let server = MemorySyncServer()
         let phone = Phone("disk")
         defer { try? FileManager.default.removeItem(at: phone.dir) }
         let id = try XCTUnwrap(phone.store.create(name: "Первая", tracks: [makeTrack("sc:1", "A")]))
         try await phone.sync(server)
-        XCTAssertTrue(phone.store.saveVersion(id, session: .current))
-        let saved = try XCTUnwrap(phone.store.versions(of: id).first)
         phone.tick()
         phone.store.rename(id, to: "Вторая")
-        let stale = PlaylistRestore(current: try XCTUnwrap(phone.store.playlist(id)), target: saved, session: .current)
         phone.store.rename(id, to: "Третья")
-        XCTAssertFalse(phone.store.restoreVersion(stale))
         try await phone.sync(server)
         let current = try XCTUnwrap(phone.store.playlist(id))
         let url = phone.dir.appendingPathComponent("collections.json")
         try FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        let plan = PlaylistRestore(current: current, target: saved, session: .current)
-        XCTAssertFalse(phone.store.restoreVersion(plan))
         XCTAssertEqual(phone.store.playlist(id), current)
         let before = phone.engine.journal
         guard case var .object(header)? = before.value("playlist", id) else { return XCTFail() }
@@ -622,8 +559,6 @@ final class PlaylistSyncTests: XCTestCase {
         try FileManager.default.removeItem(at: url)
         XCTAssertGreaterThan(phone.engine.apply(changes), 0)
         XCTAssertEqual(phone.store.playlist(id)?.name, "С сервера")
-        XCTAssertEqual(phone.store.versions(of: id).first?.kind, .beforeSync)
-        XCTAssertEqual(phone.store.versions(of: id).first?.list.name, current.name)
     }
 
     func testOrderMathKeepsKnownPositions() {

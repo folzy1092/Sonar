@@ -29,14 +29,12 @@ import com.folzy.sonar.playback.blend.DecksPrefs
 // iPhone: Boolean, Int, String. **Менять в обоих местах: iOS `SettingsStore`-ключи `audio.blend*`, Android.**
 
 private const val SETTINGS_PREFS = "settings"
-private const val DEBUG_KEY = "audio.blend_debug"
 
 /** Снимок настроек сведения на момент отрисовки. */
 internal class BlendPrefsSnapshot(
     val enabled: Boolean,
     val crossfadeSec: Double,
     val settings: BlendSettings,
-    val debug: Boolean,
 ) {
     val mode: TransitionMode get() = BlendScreensLogic.modeOf(enabled, crossfadeSec)
 }
@@ -81,7 +79,6 @@ internal class BlendPrefsEditor(
             enabled = read.blendEnabled,
             crossfadeSec = read.crossfadeSec,
             settings = read.blendSettings(),
-            debug = prefs.all[DEBUG_KEY] == true,
         )
     }
 
@@ -108,18 +105,6 @@ internal class BlendPrefsEditor(
     fun setCrossfade(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.CROSSFADE) }.putInt(BlendKeyNames.CROSSFADE, sec).apply()
 
     fun setType(raw: String) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TYPE) }.putString(BlendKeyNames.TYPE, raw).apply()
-
-    fun setLength(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.LENGTH) }.putInt(BlendKeyNames.LENGTH, sec).apply()
-
-    fun setTiming(mode: String) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TIMING) }.putString(BlendKeyNames.TIMING, mode).apply()
-    fun setStart(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.START_BEFORE) }.putInt(BlendKeyNames.START_BEFORE, sec.coerceIn(1, 45)).apply()
-    fun setCut(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.CUT) }.putInt(BlendKeyNames.CUT, sec).apply()
-
-    fun setTempo(pct: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TEMPO) }.putInt(BlendKeyNames.TEMPO, pct).apply()
-
-    fun setKeyShift(on: Boolean) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.KEY) }.putBoolean(BlendKeyNames.KEY, on).apply()
-
-    fun setDebug(on: Boolean) = prefs.edit().putBoolean(DEBUG_KEY, on).apply()
 }
 
 /** Редактор и живой снимок: экран перерисуется, когда любой ключ в "settings" поменялся (в том числе из другого листа). */

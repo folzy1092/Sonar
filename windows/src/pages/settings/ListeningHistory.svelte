@@ -16,7 +16,7 @@
   import { freeName } from '../../lib/playlist-copy'
   import { canCreatePlaylist, FREE_LIMITS } from '../../lib/subscription'
   import { myQuotasOn, mySubscription } from '../../lib/my-subscription.svelte'
-  import { FREE_ROWS } from '../../lib/playlist-compare'
+  import { FREE_ROWS } from '../../lib/playlist-access'
   import { formatTime } from '../../player/player.svelte'
   import { calendar, DAY, dayIn, monthOf, period, readHistory, timeline, type Listen } from '../../lib/listening-history'
 

@@ -26,9 +26,6 @@ fn estimate(
   let mut lyrics = 0;
   let mut bytes = 0u64;
   let mut stamp = DefaultHasher::new();
-  let quality = store.setting("audio.quality")?.unwrap_or_default();
-  let quality = quality.as_str().unwrap_or("max");
-  quality.hash(&mut stamp);
   for id in ids {
     let list = store.playlist(id)?.ok_or_else(|| anyhow::anyhow!("playlist_changed"))?;
     id.hash(&mut stamp);
@@ -43,9 +40,7 @@ fn estimate(
         continue;
       }
       // Согласовано с trackBytes в downloads-core.ts.
-      let kbps = if r.starts_with("ym:") {
-        match quality { "low" => 192, "medium" => 256, "high" => 320, _ => 1000 }
-      } else { 160 };
+      let kbps = if r.starts_with("ym:") { 1000 } else { 160 };
       let ms = if track.duration_ms == 0 { 210_000 } else { track.duration_ms };
       bytes = bytes.saturating_add(ms.saturating_mul(kbps).saturating_add(4) / 8);
       if let Some(url) = &track.cover_url {

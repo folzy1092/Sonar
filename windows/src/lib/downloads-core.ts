@@ -2,14 +2,12 @@
 // подтверждение, подпись прогресса. Проверяются тестами (`downloads-core.test.ts`).
 import { t } from './i18n.svelte'
 
-export type Quality = 'low' | 'medium' | 'high' | 'max'
-
 /** Пачка больше — спросить перед скачиванием (§8.2). */
 export const CONFIRM_TRACKS = 50
 export const CONFIRM_BYTES = 1024 ** 3
 
-/** Битрейт Яндекса по настройке `audio.quality` — как `quality_kbps` в `services.rs`; max — FLAC, в среднем ~1000 кбит/с. */
-const YM_KBPS: Record<Quality, number> = { low: 192, medium: 256, high: 320, max: 1000 }
+/** FLAC Яндекс Музыки в среднем занимает ~1000 кбит/с. */
+const YM_KBPS = 1000
 /** Остальные сервисы отдают свой максимум сами — берём среднее по ним. */
 const OTHER_KBPS = 160
 /** Длительность неизвестна — считаем средней песней. */
@@ -21,14 +19,14 @@ interface Sized {
 }
 
 /** Примерный размер трека в байтах: длительность × битрейт. */
-export function trackBytes(t: Sized, quality: Quality): number {
-  const kbps = t.ref.startsWith('ym:') ? YM_KBPS[quality] : OTHER_KBPS
+export function trackBytes(t: Sized): number {
+  const kbps = t.ref.startsWith('ym:') ? YM_KBPS : OTHER_KBPS
   const ms = t.duration_ms > 0 ? t.duration_ms : FALLBACK_MS
   return Math.round((ms / 1000) * kbps * 125)
 }
 
-export function batchBytes(tracks: readonly Sized[], quality: Quality): number {
-  return tracks.reduce((sum, t) => sum + trackBytes(t, quality), 0)
+export function batchBytes(tracks: readonly Sized[]): number {
+  return tracks.reduce((sum, t) => sum + trackBytes(t), 0)
 }
 
 export function needsConfirm(count: number, bytes: number): boolean {
@@ -47,9 +45,9 @@ export function toDownload<T extends { ref: string }>(tracks: readonly T[], down
 
 /** Автоскачивание Любимых: что из списка (по порядку, новые лайки первыми) влезает в лимит поверх уже скачанного.
  * Первый не влезший останавливает подбор — иначе мелкие старые треки обгоняли бы свежие лайки. */
-export function fitToLimit<T extends Sized>(tracks: readonly T[], usedBytes: number, limitBytes: number, quality: Quality): T[] {
+export function fitToLimit<T extends Sized>(tracks: readonly T[], usedBytes: number, limitBytes: number): T[] {
   let total = usedBytes
-  const over = tracks.findIndex((t) => (total += trackBytes(t, quality)) > limitBytes)
+  const over = tracks.findIndex((t) => (total += trackBytes(t)) > limitBytes)
   return tracks.slice(0, over < 0 ? tracks.length : over)
 }
 
@@ -61,12 +59,11 @@ export function likedPlan<T extends Sized>(
   queued: ReadonlySet<string>,
   usedBytes: number,
   limitBytes: number,
-  quality: Quality,
   only?: string,
 ): T[] {
   const inQueue = liked.filter((t) => queued.has(t.ref))
   const missing = toDownload(liked, downloaded).filter((t) => !queued.has(t.ref) && (!only || t.ref === only))
-  return fitToLimit(missing, usedBytes + batchBytes(inQueue, quality), limitBytes, quality)
+  return fitToLimit(missing, usedBytes + batchBytes(inQueue), limitBytes)
 }
 
 /** Доля готового в пачке, 0…1. Пусто — 0. */

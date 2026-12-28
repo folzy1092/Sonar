@@ -47,8 +47,6 @@ internal fun AudioSignalRow(ref: String, quality: String?, signal: AudioSignal?)
         if (!signal.local && name != null && origin != null && signal.service != origin) {
             add(t("Резервный сервис") to (t(ServiceRegistry.info(origin).name) + " → " + name))
         }
-        signal.requestedKbps?.let { add(t("Запрошенное качество") to if (it == 1411) t("Максимальное") else "$it kbps") }
-        signal.high?.let { add(t("Запрошенное качество") to if (it) t("Высокое") else t("YouTube::Обычное")) }
         add(t("Формат потока") to listOfNotNull(quality, "HLS".takeIf { signal.hls }).joinToString(" · ").ifEmpty { missing })
         add(t("Контейнер") to (signal.container ?: missing))
         add(t("Частота источника") to (signal.sampleRate?.let { t("{f} Гц", mapOf("f" to it.toString())) } ?: missing))

@@ -553,15 +553,15 @@ object YTParse {
         return formats
     }
 
-    /**
-     * ExoPlayer, как и AVPlayer, Opus в WebM у нас не берёт (паритет с iPhone), поэтому только AAC: «Высокое» — 256, если есть,
-     * иначе 128; «Обычное» — 128. Нет нужной — самая плотная из AAC (`audio/mp4`).
-     */
-    fun pickFormat(formats: List<YtFormat>, high: Boolean): YtFormat? {
-        val order = if (high) listOf(ITAG_AAC_256, ITAG_AAC_128) else listOf(ITAG_AAC_128)
-        for (itag in order) formats.firstOrNull { it.itag == itag }?.let { return it }
-        return formats.filter { it.mime.startsWith("audio/mp4") }.maxByOrNull { it.bitrate }
-    }
+    /** Самый высокий доступный битрейт AAC для совместимых с плеером потоков. */
+    fun pickFormat(formats: List<YtFormat>): YtFormat? =
+        formats.filter { it.mime.startsWith("audio/mp4") }.maxByOrNull { format ->
+            format.bitrate.takeIf { it > 0 } ?: when (format.itag) {
+                ITAG_AAC_256 -> 256_000
+                ITAG_AAC_128 -> 128_000
+                else -> 0
+            }
+        }
 
     /** Плашка качества в плеере. */
     fun qualityLabel(f: YtFormat): String = when (f.itag) {

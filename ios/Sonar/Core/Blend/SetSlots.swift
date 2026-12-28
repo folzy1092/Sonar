@@ -25,8 +25,7 @@ enum SetSlots {
 
     /// Между закреплениями сохраняем состав. При явной пересборке меняем приоритет
     /// равных кандидатов. Строки без анализа остаются в исходном порядке в конце промежутка.
-    static func order(_ input: [SetInput], slots: [Int], pins: Set<Int>, curve: SetCurve, rebuild: Bool,
-                      profile: SetEnergy.Profile? = nil) -> [Int] {
+    static func order(_ input: [SetInput], slots: [Int], pins: Set<Int>, curve: SetCurve, rebuild: Bool) -> [Int] {
         var seen = Set<Int>(), next = [Int](), group = [SetInput]()
         var originals = [String: String]()
         func commitGap(preserveLast: Bool) {
@@ -35,7 +34,7 @@ enum SetSlots {
                 let item = group.remove(at: first)
                 group.append(item)
             }
-            let result = SetBuilder.build(group, curve: curve, profile: profile, offset: next.count,
+            let result = SetBuilder.build(group, curve: curve,
                                           originals: originals, preserveLast: preserveLast)
             next += result.rows.compactMap { Int($0.ref) }
             group.removeAll(keepingCapacity: true)

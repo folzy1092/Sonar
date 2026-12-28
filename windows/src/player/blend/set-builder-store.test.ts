@@ -53,7 +53,7 @@ beforeEach(() => {
 
 async function start(list: ListTrack[], playlist?: string) {
   await setBuilder.start(list, 'Выбранное', playlist)
-  await vi.waitFor(() => expect(setBuilder.analyzing).toBe(false))
+  await vi.waitFor(() => expect(setBuilder.analyzing || setBuilder.busy).toBe(false))
 }
 
 describe('G03 · проверка вхождений в сборщике', () => {
@@ -148,6 +148,7 @@ describe('G03 · проверка вхождений в сборщике', () =>
     fixture.playlist.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const pending = setBuilder.play()
     expect(setBuilder.validating).toBe(true)
+    await vi.waitFor(() => expect(fixture.playlist).toHaveBeenCalledTimes(3))
     await setBuilder.save()
     setBuilder.toggle('1')
     expect(setBuilder.pins.size).toBe(1)
@@ -180,7 +181,7 @@ describe('G05 · офлайн проверяет каждое вхождение
     expect(setBuilder.report).toMatchObject({ total: 3, ready: 2, bytes: 1000, analyzed: 0, offer: { slot:'1', track:alt } })
     expect(fixture.candidates).toHaveBeenCalledWith(180000, ['sc:1', 'sc:3'], 0, 'guest-1')
     await setBuilder.changeFile()
-    await vi.waitFor(() => expect(setBuilder.checking).toBe(false))
+    await vi.waitFor(() => expect(setBuilder.checking || setBuilder.busy).toBe(false))
     expect(setBuilder.report).toMatchObject({ total: 3, ready: 3, bytes: 2000 })
     expect(setBuilder.ordered()).toEqual([adjacent[0], alt, adjacent[2]])
     expect(setBuilder.open?.tracks).toEqual(adjacent)
@@ -189,7 +190,7 @@ describe('G05 · офлайн проверяет каждое вхождение
     await setBuilder.save()
     expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({ tracks: [adjacent[0], alt, adjacent[2]] }))
     await setBuilder.changeFile(true)
-    await vi.waitFor(() => expect(setBuilder.checking).toBe(false))
+    await vi.waitFor(() => expect(setBuilder.checking || setBuilder.busy).toBe(false))
     expect(setBuilder.ordered()).toEqual(adjacent)
     expect(setBuilder.report?.ready).toBe(2)
   })

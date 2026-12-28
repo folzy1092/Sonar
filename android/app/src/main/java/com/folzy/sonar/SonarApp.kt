@@ -202,15 +202,13 @@ class SonarApp : Application() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         val plan = com.folzy.sonar.core.providers.FallbackPlan
         core.configure(
-            maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
             soundCloudViaYandex = prefs.getBoolean("audio.sc_via_yandex", false),
             fallback = com.folzy.sonar.core.providers.FallbackSettings.parse(
                 prefs.getBoolean(plan.ENABLED_KEY, true), prefs.getString(plan.ORDER_KEY, null)),
-            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
         )
     }
 
-    internal fun refreshSourceQuality() {
+    internal fun refreshSourceRouting() {
         if (musicCoreDelegate.isInitialized()) configureSources(musicCore)
     }
 
@@ -328,7 +326,6 @@ class SonarApp : Application() {
     }
 
     internal fun refreshLocalSettings() {
-        refreshSourceQuality()
         waveOptions.reloadProfile()
         com.folzy.sonar.playback.SoundPrefs.of(this).reloadProfile()
         com.folzy.sonar.playback.wave.WaveStore.loadMode(this)

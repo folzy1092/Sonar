@@ -12,22 +12,28 @@ enum DownloadPlan {
     /// Лимит автоскачивания Любимых, ГБ (`storage.auto_download_limit_gb`).
     static let limitOptions = [2, 5, 10, 20, 50]
 
-    /// Битрейт Яндекса по `audio.quality`; lossless — FLAC, в среднем ~1000 кбит/с.
-    private static let yandexKbps = ["low": 192, "medium": 256, "high": 320, "lossless": 1000]
+    /// Яндекс FLAC: для оценки места берём средние 1000 кбит/с.
+    private static let yandexKbps = 1000
+    private static let youtubeKbps = 256
     /// Остальные сервисы отдают свой максимум — берём среднее.
     private static let otherKbps = 160
     /// Длительность неизвестна — средняя песня.
     private static let fallbackMs = 210_000
 
     /// Примерный размер трека в байтах: длительность × битрейт.
-    static func trackBytes(_ track: Track, quality: String) -> Int64 {
-        let kbps = track.ref.hasPrefix("ym:") ? (yandexKbps[quality] ?? 1000) : otherKbps
+    static func trackBytes(_ track: Track) -> Int64 {
+        let kbps: Int
+        switch ServiceRegistry.service(of: track.ref) {
+        case .ym: kbps = yandexKbps
+        case .yt: kbps = youtubeKbps
+        default: kbps = otherKbps
+        }
         let ms = track.durationMs > 0 ? track.durationMs : fallbackMs
         return Int64(ms) * Int64(kbps) / 8
     }
 
-    static func batchBytes(_ tracks: [Track], quality: String) -> Int64 {
-        tracks.reduce(0) { $0 + trackBytes($1, quality: quality) }
+    static func batchBytes(_ tracks: [Track]) -> Int64 {
+        tracks.reduce(0) { $0 + trackBytes($1) }
     }
 
     static func needsConfirm(count: Int, bytes: Int64) -> Bool {
@@ -36,11 +42,11 @@ enum DownloadPlan {
 
     /// Автоскачивание Любимых: что по порядку (свежие лайки первыми) влезает в лимит поверх уже скачанного.
     /// Первый не влезший останавливает подбор — иначе мелкие старые треки обгоняли бы свежие лайки.
-    static func fitToLimit(_ tracks: [Track], used: Int64, limit: Int64, quality: String) -> [Track] {
+    static func fitToLimit(_ tracks: [Track], used: Int64, limit: Int64) -> [Track] {
         var total = used
         var out: [Track] = []
         for track in tracks {
-            total += trackBytes(track, quality: quality)
+            total += trackBytes(track)
             if total > limit { break }
             out.append(track)
         }
@@ -54,9 +60,9 @@ enum DownloadPlan {
         let bytes: Int64
         let free: Int64?
 
-        init(_ tracks: [Track], quality: String, free: Int64?) {
+        init(_ tracks: [Track], free: Int64?) {
             self.tracks = tracks
-            bytes = DownloadPlan.batchBytes(tracks, quality: quality)
+            bytes = DownloadPlan.batchBytes(tracks)
             self.free = free
         }
 

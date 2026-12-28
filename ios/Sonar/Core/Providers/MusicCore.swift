@@ -140,17 +140,12 @@ actor MusicCore {
     var routed: [String: FallbackVia] = [:]
     /// `audio.fallback` и `audio.fallback_order`.
     var fallback = FallbackSettings()
-    /// Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC).
-    private var maxKbps = Yandex.losslessKbps
     /// Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`).
     var soundCloudViaYandex = false
     /// Cookie YouTube Music: без него каталог и поток работают гостем, нужен для «Лайков» и плейлистов.
     private var youtube: StoredService<YouTubeCreds>?
     /// `visitorData` гостя YouTube на сеанс (без неё `player` чаще просит «подтверди, что ты не бот»).
     private var youTubeVisitor: String?
-    /// `audio.yt_quality`: «Высокое» — AAC 256, если есть, иначе 128.
-    private var youTubeHigh = true
-
     init() {
         let stored: StoredService<SoundCloudCreds>? = ServiceVault.load(Service.soundcloud.info.key)
         soundCloud = stored
@@ -186,20 +181,13 @@ actor MusicCore {
         return out
     }
 
-    func configure(maxKbps: Int, soundCloudViaYandex: Bool, youTubeHigh: Bool? = nil, fallback: FallbackSettings? = nil) {
-        let youTubeHigh = youTubeHigh ?? self.youTubeHigh
+    func configure(soundCloudViaYandex: Bool, fallback: FallbackSettings? = nil) {
         let fallback = fallback ?? self.fallback
-        if maxKbps != self.maxKbps || youTubeHigh != self.youTubeHigh { streams.removeAll() }
         // замены выбраны по старым правилам — следующий трек решит заново
         if soundCloudViaYandex != self.soundCloudViaYandex || fallback != self.fallback { routed.removeAll() }
-        self.maxKbps = maxKbps
         self.soundCloudViaYandex = soundCloudViaYandex
-        self.youTubeHigh = youTubeHigh
         self.fallback = fallback
     }
-
-    /// `audio.yt_quality` → брать ли AAC 256. По умолчанию — да («Высокое»).
-    static func youTubeHigh(_ value: String?) -> Bool { value != "normal" }
 
     func connectSoundCloud(_ creds: SoundCloudCreds) async throws -> ServiceAccount {
         let creds = SoundCloudCreds(clientId: creds.clientId.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -542,16 +530,6 @@ actor MusicCore {
     static func isAuthError(_ error: Error) -> Bool {
         guard let provider = error as? ServiceError, provider.httpService == "SoundCloud" else { return false }
         return provider.httpStatus == 401 || provider.httpStatus == 403
-    }
-
-    /// `audio.quality` → потолок битрейта Яндекса. По умолчанию — максимум (FLAC, если есть).
-    static func qualityKbps(_ value: String?) -> Int {
-        switch value {
-        case "low": 192
-        case "medium": 256
-        case "high": 320
-        default: Yandex.losslessKbps
-        }
     }
 
     /// Сырой JSON SoundCloud → модели; JSON запоминаем для потока.
@@ -925,7 +903,7 @@ actor MusicCore {
         case "sp":
             throw Unplayable(reason: .premium, message: Spotify.needsFallback)
         case "ym":
-            guard let source = DownloadSource.from(try await yandexClient().stream(id, maxKbps: maxKbps)) else { throw cannot }
+            guard let source = DownloadSource.from(try await yandexClient().stream(id)) else { throw cannot }
             return source
         case "yt":
             // свежая ссылка googlevideo, качается кусками (`CoreDownloadFetcher.fetch` → `GVideo`); менять в обоих местах
@@ -975,7 +953,7 @@ actor MusicCore {
 
     /// Свой поток трека `sc:123` / `ym:456` / `yt:<videoId>` — без резерва (его даёт
     /// `playable`). fresh — не брать из кэша (ссылка протухла). safe — запасной путь, если поток не открылся:
-    /// без FLAC (Яндекс — mp3 до 320), YouTube — с новой visitorData. Не играет — `Unplayable` с причиной.
+    /// без FLAC (Яндекс — MP3), YouTube — с новой visitorData. Не играет — `Unplayable` с причиной.
     func stream(_ ref: String, fresh: Bool = false, safe: Bool = false) async throws -> StreamSource {
         try Task.checkCancellation()
         // Spotify на iPhone не играет — трек сыграет резервный сервис
@@ -985,7 +963,7 @@ actor MusicCore {
             let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { throw ServiceError(message: "Неверный трек \(ref)") }
             let source = switch parts[0] {
-            case "ym": try await yandexClient().stream(parts[1], maxKbps: min(maxKbps, 320))
+            case "ym": try await yandexClient().stream(parts[1], allowLossless: false)
             case "yt": try await youTubeStream(parts[1], fresh: true)
             default: try await soundCloudStream(ref, id: parts[1], fresh: true)
             }
@@ -1003,7 +981,7 @@ actor MusicCore {
         case "sc":
             source = try await soundCloudStream(ref, id: parts[1], fresh: fresh)
         case "ym":
-            source = try await yandexClient().stream(parts[1], maxKbps: maxKbps)
+            source = try await yandexClient().stream(parts[1])
         case "yt":
             source = try await youTubeStream(parts[1], fresh: fresh)
         default:
@@ -1065,9 +1043,9 @@ actor MusicCore {
     private func youTubeStream(_ videoID: String, fresh: Bool) async throws -> StreamSource {
         let guest = YouTube(creds: nil)
         do {
-            return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: fresh), high: youTubeHigh)
+            return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: fresh))
         } catch where !fresh && !Task.isCancelled {
-            return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: true), high: youTubeHigh)
+            return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: true))
         }
     }
 

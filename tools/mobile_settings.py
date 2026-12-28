@@ -21,7 +21,7 @@ TITLES = {
  'appearance': 'mode=Тема|cover_theme=Цвет под обложку|cover_strength=Сила темы под обложку|tint=Подкраска|preset=Цвет|style=Стиль|surface=Поверхность|background=Фон|bg_dim=Затемнение|bg_blur=Размытие|glass=Прозрачность|glass_type=Тип стекла|opacity=Непрозрачность|tab_style=Стиль вкладок|animations=Анимации|mini_background=Фон мини-плеера|cover_shape=Форма обложки|corner_radius=Скругление границ|progress_indicator=Индикаторы прогресса',
  'tabs':'adapt=Подстраивать вкладки|collapse=Сворачивать при прокрутке',
  'player':'style=Стиль плеера|background=Фон плеера|title_align=Выравнивание названия|slider=Ползунок|waveform=Волна на полосе перемотки|play_button=Кнопка «играть»|artist_avatars=Аватарки артистов|wave_why=Почему этот трек|sleep_button=Таймер сна в плеере|pitch=Высота тона|pitch_linked=Связь тона со скоростью|reverb=Реверберация',
- 'audio':'quality=Качество звука|sc_via_yandex=SoundCloud в качестве Яндекса|fallback=Резервный сервис|fallback_order=Порядок резервных сервисов|gapless=Бесшовное воспроизведение|normalize=Нормализация громкости|crossfade=Кроссфейд|blend=Сведение|blend_type=Тип сведения|blend_length=Длина сведения|blend_cut=Обрезка|blend_timing=Момент начала|blend_start_before=До конца трека|blend_tempo=Темп|blend_key=Тональность|blend_debug=Диагностика|on_interruption=После звонка и Siri|eq=Эквалайзер|eq_enabled=Включить эквалайзер|eq_headroom=Запас громкости|yt_quality=Качество YouTube Music|space=Пространство',
+ 'audio':'sc_via_yandex=SoundCloud в качестве Яндекса|fallback=Резервный сервис|fallback_order=Порядок резервных сервисов|gapless=Бесшовное воспроизведение|normalize=Нормализация громкости|crossfade=Кроссфейд|blend=Сведение|blend_type=Тип сведения|on_interruption=После звонка и Siri|eq=Эквалайзер|eq_enabled=Включить эквалайзер|eq_headroom=Запас громкости|space=Пространство',
  'profile':'name=Отображаемое имя|username=Имя пользователя|avatar=Аватар|background=Фон профиля|color=Цвет профиля',
  'queue':'view=Вид очереди|preview=Предпросмотр следующего|add_following=Добавлять следующие',
  'general':'add_position=Добавление|haptics=Тактильный отклик|offline=Офлайн-режим|offline_suggest=Предлагать офлайн-режим|platform=Платформа|restore=При запуске|similar_autoplay=Авто похожие',
@@ -99,13 +99,16 @@ def check():
     look=(IOS/'Features/Settings/Look/LookSettingsView.swift').read_text()
     prefs=(IOS/'Playback/PlayerPrefs.swift').read_text()
     errors=[]
-    # Сервисы Android сохраняют дополнительную точку входа Spotify.
     profile=(IOS/'Features/Profile/ProfileView.swift').read_text()
     groups=re.findall(r'section\("([^"]+)", \d+\) \{(.*?)\n            \}',profile,re.S)
     sequence=[(g,'mini' if k=='miniPlayer' else k.lower()) for g,block in groups for k in re.findall(r'link\(\.(\w+)',block)]
     actual=[(g,k.lower()) for k,g in re.findall(r'^    (\w+)\("([^"]+)"',index.split('companion object')[0],re.M)]
-    if not sequence or [x for x in actual if x!=('Сервисы','spotify')]!=sequence or actual.count(('Сервисы','spotify'))!=1:
+    if not sequence or actual != sequence or len(set(sequence)) != len(sequence):
         errors.append('Изменился порядок разделов ProfileView и SettingsDirectory')
+    catalog=(IOS/'Core/Settings/SettingsSearch.swift').read_text().split('var section:')[0]
+    titles={('mini' if k=='miniPlayer' else k.lower()):v for k,v in re.findall(r'case \.(\w+): "([^"]+)"',catalog)}
+    for k,title in re.findall(r'^    (\w+)\("[^"]+", "([^"]+)"',index.split('companion object')[0],re.M):
+        if titles.get(k.lower()) != title: errors.append('Разное название раздела '+k)
     for key,(screen,path,marker) in SOURCES.items():
         if not any(p.endswith('/'+path) and marker in body for p,body in files.items()):
             errors.append('Нет применения '+key)
@@ -121,7 +124,7 @@ def check():
                              ('storage.covers_limit_mb','ui/components/CoverDiskCache.kt',r'const val DEFAULT = (\d+)')]:
         number=re.search(pattern,files[path])
         if not number or number[1]!=fields[key][1]:errors.append('Умолчание кэша '+key)
-    if 'item { InterruptionRows() }' not in files['features/settings/SettingsScreen.kt']:
+    if 'InterruptionRows()' not in files['features/settings/SettingsScreen.kt']:
         errors.append('Нет перехода к настройкам прерывания')
     for field in ['NOTIFY_MESSAGES','NOTIFY_REACTIONS']:
         if 'change(PrivacyKey.'+field not in files['features/settings/SettingsScreen.kt']:
@@ -177,7 +180,6 @@ def check():
         file=ui.get(group,'—')
         if key in ['audio.fallback','audio.fallback_order','audio.sc_via_yandex','general.add_position']:file='SourceRoutingRows'
         if key.startswith(('gestures.library','gestures.queue')):file='ListGestures'
-        if key in ['audio.quality','audio.yt_quality']:file='QualitySettings'
         if key=='storage.wave_offline':file='StorageSettings'
         found=[path.rsplit('/',1)[-1] for path,body in files.items() if '"'+key+'"' in body and not path.startswith('core/share/')]
         if key.startswith('gestures.'): found=[file+'.kt']
@@ -197,7 +199,6 @@ def check():
         options=values.get(key,ranges.get(key,'да/нет' if kind=='bool' else kind))
         if group=='gestures':options='off, like, '+('play_next, enqueue, delete' if file=='ListGestures' else 'next, previous')
         if key=='general.add_position':options='start, end'
-        if key=='audio.quality':options='low, medium, high, max'
         options=OPTIONS.get(key,options)
         if key=='audio.on_interruption':value='duck'
         if value.endswith('.rawValue'):

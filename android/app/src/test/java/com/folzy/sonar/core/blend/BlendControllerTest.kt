@@ -561,68 +561,6 @@ class BlendControllerTest {
     }
 
     @Test
-    fun anotherMomentTakesNextPlanAndKeepsItAfterSeek() {
-        val s = Rig()
-        s.deckA.currentTime = 60.0
-        s.advance(step)
-        val first = need(s.ctl.next)
-        assertEquals(1, first.rank)
-        assertTrue(first.total > 1)
-        assertTrue(s.ctl.another())
-        val second = need(s.ctl.next)
-        assertTrue(second.rank > 1)
-        assertFalse(BlendController.sameMoment(first.plan, second.plan))
-        // перемотка сбрасывает план, следующий расчёт берёт выбранный момент
-        s.ctl.cancel()
-        assertNull(s.ctl.next)
-        s.deckA.currentTime = 61.0
-        s.advance(step)
-        val again = need(s.ctl.next)
-        assertEquals(second.plan.outMs, again.plan.outMs, 0.0)
-        assertEquals(second.plan.inMs, again.plan.inMs, 0.0)
-    }
-
-    @Test
-    fun anotherMomentDuringPrerollRebuildsPair() {
-        val s = Rig()
-        s.toPreroll()
-        val before = need(s.ctl.next).plan
-        assertTrue(s.ctl.another())
-        assertEquals(BlendPhase.IDLE, s.ctl.phase)
-        s.advance(step)
-        val after = need(s.ctl.next).plan
-        assertNotEquals(before, after)
-    }
-
-    @Test
-    fun previewStandsEightSecondsBeforeBStartSamePlan() {
-        for (bpm in listOf(128.0, 64.0)) {
-            val s = Rig(RigSetup(bpmA = bpm, bpmB = bpm))
-            s.deckA.currentTime = 30.0
-            s.advance(step)
-            val plan = need(s.ctl.next).plan
-            val at = need(s.ctl.previewAtMs())
-            val barMs = 240_000 / bpm
-            val startBar = BlendTimeline.startBar(plan, BlendFixtures.track("b", bpm = bpm))
-            assertEquals(plan.outMs + startBar * barMs - 8000, at, 1e-6, "$bpm")
-            s.ctl.cancel()
-            s.deckA.currentTime = at / 1000
-            s.advance(step)
-            assertEquals(plan.outMs, need(s.ctl.next).plan.outMs, 0.0, "$bpm")
-            assertFalse(s.ctl.failedFor("a", "b"))
-        }
-    }
-
-    @Test
-    fun anotherAndPreviewOffOnceRunning() {
-        val s = Rig()
-        s.toPreroll()
-        s.until { s.ctl.phase == BlendPhase.RUNNING }
-        assertFalse(s.ctl.another())
-        assertNull(s.ctl.previewAtMs())
-    }
-
-    @Test
     fun bErrorMarksPairForCrossfadeCard() {
         val s = Rig()
         s.toPreroll()

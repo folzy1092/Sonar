@@ -368,20 +368,3 @@ pub fn import_undo(db:State<'_,Db>, scope_token:String, id:String, batch:String)
     -> Result<crate::store::import_history::Undone,String> {
   scoped_db(&db,&scope_token,|store,owner,_|store.undo_import(owner,&id,&batch))
 }
-
-#[tauri::command]
-pub fn playlist_versions(db:State<'_,Db>,scope_token:String,id:String,capture:bool)
-    ->Result<Vec<crate::store::versions::Version>,String>{
-  scoped_db(&db,&scope_token,|s,_,_|s.versions(&id,capture))
-}
-
-#[tauri::command]
-pub fn review_version(db:State<'_,Db>,scope_token:String,id:String,key:String)
-    ->Result<crate::store::versions::Review,String>{
-  scoped_db(&db,&scope_token,|s,_,_|s.review_version(&id,&key))
-}
-
-#[tauri::command]
-pub fn restore_version(db:State<'_,Db>,scope_token:String,id:String,key:String,stamp:String)->Result<(),String>{
-  scoped_db(&db,&scope_token,|s,_,_|s.restore_version(&id,&key,&stamp))
-}

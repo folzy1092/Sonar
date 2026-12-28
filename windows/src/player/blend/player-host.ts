@@ -58,17 +58,9 @@ interface Held {
   track: Track | null
 }
 
-/** Настройки сведения из `audio.blend_*` — для плана перехода (контроллер и сет). */
+/** Характер сведения и автоматические параметры — для плана перехода (контроллер и сет). */
 export function currentBlendSettings(): BlendSettings {
-  const base = blendSettings({
-    type: settings.get('audio.blend_type'),
-    length: settings.get('audio.blend_length'),
-    cut: settings.get('audio.blend_cut'),
-    tempo: settings.get('audio.blend_tempo'),
-    key: settings.get('audio.blend_key'),
-    timing: settings.get('audio.blend_timing'),
-    startBefore: settings.get('audio.blend_start_before'),
-  })
+  const base = blendSettings(settings.get('audio.blend_type'))
   return { ...base, ratings: blendRatings.balance }
 }
 

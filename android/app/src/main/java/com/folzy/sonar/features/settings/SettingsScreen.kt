@@ -45,6 +45,9 @@ import com.folzy.sonar.features.library.LibraryDensitySheet
 import com.folzy.sonar.features.library.label
 import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
+import com.folzy.sonar.features.player.HeadphoneControls
+import com.folzy.sonar.features.player.PlayerAudioSheet
+import com.folzy.sonar.features.player.StereoCheckRow
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
 import com.folzy.sonar.features.player.WaveformSetting
@@ -52,6 +55,7 @@ import com.folzy.sonar.features.player.GlassFinish
 import com.folzy.sonar.features.player.PlayerMaterial
 import com.folzy.sonar.features.player.PlayerSurfacePreferences
 import com.folzy.sonar.features.player.PlayerSurfaceSpec
+import com.folzy.sonar.features.player.blend.BlendDiagnostics
 import com.folzy.sonar.features.player.blend.BlendSliderRow
 import com.folzy.sonar.features.player.blend.TransitionSection
 import com.folzy.sonar.playback.RestoreMode
@@ -235,11 +239,11 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
                 } }
             }
             SettingsEntry.Audio -> {
-                item { QualitySettings() }
                 item { SourceRoutingRows() }
                 item { TransitionSection() }
+                item { BlendDiagnostics() }
                 item { SoundSection() }
-                item { InterruptionRows() }
+                item { SettingsSection(title = null) { StereoCheckRow() } }
             }
             SettingsEntry.PlayerView -> playerLookRows()
             SettingsEntry.Queue -> {
@@ -397,6 +401,7 @@ private fun SoundSection() {
     val presets = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
     val sound by prefs.state.collectAsState()
     var open by remember { mutableStateOf(false) }
+    var headphones by remember { mutableStateOf(false) }
     // свои пресеты меняются только в листе: после его закрытия сводка читает их заново
     val summary = remember(sound, open) {
         EqualizerLogic.summary(sound.eqGains, sound.eqEnabled, EqualizerUserPresets.load(presets)) { t(it) }
@@ -406,6 +411,16 @@ private fun SoundSection() {
             Actions.note(Action.OPEN, Action.EQUALIZER)
             open = true
         })
+        RowDivider()
+        val headphoneSummary = sound.headphones?.let { profile ->
+            if (sound.headphoneOn) profile.name else t("{name} · выключена", mapOf("name" to profile.name))
+        } ?: t("Не выбраны")
+        LinkRow(R.drawable.ic_headphone, t("Наушники"), headphoneSummary, { headphones = true })
+        RowDivider()
+        InterruptionRows()
+    }
+    if (headphones) PlayerAudioSheet(onDismiss = { headphones = false }) {
+        HeadphoneControls(prefs, sound)
     }
     if (open) {
         androidx.compose.runtime.LaunchedEffect(Unit) { Actions.note(Action.SCREEN, Action.EQUALIZER) }

@@ -646,12 +646,9 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
   Ok(formats)
 }
 
-/// «Высокое» — Opus 160, «Обычное» — AAC 128. Нет нужной — лучшая из есть.
-/// Opus 256 (itag 774, YouTube Premium) гостевой плеер VISIONOS не отдаёт, а плееры с cookie
-/// требуют расшифровки подписи ссылок плеером YouTube на JS — поэтому его здесь нет.
-pub fn pick_format(formats: &[Format], high: bool) -> Option<&Format> {
-  let order: &[u32] = if high { &[ITAG_OPUS_160, ITAG_AAC_128] } else { &[ITAG_AAC_128, ITAG_OPUS_160] };
-  order.iter().find_map(|i| formats.iter().find(|f| f.itag == *i)).or_else(|| formats.iter().max_by_key(|f| f.bitrate))
+/// Выбирает доступное аудио с наибольшим битрейтом.
+pub fn pick_format(formats: &[Format]) -> Option<&Format> {
+  formats.iter().max_by_key(|f| f.bitrate)
 }
 
 /// Плашка качества в плеере.
@@ -781,17 +778,15 @@ mod tests {
   fn player_picks_quality() {
     let f = player_formats(&fx("player_ios")).unwrap();
     assert!(f.iter().all(|f| f.mime.starts_with("audio/")));
-    assert_eq!(pick_format(&f, false).map(|f| f.itag), Some(ITAG_AAC_128));
-    assert_eq!(pick_format(&f, true).map(|f| f.itag), Some(ITAG_OPUS_160));
-    assert_eq!(quality_label(pick_format(&f, true).unwrap()), "Opus 160");
+    assert_eq!(pick_format(&f).map(|f| f.itag), Some(ITAG_OPUS_160));
+    assert_eq!(quality_label(pick_format(&f).unwrap()), "Opus 160");
     // незнакомые itag — лучшая по битрейту, плашка по кодеку и битрейту
     let other = vec![
       Format { itag: 250, url: "u".into(), mime: "audio/webm; codecs=\"opus\"".into(), bitrate: 70_000 },
       Format { itag: 774, url: "u".into(), mime: "audio/webm; codecs=\"opus\"".into(), bitrate: 256_000 },
     ];
-    assert_eq!(pick_format(&other, true).map(|f| f.itag), Some(774));
-    assert_eq!(pick_format(&other, false).map(|f| f.itag), Some(774));
-    assert_eq!(quality_label(pick_format(&other, true).unwrap()), "Opus 256");
+    assert_eq!(pick_format(&other).map(|f| f.itag), Some(774));
+    assert_eq!(quality_label(pick_format(&other).unwrap()), "Opus 256");
   }
 
   #[test]

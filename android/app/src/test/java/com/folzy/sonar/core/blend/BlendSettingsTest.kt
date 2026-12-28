@@ -8,68 +8,21 @@ import kotlin.test.assertTrue
 // Настройки сведения — порт `ios/SonarTests/BlendSettingsTests.swift` ↔ `settings.test.ts`; менять во всех местах.
 
 class BlendSettingsTest {
-    private fun keys(
-        type: Any? = "auto",
-        length: Any? = 10,
-        cut: Any? = 16,
-        tempo: Any? = 8,
-        key: Any? = true,
-    ): BlendKeys = BlendKeys(type, length, cut, tempo, key)
-
     @Test
-    fun manualTimingDoesNotChangeTrimLimit() {
-        val input = keys(cut = 7).copy(timing = "startBefore", startBefore = 99)
-        val actual = BlendPrefs.blendSettings(input)
-        assertEquals(BlendTiming.StartBefore(45.0), actual.timing)
-        assertEquals(7.0, actual.cutSec)
-        assertEquals(BlendTiming.CutLimit, BlendPrefs.blendSettings(input.copy(timing = "cutLimit")).timing)
+    fun onlyTransitionCharacterChangesAutomaticSettings() {
+        assertEquals(BlendSettings.defaults, BlendPrefs.blendSettings(null))
+        assertEquals(BlendSettings.defaults, BlendPrefs.blendSettings("unknown"))
+        assertEquals(BlendSettings.defaults.copy(type = BlendType.FILTER), BlendPrefs.blendSettings("filter"))
     }
 
     @Test
-    fun queueSetAndPartyShareHeldTempoAndManualTimingWithoutChangingSound() {
-        val settings = BlendSettings.defaults.copy(timing = BlendTiming.StartBefore(17.0), cutSec = 4.0)
-        val opts = settings.playbackOptions(0.935, 1.083, linkedA = false, linkedB = true)
-        assertTrue(opts.heldTempo)
-        assertEquals(settings.timing, opts.timing)
-        assertEquals(4.0, opts.cutSec)
-        assertEquals(0.935, opts.rateA)
-        assertEquals(1.083, opts.rateB)
-        assertFalse(opts.linkedA)
-        assertTrue(opts.linkedB)
-        assertFalse(opts == settings.copy(timing = BlendTiming.CutLimit).playbackOptions(0.935, 1.083, false, true))
-    }
-
-    @Test
-    fun defaultsMatchSpec() {
-        val s = BlendPrefs.blendSettings(keys())
-        assertEquals(BlendSettings(BlendType.AUTO, lengthSec = 10.0, cutSec = 16.0, tempoTolPct = 8.0, keyShift = true), s)
-        assertEquals(BlendSettings.defaults, s)
-    }
-
-    @Test
-    fun brokenAndOldValuesDoNotBreakPlanner() {
-        val s = BlendPrefs.blendSettings(keys(type = "wobble", length = 12, cut = 99, tempo = -3, key = "да"))
-        assertEquals(BlendSettings(BlendType.AUTO, lengthSec = 10.0, cutSec = 45.0, tempoTolPct = 0.0, keyShift = true), s)
-    }
-
-    @Test
-    fun lengthIsNearestOfThree() {
-        assertEquals(6.0, BlendPrefs.blendSettings(keys(length = 7)).lengthSec, 0.0)
-        assertEquals(16.0, BlendPrefs.blendSettings(keys(length = 20)).lengthSec, 0.0)
-        assertEquals(10.0, BlendPrefs.blendSettings(keys(length = Double.NaN)).lengthSec, 0.0)
-    }
-
-    @Test
-    fun keyShiftOffOnlyByExplicitFalse() {
-        assertFalse(BlendPrefs.blendSettings(keys(key = false)).keyShift)
-        assertTrue(BlendPrefs.blendSettings(keys(key = null)).keyShift)
-    }
-
-    @Test
-    fun boolIsNotANumber() {
-        // на ПК `typeof true !== 'number'` — логическое значение не превращается в 1
-        assertEquals(16.0, BlendPrefs.blendSettings(keys(cut = true)).cutSec, 0.0)
-        assertEquals(8.0, BlendPrefs.blendSettings(keys(tempo = "12")).tempoTolPct, 0.0)
+    fun playbackOptionsKeepHeldTempoAndTrackSound() {
+        val options = BlendPrefs.blendSettings("filter").playbackOptions(1.02, 0.96, true, false)
+        assertTrue(options.heldTempo)
+        assertEquals(1.02, options.rateA)
+        assertEquals(0.96, options.rateB)
+        assertTrue(options.linkedA)
+        assertFalse(options.linkedB)
     }
 
     @Test

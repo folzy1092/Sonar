@@ -24,7 +24,7 @@ struct PlaylistRows {
     init(_ tracks: [Track], allowed: Set<Int>? = nil, playlist: SonarPlaylist? = nil, where included: (Track) -> Bool) {
         original = tracks
         snapshot = playlist
-        let ids = playlist.map(PlaylistVersion.keys)
+        let ids = playlist.map(PlaylistItemIDs.keys)
         keys = ids
         var shown: [PlaylistSpot] = []
         var queue: [Track] = []
@@ -58,13 +58,13 @@ struct PlaylistRows {
     func remove(_ spot: PlaylistSpot, from id: String, in store: PlaylistStore,
                 stillCurrent: @escaping @MainActor () -> Bool) -> (@MainActor () -> Int)? {
         guard stillCurrent(), let current = store.playlist(id), current.tracks == original,
-              snapshot == nil || (snapshot?.id == id && snapshot?.createdAt == current.createdAt && keys == PlaylistVersion.keys(current)),
+              snapshot == nil || (snapshot?.id == id && snapshot?.createdAt == current.createdAt && keys == PlaylistItemIDs.keys(current)),
               visible.contains(spot) else { return nil }
         let removed = store.removeAt([spot], from: id)
         guard !removed.isEmpty, let after = store.playlist(id) else { return nil }
         return {
             guard stillCurrent(), let current = store.playlist(id), after.createdAt == current.createdAt,
-                  after.tracks == current.tracks, PlaylistVersion.keys(after) == PlaylistVersion.keys(current) else { return 0 }
+                  after.tracks == current.tracks, PlaylistItemIDs.keys(after) == PlaylistItemIDs.keys(current) else { return 0 }
             return store.restore(removed, to: id)
         }
     }

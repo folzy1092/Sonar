@@ -24,13 +24,6 @@ object BlendView {
 
     fun kindText(kind: BlendKind): BlendKindText = kindText(BlendType.fromRaw(kind.raw) ?: BlendType.AUTO)
 
-    fun lengthText(sec: Double): String =
-        when (sec.toInt()) {
-            6 -> "Коротко"
-            16 -> "Длинно"
-            else -> "Норм"
-        }
-
     /** Подпись на самой кнопке: включено — короткое имя вида, иначе пусто (значок). */
     fun buttonLabel(on: Boolean, type: BlendType): String = if (on) kindText(type).short else ""
 

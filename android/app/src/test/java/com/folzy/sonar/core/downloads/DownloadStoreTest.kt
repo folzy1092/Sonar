@@ -889,7 +889,6 @@ class DownloadStoreTest {
             override val wifiOnly = true
             override val autoDownloadLiked = true
             override val limitGB = 5
-            override val quality = "lossless"
             override val offlineSuggest = true
         }
         val liked = listOf(track("sc:1"), track("yt:2"), track("sp:3"), track("local:4"))

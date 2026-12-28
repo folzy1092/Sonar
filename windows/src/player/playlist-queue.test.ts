@@ -308,7 +308,7 @@ it.each(['late', 'expired', 'paused', 'seek', 'reselect'])('TRIAL23. Офлай�
     const requested = vi.mocked(api.streamUrl).mockClear()
     requested.mockImplementationOnce(() => new Promise((resolve, fail) => { finish = resolve; reject = fail }))
     requested.mockResolvedValueOnce({ ...stream('local'), quality: 'AAC · кэш',
-      signal: { cached: true, service: 'ym', container: 'aac', requestedKbps: null, youtubeHigh: null } })
+      signal: { cached: true, service: 'ym', container: 'aac' } })
     const delayed = player.sourceChanged(ref)
     expect(requested).toHaveBeenCalledTimes(1)
     if (scenario === 'seek') player.seek(24500)

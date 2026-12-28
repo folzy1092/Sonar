@@ -3,7 +3,6 @@ package com.folzy.sonar.core.storage
 import android.util.Log
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.Covers
-import com.folzy.sonar.core.library.PlaylistCompare
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.SonarJson
@@ -202,7 +201,7 @@ class PlaylistStore(
     private val receipts = mutableMapOf<String, ImportReceipt>()
     private val diskLock = Any()
     private val histories = mutableMapOf<String, PlaylistHistory>()
-    internal val versionRevision = MutableStateFlow(0L)
+    internal val selectionRevision = MutableStateFlow(0L)
     internal var importProfile: () -> String? = { null }
     // Читаем StateFlow, не берём блокировку AccountStore из-под блокировки списка.
     internal var ownerGeneration: () -> Long = { 0L }
@@ -300,12 +299,12 @@ class PlaylistStore(
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
         val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
-        if (limited() && list.size > PlaylistCompare.FREE_ROWS) return null
+        if (limited() && list.size > FREE_PLAYLIST_ROWS) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
         if (beforeInsert != null && !beforeInsert(id)) return null
         synchronized(lock) {
             val stamp = now()
-            if (generation != ownerGeneration() || (limited() && list.size > PlaylistCompare.FREE_ROWS)) return null
+            if (generation != ownerGeneration() || (limited() && list.size > FREE_PLAYLIST_ROWS)) return null
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
             if (keepOccurrences || imported) histories[id] = PlaylistHistory(profile, created.entryIds(), importedRepeats = imported && keepOccurrences)
             if (imported) receipts[id] = ImportReceipt(profile, sourceRef, stamp, list.mapTo(linkedSetOf()) { it.ref }, entries = histories[id]?.ids?.toSet())
@@ -324,78 +323,8 @@ class PlaylistStore(
         val profile = importProfile()
         return synchronized(lock) {
             histories[list.id]?.takeIf {
-                it.profile == profile && (it.versions.isNotEmpty() || it.importedRepeats) && it.ids.size == list.tracks.size && playlist(list.id) == list
+                it.profile == profile && it.ids.size == list.tracks.size && playlist(list.id) == list
             }?.ids
-        }
-    }
-
-    internal fun versions(id: String): List<PlaylistVersion> {
-        val profile = importProfile()
-        return synchronized(lock) { histories[id]?.takeIf { it.profile == profile }?.versions.orEmpty() }
-    }
-
-    internal fun reviewVersion(id: String, target: PlaylistVersion): VersionReview? {
-        val profile = importProfile()
-        return synchronized(lock) {
-            val current = playlist(id) ?: return null
-            val active = history(current, profile)
-            if (!target.valid() || target !in active.versions) return null
-            VersionReview(current, active.ids, target)
-        }
-    }
-
-    /** Ручная версия и возврат записываются на IO вместе со списком. При сбое исходный список остаётся в памяти. */
-    internal fun saveVersion(expected: SonarPlaylist): Boolean = commitVersion(expected, null)
-
-    internal fun restoreVersion(review: VersionReview): Boolean = commitVersion(review.before, review)
-
-    private fun commitVersion(expected: SonarPlaylist, review: VersionReview?): Boolean {
-        val profile = importProfile()
-        synchronized(lock) {
-            val id = expected.id
-            if (degraded || playlist(id) != expected || expected.owner != null || expected.isCollab) return false
-            val current = history(expected, profile)
-            val selected = review?.selected
-            if (selected != null && (current.ids != review.currentIds || selected !in current.versions || !selected.valid())) return false
-            val stamp = now()
-            val backup = PlaylistVersion(
-                if (selected == null) VersionKind.Manual else VersionKind.BeforeRestore,
-                stamp, expected.name, expected.tracks, current.ids,
-            )
-            val next = if (selected == null) expected else expected.copy(
-                name = selected.name, tracks = selected.tracks, removedSlots = null, updatedAt = stamp,
-            )
-            val history = current.adding(backup).withIds(selected?.ids ?: current.ids)
-            val lists = playlistsFlow.value.map { if (it.id == id) next else it }
-            val updated = receipts[id]?.observing(expected, next, current.ids, history.ids)
-            val snapshot = snapshot().copy(
-                playlists = lists,
-                history = histories + (id to history),
-                imports = if (updated != null) receipts + (id to updated) else receipts.toMap().ifEmpty { null },
-            )
-            synchronized(diskLock) {
-                if (!writeSnapshot(snapshot)) return false
-                pendingWrite.set(null)
-            }
-            histories[id] = history
-            if (updated != null) receipts[id] = updated
-            playlistsFlow.value = lists
-            versionRevision.value++
-        }
-        if (review != null) notifyChanged()
-        return true
-    }
-
-    internal fun rememberConflict(id: String, incoming: PlaylistVersion) {
-        val profile = importProfile()
-        synchronized(lock) {
-            val local = playlist(id) ?: return
-            if (degraded || local.owner != null || local.isCollab || !incoming.valid()) return
-            val current = history(local, profile)
-            if (incoming.matches(local, current.ids)) return
-            histories[id] = current.adding(incoming)
-            versionRevision.value++
-            save()
         }
     }
 
@@ -667,13 +596,7 @@ class PlaylistStore(
                 val ids = entryIds[playlist.id]
                 if (ids != null && ids.size == playlist.tracks.size && ids.toSet().size == ids.size) {
                     val local = list.getOrNull(index)
-                    var history = local?.let { history(it, profile) } ?: PlaylistHistory(profile, ids)
-                    if (local != null && local.owner == null && !local.isCollab &&
-                        (local.name != playlist.name || local.tracks != playlist.tracks || history.ids != ids)) {
-                        history = history.adding(PlaylistVersion(VersionKind.BeforeSync, now(), local.name, local.tracks, history.ids))
-                        versionRevision.value++
-                    }
-                    val next = history.withIds(ids)
+                    val next = (local?.let { history(it, profile) } ?: PlaylistHistory(profile, ids)).withIds(ids)
                     if (histories[playlist.id] != next) historyChanged = true
                     histories[playlist.id] = next
                 } else if (index >= 0) {
@@ -687,6 +610,7 @@ class PlaylistStore(
                     list.add(if (at < 0) list.size else at, playlist)
                 }
             }
+            if (historyChanged) selectionRevision.value++
             if (list == playlistsFlow.value) {
                 if (historyChanged) save()
                 return

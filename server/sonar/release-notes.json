@@ -45,7 +45,6 @@
               "Своё видео можно поставить фоном для трека и подвинуть его начало. Файл остаётся на компьютере, музыку по-прежнему играет Sonar."
             ],
             "changed": [
-              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
               "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
               "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
               "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
@@ -71,7 +70,6 @@
               "Set a video from your computer as a track’s background and adjust where it starts. The file stays on your device; Sonar still plays the music."
             ],
             "changed": [
-              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
               "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
               "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
               "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",
@@ -101,7 +99,6 @@
               "В меню плейлиста выбери «Собрать сет». Можно задать длину, закрепить треки на своих местах и проверить, что доступно офлайн."
             ],
             "changed": [
-              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
               "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
               "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
               "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
@@ -118,7 +115,6 @@
               "Choose Build a set in the playlist menu to set its length, pin tracks in place, and check what is available offline."
             ],
             "changed": [
-              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
               "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
               "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
               "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",
@@ -140,7 +136,6 @@
               "Из меню трека можно запустить «В темпе трека», чтобы подобрать музыку с похожим темпом."
             ],
             "changed": [
-              "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
               "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
               "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
               "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает.",
@@ -157,7 +152,6 @@
               "Open “At this track’s tempo” from the track menu to find songs with a similar tempo."
             ],
             "changed": [
-              "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
               "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
               "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
               "The updates screen tells you if beta isn’t available to your account or the server isn’t responding.",

@@ -4,7 +4,7 @@ import XCTest
 /// Поиск по настройкам в Профиле — `Core/Settings/SettingsSearch.swift`, как ПК `lib/settings-catalog.ts`.
 final class SettingsSearchTests: XCTestCase {
     /// Названия-бренды без перевода — одинаковые на всех языках.
-    private let brands: Set<String> = ["SoundCloud", "YouTube Music", "Sonar Mix"]
+    private let brands: Set<String> = ["SoundCloud", "YouTube Music", "Spotify", "Sonar Mix"]
 
     private func search(_ query: String, _ lang: Lang = .ru) -> [SettingsItem] {
         SettingsSearch.search(query) { I18n.translate($0, lang: lang) }
@@ -111,7 +111,7 @@ final class SettingsSearchTests: XCTestCase {
 
     func testCommunityEqualizerGetsItsOwnSearchDestination() {
         XCTAssertEqual(SettingsPane.communityEQ.parent, .community)
-        XCTAssertEqual(SettingsPane.communityEQ.path, ["Настройки", "Сообщество", "Эквалайзер сообщества"])
+        XCTAssertEqual(SettingsPane.communityEQ.path, ["Сообщество", "Эквалайзер сообщества"])
         XCTAssertEqual(search("эквалайзер сообщества").first?.pane, .communityEQ)
         XCTAssertEqual(search("community equalizer", .en).first?.pane, .communityEQ)
     }

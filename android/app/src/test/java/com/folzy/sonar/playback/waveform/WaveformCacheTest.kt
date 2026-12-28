@@ -23,7 +23,7 @@ class WaveformCacheTest {
     private val result = WaveformPeaks(floatArrayOf(0.3f), 1, 1)
 
     @Test fun onlyLocalActiveAudioStartsAnalysisAndPositionDoesNotInvalidateIt() {
-        val signal = AudioSignal(true, null, null, null, false)
+        val signal = AudioSignal(true, null, false)
         val state = PlaybackState(current = Track(ref = source.ref, title = "a", artist = "b"), durationMs = 1000,
             audioSignal = signal, accountGeneration = source.owner, timelineEpoch = source.epoch)
         assertEquals(source, WaveformSource.from(state, true))

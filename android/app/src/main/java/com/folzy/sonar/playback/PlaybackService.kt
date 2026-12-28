@@ -1,11 +1,9 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.playback.fx.EqAudition
-import com.folzy.sonar.playback.blend.playedSet
 import com.folzy.sonar.playback.waveform.WaveformSource
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
-
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
@@ -79,6 +77,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
 
 /**
  * Фоновый плеер на Media3: ExoPlayer + `MediaLibrarySession` (уведомление, экран блокировки, гарнитура, ♥, Android Auto — `AutoLibrary.kt`). Состояние и команды — `PlaybackApi.kt`; правки
@@ -685,7 +684,6 @@ class PlaybackService : MediaLibraryService() {
         waveDriver.queueReplaced()
         tracks = newTracks.toList()
         origins = sources.copy(automatic = (firstSuggestion until tracks.size).toSet())
-        origins.setRows[index]?.let { playedSet.begin(it) }
         finishing = null
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
@@ -1036,7 +1034,6 @@ class PlaybackService : MediaLibraryService() {
     private fun replaceTimeline() {
         offlineGuard.cancelFade()
         stopEqComparison()
-        playedSet.dismiss()
         clearLyricsLoop()
         tempoRefillJob?.cancel()
         scopedFixedTempo?.refill?.discardReady()
@@ -1232,27 +1229,6 @@ class PlaybackService : MediaLibraryService() {
         sleep.set(option)
         if (sleep.isEndOfTrack) decks.onSleepEndOfTrack()
         if (wasEndOfTrack != sleep.isEndOfTrack) resyncPreloaded()
-    }
-
-    /** «Свести сейчас» / «Другой момент» / предпросмотр с экрана сведения — правила в [ServiceDecks]. */
-    internal fun blendFinishNow() {
-        if (!refreshPlaylist()) return
-        if (inRoom) return
-        decks.finishNow()
-    }
-
-    internal fun blendAnother() {
-        if (!refreshPlaylist()) return
-        if (inRoom) return
-        decks.another()
-    }
-
-    internal fun blendPreview() {
-        if (!refreshPlaylist()) return
-        if (inRoom || hasLyricsLoop) return
-        val ms = decks.previewAtMs() ?: return
-        seek(ms.toLong())
-        if (!exo.playWhenReady) exo.play()
     }
 
     internal fun beginRecap(track: Track, title: String) = recap.begin(track, title)
@@ -1901,7 +1877,6 @@ class PlaybackService : MediaLibraryService() {
                     }
                     // дошёл до конца своего плейлиста: следующий не успел подгрузиться — берём обычным путём
                     val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
-                    if (target == null && publicListening) playedSet.ended(order.getOrNull(pos)?.let(origins.setRows::get))
                     if (target != null && target != pos) {
                         pos = target
                         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
@@ -2071,11 +2046,6 @@ class PlaybackService : MediaLibraryService() {
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
         if (blendPromote && publicTransition) {
             decks.blend.done?.let {
-                val after = QueueMath.nextPos(pos, order.size, repeat, manual = false)
-                val pair = decks.blend.pair
-                if (pair != null && after != null) {
-                    playedSet.accept(origins.setRows, tracks, order[pos], order[after], it, pair.plan, pair.anA, pair.anB, pair.curves)
-                }
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)
             }
@@ -2247,15 +2217,13 @@ class PlaybackService : MediaLibraryService() {
         val local = item.localConfiguration?.uri?.scheme in setOf("file", "content")
         val core = (application as SonarApp).musicCore
         val service = if (local) null else core.fallbackState.route(track.ref)?.service ?: ServiceRegistry.serviceOf(track.ref)
-        val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
-        val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
         val builder = item.buildUpon()
         if (!safe && !local && !inRoom && !recap.isActive && publicListening && shared == null &&
             source is StreamSource.File && source.original && source.url.startsWith("https://") &&
             service == ServiceRegistry.serviceOf(track.ref) && core.fallbackState.route(track.ref) == null) {
             SonarApp.trackCache.register(track)?.let { builder.setCustomCacheKey(it) }
         }
-        return builder.setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls, original = source.original)).build()
+        return builder.setTag(AudioSignal(local, service, source is StreamSource.Hls, original = source.original)).build()
     }
 
     /** Только на главном потоке, до и после фонового чтения. Путь не попадает в снимок плеера. */
@@ -2276,7 +2244,7 @@ class PlaybackService : MediaLibraryService() {
         val item = exo.currentMediaItem?.takeIf { it.mediaId == track.ref } ?: return null
         val format = exo.audioFormat ?: return null
         val initial = item.localConfiguration?.tag as? AudioSignal ?: AudioSignal(
-            item.localConfiguration?.uri?.scheme in setOf("file", "content"), null, null, null, false)
+            item.localConfiguration?.uri?.scheme in setOf("file", "content"), null, false)
         val sound = heardSound()
         return initial.decoded(format.sampleRate, format.containerMimeType, exo.playbackParameters.speed,
             exo.playbackParameters.pitch != 1f, sound.eqEnabled && sound.eqGains.any { it != 0.0 }, decks.blend.isActive)

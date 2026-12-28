@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// Шторка сет-билдера (docs/PACK_2.md §1) — зеркало `windows/src/app/SetBuilder.svelte`: кривая энергии, прогресс
-/// анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия. Логика —
-/// `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК).
+/// Автоматический сет заданной длительности с выбором состава и проверкой офлайна.
 struct SetBuilderSheet: View {
     let session: BlendSetStore.Session
-    let currentSource: @MainActor () -> SetVersion.Source
     let currentTracks: @MainActor () -> [Track]
     @State private var saveFailed = false
-    @State private var draggingEnergy = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
@@ -39,15 +35,10 @@ struct SetBuilderSheet: View {
                         .sonarFont(.sub)
                         .foregroundStyle(Theme.text)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    energyEditor
                     choices(t("Длина сета"), SetLength.allCases, store.length, title: { length in
-                        length == .all ? t("Весь список") : t("{m} мин", ["m": "\(length.rawValue)"])
+                        t("{m} мин", ["m": "\(length.rawValue)"])
                     }) { if store.length != $0 { store.select(session, length: $0) } }
-                    .disabled(draggingEnergy)
                     content
-                    if session.archive != nil {
-                        SetVersionsPanel(session: session, currentSource: currentSource, dragging: draggingEnergy, store: store)
-                    }
                     if inlineActions { actions }
                     if let result = store.draft.visible, !result.rows.isEmpty { order(result) }
                 }
@@ -61,17 +52,6 @@ struct SetBuilderSheet: View {
         .padding(.top, Sp.s5)
         .padding(.bottom, Sp.s5)
         .animation(Motion.spring, value: store.analyzing)
-        .animation(Motion.spring, value: store.curve)
-    }
-
-    private var energyEditor: some View {
-        let manual = store.draft.energy
-        return SetEnergyEditor(curve: store.curve, energy: manual, dragging: $draggingEnergy,
-                               select: { store.select(session, energy: $0) }) {
-            choices(nil, SetCurve.allCases, manual == nil ? store.curve : nil, title: { t($0.title) }) {
-                if manual != nil || store.curve != $0 { store.select(session, curve: $0) }
-            }
-        }
     }
 
     private func choices<Option: Hashable>(_ label: String?, _ options: [Option], _ selected: Option?,
@@ -143,24 +123,14 @@ struct SetBuilderSheet: View {
                  ?? t("Нет доступных треков с известной длительностью."))
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
-        } else if store.result != nil {
-            if let timed = store.timed {
-                if store.draft.restoredTransitions != nil {
-                    // Вернули сохранённый порядок. Активные скорости и настройки могли измениться.
-                    Text(verbatim: t("Сохранённая версия") + " · ≈ " + clock(timed.durationMs))
-                        .sonarFont(.small, mono: true)
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    estimate(timed)
-                }
-            }
+        } else if let timed = store.timed {
+            estimate(timed)
         }
         if let visible = store.draft.visible, !visible.rows.isEmpty {
             rebuild(visible)
         }
         if let result = store.result, !result.rows.isEmpty || store.replacement != nil {
-            offline(result).disabled(draggingEnergy)
+            offline(result)
         }
     }
 
@@ -238,7 +208,7 @@ struct SetBuilderSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if result.analyzed >= 2 {
                 secondary(t("Пересобрать")) { store.select(session, rebuild: true) }
-                    .disabled(draggingEnergy || !store.draft.canRebuild)
+                    .disabled(!store.draft.canRebuild)
                     .opacity(store.draft.canRebuild ? 1 : 0.5)
             }
         }
@@ -336,7 +306,7 @@ struct SetBuilderSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.92))
-                .disabled(draggingEnergy || store.calculating)
+                .disabled(store.calculating)
                 .accessibilityLabel(pinned ? t("Открепить «{title}» с места {n}", params)
                                     : t("Закрепить «{title}» на месте {n}", params))
                 .accessibilityAddTraits(pinned ? .isSelected : [])
@@ -366,7 +336,7 @@ struct SetBuilderSheet: View {
     private var actions: some View {
         let blendOff = RemoteFlags.shared.isOff(RemoteFlags.blend)
         let blendLocked = SonarDeep.locked(SonarDeep.mine())
-        let hasResult = !draggingEnergy && store.result?.rows.isEmpty == false
+        let hasResult = store.result?.rows.isEmpty == false
         let issue = hasResult ? store.issue(session, current: currentTracks(), shuffle: engine.shuffle) : nil
         let ready = hasResult && !engine.playbackBlocked && !blendOff && !blendLocked && issue == nil
         let canCopy = hasResult && issue != .order

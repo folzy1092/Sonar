@@ -89,9 +89,6 @@
     <div class="modes">
       <div class="mode idle" class:shown={!editor.enabled} inert={editor.enabled}>
         {#if player.current}<span class="remaining">{remaining}</span>{/if}
-        {#if player.setOwner && (player.setMap.played.length || player.setMap.saved.length)}
-          <button class="press" onclick={() => player.setMap.open = true}><Icon name="waveform" size={15} />{t('Переходы сета')}</button>
-        {/if}
         {#if player.queueShelf}
           <button class="press" bind:this={shelfButton} aria-expanded={shelf} onclick={() => shelf = !shelf}><Icon name="bookmark" size={15} />{t('Мои очереди')}</button>
         {/if}

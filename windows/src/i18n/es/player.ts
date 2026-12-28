@@ -9,7 +9,6 @@ export default {
   'Источник звука': 'Fuente de audio',
   'Файл на устройстве': 'Archivo del dispositivo',
   'Из кэша': 'Desde la caché',
-  'Запрошенное качество': 'Calidad solicitada',
   'Формат потока': 'Formato de la transmisión',
   'Контейнер': 'Contenedor',
   'Частота источника': 'Frecuencia de muestreo de origen',

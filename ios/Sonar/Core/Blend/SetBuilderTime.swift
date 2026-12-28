@@ -3,7 +3,7 @@ import Foundation
 /// Продолжительность одного прохода в порядке сета. Зеркало windows/src/player/blend/set-builder-time.ts.
 /// На телефоне темп A держится весь переход, запасное наложение ограничивает Fades.overlapSpan.
 enum SetLength: Int, CaseIterable, Sendable {
-    case all = 0, twenty = 20, fortyFive = 45, ninety = 90
+    case twenty = 20, fortyFive = 45, ninety = 90
 }
 
 struct SetTimeTrack: Equatable, Sendable {
@@ -28,18 +28,6 @@ struct SetTimeTrack: Equatable, Sendable {
 }
 
 struct TimedSet: Sendable {
-    /// Длина базовой подборки без ручных точек. Снимок живёт только до закрытия шторки.
-    struct Baseline: Sendable {
-        let count: Int
-        let curve: SetCurve
-        let length: SetLength
-        let settings: BlendSettings
-        let crossfadeMs: Double
-        let tracks: [SetTimeTrack]
-        let slots: [Int]
-        let pins: Set<Int>
-    }
-
     let result: SetResult
     let durationMs: Double
     let remainingMs: Double
@@ -49,38 +37,18 @@ struct TimedSet: Sendable {
     let nextMs: Double?
     let fallbacks: Int
     let unknown: Int
-    var baseline: Baseline?
-    var transitions = [SetTransitionPoint]()
     var tempoMs: Double { durationMs - dryMs + overlapMs + skippedMs }
 
     /// Выход за цель полезен и тогда, когда он больше оставшегося времени.
     func overrun(for length: SetLength) -> (duration: Double, extra: Double)? {
         let target = Double(length.rawValue) * 60_000
-        guard length != .all, let nextMs, nextMs > target, !result.rows.isEmpty else { return nil }
+        guard let nextMs, nextMs > target, !result.rows.isEmpty else { return nil }
         return (nextMs, nextMs - target)
-    }
-}
-
-/// Метки привязаны к местам исходного списка, а время — к каждой записи до изменения скорости.
-struct SetTransitionPoint: Codable, Equatable, Sendable {
-    let from: Int
-    let to: Int
-    let kind: String
-    let outMs: Double?
-    let inMs: Double?
-    let overlapMs: Double?
-
-    var valid: Bool {
-        if kind == "unknown" { return outMs == nil && inMs == nil && overlapMs == nil }
-        guard kind == "crossfade" || BlendKind(rawValue: kind) != nil,
-              let outMs, let inMs, let overlapMs else { return false }
-        return [outMs, inMs, overlapMs].allSatisfy { $0.isFinite && (0...Double(Int32.max)).contains($0) }
     }
 }
 
 enum SetBuilderTime {
     private struct Transition {
-        let plan: TransitionPlan
         let next: Double
         let delta: Double
         let overlap: Double
@@ -131,7 +99,7 @@ enum SetBuilderTime {
         let after = min((b.durationMs - next) / held, ramp + 1000 * delay)
         let rest = after + (b.durationMs - next - after * held) / right.rate
         let delta = heard - (a.durationMs - plan.outMs) / left.rate + rest
-        return Transition(plan: plan, next: next, delta: delta, overlap: overlap, skipped: skipped)
+        return Transition(next: next, delta: delta, overlap: overlap, skipped: skipped)
     }
 
     private static func fallback(_ a: SetTimeTrack, _ b: SetTimeTrack, cursor: Double,
@@ -143,45 +111,11 @@ enum SetBuilderTime {
         return min(span * 1000, (a.durationMs - cursor) / a.rate)
     }
 
-    private static func point(_ from: Int, _ to: Int, _ a: SetTimeTrack, _ blend: Transition?,
-                              _ fallback: Double) -> SetTransitionPoint {
-        .init(from: from, to: to, kind: blend?.plan.kind.rawValue ?? "crossfade",
-              outMs: blend?.plan.outMs ?? max(0, a.durationMs - fallback * a.rate),
-              inMs: blend?.plan.inMs ?? 0, overlapMs: blend?.overlap ?? fallback)
-    }
-
-    /// «Весь список» не проходит через прогноз длительности. Считаем его стыки
-    /// при сохранении, не меняя порядок и не отбрасывая неизвестные записи.
-    static func points(_ tracks: [SetTimeTrack], order: [Int], settings: BlendSettings,
-                       crossfadeMs: Double) -> [SetTransitionPoint]? {
-        var items = tracks
-        for i in items.indices { items[i].useFullAnalysis() }
-        var result = [SetTransitionPoint]()
-        var cursor = 0.0
-        for (from, to) in zip(order, order.dropFirst()) {
-            guard !Task.isCancelled, items.indices.contains(from), items.indices.contains(to) else { return nil }
-            let a = items[from], b = items[to]
-            guard [a, b].allSatisfy({ $0.available && $0.durationMs.isFinite && $0.durationMs > 0 && (0.5...2).contains($0.rate) }),
-                  cursor < a.durationMs else {
-                result.append(.init(from: from, to: to, kind: "unknown", outMs: nil, inMs: nil, overlapMs: nil))
-                cursor = 0
-                continue
-            }
-            let blend = transition(a, b, cursor: cursor, settings: settings)
-            let span = blend == nil ? fallback(a, b, cursor: cursor, settings: settings, crossfadeMs: crossfadeMs) : 0
-            result.append(point(from, to, a, blend, span))
-            cursor = blend?.next ?? span * b.rate
-        }
-        return result
-    }
-
     /// Сохраняем порядок G04, но не обрываем запись ради цели. После пропуска пересчитываем
     /// следующий стык относительно последнего принятого трека.
     static func build(_ tracks: [SetTimeTrack], curve: SetCurve, length: SetLength,
                       settings: BlendSettings, crossfadeMs: Double,
-                      order: [Int]? = nil, preserveOccurrences: Bool = false,
-                      energy: SetEnergy? = nil, pins: Set<Int> = [], previous: TimedSet.Baseline? = nil) -> TimedSet? {
-        guard length != .all else { return nil }
+                      order: [Int]? = nil, preserveOccurrences: Bool = false) -> TimedSet? {
         let target = Double(length.rawValue) * 60_000
         var seen = Set<String>()
         var pool = [Int: SetTimeTrack]()
@@ -211,38 +145,13 @@ enum SetBuilderTime {
             return measure(input: input, pool: pool, slots: slots + hidden, allowed: slots.count, unknown: unknown,
                            target: target, settings: settings, crossfadeMs: crossfadeMs)
         }
-        func basis(_ count: Int) -> TimedSet.Baseline {
-            .init(count: count, curve: curve, length: length, settings: settings, crossfadeMs: crossfadeMs,
-                  tracks: tracks, slots: slots, pins: pins)
-        }
-        guard let energy else {
-            guard var result = duration(slots) else { return nil }
-            result.baseline = basis(result.result.rows.count)
-            return result
-        }
-        let baseline: TimedSet.Baseline
-        if let previous, previous.curve == curve, previous.length == length, previous.settings == settings,
-           previous.crossfadeMs == crossfadeMs, previous.slots == slots, previous.pins == pins, previous.tracks == tracks {
-            baseline = previous
-        } else {
-            guard let standard = duration(slots) else { return nil }
-            baseline = basis(standard.result.rows.count)
-        }
-        guard !Task.isCancelled else { return nil }
-        // Даже при лимите на 20 минут последнее свободное место может занять трек из хвоста.
-        let profile = SetEnergy.Profile(energy, input: input, count: baseline.count)
-        let manual = SetSlots.order(input, slots: requested ?? pool.keys.sorted(), pins: pins,
-                                    curve: curve, rebuild: false, profile: profile)
-        guard var result = duration(manual) else { return nil }
-        result.baseline = baseline
-        return result
+        return duration(slots)
     }
 
     private static func measure(input: [SetInput], pool: [Int: SetTimeTrack], slots: [Int], allowed: Int, unknown: Int,
                                 target: Double, settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
         let ranked = SetSlots.rank(input, slots: slots)
         var rows = [SetRow]()
-        var transitions = [SetTransitionPoint]()
         var previous: SetTimeTrack?
         var cursor = 0.0, total = 0.0, dry = 0.0, overlap = 0.0, skipped = 0.0
         var nextMs: Double?
@@ -270,9 +179,6 @@ enum SetBuilderTime {
             } else {
                 jump = false
             }
-            if let previous, let from = rows.last?.slot {
-                transitions.append(point(from, slot, previous, blend, fallback))
-            }
             rows.append(.init(ref: row.ref, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: jump, slot: slot))
             if previous != nil && blend == nil { fallbacks += 1 }
             total += delta
@@ -286,7 +192,6 @@ enum SetBuilderTime {
         guard !Task.isCancelled else { return nil }
         let result = SetResult(rows: rows, jumps: rows.filter(\.jump).count, analyzed: rows.filter(\.analyzed).count)
         return TimedSet(result: result, durationMs: total, remainingMs: target - total, overlapMs: overlap,
-                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: unknown,
-                        transitions: transitions)
+                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: unknown)
     }
 }

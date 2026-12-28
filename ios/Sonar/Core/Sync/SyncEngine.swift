@@ -21,7 +21,6 @@ protocol SyncAdapter: AnyObject {
     func finishApply(journal: SyncJournal) -> Set<SyncKey>
     /// Параллельное изменение ожидающей отправки записи. Серверную
     /// версию можно сохранить для сравнения, не подменяя локальную.
-    func conflicting(_ change: SyncChange, journal: SyncJournal)
     var failedApply: Bool { get }
     /// Строку больше не держим ни у себя, ни в журнале и не шлём на её месте удаление: у журнала волны — старше
     /// срока хранения. Остальным адаптерам не нужно.
@@ -36,7 +35,6 @@ extension SyncAdapter {
         changes.reduce(0) { $0 + (apply($1, journal: journal) ? 1 : 0) }
     }
     func finishApply(journal: SyncJournal) -> Set<SyncKey> { [] }
-    func conflicting(_ change: SyncChange, journal: SyncJournal) {}
     var failedApply: Bool { false }
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool { false }
     var canScan: Bool { true }
@@ -463,14 +461,13 @@ final class SyncEngine {
         var touched: [SyncKey: SyncAdapter] = [:]
         for change in changes.sorted(by: { $0.rev < $1.rev }) {
             let key = SyncKey(change.type, change.key)
-            // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
-            if change.rev > 0 || change.value.isNull { journal.clearBlob(key) }
-            if journal.isPending(key) {
-                if journal.value(key) != change.value {
-                    adapters.first { $0.types.contains(change.type) }?.conflicting(change, journal: journal)
-                }
+            if key.type == "setting", RetiredAudioSettings.keys.contains(key.key) {
+                journal.clearBlob(key)
                 continue
             }
+            // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
+            if change.rev > 0 || change.value.isNull { journal.clearBlob(key) }
+            if journal.isPending(key) { continue }
             if let ref = Self.blobRef(change) {
                 journal.setBlob(key, ref) // значение придёт отдельно (`fetchBlobs`), строку не трогаем
                 continue

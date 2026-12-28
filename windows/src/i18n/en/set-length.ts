@@ -1,6 +1,5 @@
 export default {
   'Длина сета': 'Set length',
-  'Весь список': 'All tracks',
   'Не удалось узнать скорость треков. Выбери длительность ещё раз.': 'Couldn’t read track speeds. Choose the length again.',
   'Нет доступных треков с известной длительностью.': 'No playable tracks with a known duration.',
   'Осталось {time}': '{time} left',

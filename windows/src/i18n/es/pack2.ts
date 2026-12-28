@@ -3,10 +3,7 @@ export default {
   // сет-билдер
   'Собрать сет': 'Armar un set',
   'Сет · {name}': 'Set · {name}',
-  'Кривая энергии': 'Curva de energía',
-  'Разогрев': 'Inicio',
   'Пик': 'Pico',
-  'Завершение': 'Cierre',
   'Пресеты': 'Preajustes',
   'Проверить офлайн': 'Comprobar sin conexión',
   'Офлайн: {ready} из {total} · {size}': 'Sin conexión: {ready} de {total} · {size}',

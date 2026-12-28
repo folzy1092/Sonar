@@ -19,7 +19,7 @@ struct ImportReceipt: Codable, Equatable, Sendable {
         self.source = source
         created = playlist.createdAt
         removable = Set(playlist.tracks.map(\.ref))
-        entries = Set(PlaylistVersion.keys(playlist))
+        entries = Set(PlaylistItemIDs.keys(playlist))
     }
 
     @MainActor static var currentOwner: String? {
@@ -33,8 +33,8 @@ struct ImportReceipt: Codable, Equatable, Sendable {
     mutating func observe(_ before: SonarPlaylist, _ after: SonarPlaylist) {
         if before.name != after.name || before.hidden != after.hidden { edited = true }
         if let entries {
-            let previous = PlaylistVersion.keys(before)
-            let current = PlaylistVersion.keys(after)
+            let previous = PlaylistItemIDs.keys(before)
+            let current = PlaylistItemIDs.keys(after)
             guard before.tracks != after.tracks || previous != current else { return }
             edited = true
             let positions = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($1, $0) })
@@ -88,7 +88,7 @@ struct ImportUndo: Equatable, Sendable {
     let playlist: SonarPlaylist
 
     var retainedIndices: [Int] {
-        let keys = PlaylistVersion.keys(playlist)
+        let keys = PlaylistItemIDs.keys(playlist)
         return playlist.tracks.indices.filter { i in
             if let entries = receipt.entries { return !entries.contains(keys[i]) }
             return !receipt.removable.contains(playlist.tracks[i].ref)

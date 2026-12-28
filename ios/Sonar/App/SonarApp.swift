@@ -183,9 +183,7 @@ private struct SonarMainContent: View {
                         InboxStore.shared.startPolling()
                         await AccountStore.shared.reportLaunch()
                     }
-                    await MusicCore.shared.configure(maxKbps: MusicCore.qualityKbps(settings.string("audio.quality")),
-                                                     soundCloudViaYandex: settings.bool("audio.sc_via_yandex"),
-                                                     youTubeHigh: MusicCore.youTubeHigh(settings.string(YouTubeQuality.key)),
+                    await MusicCore.shared.configure(soundCloudViaYandex: settings.bool("audio.sc_via_yandex"),
                                                      fallback: FallbackSettings(enabled: settings.bool(FallbackPlan.enabledKey),
                                                                                 saved: settings.string(FallbackPlan.orderKey)))
                 }

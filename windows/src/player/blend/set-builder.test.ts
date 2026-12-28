@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { bpmDiffPct, buildSet, camelotDistance, curveTarget, SET_CURVES, type SetInput } from './set-builder'
+import { bpmDiffPct, buildSet, camelotDistance, curveTarget, type SetInput } from './set-builder'
 import { trackEnergy } from './party-core'
 
 const fixture = JSON.parse(readFileSync(new URL('./set-builder.fixture.json', import.meta.url), 'utf8')) as {
@@ -47,7 +47,7 @@ describe('сет-билдер: части', () => {
 
 describe('сет-билдер: порядок', () => {
   it('общий пример ПК и iPhone — тот же порядок', () => {
-    for (const c of SET_CURVES) {
+    for (const c of (['flat', 'rise', 'wave', 'fall'] as const)) {
       const previous = buildSet(fixture.input, c, 'twoStep')
       expect(previous.rows.map((x) => x.ref), c).toEqual(fixture.expected[c].order)
       expect(previous.jumps, c).toBe(fixture.expected[c].jumps)

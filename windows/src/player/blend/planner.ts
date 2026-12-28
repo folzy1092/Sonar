@@ -1,6 +1,6 @@
 // Планировщик сведения (docs/BLEND.md §7): по анализу A и B и настройкам — где выйти из A, где войти в B и
 // каким видом. Чистая детерминированная функция `plan(a, b, opts)`: перебирает такты конца A, такты входа B
-// и виды, оценивает каждую тройку суммой весов (§7.2) и отдаёт топ-8 («Другой момент» берёт следующий).
+// и виды, оценивает каждую тройку суммой весов (§7.2) и отдаёт топ-8.
 //
 // Время везде — позиция в самом треке (мс). Такт A номер k начинается в
 // `firstBeatMs + (downbeat + 4k)·beatMs`; такты можно брать и за концом музыки (там тишина или затухание).
@@ -54,8 +54,8 @@ export const WEIGHTS = { tempo: 3, key: 2, energy: 2, phrases: 1.5, cut: 1, voca
 export type ScorePart = keyof typeof WEIGHTS
 const WEIGHT_SUM = Object.values(WEIGHTS).reduce((s, w) => s + w, 0)
 
-export type BlendTiming = { mode: 'auto' | 'cutLimit' } | { mode: 'startBefore'; seconds: number }
-export type BlendTimingReason = 'afterVocal' | 'beforeFade' | 'requestedStart'
+export type BlendTiming = { mode: 'auto' | 'cutLimit' }
+export type BlendTimingReason = 'afterVocal' | 'beforeFade'
 
 export interface PlanOpts {
   /** Old callers keep the same results. Source-specific vocal cues are not part of the audio cache. */
@@ -65,13 +65,13 @@ export interface PlanOpts {
   heldTempo?: boolean
   /** `audio.blend_type`. */
   type: BlendType
-  /** `audio.blend_length`, с. */
+  /** Предпочтительная длина, с. */
   lengthSec: number
-  /** `audio.blend_cut`: сколько можно срезать с конца A и с начала B, с. */
+  /** Допустимый срез с конца A и начала B, с. */
   cutSec: number
-  /** `audio.blend_tempo`: допуск темпа, %. */
+  /** Допуск темпа, %. */
   tempoTolPct: number
-  /** `audio.blend_key`: можно сдвигать тон B. */
+  /** Можно сдвигать тон B. */
   keyShift: boolean
   /** Собственные скорости треков (§6.3) и связана ли с ней высота тона. */
   rateA: number
@@ -553,21 +553,16 @@ export function protectVoice(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalys
   return p
 }
 
-/** Лучшие варианты A → B. Выбранный момент имеет приоритет, затем обычная оценка. */
+/** Лучшие варианты A → B. Приоритет получает музыкальная граница, затем обычная оценка. */
 export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan[] {
   if (![a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB].every(
     (v) => Number.isFinite(v) && v > 0,
   )) return []
   const p = pairOf(a, b, opts)
   const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
-  const rankTiming = timingRank(a, b, opts)
+  const rankTiming = opts.timing?.mode === 'auto' ? tailRank(a, b, opts) : undefined
   const kinds = kindsFor(opts.type, p.syncOk)
-  // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
-  // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
-  const wanted = requestedStartMs(a, opts)
-  const anchorCutMs = wanted === undefined ? cutMs
-    : Math.max(cutMs, a.endMs - wanted + Math.max(...kinds.map((k) => shapeOf(k, p.base).bars)) * barMs(a))
-  const anchors = anchorsOf(a, anchorCutMs)
+  const anchors = anchorsOf(a, cutMs)
   const entries = p.vocalPickup ? [0] : entriesOf(b, cutMs)
   const adaptive = opts.type === 'auto' && opts.timing?.mode === 'auto' && a.version >= 2 && b.version >= 2
   type Ranked = { plan: TransitionPlan; rank?: TimingRank }
@@ -602,7 +597,7 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   const finish = (x: Ranked) => adaptive
     ? protectVoice(balanceAmbient(x.plan, a, b), a, b, opts) : x.plan
   if (adaptive && out.length > TOP_PLANS) {
-    // В «Другом моменте» оставляем по одному лучшему для доступных длин,
+    // Для подбора по оценкам оставляем по одному лучшему для доступных длин,
     // затем заполняем оставшиеся места по исходной оценке без повторов.
     const selected = new Set(out.slice(0, 3))
     for (const length of [1,2,4,8,16]) {
@@ -618,37 +613,8 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   return out.slice(0, TOP_PLANS).map(finish)
 }
 
-/** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
-interface TimingRank { reason?: BlendTimingReason; distance: number }
+interface TimingRank { reason: BlendTimingReason; distance: number }
 type Ranker = (plan: TransitionPlan, entry: number) => TimingRank | undefined
-
-/** Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `undefined`. */
-function requestedStartMs(a: BlendAnalysis, opts: PlanOpts): number | undefined {
-  const timing = opts.timing
-  if (timing?.mode !== 'startBefore' || !a.gridStable || !Number.isFinite(timing.seconds) || timing.seconds <= 0) return
-  // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
-  return clamp(a.endMs - timing.seconds * 1000 * opts.rateA, a.startMs, a.endMs)
-}
-
-/** Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает). */
-const REQUESTED_SLACK_MS = 1
-
-function timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Ranker | undefined {
-  const wantedMs = requestedStartMs(a, opts)
-  if (wantedMs !== undefined) {
-    // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
-    // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
-    const tail = tailRank(a, b, opts)
-    return (plan, entry) => {
-      const distance = Math.abs(plan.outMs - wantedMs)
-      if (distance <= barMs(a) + REQUESTED_SLACK_MS) return { reason: 'requestedStart', distance }
-      const actual = tail?.(plan, entry)
-      return { reason: actual?.reason, distance }
-    }
-  }
-  if (opts.timing?.mode !== 'auto') return
-  return tailRank(a, b, opts)
-}
 
 /** Автоматический момент по хвосту A: после последнего вокала или до затухания. */
 function tailRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Ranker | undefined {

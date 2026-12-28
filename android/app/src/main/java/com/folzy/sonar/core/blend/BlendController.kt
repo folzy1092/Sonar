@@ -83,7 +83,6 @@ internal class BlendWatch {
 
 internal class RateMemo(val value: Double, val at: Double)
 
-internal class PreferredMoment(val pairKey: String, val plan: TransitionPlan)
 
 internal class BlendJob(val timer: BlendTimer, val run: () -> Unit)
 
@@ -120,7 +119,6 @@ class BlendController(internal val host: BlendHost) {
     )
     internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
-    internal var prefer: PreferredMoment? = null
     internal var token = 0
     internal var timer: BlendTimer? = null
     internal val jobs = LinkedHashMap<Int, BlendJob>()
@@ -313,32 +311,6 @@ class BlendController(internal val host: BlendHost) {
         return false
     }
 
-    /** «Другой момент»: следующий план из топа, у которого старт ещё впереди. */
-    fun another(): Boolean {
-        val p = pair ?: return false
-        if (started()) return false
-        val posMs = p.deckA.currentTime * 1000
-        val plans = options
-        val n = plans.size
-        val from = plans.indexOf(p.plan)
-        if (from < 0 || n <= 1) return false
-        for (k in 1 until n) {
-            val plan = plans[(from + k) % n]
-            if (!ahead(plan, p.anA, p.anB, posMs, p.rateA)) continue
-            prefer = PreferredMoment(p.pairKey, plan)
-            if (live != null) drop() else choosePair(p.with(plan))
-            return true
-        }
-        return false
-    }
-
-    /** С какой мс A слушать предпросмотр перехода (за 8 с до старта B). */
-    fun previewAtMs(): Double? {
-        val p = pair ?: return null
-        if (started()) return null
-        return max(0.0, prerollAtMs(p))
-    }
-
     /** Переход идёт (B играет или уже текущий). */
     val isActive: Boolean get() = started()
 
@@ -378,7 +350,7 @@ class BlendController(internal val host: BlendHost) {
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"
-        // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
+        // Первый из топа, у которого старт B ещё впереди (§7.1).
         var fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
         val pause = if (settings.type == BlendType.AUTO && settings.timing == BlendTiming.Auto)
             BlendTailAnalysis.protectedPauseEnd(anA) else null
@@ -387,9 +359,7 @@ class BlendController(internal val host: BlendHost) {
             if (pause != null) options = options.filter { it.outMs >= pause }
             fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
         }
-        val pref = prefer
-        val wanted = if (pref != null && pref.pairKey == pairKey) fits.firstOrNull { sameMoment(it, pref.plan) } else null
-        val plan = wanted ?: fits.firstOrNull()
+        val plan = fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
             // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
@@ -496,9 +466,6 @@ class BlendController(internal val host: BlendHost) {
          * Менять в трёх местах: iPhone `BlendController.swift`, ПК `controller.svelte.ts`, здесь, и в `docs/BLEND.md` §6.
          */
         fun heldTempo(plan: TransitionPlan): Double? = if (plan.sync) plan.tempoA else null
-
-        fun sameMoment(x: TransitionPlan, y: TransitionPlan): Boolean =
-            x.kind == y.kind && x.outMs == y.outMs && x.inMs == y.inMs
 
         /** Старт B ещё впереди хотя бы на полторы секунды. */
         fun ahead(plan: TransitionPlan, anA: BlendAnalysis, anB: BlendAnalysis, posMs: Double, rateA: Double): Boolean =

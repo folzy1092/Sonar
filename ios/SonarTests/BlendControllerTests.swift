@@ -497,22 +497,11 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(valid.deckA.rate, 1, accuracy: 1e-8)
     }
 
-    func testMissedRequestedMomentUsesLateLegacyPlan() throws {
-        let explicit = Rig(.init(type: .smooth, timing: .startBefore(seconds: 45), cutSec: 45, lengthSec: 6))
-        let original = Rig(.init(type: .smooth, timing: .cutLimit, cutSec: 45, lengthSec: 6))
-        for rig in [explicit, original] {
-            rig.deckA.currentTime = 100
-            XCTAssertTrue(rig.consider())
-        }
-        let best = try XCTUnwrap(explicit.ctl.next?.plan)
-        XCTAssertEqual(best, original.ctl.next?.plan)
-        XCTAssertNil(best.timingReason)
-    }
 
     /// Плана нет (A уже у конца): пара не пересчитывается на каждом тике, но и не помечается навсегда —
     /// новая настройка или отмена (перемотка) дают план снова (как ПК `noPlan`).
     func testNoPlanIsKeyedBySettingsAndClearedByCancel() throws {
-        let rig = Rig(.init(type: .smooth, timing: .startBefore(seconds: 20), lengthSec: 6))
+        let rig = Rig(.init(type: .smooth, timing: .auto, lengthSec: 6))
         rig.deckA.currentTime = rig.durMs / 1000 - 1
         rig.consider()
         XCTAssertNil(rig.ctl.next)
@@ -1370,64 +1359,6 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(s.promoted.isEmpty)
         let b = try XCTUnwrap(s.deckB)
         XCTAssertTrue(s.released.contains { $0 === b })
-    }
-
-    func testAnotherMomentTakesNextPlanAndKeepsItAfterSeek() throws {
-        let s = Rig()
-        s.deckA.currentTime = 60
-        s.advance(step)
-        let first = try XCTUnwrap(s.ctl.next)
-        XCTAssertEqual(first.rank, 1)
-        XCTAssertGreaterThan(first.total, 1)
-        XCTAssertTrue(s.ctl.another())
-        let second = try XCTUnwrap(s.ctl.next)
-        XCTAssertGreaterThan(second.rank, 1)
-        XCTAssertFalse(BlendController.sameMoment(first.plan, second.plan))
-        // перемотка сбрасывает план, следующий расчёт берёт выбранный момент
-        s.ctl.cancel()
-        XCTAssertNil(s.ctl.next)
-        s.deckA.currentTime = 61
-        s.advance(step)
-        let again = try XCTUnwrap(s.ctl.next)
-        XCTAssertEqual(again.plan.outMs, second.plan.outMs)
-        XCTAssertEqual(again.plan.inMs, second.plan.inMs)
-    }
-
-    func testAnotherMomentDuringPrerollRebuildsPair() throws {
-        let s = Rig()
-        try s.toPreroll()
-        let before = try XCTUnwrap(s.ctl.next).plan
-        XCTAssertTrue(s.ctl.another())
-        XCTAssertEqual(s.ctl.phase, .idle)
-        s.advance(step)
-        let after = try XCTUnwrap(s.ctl.next).plan
-        XCTAssertNotEqual(after, before)
-    }
-
-    func testPreviewStandsEightSecondsBeforeBStartSamePlan() throws {
-        for bpm in [128.0, 64.0] {
-            let s = Rig(.init(bpmA: bpm, bpmB: bpm))
-            s.deckA.currentTime = 30
-            s.advance(step)
-            let plan = try XCTUnwrap(s.ctl.next).plan
-            let at = try XCTUnwrap(s.ctl.previewAtMs())
-            let barMs = 240_000 / bpm
-            let startBar = BlendTimeline.startBar(plan, BlendFixtures.track("b", bpm: bpm))
-            XCTAssertEqual(at, plan.outMs + startBar * barMs - 8000, accuracy: 1e-6, "\(bpm)")
-            s.ctl.cancel()
-            s.deckA.currentTime = at / 1000
-            s.advance(step)
-            XCTAssertEqual(try XCTUnwrap(s.ctl.next).plan.outMs, plan.outMs, "\(bpm)")
-            XCTAssertFalse(s.ctl.failedFor("a", "b"))
-        }
-    }
-
-    func testAnotherAndPreviewOffOnceRunning() throws {
-        let s = Rig()
-        try s.toPreroll()
-        try s.until { s.ctl.phase == .running }
-        XCTAssertFalse(s.ctl.another())
-        XCTAssertNil(s.ctl.previewAtMs())
     }
 
     func testBErrorMarksPairForCrossfadeCard() throws {

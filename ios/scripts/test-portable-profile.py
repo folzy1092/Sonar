@@ -44,6 +44,7 @@ extension PlayerSurfacePreferences {
 }
 """ + section(look, "enum LookKey {", "enum AppearanceMode:")
         + section("DesignSystem/Icons/IconPaths", "enum IconName:", "extension IconName")
+        + section("Core/Sync/SyncModels", "enum RetiredAudioSettings", "\n}") + "\n}\n"
         + section("Core/Sync/SyncModels", "extension JSONValue {", "\n}") + "\n}\n"
         + section(look, "struct StylePreset:", "enum ClassicSwitch")
         + section("Playback/PlayerDSP", "enum Equalizer {", "    static func filters(")

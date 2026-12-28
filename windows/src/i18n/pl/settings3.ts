@@ -2,9 +2,6 @@
 export default {
   'Куда выводить звук?': 'Dokąd ma iść dźwięk?',
   'Какое качество?': 'Jaka jakość?',
-  'Потолок для Яндекса. SoundCloud отдаёт свой максимум сам': 'Limit dla Yandex. SoundCloud sam podaje swoje maksimum',
-  'Бережёт трафик': 'Oszczędza transfer',
-  'FLAC без потерь': 'FLAC bez strat',
   'Что очистить?': 'Co wyczyścić?',
   'Нечего очищать': 'Nie ma czego czyścić',
   'Очистить {n}': 'Wyczyść {n}',

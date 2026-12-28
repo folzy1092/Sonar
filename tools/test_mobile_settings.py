@@ -22,6 +22,12 @@ class MobileSettingsTest(unittest.TestCase):
     def test_screen_order(self):
         self.detect('ProfileView.swift', 'link(.tabs)', 'link(.look)', 'порядок разделов')
 
+    def test_service_order(self):
+        self.detect('ProfileView.swift', 'link(.spotify)', '', 'порядок разделов')
+
+    def test_screen_title(self):
+        self.detect('SettingsDirectory.kt', 'Audio("Плеер", "Аудио"', 'Audio("Плеер", "Звук"', 'Разное название раздела Audio')
+
     def test_default(self):
         self.detect('MobileLook.kt', 'ADAPT to false', 'ADAPT to true', 'умолчания tabs.adapt')
 
@@ -38,7 +44,7 @@ class MobileSettingsTest(unittest.TestCase):
         self.detect('PlaybackService.kt', 'interruption.suppressed', 'unused', 'Нет применения audio.on_interruption')
 
     def test_unreachable_setting(self):
-        self.detect('SettingsScreen.kt', 'item { InterruptionRows() }', '', 'Нет перехода')
+        self.detect('SettingsScreen.kt', 'InterruptionRows()', '', 'Нет перехода')
 
     def test_missing_write(self):
         self.detect('SettingsScreen.kt', 'change(PrivacyKey.NOTIFY_MESSAGES', 'ignore(', 'Нет записи')

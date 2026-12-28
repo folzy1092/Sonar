@@ -1,8 +1,5 @@
 <script lang="ts">
-  // Приложение → Аудио (SETTINGS_NEXT «Аудио»): «Куда выводить звук?» и «Какое качество?» — строками,
-  // у качества справа крупно число и мелко kbps; YouTube Music — тем же видом; «Громкость и переходы» вместе
-  // с «Тише во время звонков»; «Переход между треками» — обычный, кроссфейд или сведение (docs/BLEND.md §10.2); плюс своё — «Резервный сервис» (порядок перетаскиванием) и «SoundCloud
-  // в качестве Яндекса» (тот же механизм резерва, services/fallback.rs). «Наушники» — коррекция AutoEq (Headphones.svelte).
+  // Настройки устройства вывода, громкости, переходов и резервных сервисов.
   import { onMount } from 'svelte'
   import { settingsPanel } from '../settings-section.svelte'
   import Rows from '../../components/settings/Rows.svelte'
@@ -19,14 +16,13 @@
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { settings } from '../../lib/settings.svelte'
   import { remoteFlags } from '../../lib/remote-flags.svelte'
+  import { party } from '../../player/blend/party.svelte'
   import { player } from '../../player/player.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { deepReason, mySubscription, testFreeOn } from '../../lib/my-subscription.svelte'
   import { deepLocked } from '../../lib/subscription'
   import { toast } from '../../lib/toast.svelte'
 
-  type Quality = 'low' | 'medium' | 'high' | 'max'
-  const quality = $derived(settings.get('audio.quality'))
   const scViaYandex = $derived(settings.get('audio.sc_via_yandex'))
   let devices = $state<{ id: string; label: string; sub: string; n?: number }[]>([{ id: '', label: 'По умолчанию', sub: 'Системное устройство' }])
 
@@ -69,10 +65,6 @@
       .catch(() => {})
   })
 
-  function setQuality(q: Quality) {
-    settings.set('audio.quality', q)
-  }
-
   function setVia(on: boolean) {
     settings.set('audio.sc_via_yandex', on)
   }
@@ -89,6 +81,7 @@
     if (m === 'blend' && blendOff) return
     if (m === 'blend' && blendLocked) return toast.show(deepReason())
     const next = applyMode(m, settings.get('audio.crossfade'))
+    if (!next.blend) party.end()
     settings.set('audio.blend', next.blend)
     settings.set('audio.crossfade', next.crossfade)
   }
@@ -124,30 +117,6 @@
 {/if}
 
 <StereoCheck />
-
-<Rows
-  title={t('Какое качество?')}
-  hint={t('Потолок для Яндекса. SoundCloud отдаёт свой максимум сам')}
-  value={quality}
-  options={[
-    { id: 'low', label: t('Низкое'), sub: t('Бережёт трафик'), icon: 'music', value: '192', unit: 'kbps' },
-    { id: 'medium', label: t('Среднее'), icon: 'headphones', value: '256', unit: 'kbps' },
-    { id: 'high', label: t('Высокое'), icon: 'equalizer', value: '320', unit: 'kbps' },
-    { id: 'max', label: t('Максимальное'), sub: t('FLAC без потерь'), icon: 'disc', value: '1411', unit: 'kbps' },
-  ]}
-  onchange={setQuality}
-/>
-
-<Rows
-  title="YouTube Music"
-  hint={t('Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше')}
-  value={settings.get('audio.yt_quality')}
-  options={[
-    { id: 'normal', label: t('YouTube::Обычное'), sub: 'AAC', icon: 'headphones', value: '128', unit: 'kbps' },
-    { id: 'high', label: t('Высокое'), sub: 'Opus', icon: 'equalizer', value: '160', unit: 'kbps' },
-  ]}
-  onchange={(v) => settings.set('audio.yt_quality', v as 'normal' | 'high')}
-/>
 
 <Headphones />
 

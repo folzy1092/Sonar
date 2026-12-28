@@ -140,11 +140,11 @@ final class TripPlaybackTests: XCTestCase {
             let plan = BlendFixtures.planOf(.smooth) {
                 $0.tempoA = 120; $0.tempoB = 120; $0.bars = 4; $0.outMs = 14000; $0.endAMs = 22000
             }
-            let clip = try TransitionClip(plan, a: XCTUnwrap(analysis[a.ref]), b: XCTUnwrap(analysis[b.ref]))
+            let clip = try TransitionRenderFixture(plan, a: XCTUnwrap(analysis[a.ref]), b: XCTUnwrap(analysis[b.ref]))
             let mix = try await clip.render(a, b)
-            XCTAssertEqual(mix.count, 35 * TransitionClip.rate)
-            XCTAssertGreaterThan(abs(mix[TransitionClip.rate + 13][i % 2]), 0.01)
-            XCTAssertGreaterThan(abs(mix[30 * TransitionClip.rate + 13][j % 2]), 0.01)
+            XCTAssertEqual(mix.count, 35 * TransitionRenderFixture.rate)
+            XCTAssertGreaterThan(abs(mix[TransitionRenderFixture.rate + 13][i % 2]), 0.01)
+            XCTAssertGreaterThan(abs(mix[30 * TransitionRenderFixture.rate + 13][j % 2]), 0.01)
         }
         XCTAssertTrue(original.isCurrent())
         XCTAssertEqual(OfflineFlag.blocked, blocked)

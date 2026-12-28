@@ -19,7 +19,6 @@ struct Yandex: Sendable {
     /// Ключ подписи `get-file-info` (как в yandex-music-api).
     static let signKey = Data("p93jhgh689SBReK6ghtw62".utf8)
     /// «Без потерь» в настройке качества: FLAC, от 1411 кбит/с.
-    static let losslessKbps = 1411
 
     var token: String
     var session: URLSession = .shared
@@ -182,14 +181,13 @@ struct Yandex: Sendable {
         return url
     }
 
-    /// download-info → лучший mp3 не выше maxKbps → XML → подписанная ссылка на CDN. maxKbps ≥ 1411 —
-    /// сначала FLAC.
-    func stream(_ id: String, maxKbps: Int) async throws -> StreamSource {
-        if maxKbps >= Self.losslessKbps, let url = try? await losslessURL(id) {
+    /// Сначала FLAC. Для MP3: download-info → выбрать поток → XML → подписанная ссылка.
+    func stream(_ id: String, allowLossless: Bool = true) async throws -> StreamSource {
+        if allowLossless, let url = try? await losslessURL(id) {
             return .file(url: url, quality: "FLAC")
         }
         let infos = try await get("/tracks/\(id)/download-info")
-        guard let info = Self.pickMP3(infos, maxKbps: maxKbps) else {
+        guard let info = Self.pickMP3(infos) else {
             throw Unplayable(reason: .unavailable, message: "Яндекс Музыка: нет mp3 для этого трека")
         }
         guard let xmlURL = info["downloadInfoUrl"].string.flatMap(URL.init(string:)) else {
@@ -221,14 +219,14 @@ struct Yandex: Sendable {
         info["preview"].bool == true
     }
 
-    /// Лучший mp3 не выше `maxKbps` (нет такого — самый лёгкий). Полный трек важнее превью: превью
+    /// MP3 с самым высоким битрейтом. Полный трек важнее превью: превью
     /// берётся, только если ничего другого нет.
-    static func pickMP3(_ infos: JSONValue, maxKbps: Int) -> JSONValue? {
+    static func pickMP3(_ infos: JSONValue) -> JSONValue? {
         let all = infos.items.filter { $0["codec"].string == "mp3" }
         let full = all.filter { !isPreview($0) }
         let mp3 = full.isEmpty ? all : full
         let kbps = { (info: JSONValue) in info["bitrateInKbps"].int ?? 0 }
-        return mp3.filter { kbps($0) <= maxKbps }.max { kbps($0) < kbps($1) } ?? mp3.min { kbps($0) < kbps($1) }
+        return mp3.max { kbps($0) < kbps($1) }
     }
 
     private static func tag(_ xml: String, _ name: String) -> String? {

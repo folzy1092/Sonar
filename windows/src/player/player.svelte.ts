@@ -19,7 +19,6 @@ import { addLowCorrection } from './blend/low-mix'
 import type { RoomDeckPair } from './blend/room-decks'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
-import { BUILT_SET, SetMap } from './blend/set-map.svelte'
 import { partyNext } from './blend/party-next'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
@@ -523,31 +522,9 @@ class Player {
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
 
-  readonly setMap = new SetMap()
-
-  get setOwner() {
+  private get bookmarkOwner() {
     return settings.verifiedProfileStamp() && !this.privateQueue && !isRoomContext(this.context)
       ? queueOwner(account.server, this.accountKey()) : null
-  }
-
-  syncSetMap() {
-    this.setMap.enter(this.setOwner, JSON.stringify([account.sessionGeneration, privateSession.mark(), settings.verifiedProfileStamp()]))
-  }
-
-  get setPreviewBus() {
-    if (!this.setOwner || !this.blendOn || this.transitioning || this.installedBuildBlocked || this.provisionalRef ||
-        !this.audio?.paused || this.audio.muted || this.playing || this.loading) return null
-    return isPartyContext(this.context) ? this.mix : this.previewBus
-  }
-
-  canRepeatPair(rows: Track[]) {
-    return !!this.setPreviewBus && rows.every(row => row.available && this.permits(row) &&
-      !removedTracks.refs.has(row.ref) && offline.allows(row))
-  }
-
-  async checkPair(rows: Track[]) {
-    if (rows.some(sourceOf) && myQuotasOn() && !await this.readRanks(rows)) return false
-    return this.canRepeatPair(rows)
   }
 
   get previewBus() {
@@ -1081,7 +1058,6 @@ class Player {
     this.accessPending = null
     this.projection.reset()
     this.finishingEntry = null
-    if (context === BUILT_SET || isPartyContext(context)) this.setMap.reset()
     this.tracks = tracks
     this.pinnedIds = new Set()
     this.entryIds = this.freshIds(tracks.length)
@@ -1609,12 +1585,6 @@ class Player {
       this.pause()
       return
     }
-    // Похожее может начать следующую очередь сразу, до состояния ended.
-    if ((this.context === BUILT_SET || isPartyContext(this.context)) && !this.autoIndices.has(this.order[this.pos]) &&
-        (p === null || this.autoIndices.has(this.order[p]))) {
-      this.syncSetMap()
-      this.setMap.finish()
-    }
     if (p === null && last && !this.fixedTempoActive && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
@@ -1795,7 +1765,7 @@ class Player {
 
   /** Закладки принадлежат фактически звучащей версии и подтверждённому владельцу на этом устройстве. */
   get bookmarkSource() {
-    const owner = this.setOwner, row = this.current, deck = this.speedDeck
+    const owner = this.bookmarkOwner, row = this.current, deck = this.speedDeck
     const entry = this.entryIds[this.order[this.pos]]
     if (!owner || !row || !deck || !entry || !this.canLoopLyrics || !this.permits(row) ||
         this.explicitPreview || this.provisionalRef || this.error || !Number.isFinite(this.durationMs)) return null
@@ -2401,16 +2371,9 @@ class Player {
     this.audio = el
     this.rateSource = { el, ref: track.ref }
     this.hls = hls
-    const from = this.current, first = this.entryIds[this.order[this.pos]]
-    const showPair = from && !this.privateQueue && (isPartyContext(this.context) || this.context === BUILT_SET) &&
-      !this.via && !s.via && !s.preview && !this.explicitPreview && !this.autoIndices.has(this.order[this.pos])
     this.pos = this.posOf(track)
     this.heardEntry = this.entryIds[this.order[this.pos]] ?? null
     this.bindPrivacy(privacy)
-    if (showPair && this.current && !this.privateQueue && !this.autoIndices.has(this.order[this.pos])) {
-      this.syncSetMap()
-      this.setMap.accept(from, this.current, [first, this.entryIds[this.order[this.pos]]], this.blend.done)
-    }
     this.keepRecent(track.ref)
     ++this.loadToken
     this.forgetPendingLoad()

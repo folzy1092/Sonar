@@ -14,7 +14,6 @@ import com.folzy.sonar.core.blend.PlanOpts
 import com.folzy.sonar.core.blend.playbackOptions
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
-import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.SetInput
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
@@ -52,7 +51,8 @@ internal data class TimedTrack(
 )
 
 internal object BlendSetTime {
-    val lengths = listOf(0, 20, 45, 90)
+    const val DEFAULT_MINUTES = 45
+    val lengths = listOf(20, DEFAULT_MINUTES, 90)
 
     fun build(
         input: List<TimedTrack>,
@@ -62,12 +62,7 @@ internal object BlendSetTime {
         crossfadeSec: Double,
         order: List<Int>? = null,
         preserveOccurrences: Boolean = false,
-        energy: SetEnergy? = null,
-        horizon: Int = 0,
-        pins: Set<Int> = emptySet(),
         frozenCount: Int? = null,
-        /** При восстановлении границы сета уже выбраны. Новая длительность не удаляет закрепления. */
-        keepOrder: Boolean = false,
         checkActive: () -> Unit = {},
     ): TimedSet {
         require(minutes > 0 && minutes in lengths)
@@ -83,15 +78,8 @@ internal object BlendSetTime {
             val a = pool[slot]?.analysis
             SetInput(track.ref, a?.bpm, a?.key, a?.loudness)
         }
-        val prior = order?.filter { it in pool }
-        val targets = energy?.targets(candidates, horizon)
-        // Граница по времени режет уже собранный порядок. Скрытый хвост может попасть
-        // в последний свободный промежуток, но не переносится через закреплённое место.
-        val slots = when {
-            targets != null -> SetSlots.order(candidates, prior ?: pool.keys.toList(), pins, curve, false, targets)
-            prior != null -> prior
-            else -> SetSlots.order(candidates, pool.keys.toList(), emptySet(), curve, false)
-        }
+        val slots = order?.filter { it in pool }
+            ?: SetSlots.order(candidates, pool.keys.toList(), emptySet(), curve, false)
         val ranked = SetSlots.rank(candidates, slots)
         val rows = mutableListOf<SetRow>()
         var previous: TimedTrack? = null
@@ -113,7 +101,7 @@ internal object BlendSetTime {
             val delta = blend?.deltaMs ?: (dryMs - fade)
             if (!delta.isFinite() || delta <= 0) continue
             val length = duration + delta
-            if (!keepOrder && length > target) {
+            if (length > target) {
                 next = minOf(next ?: length, length)
                 continue
             }
@@ -136,7 +124,7 @@ internal object BlendSetTime {
             // ServiceDecks не готовит следующий стык, пока уходящий дек занят затуханием.
             cursor = blend?.cursor ?: (fade * b.rate)
             previous = b
-            if (!keepOrder && target - duration < 1) break
+            if (target - duration < 1) break
         }
         return TimedSet(
             result = SetResult(rows, rows.count { it.jump }, rows.count { it.analyzed }),
@@ -174,36 +162,8 @@ internal object BlendSetTime {
         )
     }
 
-    /** Точки относятся к отдельным записям. Перекрытие измерено на часах слушателя. */
-    fun points(input: List<TimedTrack>, order: List<Int>, settings: BlendSettings, crossfadeSec: Double,
-        checkActive: () -> Unit): List<SetTransition> {
-        val pool = input.map(::normalized)
-        val seconds = CrossfadeMath.overlapSec(crossfadeSec, blendOn = true)
-        var cursor = 0.0
-        return order.zipWithNext { from, to ->
-            checkActive()
-            val a = pool[from]
-            val b = pool[to]
-            if (a == null || b == null) {
-                cursor = 0.0
-                SetTransition(from, to, "unknown")
-            } else {
-                val blend = transition(a, b, cursor, settings)
-                if (blend != null) {
-                    cursor = blend.cursor
-                    SetTransition(from, to, blend.kind, blend.outMs, blend.inMs, blend.overlapMs)
-                } else {
-                    val overlap = fade(a, b, cursor, seconds, settings)
-                    cursor = overlap * b.rate
-                    SetTransition(from, to, "crossfade", a.durationMs - overlap * a.rate, 0.0, overlap)
-                }
-            }
-        }
-    }
-
     private data class Transition(
         val cursor: Double, val deltaMs: Double, val skippedMs: Double, val overlapMs: Double,
-        val kind: String, val outMs: Double, val inMs: Double,
     )
 
     /** Те же варианты, допуск старта B и запасная попытка, что в BlendController.prepare. */
@@ -227,7 +187,7 @@ internal object BlendSetTime {
         if (next < 0 || next >= b.durationMs || plan.outMs < cursor) return null
         val heard = BlendTimeline.plannedWallMs(plan, 0.0, end, held = true)
         return Transition(
-            cursor = next, kind = plan.kind.raw, outMs = plan.outMs, inMs = plan.inMs,
+            cursor = next,
             deltaMs = heard - (a.durationMs - plan.outMs) / left.rate + (b.durationMs - next) / right.rate,
             skippedMs = maxOf(0.0, a.durationMs - plan.outMs - end * BlendPlanner.barMs(a)) / left.rate + plan.inMs / right.rate,
             overlapMs = BlendTimeline.plannedWallMs(plan, maxOf(0.0, plan.inAtBar.toDouble()), end, held = true),

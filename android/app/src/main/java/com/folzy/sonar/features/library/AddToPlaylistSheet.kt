@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.FreeTestMode
-import com.folzy.sonar.core.library.PlaylistCompare
+import com.folzy.sonar.core.storage.FREE_PLAYLIST_ROWS
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.storage.PlaylistMath
@@ -67,7 +67,7 @@ fun AddToPlaylistSheet(
     val limited = remember(testing, account) { store.limited() }
     fun reason(outcome: AddOutcome?): String? = when (outcome) {
         AddOutcome.Full -> t("В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.",
-            mapOf("n" to PlaylistCompare.FREE_ROWS.toString()))
+            mapOf("n" to FREE_PLAYLIST_ROWS.toString()))
         AddOutcome.Multiple -> t("Здесь несколько копий. Убери нужную в самом плейлисте.")
         else -> null
     }

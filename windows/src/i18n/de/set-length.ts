@@ -1,6 +1,5 @@
 export default {
   'Длина сета': 'Setlänge',
-  'Весь список': 'Alle Titel',
   'Не удалось узнать скорость треков. Выбери длительность ещё раз.': 'Tempo der Titel nicht verfügbar. Wähle die Dauer erneut aus.',
   'Нет доступных треков с известной длительностью.': 'Keine abspielbaren Titel mit bekannter Länge.',
   'Осталось {time}': 'Noch {time}',

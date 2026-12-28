@@ -101,8 +101,8 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         for (id, group) in Dictionary(grouping: slots, by: { links[$0]?.playlistID }) {
             guard let id else { result.formUnion(group); continue }
             guard let list = playlist(id) else { continue }
-            let keys = PlaylistVersion.keys(list)
-            let allowed = list.personalLimit(limit) == PlaylistCompare.freeRows ? PlaylistCompare.freeRows : keys.count
+            let keys = PlaylistItemIDs.keys(list)
+            let allowed = list.personalLimit(limit) == PlaylistAccess.freeRows ? PlaylistAccess.freeRows : keys.count
             guard keys.count == list.tracks.count, Set(keys).count == keys.count else { continue }
             let rows = Dictionary(uniqueKeysWithValues: keys.prefix(allowed).enumerated().map { ($1, $0) })
             for slot in group {
@@ -120,8 +120,8 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         guard !hidden, !list.hidden, list.owner == nil, !list.isCollab,
               let source, list.id == source.playlistID, list.createdAt == source.createdAt,
               let link = links[slot], link.primary, link.playlistID == list.id, link.createdAt == list.createdAt,
-              let row = PlaylistVersion.keys(list).firstIndex(of: link.itemID), list.tracks[row].ref == ref,
-              list.tracks[row].available, list.personalLimit(limit) != PlaylistCompare.freeRows || row < PlaylistCompare.freeRows
+              let row = PlaylistItemIDs.keys(list).firstIndex(of: link.itemID), list.tracks[row].ref == ref,
+              list.tracks[row].available, list.personalLimit(limit) != PlaylistAccess.freeRows || row < PlaylistAccess.freeRows
         else { return nil }
         return row
     }
@@ -140,7 +140,7 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         if !ownerChanged {
             for id in Set(links.values.map(\.playlistID)) {
                 guard let value = playlist(id) else { continue }
-                let ids = PlaylistVersion.keys(value)
+                let ids = PlaylistItemIDs.keys(value)
                 lists[id] = value
                 keys[id] = ids
                 ranks[id] = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
@@ -160,7 +160,7 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
                 links[slot] = link
                 result.invalidated = true
             }
-            if list.personalLimit(limit) == PlaylistCompare.freeRows && index >= PlaylistCompare.freeRows {
+            if list.personalLimit(limit) == PlaylistAccess.freeRows && index >= PlaylistAccess.freeRows {
                 result.invalidated = true
                 guard slot == current && continuous else { continue }
                 result.finishing = current
@@ -172,9 +172,9 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         // не восстанавливаем из всей медиатеки. В shuffle уже сыгранное не перемешивается.
         if var root = source, let list = lists[root.playlistID], list.createdAt == root.createdAt,
            let ids = keys[root.playlistID] {
-            let limited = list.personalLimit(limit) == PlaylistCompare.freeRows
+            let limited = list.personalLimit(limit) == PlaylistAccess.freeRows
             let admitted = ids.indices.filter {
-                (!limited || $0 < PlaylistCompare.freeRows) && root.visible?.contains(ids[$0]) != false
+                (!limited || $0 < PlaylistAccess.freeRows) && root.visible?.contains(ids[$0]) != false
             }
             if let before = root.admitted,
                let last = kept.lastIndex(where: { links[$0]?.primary == true }),

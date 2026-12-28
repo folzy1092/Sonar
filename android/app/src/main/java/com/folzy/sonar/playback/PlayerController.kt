@@ -236,12 +236,6 @@ class PlayerController internal constructor(
     /** Сведение для экрана: фаза, карточка «Следующий переход», итог (`engine.blend` на iPhone). */
     val blend: StateFlow<BlendUiState> get() = PlaybackService.blendState
 
-    fun blendFinishNow() = PlaybackService.commands.blendFinishNow()
-
-    fun blendAnother() = PlaybackService.commands.blendAnother()
-
-    fun blendPreview() = PlaybackService.commands.blendPreview()
-
     /** Вопрос «Как прошлый переход?»: о каком переходе и что ответили (`BlendRatings.ask` / `answer` на iPhone). */
     val blendRating: StateFlow<BlendRatingView> get() = SonarApp.blendRatings.view
 

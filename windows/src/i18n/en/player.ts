@@ -9,7 +9,6 @@ export default {
   'Источник звука': 'Audio source',
   'Файл на устройстве': 'File on device',
   'Из кэша': 'From cache',
-  'Запрошенное качество': 'Requested quality',
   'Формат потока': 'Stream format',
   'Контейнер': 'Container',
   'Частота источника': 'Source sample rate',

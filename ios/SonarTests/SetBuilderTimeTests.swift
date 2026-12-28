@@ -47,7 +47,7 @@ final class SetBuilderTimeTests: XCTestCase {
             ]
             return track
         }
-        XCTAssertEqual(SetLength.allCases.map(\.rawValue), [0, 20, 45, 90])
+        XCTAssertEqual(SetLength.allCases.map(\.rawValue), [20, 45, 90])
         for example in fixture.cases {
             let timed = try build(tracks, XCTUnwrap(SetLength(rawValue: example.minutes)))
             XCTAssertEqual(timed.result.rows.count, example.count)
@@ -64,7 +64,7 @@ final class SetBuilderTimeTests: XCTestCase {
 
     func testOwnRatesWithoutMapsAndFallback() throws {
         let tracks = (0..<100).map { row($0, rate: 1.25) }
-        for length in SetLength.allCases where length != .all {
+        for length in SetLength.allCases {
             let set = try build(tracks, length)
             let n = (length.rawValue * 60_000 - 6000) / 138_000
             XCTAssertEqual(set.result.rows.count, n)
@@ -80,23 +80,15 @@ final class SetBuilderTimeTests: XCTestCase {
         XCTAssertEqual(singleRate.durationMs, 492_000)
     }
 
-    func testAutoRetryAndFallbackPreservePauseInVersionAndEstimate() throws {
+    func testAutoRetryAndFallbackPreservePauseInEstimate() throws {
         var a = row(1, bpm: 120)
         a.analysis?.sections = [.init(bar: 82, role: .pause, confidence: 0.8),
                                 .init(bar: 89, role: .outro, confidence: 0.8)]
         let b = row(2, bpm: 120)
         let result = try XCTUnwrap(SetBuilderTime.build([a, b], curve: .wave, length: .twenty,
             settings: .defaults, crossfadeMs: 6000, order: [0, 1]))
-        let points = try XCTUnwrap(SetBuilderTime.points([a, b], order: [0, 1], settings: .defaults, crossfadeMs: 6000))
         XCTAssertEqual(result.durationMs, 360_000)
         XCTAssertEqual(result.overlapMs, 0)
-        XCTAssertEqual(result.transitions, points)
-        XCTAssertEqual(points.first?.outMs, 180_000)
-        XCTAssertEqual(points.first?.overlapMs, 0)
-        var manual = BlendSettings.defaults
-        manual.timing = .cutLimit
-        let chosen = try XCTUnwrap(SetBuilderTime.points([a, b], order: [0, 1], settings: manual, crossfadeMs: 6000))
-        XCTAssertLessThan(try XCTUnwrap(chosen.first?.outMs), 178_000)
     }
 
     func testFallbackMatchesRealTimePauseBoundaryAndShortRecording() throws {
@@ -106,8 +98,8 @@ final class SetBuilderTimeTests: XCTestCase {
         var b = row(2, 900, bpm: 120)
         b.analysis = BlendFixtures.track(b.ref, bpm: 120, nBars: 1, tailMs: 0)
         func overlap(_ from: SetTimeTrack, _ to: SetTimeTrack) throws -> Double {
-            try XCTUnwrap(SetBuilderTime.points([from, to], order: [0, 1], settings: .defaults,
-                                                crossfadeMs: 6000)?.first?.overlapMs)
+            try XCTUnwrap(SetBuilderTime.build([from, to], curve: .wave, length: .twenty,
+                                               settings: .defaults, crossfadeMs: 6000, order: [0, 1])).overlapMs
         }
         XCTAssertEqual(try overlap(a, b), 0)
         a.rate = 0.99
@@ -130,7 +122,7 @@ final class SetBuilderTimeTests: XCTestCase {
     }
 
     func testShowNextEvenWhenGoingOverCostsMoreThanEndingEarly() throws {
-        for length in SetLength.allCases where length != .all {
+        for length in SetLength.allCases {
             let target = Double(length.rawValue) * 60_000
             for extra in [30_000.0, 60_000.0, 100_000.0] {
                 let set = try build([row(1, target - 60_000), row(2, 66_000 + extra)], length)
@@ -138,7 +130,6 @@ final class SetBuilderTimeTests: XCTestCase {
                 let next = try XCTUnwrap(set.overrun(for: length))
                 XCTAssertEqual(next.duration, target + extra)
                 XCTAssertEqual(next.extra, extra)
-                XCTAssertNil(set.overrun(for: .all))
             }
             XCTAssertNil(try build([row(1, target)], length).overrun(for: length))
             XCTAssertNil(try build([row(1, target + 1000)], length).overrun(for: length))

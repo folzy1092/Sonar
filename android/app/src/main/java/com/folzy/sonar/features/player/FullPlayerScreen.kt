@@ -358,11 +358,6 @@ private fun LocalFullPlayerScreen(
     }
 
     if (showQueue) QueueSheet(player) { showQueue = false }
-    val completedSet by com.folzy.sonar.playback.blend.playedSet.finished.collectAsState()
-    if (completedSet != null && !state.isPlaying && !showQueue && !blendOff && visiblePanel == PlayerQuickPanel.Closed &&
-        !lyricsOpen && com.folzy.sonar.playback.PlaybackCommands.forwarder?.isActive != true) {
-        com.folzy.sonar.features.player.blend.CompletedSet()
-    }
     when (visiblePanel) {
         PlayerQuickPanel.Closed -> Unit
         PlayerQuickPanel.Speed -> speedSheet(

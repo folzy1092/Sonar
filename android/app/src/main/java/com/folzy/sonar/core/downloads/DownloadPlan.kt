@@ -23,8 +23,8 @@ object DownloadPlan {
     /** Лимит автоскачивания Любимых, ГБ (`storage.auto_download_limit_gb`). */
     val limitOptions = listOf(2, 5, 10, 20, 50)
 
-    /** Битрейт Яндекса по `audio.quality`; lossless — FLAC, в среднем ~1000 кбит/с. */
-    private val yandexKbps = mapOf("low" to 192, "medium" to 256, "high" to 320, "lossless" to 1000)
+    /** Средний битрейт FLAC для оценки загрузок с Яндекса. */
+    private const val YANDEX_KBPS = 1000
 
     /** Остальные сервисы отдают свой максимум — берём среднее. */
     private const val OTHER_KBPS = 160
@@ -36,13 +36,13 @@ object DownloadPlan {
     private const val MEGABYTE = 1L shl 20
 
     /** Примерный размер трека в байтах: длительность × битрейт. */
-    fun trackBytes(track: Track, quality: String): Long {
-        val kbps = if (track.ref.startsWith("ym:")) yandexKbps[quality] ?: 1000 else OTHER_KBPS
+    fun trackBytes(track: Track): Long {
+        val kbps = if (track.ref.startsWith("ym:")) YANDEX_KBPS else OTHER_KBPS
         val ms = if (track.durationMs > 0) track.durationMs else FALLBACK_MS
         return ms.toLong() * kbps / BITS_IN_BYTE
     }
 
-    fun batchBytes(tracks: List<Track>, quality: String): Long = tracks.sumOf { trackBytes(it, quality) }
+    fun batchBytes(tracks: List<Track>): Long = tracks.sumOf { trackBytes(it) }
 
     fun needsConfirm(count: Int, bytes: Long): Boolean = count > CONFIRM_TRACKS || bytes > CONFIRM_BYTES
 
@@ -50,11 +50,11 @@ object DownloadPlan {
      * Автоскачивание Любимых: что по порядку (свежие лайки первыми) влезает в лимит поверх уже скачанного. Первый не
      * влезший останавливает подбор — иначе мелкие старые треки обгоняли бы свежие лайки.
      */
-    fun fitToLimit(tracks: List<Track>, used: Long, limit: Long, quality: String): List<Track> {
+    fun fitToLimit(tracks: List<Track>, used: Long, limit: Long): List<Track> {
         var total = used
         val out = ArrayList<Track>()
         for (track in tracks) {
-            total += trackBytes(track, quality)
+            total += trackBytes(track)
             if (total > limit) break
             out.add(track)
         }
@@ -62,8 +62,8 @@ object DownloadPlan {
     }
 
     /** Пачка для «Скачать всё» / Любимых: сколько займёт и сколько свободно. */
-    class Batch(val tracks: List<Track>, quality: String, val free: Long?) {
-        val bytes: Long = batchBytes(tracks, quality)
+    class Batch(val tracks: List<Track>, val free: Long?) {
+        val bytes: Long = batchBytes(tracks)
 
         /** Место не узнали — пробуем: упрёмся — трек вернёт ошибку. */
         val fits: Boolean get() = free?.let { bytes < it } ?: true

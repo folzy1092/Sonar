@@ -119,7 +119,7 @@ extension DupesSource {
         switch self {
         case let .playlist(id):
             let list = PlaylistStore.shared.playlist(id)
-            return Snapshot(session: .current, createdAt: list?.createdAt, keys: list.map(PlaylistVersion.keys), tracks: list?.tracks)
+            return Snapshot(session: .current, createdAt: list?.createdAt, keys: list.map(PlaylistItemIDs.keys), tracks: list?.tracks)
         case .liked:
             return Snapshot(session: .current, createdAt: nil, keys: nil, tracks: LibraryStore.shared.liked)
         }

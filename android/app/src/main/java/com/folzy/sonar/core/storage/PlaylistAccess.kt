@@ -1,12 +1,13 @@
 package com.folzy.sonar.core.storage
 
-import com.folzy.sonar.core.library.PlaylistCompare
 import com.folzy.sonar.core.model.Track
+
+internal const val FREE_PLAYLIST_ROWS = 500
 
 /** Снимок одного плейлиста. Индексы относятся к сохранённому порядку до поиска и фильтра офлайна. */
 internal class PlaylistAccess(val ids: List<String>, limit: Int?) {
     val remaining = limit?.let { (it - ids.size).coerceAtLeast(0) }
-    private val count = if (limit == PlaylistCompare.FREE_ROWS) minOf(ids.size, limit) else ids.size
+    private val count = if (limit == FREE_PLAYLIST_ROWS) minOf(ids.size, limit) else ids.size
     private val playable by lazy { ids.take(count).toHashSet() }
     fun allows(id: String): Boolean = id in playable
     fun allowsIndex(index: Int): Boolean = index in 0 until count
@@ -15,7 +16,7 @@ internal class PlaylistAccess(val ids: List<String>, limit: Int?) {
 
 /** Квота касается только обычного личного списка. */
 internal fun SonarPlaylist.rowLimit(testFree: Boolean): Int? =
-    if (testFree && owner == null && !isCollab) PlaylistCompare.FREE_ROWS else null
+    if (testFree && owner == null && !isCollab) FREE_PLAYLIST_ROWS else null
 
 /** Одна ревизия меню и списка, включая порядок одинаковых треков. */
 internal class PlaylistSelection(
@@ -38,6 +39,6 @@ internal class PlaylistSelection(
 
 /** Вместимость нового списка проверяем после отбора и после отдельной квоты операции переноса. */
 internal data class PlaylistCopySize(val total: Int, val limited: Boolean, val batch: Int = total) {
-    val count = minOf(total, batch, if (limited) PlaylistCompare.FREE_ROWS else Int.MAX_VALUE)
+    val count = minOf(total, batch, if (limited) FREE_PLAYLIST_ROWS else Int.MAX_VALUE)
     val needsConfirmation get() = count < total
 }

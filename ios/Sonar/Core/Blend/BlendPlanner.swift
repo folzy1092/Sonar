@@ -43,23 +43,23 @@ enum ScorePart: String, Codable, CaseIterable, Sendable, CodingKeyRepresentable 
 }
 
 enum BlendTiming: Hashable, Sendable {
-    case auto, cutLimit, startBefore(seconds: Double)
+    case auto, cutLimit
 }
 
 enum BlendTimingReason: String, Codable, Hashable, Sendable {
-    case afterVocal, beforeFade, requestedStart
+    case afterVocal, beforeFade
 }
 
 struct PlanOpts: Hashable, Sendable {
     /// `audio.blend_type`.
     var type: BlendType
-    /// `audio.blend_length`, с.
+    /// Базовая длительность в секундах.
     var lengthSec: Double
-    /// `audio.blend_cut`: сколько можно срезать с конца A и с начала B, с.
+    /// Допустимый срез конца A и начала B в секундах.
     var cutSec: Double
-    /// `audio.blend_tempo`: допуск темпа, %.
+    /// Допуск темпа в процентах.
     var tempoTolPct: Double
-    /// `audio.blend_key`: можно сдвигать тон B.
+    /// Допустима коррекция тона B.
     var keyShift: Bool
     /// Собственные скорости треков (§6.3) и связана ли с ней высота тона.
     var rateA: Double
@@ -245,14 +245,7 @@ enum BlendPlanner {
         let cutMs = max(0, opts.cutSec.isFinite ? opts.cutSec : 0) * 1000
         let rankTiming = timingRank(a, b, opts)
         let kinds = kindsFor(opts.type, syncOk: p.syncOk)
-        // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
-        // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
-        var anchorCutMs = cutMs
-        if let wanted = requestedStartMs(a, opts) {
-            let longest = kinds.map { shapeOf($0, base: p.base).bars }.max() ?? 0
-            anchorCutMs = max(cutMs, a.endMs - wanted + Double(longest) * barMs(a))
-        }
-        let anchors = anchorsOf(a, cutMs: anchorCutMs)
+        let anchors = anchorsOf(a, cutMs: cutMs)
         let entries = p.vocalPickup ? [0] : entriesOf(b, cutMs: cutMs)
         let adaptive = opts.type == .auto && opts.timing == .auto && a.version >= 2 && b.version >= 2
         var indices = [PlanID: Int]()
@@ -287,7 +280,7 @@ enum BlendPlanner {
             adaptive ? protectVoice(balanceAmbient(x.plan, a, b), a, b, opts) : x.plan
         }
         guard adaptive, choices.count > topPlans else { return choices.prefix(topPlans).map(finish) }
-        // После трёх лучших сохраняем в «Другом моменте» доступные длины и заполняем остаток по оценке.
+        // После трёх лучших сохраняем доступные длины и заполняем остаток по оценке.
         var selected = Set(0..<3)
         for length in standardLengths {
             if let i = choices.firstIndex(where: { $0.plan.bars == length && $0.plan.inAtBar == 0 }) {
@@ -329,28 +322,7 @@ enum BlendPlanner {
 
     private typealias Ranker = (TransitionPlan, Int) -> TimingRank?
 
-    /// Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает).
-    private static let requestedSlackMs = 1.0
-
-    /// Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `nil`.
-    private static func requestedStartMs(_ a: BlendAnalysis, _ opts: PlanOpts) -> Double? {
-        guard case let .startBefore(seconds)? = opts.timing, a.gridStable, seconds.isFinite, seconds > 0 else { return nil }
-        // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
-        return min(a.endMs, max(a.startMs, a.endMs - seconds * 1000 * opts.rateA))
-    }
-
     private static func timingRank(_ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts) -> Ranker? {
-        if let wanted = requestedStartMs(a, opts) {
-            // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
-            // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
-            let tail = tailRank(a, b, opts)
-            let bar = barMs(a)
-            return { plan, entry in
-                let distance = abs(plan.outMs - wanted)
-                if distance <= bar + requestedSlackMs { return .init(reason: .requestedStart, distance: distance) }
-                return .init(reason: tail?(plan, entry)?.reason, distance: distance)
-            }
-        }
         guard opts.timing == .auto else { return nil }
         return tailRank(a, b, opts)
     }

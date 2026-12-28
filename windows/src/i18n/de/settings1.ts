@@ -1,6 +1,5 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Длина перехода': 'Übergangsdauer',
   'Эквалайзер включён': 'Equalizer aktiviert',
   'Свои пресеты эквалайзера': 'Eigene Equalizer-Voreinstellungen',
   'Кнопка таймера': 'Timer-Taste',

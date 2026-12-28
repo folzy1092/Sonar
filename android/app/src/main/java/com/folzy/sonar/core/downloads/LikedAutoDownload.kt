@@ -24,15 +24,14 @@ object LikedAutoDownload {
         isQueued: (String) -> Boolean,
         downloadedBytes: Long,
         limitGB: Int,
-        quality: String,
         isFailed: (String) -> Boolean = { false },
     ): List<Track> {
         val queued = liked.filter { isQueued(it.ref) }
         val missing = liked.filter {
             canDownload(it.ref) && !isDownloaded(it.ref) && !isQueued(it.ref) && !isFailed(it.ref)
         }
-        val used = downloadedBytes + DownloadPlan.batchBytes(queued, quality)
-        return DownloadPlan.fitToLimit(missing, used, limitGB.toLong() * GIGABYTE, quality)
+        val used = downloadedBytes + DownloadPlan.batchBytes(queued)
+        return DownloadPlan.fitToLimit(missing, used, limitGB.toLong() * GIGABYTE)
     }
 
     /** Чего из Любимых нет на телефоне — для подтверждения при включении. */
@@ -56,7 +55,6 @@ object LikedAutoDownload {
             isQueued = store::isQueued,
             downloadedBytes = store.totalBytes,
             limitGB = limitGB(settings),
-            quality = settings.quality,
             isFailed = store::isFailed,
         )
         store.download(tracks, silent = true)

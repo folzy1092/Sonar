@@ -53,7 +53,6 @@ object BlendScreensLogic {
             plan.reason?.let { add(t(when (it) {
                 BlendTimingReason.AFTER_VOCAL -> "После вокала"
                 BlendTimingReason.BEFORE_FADE -> "До затухания"
-                BlendTimingReason.REQUESTED_START -> "По выбранному времени"
             })) }
             if (plan.tempoA > 0 && plan.tempoB > 0) add(t("Темп треков") + ": ${plan.tempoA} / ${plan.tempoB} BPM")
             if (plan.keyA != null && plan.keyB != null) {
@@ -75,20 +74,6 @@ object BlendScreensLogic {
         val sec = if (ms.isFinite()) (ms / MS_IN_SEC).toInt().coerceAtLeast(0) else 0
         return "${sec / SEC_IN_MIN}:${(sec % SEC_IN_MIN).toString().padStart(2, '0')}"
     }
-
-    /** Какие кнопки под карточкой: [retry] вместо «Другой момент» — когда у трека нет анализа. */
-    data class CardButtons(val retry: Boolean, val canSwap: Boolean, val canPreview: Boolean)
-
-    /**
-     * «Другой момент» работает, когда в топе планировщика есть из чего выбирать; «К переходу» — когда переход спланирован и
-     * ещё не идёт (`BlendController.previewAtMs` != null: есть пара и она не началась).
-     */
-    fun cardButtons(card: BlendView.Card, planned: Boolean, running: Boolean): CardButtons =
-        CardButtons(
-            retry = card == BlendView.Card.NoAnalysis,
-            canSwap = card is BlendView.Card.Plan && card.card.total >= 2,
-            canPreview = planned && !running,
-        )
 
     fun stateLine(card: BlendView.Card): String? = card.stateText?.let { t(it) }
 
@@ -127,17 +112,6 @@ object BlendScreensLogic {
         }
 
     fun kindAbout(type: BlendType): String = t(BlendView.kindText(type).about)
-
-    fun lengthName(sec: Double): String = t(BlendView.lengthText(sec))
-
-    /** Подпись «Можно срезать» и подсвечена ли она (рекомендуемые 16 с). */
-    data class CutLabel(val text: String, val recommended: Boolean)
-
-    fun cutLabel(cutSec: Double): CutLabel {
-        val params = mapOf("n" to cutSec.toInt().toString())
-        val recommended = cutSec == BlendPrefs.CUT_RECOMMENDED_SEC
-        return CutLabel(if (recommended) t("{n} с, рекомендуется", params) else t("{n} с", params), recommended)
-    }
 
     // MARK: - Сет из очереди
 
@@ -266,8 +240,6 @@ object BlendScreensLogic {
             ),
         )
 
-    /** Длина сведения по умолчанию, с (`audio.blend_length`). */
-    const val DEFAULT_LENGTH_SEC = 10
     const val MIN_SET_TRACKS = 2
     const val MIN_CROSSFADE_SEC = 1
     const val MAX_CROSSFADE_SEC = 12

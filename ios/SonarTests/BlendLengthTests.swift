@@ -75,8 +75,8 @@ final class BlendLengthTests: XCTestCase {
         }
     }
 
-    func testVoicesShortenOverlapAndManualTimingPreservesOriginalShape() throws {
-        var a = fresh("a", energy: 0.9), b = fresh("b", energy: 0.9)
+    func testVoicesShortenOverlapAndSpecificTypePreservesOriginalShape() throws {
+        let a = fresh("a", energy: 0.9), b = fresh("b", energy: 0.9)
         var dense = opts
         dense.lengthSec = 10
         dense.vocalsA = voices(90_000, 128_000)
@@ -84,16 +84,9 @@ final class BlendLengthTests: XCTestCase {
         let best = try XCTUnwrap(BlendPlanner.plan(a, b, opts: dense).first)
         let curves = BlendMix.curvesFor(best, nyquist: BlendFixtures.nyquist)
         XCTAssertLessThanOrEqual(curves.promoteBar - Double(best.inAtBar), 2)
-        var exact = dense
-        exact.timing = .startBefore(seconds: 16)
-        let plans = BlendPlanner.plan(a, b, opts: exact)
         dense.type = .smooth
         let manual = try XCTUnwrap(BlendPlanner.plan(a, b, opts: dense).first)
         XCTAssertEqual(manual.bars, BlendPlanner.shapeOf(.smooth, base: BlendPlanner.lengthBars(10, tempo: 120)).bars)
-        a.version = 1
-        b.version = 1
-        XCTAssertFalse(plans.isEmpty)
-        XCTAssertEqual(plans, BlendPlanner.plan(a, b, opts: exact))
     }
 
     func testIncomingRecordingHasRoomForEndOfTransitionAtRequestedSpeed() {

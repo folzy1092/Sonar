@@ -93,7 +93,7 @@ final class PlaylistOccurrenceTests: XCTestCase {
         XCTAssertEqual(store.playlist(id)?.tracks[49], list[49])
         XCTAssertEqual(store.playlist(second), other)
         XCTAssertEqual(undo(), 1)
-        XCTAssertEqual(PlaylistVersion.keys(try XCTUnwrap(store.playlist(id))), PlaylistVersion.keys(saved))
+        XCTAssertEqual(PlaylistItemIDs.keys(try XCTUnwrap(store.playlist(id))), PlaylistItemIDs.keys(saved))
 
         let plain = tracks(900)
         var separate = saved
@@ -130,8 +130,8 @@ final class PlaylistOccurrenceTests: XCTestCase {
         _ = edit.move(2, by: -2)
         store.applyEditedTracks(try XCTUnwrap(edit.merge(current: before)), in: id)
         let changed = try XCTUnwrap(store.playlist(id))
-        let keys = PlaylistVersion.keys(before)
-        XCTAssertEqual(PlaylistVersion.keys(changed), [keys[2], keys[0], keys[1]])
+        let keys = PlaylistItemIDs.keys(before)
+        XCTAssertEqual(PlaylistItemIDs.keys(changed), [keys[2], keys[0], keys[1]])
         XCTAssertNil(menu.remove(menu.visible[0], from: id, in: store, stillCurrent: { true }))
         XCTAssertEqual(PlaylistRows(copies, playlist: changed) { _ in true }.position(of: menu.visible[0]), 1)
         var old = PlaylistDraft(before)
@@ -142,7 +142,7 @@ final class PlaylistOccurrenceTests: XCTestCase {
         XCTAssertEqual(removed.map(\.itemID), [keys[2], keys[0]])
         XCTAssertEqual(store.restore(removed, to: id), 2)
         XCTAssertEqual(store.restore(removed, to: id), 0)
-        XCTAssertEqual(PlaylistVersion.keys(try XCTUnwrap(store.playlist(id))), PlaylistVersion.keys(changed))
+        XCTAssertEqual(PlaylistItemIDs.keys(try XCTUnwrap(store.playlist(id))), PlaylistItemIDs.keys(changed))
     }
 
     func testUndoEditorBatchRestoresOrderUnlessAnotherEditArrives() throws {
@@ -163,7 +163,9 @@ final class PlaylistOccurrenceTests: XCTestCase {
         XCTAssertEqual(store.playlist(id)?.tracks.first, list[500])
         XCTAssertEqual(undo(), 3)
         XCTAssertEqual(undo(), 0)
-        XCTAssertTrue(PlaylistVersion.same(try XCTUnwrap(store.playlist(id)), saved))
+        let restored = try XCTUnwrap(store.playlist(id))
+        XCTAssertEqual(restored.tracks, saved.tracks)
+        XCTAssertEqual(PlaylistItemIDs.keys(restored), PlaylistItemIDs.keys(saved))
         let late = try XCTUnwrap(store.applyEditedTracks(plan, in: id))
         XCTAssertEqual(store.add([makeTrack("sc:0", "B")], to: id, atStart: true), 1)
         XCTAssertEqual(late(), 0)
@@ -181,7 +183,7 @@ final class PlaylistOccurrenceTests: XCTestCase {
         let id = try XCTUnwrap(store.create(name: "A", tracks: Array(list.prefix(2_000))))
         policy.limit = 500
         let before = try XCTUnwrap(store.playlist(id))
-        let keys = PlaylistVersion.keys(before)
+        let keys = PlaylistItemIDs.keys(before)
         let data = try Data(contentsOf: file)
         XCTAssertNil(store.create(name: "B", tracks: Array(list.prefix(501))))
         XCTAssertEqual(store.add([list.last!], to: id, atStart: true), 0)
@@ -191,10 +193,10 @@ final class PlaylistOccurrenceTests: XCTestCase {
             let removed = store.removeAt(offsets.map { rows[$0] }, from: id)
             let live = try XCTUnwrap(store.playlist(id))
             let allowed = try XCTUnwrap(live.allowedIndices(limit: policy.limit))
-            let ids = PlaylistVersion.keys(live)
+            let ids = PlaylistItemIDs.keys(live)
             XCTAssertEqual(allowed.sorted().map { ids[$0] }, Array(keys.indices.filter { !offsets.contains($0) }.prefix(500).map { keys[$0] }))
             XCTAssertEqual(store.restore(removed, to: id), offsets.count)
-            XCTAssertEqual(PlaylistVersion.keys(try XCTUnwrap(store.playlist(id))), keys)
+            XCTAssertEqual(PlaylistItemIDs.keys(try XCTUnwrap(store.playlist(id))), keys)
         }
         let small = try XCTUnwrap(store.create(name: "B", tracks: Array(list.prefix(499))))
         XCTAssertEqual(store.add([list[499], list[500]], to: small, atStart: false), 0)

@@ -328,6 +328,10 @@ final class SettingsSyncAdapter: SyncAdapter {
         folderOwner = settings.folderOwner
     }
 
+    func isExpired(_ key: SyncKey, value: JSONValue) -> Bool {
+        RetiredAudioSettings.keys.contains(key.key)
+    }
+
     static func json(_ value: SettingValue) -> JSONValue {
         switch value {
         case let .bool(v): .bool(v)

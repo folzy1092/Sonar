@@ -153,7 +153,7 @@ final class PlaybackEngine {
     }
     func makeItem(_ t) async -> AVPlayerItem {
         if let file = audioCache.localFile(t.ref) { return AVPlayerItem(url: file) }
-        let s = try await api.stream(t.ref, quality: settings.audio.quality)
+        let s = try await api.stream(t.ref, quality: .max)
         let item = AVPlayerItem(url: s.url)
         if settings.audio.normalize, let g = s.gainDb { item.audioMix = volumeMix(pow(10, g/20)) }
         if settings.storage.cacheTracks { audioCache.captureWhilePlaying(item, t) }

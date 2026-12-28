@@ -60,16 +60,6 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(TitleAlign.from("мусор"), .left, "неизвестное значение — умолчание")
     }
 
-    func testQualityReadsOldIPhoneValue() {
-        XCTAssertEqual(AudioQuality.from("lossless"), .max, "старое значение iPhone — «Максимальное»")
-        XCTAssertEqual(AudioQuality.from("max"), .max)
-        XCTAssertEqual(AudioQuality.from("medium"), .medium)
-        let settings = store()
-        AudioQuality.low.save(settings)
-        XCTAssertEqual(settings.string("audio.quality"), "low")
-        XCTAssertEqual(AudioQuality.current(settings), .low)
-    }
-
     func testCrossfadeReadsIntOrDoubleAndClamps() {
         let settings = store()
         settings.set("audio.crossfade", .int(6))

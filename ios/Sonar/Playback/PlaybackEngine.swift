@@ -70,9 +70,9 @@ final class PlaybackEngine {
         guard stamp.limit != nil || playlistStamp?.limit != nil else { return true }
         if !refreshingPlaylist, stamp == playlistStamp, order.contains(slot) { return slot != finishingPlaylistSlot }
         guard let list = PlaylistStore.shared.playlist(link.playlistID), list.createdAt == link.createdAt,
-              let rank = PlaylistVersion.keys(list).firstIndex(of: link.itemID),
+              let rank = PlaylistItemIDs.keys(list).firstIndex(of: link.itemID),
               tracks.indices.contains(slot), list.tracks[rank].ref == tracks[slot].ref else { return false }
-        return list.personalLimit(stamp.limit) != PlaylistCompare.freeRows || rank < PlaylistCompare.freeRows
+        return list.personalLimit(stamp.limit) != PlaylistAccess.freeRows || rank < PlaylistAccess.freeRows
     }
 
     /// Никогда не вызывает play. При потере текущего вхождения следующий допустимый
@@ -218,7 +218,6 @@ final class PlaybackEngine {
     /// Очередь доиграла до конца (стоит на последнем треке, пауза): «Слушать» на экране подборки начинает
     /// её заново (`ListenAction`), а не повторяет последний трек. Снимается при загрузке трека и при игре.
     private(set) var queueEnded = false
-    private var playedSet: PlayedSet?
 
     private(set) var isLoading = false {
         didSet { if isLoading != oldValue { updateDownloadPriority() } }
@@ -1193,7 +1192,6 @@ final class PlaybackEngine {
     @ObservationIgnored private var queueId = 0 {
         didSet {
             queueMarks = QueueMarks()
-            playedSet = nil
             stopAutoplayRequest()
             if let tempoRefill, tempoRefill.queue != queueId { clearTempoRefill() }
         }
@@ -1309,14 +1307,11 @@ final class PlaybackEngine {
     @ObservationIgnored private var startPushPending = false
     /// Ждёт, пока дека вынет доигравший элемент, чтобы вернуть его (`returnEndedItem`).
     @ObservationIgnored private var endedItemReturn: AnyCancellable?
-    /// Последние применённые качество и «SoundCloud через Яндекс» — чтобы не дёргать MusicCore зря.
-    @ObservationIgnored private var appliedQuality: (kbps: Int, viaYandex: Bool, youTubeHigh: Bool, fallback: FallbackSettings)?
+    /// Последние применённые настройки резервных источников — чтобы не дёргать MusicCore зря.
+    @ObservationIgnored private var appliedSource: (viaYandex: Bool, fallback: FallbackSettings)?
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
     @ObservationIgnored private(set) lazy var blend: BlendController = {
         let controller = BlendController(host: self)
-        controller.onAccepted = { [weak self] plan, curves, a, b in
-            self?.rememberSetTransition(plan, curves, a, b)
-        }
         controller.onFallback = { [weak self] stat in
             if self?.visiblePlayback == true { TelemetryLive.shared.blendFallback(stat) }
         }
@@ -1385,22 +1380,6 @@ final class PlaybackEngine {
             }
         })
     }
-
-    #if DEBUG
-    /// Изолированная сцена для проверки карты сета. Последний элемент
-    /// уже отсоединён от транспорта, как после естественного конца очереди.
-    /// Не открываем сохранённый снимок и не меняем обработчики аккаунта.
-    init(previewingSet list: [Track], run: SetTransitionRun, last: AVPlayerItem, events: NotificationCenter) {
-        tracks = list
-        order = Array(list.indices)
-        pos = max(0, list.count - 1)
-        contextTitle = t("Сет · {name}", ["name": list.first?.title ?? ""])
-        currentItem = last
-        loadIntent = .play
-        bindPlayedSet(run, owner: .current, service: nil)
-        observeItemEnd(events)
-    }
-    #endif
 
     init() {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
@@ -2769,7 +2748,7 @@ final class PlaybackEngine {
     func enqueue(_ rows: [PlaylistSpot], from playlist: SonarPlaylist?, next: Bool) {
         let personal = playlist.flatMap { $0.owner == nil && !$0.isCollab ? $0 : nil }
         if let personal, PlaylistStore.shared.playlist(personal.id) != personal { return }
-        let ids = personal.map(PlaylistVersion.keys)
+        let ids = personal.map(PlaylistItemIDs.keys)
         let allowed = personal?.allowedIndices(limit: SonarDeep.myPlaylistLimit)
         let offline = OfflineMode.shared.filter
         for row in rows where offline.isAvailable(row.track.ref) {
@@ -4010,9 +3989,9 @@ final class PlaybackEngine {
             let never = WaveArtistRule(ArtistPrefs.split(SettingsStore.shared.artistPrefs).never)
             let boundary: String? = {
                 guard let root = self.playlistQueue?.source, let list = PlaylistStore.shared.playlist(root.playlistID),
-                      list.createdAt == root.createdAt, list.personalLimit(SonarDeep.myPlaylistLimit) == PlaylistCompare.freeRows,
-                      list.tracks.indices.contains(PlaylistCompare.freeRows) else { return nil }
-                return list.tracks[PlaylistCompare.freeRows].ref
+                      list.createdAt == root.createdAt, list.personalLimit(SonarDeep.myPlaylistLimit) == PlaylistAccess.freeRows,
+                      list.tracks.indices.contains(PlaylistAccess.freeRows) else { return nil }
+                return list.tracks[PlaylistAccess.freeRows].ref
             }()
             let fresh = Autoplay.freshSimilar(lists, inQueue: self.tracks, disliked: { $0 == boundary || LibraryStore.shared.isDisliked($0) },
                                               limit: Autoplay.batch, never: { never.excludes($0) })
@@ -4549,14 +4528,11 @@ final class PlaybackEngine {
             waveOffline = offline
             Task { self.refreshWaveCache() }
         }
-        let kbps = MusicCore.qualityKbps(AudioQuality.current(settings).rawValue)
         let viaYandex = settings.bool("audio.sc_via_yandex")
-        let youTubeHigh = YouTubeQuality.current(settings) == .high
         let fallback = FallbackSettings(enabled: settings.bool(FallbackPlan.enabledKey), saved: settings.string(FallbackPlan.orderKey))
-        if appliedQuality?.kbps != kbps || appliedQuality?.viaYandex != viaYandex || appliedQuality?.youTubeHigh != youTubeHigh
-            || appliedQuality?.fallback != fallback {
-            appliedQuality = (kbps, viaYandex, youTubeHigh, fallback)
-            Task { await MusicCore.shared.configure(maxKbps: kbps, soundCloudViaYandex: viaYandex, youTubeHigh: youTubeHigh, fallback: fallback) }
+        if appliedSource?.viaYandex != viaYandex || appliedSource?.fallback != fallback {
+            appliedSource = (viaYandex, fallback)
+            Task { await MusicCore.shared.configure(soundCloudViaYandex: viaYandex, fallback: fallback) }
         }
     }
 
@@ -5354,20 +5330,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func settings() -> BlendSettings {
-        let store = SettingsStore.shared
-        func raw(_ key: String) -> Any? {
-            switch store.value(key) {
-            case .bool(let v)?: return v as Any
-            case .int(let v)?: return v as Any
-            case .double(let v)?: return v as Any
-            case .string(let v)?: return v as Any
-            case nil: return nil
-            }
-        }
-        var settings = BlendPrefs.blendSettings(BlendKeys(
-            type: raw("audio.blend_type"), length: raw("audio.blend_length"), cut: raw("audio.blend_cut"),
-            tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key"), timing: raw("audio.blend_timing"), startBefore: raw("audio.blend_start_before")
-        ))
+        var settings = BlendPrefs.blendSettings(type: SettingsStore.shared.string("audio.blend_type"))
         settings.ratings = BlendRatings.shared.balance
         return settings
     }
@@ -5377,7 +5340,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func analysis(_ ref: String) -> BlendAnalysis? {
-        // Пара уже запрошена в considerBlend. Не превращать её в ручной запрос редактора.
+        // Пара уже запрошена в considerBlend.
         BlendAnalysisHub.shared.peek(ref)
     }
 
@@ -6659,13 +6622,6 @@ extension PlaybackEngine {
         if let own, let servedBy, own != servedBy, let serviceName {
             append("Резервный сервис", t(ServiceRegistry.info(own).name) + " → " + serviceName)
         }
-        if !file, let choice = appliedQuality {
-            if provider == .ym {
-                append("Запрошенное качество", choice.kbps == 1411 ? t("Максимальное") : String(choice.kbps) + " kbps")
-            } else if provider == .yt {
-                append("Запрошенное качество", choice.youTubeHigh ? t("Высокое") : t("YouTube::Обычное"))
-            }
-        }
         var formats = [PlayerPlaybackQualityLabel.display(quality)].compactMap { $0 }
         if isHLS { formats.append("HLS") }
         if playingPreview { formats.append(t("Короткий фрагмент")) }
@@ -6765,28 +6721,7 @@ extension PlaybackEngine {
 }
 
 extension PlaybackEngine {
-    private struct PlayedSet {
-        var pendingID: UUID? = UUID()
-        let owner: ListeningSession
-        let service: RemoteLibraryScope?
-        let privacy: UInt64?
-        var run: SetTransitionRun
-
-        @MainActor var current: Bool {
-            owner == .current && PrivateSession.shared.publicSince(privacy) && service?.isCurrent() != false
-        }
-    }
-
-    func bindPlayedSet(_ run: SetTransitionRun, owner: ListeningSession, service: RemoteLibraryScope?) {
-        guard !RemoteControl.shared.isActive, !inRoom, visiblePlayback, owner == .current,
-              run.slots.map(\.ref) == tracks.map(\.ref) else { return }
-        playedSet = PlayedSet(owner: owner, service: service, privacy: PrivateSession.shared.mark, run: run)
-    }
-
-    var directBlendReturn: Bool { rendered != nil }
-
-    /// Оценка до запуска. Фактический путь для повтора запоминаем отдельно
-    /// при передаче дека, поскольку файл может исчезнуть во время подготовки.
+    /// Оценка пути воспроизведения для расчёта длительности сета.
     func predictsRender(_ list: [Track]) -> Bool {
         let access = renderAccess
         guard list.count > 1, let account = access.accountID, access.permits(account: account) else { return false }
@@ -6794,35 +6729,7 @@ extension PlaybackEngine {
         return Self.renderIndexContains(Set(list.map(\.ref)))
     }
 
-    private func rememberSetTransition(_ plan: TransitionPlan, _ curves: BlendCurves, _ a: BlendAnalysis, _ b: BlendAnalysis) {
-        guard playedSet?.current == true, visiblePlayback, !playingPreview, !inRoom,
-              order.indices.contains(pos),
-              let next = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) else { return }
-        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves,
-                                directReturn: directBlendReturn)
-    }
 
-    var playedTransitions: [SetTransition] {
-        guard let playedSet, playedSet.current else { return [] }
-        return playedSet.run.pairs
-    }
-
-    var finishedSet: UUID? {
-        guard let playedSet, playedSet.current else { return nil }
-        return playedSet.run.finishedID(playedSet.pendingID, ended: queueEnded,
-                                        automatic: isInAuto, order: order, pos: pos)
-    }
-
-    func shownSetTransitions(_ id: UUID) {
-        guard finishedSet == id else { return }
-        playedSet?.pendingID = nil
-    }
-
-    var transitionReplayVolume: Float? {
-        guard !stereoCheck.running, !PrivateSession.shared.active, !RemoteFlags.shared.isOff(RemoteFlags.blend),
-              !SonarDeep.locked(SonarDeep.mine()), case let .ready(volume) = stereoCheckAccess else { return nil }
-        return volume
-    }
 }
 
 // MARK: - Согласованное сведение комнаты
@@ -6937,33 +6844,5 @@ extension PlaybackEngine: RoomBlendPlayer {
         isPlaying = player.rate != 0
         updateFades()
         return true
-    }
-}
-
-extension PlaybackEngine {
-    /// Адрес сохраняемой пробы строится по исходным местам, а не по соседству в shuffle.
-    /// Одного ref недостаточно даже при одном и том же порядке двух песен.
-    func previewLease(_ next: BlendNext, owner: ListeningOwner) -> BlendPreviewLease? {
-        guard owner != .unverified, visiblePlayback, !inRoom, RoomLive.shared.room?.closed != false,
-              !playbackBlocked, !RemoteControl.shared.isActive, !DeviceHandoff.shared.busy,
-              !isPlaying, !isLoading, blendOn, blend.phase == .planned, blend.next == next,
-              let privacy = PrivateSession.shared.mark,
-              order.indices.contains(pos), order.indices.contains(pos + 1) else { return nil }
-        func slot(_ index: Int, _ ref: String) -> BlendPreviewStore.Slot? {
-            guard tracks.indices.contains(index), tracks[index].ref == ref, tracks[index].available,
-                  !RemovedTracks.shared.refs.contains(ref), playlistAllows(index) else { return nil }
-            let link = playlistQueue?.links[index]
-            return .init(ref: ref, index: index, playlist: link.map { "\($0.playlistID):\($0.createdAt)" },
-                         occurrence: link?.itemID)
-        }
-        guard let a = slot(order[pos], next.from), let b = slot(order[pos + 1], next.to) else { return nil }
-        let address = BlendPreviewStore.Address(owner: owner.accountKey ?? "guest",
-                                                context: playlistContextID ?? contextTitle, a: a, b: b)
-        return BlendPreviewLease(address: address, session: RemoteLibraryScope.ownerKey,
-                                 position: position, queue: queueId, selection: loadToken,
-                                 plan: blend.generation, handoff: DeviceHandoff.shared.generation,
-                                 room: RoomLive.shared.previewGeneration, privacy: privacy,
-                                 revision: PlaylistStore.shared.playbackRevision, intent: intentGeneration,
-                                 entryA: playlistQueue?.links[a.index]?.queueID, entryB: playlistQueue?.links[b.index]?.queueID)
     }
 }

@@ -26,15 +26,14 @@ enum LikedAutoDownload {
         isQueued: (String) -> Bool,
         downloadedBytes: Int64,
         limitGB: Int,
-        quality: String,
         isFailed: (String) -> Bool = { _ in false }
     ) -> [Track] {
         let queued = liked.filter { isQueued($0.ref) }
         let missing = liked.filter {
             canDownload($0.ref) && !isDownloaded($0.ref) && !isQueued($0.ref) && !isFailed($0.ref)
         }
-        let used = downloadedBytes + DownloadPlan.batchBytes(queued, quality: quality)
-        return DownloadPlan.fitToLimit(missing, used: used, limit: Int64(limitGB) * gigabyte, quality: quality)
+        let used = downloadedBytes + DownloadPlan.batchBytes(queued)
+        return DownloadPlan.fitToLimit(missing, used: used, limit: Int64(limitGB) * gigabyte)
     }
 
     /// Чего из Любимых нет на телефоне — для подтверждения при включении.
@@ -61,7 +60,6 @@ enum LikedAutoDownload {
             isQueued: store.isQueued,
             downloadedBytes: store.totalBytes,
             limitGB: limitGB(settings),
-            quality: settings.string("audio.quality"),
             isFailed: store.isFailed
         )
         for track in tracks { store.download(track, silent: true) }

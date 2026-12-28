@@ -67,21 +67,6 @@ class BlendScreensLogicTest {
     }
 
     @Test
-    fun cardButtonsFollowThePlan() {
-        val noAnalysis = BlendScreensLogic.cardButtons(BlendView.Card.NoAnalysis, planned = false, running = false)
-        assertTrue(noAnalysis.retry)
-        assertFalse(noAnalysis.canSwap)
-        assertFalse(noAnalysis.canPreview)
-        val ready = BlendScreensLogic.cardButtons(BlendView.Card.Plan(plan), planned = true, running = false)
-        assertFalse(ready.retry)
-        assertTrue(ready.canSwap)
-        assertTrue(ready.canPreview)
-        val single = BlendScreensLogic.cardButtons(BlendView.Card.Plan(plan.copy(total = 1)), planned = true, running = true)
-        assertFalse(single.canSwap)
-        assertFalse(single.canPreview)
-    }
-
-    @Test
     fun partyButtonNeedsTwoTracksUnlessRunning() {
         val idle = BlendScreensLogic.partyButton(active = false, queueSize = 1, contextTitle = null)
         assertFalse(idle.enabled)
@@ -141,14 +126,6 @@ class BlendScreensLogicTest {
         assertEquals("Есть скачки: 2 перехода", BlendScreensLogic.setSummary(SetResult(emptyList(), 2, 5)))
         assertNull(BlendScreensLogic.cutNote(0, 100))
         assertEquals("В сет берутся первые 100 треков, ещё 12 не вошли", BlendScreensLogic.cutNote(12, 100))
-    }
-
-    @Test
-    fun cutLabelMarksRecommended() {
-        assertTrue(BlendScreensLogic.cutLabel(16.0).recommended)
-        assertEquals("16 с, рекомендуется", BlendScreensLogic.cutLabel(16.0).text)
-        assertFalse(BlendScreensLogic.cutLabel(10.0).recommended)
-        assertEquals("10 с", BlendScreensLogic.cutLabel(10.0).text)
     }
 
     @Test

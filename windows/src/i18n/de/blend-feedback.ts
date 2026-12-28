@@ -1,8 +1,4 @@
 export default {
-  'Сравнить бас': 'Bass vergleichen',
-  'Вернуться к переходам': 'Zurück zu den Übergängen',
-  'Один переход. Коррекция баса звучит только в пробе B.': 'Gleicher Übergang. Nur in Hörprobe B wird der Bass angepasst.',
-  'С коррекцией': 'Angepasst',
   'Как сейчас': 'Wie bisher',
   'Неудачный вход': 'Unpassender Einstieg',
   'Голоса перекрылись': 'Überlappender Gesang',

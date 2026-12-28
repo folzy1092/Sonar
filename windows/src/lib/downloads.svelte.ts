@@ -5,7 +5,7 @@
 // очередь, пока всё скачанное влезает в `storage.auto_download_limit_gb`. Лимитную сеть (мобильная точка доступа)
 // ПК не различает — проверки Wi-Fi нет, качает по любой сети.
 import { api, errorText, onDownloadsChanged, onOfflineIndexChanged, type DownloadJob, type DownloadsSnapshot, type ListTrack, type Track } from './api'
-import { batchBytes, bytesText, likedPlan, needsConfirm, progress, toDownload, type Quality } from './downloads-core'
+import { batchBytes, bytesText, likedPlan, needsConfirm, progress, toDownload } from './downloads-core'
 import { confirm } from './confirm.svelte'
 import { offline } from './offline.svelte'
 import { settings } from './settings.svelte'
@@ -82,7 +82,7 @@ class Downloads {
       toast.show(tracks.length ? t('Уже скачано') : t('Нечего скачивать'))
       return 0
     }
-    const bytes = batchBytes(list, await this.quality())
+    const bytes = batchBytes(list)
     if (needsConfirm(list.length, bytes) && !(await this.confirmBatch(list.length, bytes))) return 0
     try {
       const n = await api.downloadTracks(list)
@@ -92,10 +92,6 @@ class Downloads {
       toast.show(errorText(e))
       return 0
     }
-  }
-
-  private async quality(): Promise<Quality> {
-    return (await api.getSetting<Quality>('audio.quality').catch(() => null)) ?? 'max'
   }
 
   /** Что ждёт или качается сейчас — место под это уже занято. */
@@ -116,9 +112,9 @@ class Downloads {
     try {
       const liked = await api.favorites()
       if (!toDownload(liked, this.refs).some((x) => !only || x.ref === only)) return
-      const [usage, quality] = await Promise.all([api.storageUsage(), this.quality()])
+      const usage = await api.storageUsage()
       const limit = settings.get('storage.auto_download_limit_gb') * GB
-      const fit = likedPlan(liked, this.refs, this.inQueue(), usage.downloaded_bytes, limit, quality, only)
+      const fit = likedPlan(liked, this.refs, this.inQueue(), usage.downloaded_bytes, limit, only)
       if (fit.length) await api.downloadTracks(fit)
     } catch (e) {
       console.warn('скачивание: Любимые не докачались', e)
@@ -128,8 +124,8 @@ class Downloads {
   /** Включить автоскачивание Любимых: сперва сказать, сколько их не скачано и сколько это весит. Вернёт, включили ли. */
   async enableLiked(): Promise<boolean> {
     try {
-      const [missing, quality] = await Promise.all([this.missingLiked(), this.quality()])
-      if (missing.length && !(await this.confirmLiked(missing.length, batchBytes(missing, quality)))) return false
+      const missing = await this.missingLiked()
+      if (missing.length && !(await this.confirmLiked(missing.length, batchBytes(missing)))) return false
       settings.set('storage.auto_download_liked', true)
       await this.fillLiked()
       return true

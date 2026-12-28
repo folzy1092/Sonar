@@ -146,12 +146,6 @@ pub fn run() {
       if let Ok(order) = db.setting("audio.fallback_order") {
         core.fallback.set_order(services::fallback::parse_order(order.as_ref()));
       }
-      if let Ok(Some(q)) = db.setting("audio.quality") {
-        core.max_kbps.store(services::quality_kbps(q.as_str()), std::sync::atomic::Ordering::Relaxed);
-      }
-      if let Ok(Some(q)) = db.setting("audio.yt_quality") {
-        core.yt_high.store(services::yt_high(q.as_str()), std::sync::atomic::Ordering::Relaxed);
-      }
       if let Ok(cache) = app.path().app_cache_dir() {
         stream::set_cover_dir(cache.join("covers"));
         track_cache::set_dir(cache.join("tracks"));
@@ -343,7 +337,6 @@ pub fn run() {
       account::eq_headphones,
       account::eq_headphone,
       blend::blend_source,
-      blend::blend_preview_source,
       blend::blend_cancel,
       blend::blend_release,
       blend::blend_get,
@@ -457,9 +450,6 @@ pub fn run() {
       import_link::import_preview,
       import_link::import_batches,
       import_link::import_undo,
-      import_link::playlist_versions,
-      import_link::review_version,
-      import_link::restore_version,
       recommendation_copy::recommendation_state,
       recommendation_copy::save_recommendation,
       recommendation_copy::remove_recommendation,

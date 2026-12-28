@@ -11,22 +11,13 @@ export default {
   'Сведение::Вид': 'Estilo',
   'Сведение::Плавно': 'Suave',
   'Длина': 'Duración',
-  'Следующий переход': 'Próxima transición',
-  'Другой момент': 'Otro momento',
-  'К переходу': 'Ir a la transición',
   'бит в бит': 'a tempo',
-  'без бита': 'sin beat',
   'выход из «{a}» на {at}, вход в «{b}» с {from}': 'sale de «{a}» en {at}, entra en «{b}» desde {from}',
   'момент {rank} из {total}': 'momento {rank} de {total}',
   'темп {a} → {b} · тон {ka} → {kb}': 'tempo {a} → {b} · tono {ka} → {kb}',
   '{n} с': '{n} s',
-  '{n} с, рекомендуется': '{n} s, recomendado',
   'Переход по долям, как у диджея, вместо кроссфейда': 'Transiciones a tempo como un DJ, en lugar de fundido',
-  'Повтор трека: сведение не работает': 'Repetir pista activado: sin mezcla',
-  'Последний трек, перехода не будет': 'Última pista, no habrá transición',
   'Считаю следующий трек…': 'Analizando la siguiente pista…',
-  'Нет анализа, будет кроссфейд': 'Sin análisis, habrá fundido',
-  'Нет подходящего момента, будет кроссфейд': 'No hay buen momento, habrá fundido',
   'Подбираю момент…': 'Buscando el momento…',
   // виды и длины
   'Бас': 'Bajo',
@@ -51,17 +42,6 @@ export default {
   'Вид сведения': 'Estilo de mezcla',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, cambio de bajo, filtro, eco, suave o al drop',
   'Длина сведения': 'Duración de la mezcla',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
-    'Cuánto suenan juntas las pistas: unos 6, 10 o 16 segundos, exactamente: por compases',
-  'Можно срезать': 'Recorte permitido',
-  'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
-    'Cuántos segundos del final se pueden saltar para un mejor momento; se recomiendan 16',
-  'Допуск темпа': 'Tolerancia de tempo',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
-    'Cuánto se puede acelerar o frenar la siguiente pista para cuadrar el pulso; más allá, sin beat',
-  'Подгонять тональность': 'Ajustar la tonalidad',
-  'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
-    'Cambia el tono de la siguiente pista durante la transición si las tonalidades chocan',
   'Отладочная панель': 'Panel de depuración',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Tarjeta junto al reproductor: análisis, plan de transición y sus fases. Solo Dev',

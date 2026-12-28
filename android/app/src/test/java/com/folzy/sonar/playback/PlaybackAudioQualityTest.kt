@@ -6,15 +6,14 @@ import org.junit.Test
 
 class PlaybackAudioQualityTest {
     @Test fun sourceAndDecoderHaveDistinctValues() {
-        val local = AudioSignal(true, null, null, null, false)
+        val local = AudioSignal(true, null, false)
         val unknown = local.decoded(-1, null, Float.NaN, false, false, false)
         assertEquals(null, unknown.sampleRate)
         assertEquals(null, unknown.container)
         assertEquals(null, unknown.rate)
-        val remote = AudioSignal(false, com.folzy.sonar.core.model.ServiceID.Ym, 320, null, true)
+        val remote = AudioSignal(false, com.folzy.sonar.core.model.ServiceID.Ym, true)
             .decoded(44100, "audio/mp4; codecs=aac", 1.3f, false, true, true)
         assertEquals(44100, remote.sampleRate)
-        assertEquals(320, remote.requestedKbps)
         assertEquals("MP4", remote.container)
         assertEquals(true, remote.eq && remote.blend && remote.hls)
     }

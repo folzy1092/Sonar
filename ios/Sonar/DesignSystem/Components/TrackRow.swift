@@ -322,7 +322,7 @@ extension PlaylistOccurrence {
     @MainActor var blockedReason: String? {
         let store = PlaylistStore.shared
         guard resolve(in: store, limit: nil, available: { _ in true }) != nil else {
-            return t("Состав изменился. Сравни версии ещё раз.")
+            return t("Плейлист изменился. Открой его заново.")
         }
         if resolve(in: store, limit: SonarDeep.myPlaylistLimit, available: { _ in true }) == nil {
             return t("За лимитом этого плейлиста")

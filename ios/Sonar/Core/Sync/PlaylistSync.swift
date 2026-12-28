@@ -92,18 +92,8 @@ final class PlaylistSyncAdapter: SyncAdapter {
     /// Файл плейлистов не разобрался — пустой список не правда, снимок не снимаем.
     var canScan: Bool { !store.degraded }
     private var dirty: Set<String> = []
-    private var competing: [SyncKey: JSONValue] = [:]
-    private var conflictIDs: Set<String> = []
     private(set) var failedApply = false
 
-    func conflicting(_ change: SyncChange, journal: SyncJournal) {
-        let key = SyncKey(change.type, change.key)
-        let id = change.type == "playlist" ? change.key :
-            (change.value["playlist_id"].string ?? journal.value(key)?["playlist_id"].string)
-        guard let id, store.playlist(id) != nil else { return }
-        conflictIDs.insert(id)
-        competing[key] = change.value
-    }
     /// Карточки треков в формате синка: снимок снимается на каждую правку, а кодировать 400 треков каждый раз дорого.
     private var cards: [Track: JSONValue] = [:]
 
@@ -317,20 +307,10 @@ final class PlaylistSyncAdapter: SyncAdapter {
 
     func finishApply(journal: SyncJournal) -> Set<SyncKey> {
         failedApply = false
-        guard !dirty.isEmpty || !competing.isEmpty else { return [] }
-        defer {
-            dirty.removeAll()
-            competing.removeAll()
-            conflictIDs.removeAll()
-        }
-        var conflicts: [SonarPlaylist] = []
-        if !competing.isEmpty {
-            var other = journal
-            for (key, value) in competing { other.store(key, value: value, foreign: false, now: now()) }
-            conflicts = materialize(conflictIDs, journal: other).upsert
-        }
+        guard !dirty.isEmpty else { return [] }
+        defer { dirty.removeAll() }
         let changes = materialize(dirty, journal: journal)
-        guard store.applySynced(upsert: changes.upsert, remove: changes.remove, conflicts: conflicts) else {
+        guard store.applySynced(upsert: changes.upsert, remove: changes.remove) else {
             failedApply = true
             return []
         }

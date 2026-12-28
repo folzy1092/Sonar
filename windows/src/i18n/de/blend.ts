@@ -11,22 +11,13 @@ export default {
   'Сведение::Вид': 'Art',
   'Сведение::Плавно': 'Sanft',
   'Длина': 'Länge',
-  'Следующий переход': 'Nächster Übergang',
-  'Другой момент': 'Anderer Moment',
-  'К переходу': 'Zum Übergang',
   'бит в бит': 'beatgenau',
-  'без бита': 'ohne Beat',
   'выход из «{a}» на {at}, вход в «{b}» с {from}': 'raus aus „{a}“ bei {at}, rein in „{b}“ ab {from}',
   'момент {rank} из {total}': 'Moment {rank} von {total}',
   'темп {a} → {b} · тон {ka} → {kb}': 'Tempo {a} → {b} · Tonart {ka} → {kb}',
   '{n} с': '{n} s',
-  '{n} с, рекомендуется': '{n} s, empfohlen',
   'Переход по долям, как у диджея, вместо кроссфейда': 'Beatgenaue Übergänge wie beim DJ statt Crossfade',
-  'Повтор трека: сведение не работает': 'Titel wiederholen ist an: kein Übergang',
-  'Последний трек, перехода не будет': 'Letzter Titel, kein Übergang',
   'Считаю следующий трек…': 'Analysiere den nächsten Titel…',
-  'Нет анализа, будет кроссфейд': 'Keine Analyse, es gibt einen Crossfade',
-  'Нет подходящего момента, будет кроссфейд': 'Kein passender Moment, es gibt einen Crossfade',
   'Подбираю момент…': 'Suche den Moment…',
   // виды и длины
   'Бас': 'Bass',
@@ -51,17 +42,6 @@ export default {
   'Вид сведения': 'Art des Übergangs',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, Bass-Swap, Filter, Echo, sanft oder auf den Drop',
   'Длина сведения': 'Länge des Übergangs',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
-    'Wie lange die Titel zusammen klingen: etwa 6, 10 oder 16 Sekunden, genau: in Takten',
-  'Можно срезать': 'Kürzen erlaubt',
-  'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
-    'Wie viele Sekunden vom Ende übersprungen werden dürfen, um einen besseren Moment zu finden; empfohlen: 16',
-  'Допуск темпа': 'Tempotoleranz',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
-    'Wie stark der nächste Titel schneller oder langsamer werden darf, um im Beat zu liegen; darüber, ohne Beat',
-  'Подгонять тональность': 'Tonart anpassen',
-  'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
-    'Verschiebt die Tonhöhe des nächsten Titels während des Übergangs, wenn die Tonarten nicht passen',
   'Отладочная панель': 'Debug-Panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen. Nur für Dev',

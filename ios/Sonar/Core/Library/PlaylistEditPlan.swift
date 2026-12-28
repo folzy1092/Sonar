@@ -106,7 +106,7 @@ struct PlaylistDraft {
     init(_ playlist: SonarPlaylist) {
         self.init(playlist.tracks)
         snapshot = playlist
-        let keys = PlaylistVersion.keys(playlist)
+        let keys = PlaylistItemIDs.keys(playlist)
         originalKeys = keys
         rows = playlist.tracks.indices.map { PlaylistSpot(index: $0, track: playlist.tracks[$0], itemID: keys[$0]) }
     }
@@ -121,7 +121,7 @@ struct PlaylistDraft {
             return (rows.filter { selected.contains($0.index) && available($0.track.ref) }, [])
         }
         guard let live, matches(live) else { return ([], []) }
-        let ids = PlaylistVersion.keys(live)
+        let ids = PlaylistItemIDs.keys(live)
         let policy = PlaylistAccess(ids: ids, limit: live.personalLimit(limit))
         let indices = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
         var queue = [PlaylistSpot](), locked = Set<Int>()
@@ -136,7 +136,7 @@ struct PlaylistDraft {
 
     func merge(current live: SonarPlaylist) -> PlaylistEditPlan? {
         guard matches(live), let originalKeys else { return nil }
-        let ids = PlaylistVersion.keys(live)
+        let ids = PlaylistItemIDs.keys(live)
         guard let plan = PlaylistEditPlan.merge(base: originalKeys, draft: rows.compactMap(\.itemID), current: ids) else { return nil }
         let removed = Set(live.tracks.map(\.ref)).subtracting(plan.indexes.map { live.tracks[$0].ref })
         return PlaylistEditPlan(indexes: plan.indexes, removedRefs: removed, removedIndices: plan.removedIndices)

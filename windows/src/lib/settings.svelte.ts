@@ -192,10 +192,7 @@ export const DEFAULTS = {
   /** Папки с музыкой на этом компьютере (local/, «На этом компьютере» в Медиатеке). */
   'storage.music_folders': [] as string[],
   'audio.output_device': '' as string,
-  'audio.quality': 'max' as 'low' | 'medium' | 'high' | 'max',
   'audio.sc_via_yandex': false,
-  /** YouTube Music: обычное — AAC 128 кбит/с, высокое — Opus 160 кбит/с (services/yt.rs, тот же ключ на iPhone). */
-  'audio.yt_quality': 'high' as 'normal' | 'high',
   /** Нормализация громкости (player/leveler.ts) — выравнивание тихих и громких треков. */
   'audio.normalize': false,
   'audio.eq_headroom': false,
@@ -213,16 +210,6 @@ export const DEFAULTS = {
   'audio.blend': false,
   /** Вид перехода сведения: авто или один из пяти (player/blend/planner.ts). */
   'audio.blend_type': 'auto' as 'auto' | 'bass' | 'filter' | 'echo' | 'smooth' | 'drop',
-  /** Длина перехода сведения, с: 6 · 10 · 16. */
-  'audio.blend_length': 10 as number,
-  /** Сколько можно срезать у конца A и начала B, с (0–45). */
-  'audio.blend_cut': 16 as number,
-  'audio.blend_timing': 'auto' as 'auto' | 'cutLimit' | 'startBefore',
-  'audio.blend_start_before': 16 as number,
-  /** Допуск темпа для сведения бит в бит, % (0–12). */
-  'audio.blend_tempo': 8 as number,
-  /** Подгонять тональность B под A на ±2 полутона. */
-  'audio.blend_key': true,
   /** Отладочная панель сведения (видна только подписке Dev). */
   'audio.blend_debug': false,
   /** Тише во время звонков: пока другое приложение пишет с микрофона, музыка на 20 % (calls.rs). */

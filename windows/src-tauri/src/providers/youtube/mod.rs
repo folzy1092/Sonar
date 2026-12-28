@@ -250,10 +250,10 @@ impl YouTube<'_> {
     Ok(r.json().await?)
   }
 
-  /// Ссылка на аудио: «Высокое» — Opus 160, «Обычное» — AAC 128.
-  pub async fn stream(&self, video_id: &str, visitor: &str, high: bool) -> Result<Source> {
+  /// Ссылка на лучшее доступное аудио.
+  pub async fn stream(&self, video_id: &str, visitor: &str) -> Result<Source> {
     let formats = parse::player_formats(&self.player(video_id, visitor).await?)?;
-    let f = parse::pick_format(&formats, high).ok_or_else(|| anyhow!("YouTube Music: у трека нет аудио"))?;
+    let f = parse::pick_format(&formats).ok_or_else(|| anyhow!("YouTube Music: у трека нет аудио"))?;
     Ok(Source::File { url: f.url.clone(), quality: parse::quality_label(f) })
   }
 }
@@ -312,12 +312,10 @@ mod live {
     let similar = yt.similar(id).await.unwrap();
     println!("похожих: {}", similar.len());
     let vd = visitor_data(&http).await.unwrap();
-    for high in [false, true] {
-      let Source::File { url, quality } = yt.stream(id, &vd, high).await.unwrap() else { panic!("ожидался файл") };
-      let r = http.get(&url).header("User-Agent", UA).header("Range", "bytes=0-65535").send().await.unwrap();
-      println!("поток {quality}: HTTP {}", r.status().as_u16());
-      assert_eq!(r.status().as_u16(), 206);
-    }
+    let Source::File { url, quality } = yt.stream(id, &vd).await.unwrap() else { panic!("ожидался файл") };
+    let r = http.get(&url).header("User-Agent", UA).header("Range", "bytes=0-65535").send().await.unwrap();
+    println!("поток {quality}: HTTP {}", r.status().as_u16());
+    assert_eq!(r.status().as_u16(), 206);
     if let Some(a) = t.artists.first() {
       let p = yt.artist(a.ref_.trim_start_matches("yta:")).await.unwrap();
       println!("исполнитель {}: топ {}, альбомов {}", p.artist.name, p.top.len(), p.albums.len());

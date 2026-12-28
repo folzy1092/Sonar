@@ -45,8 +45,6 @@ class ListToolsState(
     var exporting by mutableStateOf(exporting)
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
-    // Сравнение относится к живой сессии и не восстанавливается из сохранённого состояния.
-    internal var comparing by mutableStateOf<Pair<DupesSource, Long>?>(null)
     internal var choosingDensity by mutableStateOf(false)
 
     /** Флаг без связи с живым сборщиком не восстанавливает пустой лист. */
@@ -105,7 +103,6 @@ fun listToolsItems(
             }
         }))
     }
-    if (dupes != null) add(MenuItem(t("Сравнить плейлисты"), onClick = { state.comparing = dupes to ownerGeneration }))
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
     if (tracks.isNotEmpty()) {
         add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
@@ -128,13 +125,6 @@ fun ListToolsSheets(
 ) {
     // искать дубли негде (офлайн, чужой список) — открытый лист, в том числе восстановленный, закрываем
     LaunchedEffect(dupes == null) { if (dupes == null) state.finding = false }
-    state.comparing?.let { (source, generation) ->
-        if (source == dupes) {
-            PlaylistCompareSheet(source, generation) { state.comparing = null }
-        } else {
-            LaunchedEffect(source, dupes) { state.comparing = null }
-        }
-    }
     if (state.finding && dupes != null) androidx.compose.runtime.key(remove) {
         DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false }, removeChecked = remove)
     }
