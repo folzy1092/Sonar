@@ -127,7 +127,7 @@
 
 ## Повторный аудит от 28 декабря 2026
 
-Сопоставлены 9e58b199 и рабочая ветка после S-13, M-05 и проверки обновления сессий. В DEFAULTS сохранены все 195 ключей и все 24 раздела SUBS. Список исходных команд generate_handler сверён по точным именам, 277 из 277 остаются в клиенте. В сборке Mac дополнительно 7 команд, все за cfg(target_os = "macos").
+Сопоставлены 9e58b199 и 1620e4ed. Код приложения совпадает с d4195f49. В a368e9dc тип ответа о друзьях уточнён без изменения результата сборки. Все 195 файлов Vite совпадали с 1c88e0a9. В d4195f49 у общих кнопок TitleBar появились локализованные названия для экранного диктора при скрытых подписях. В DEFAULTS сохранены все 195 ключей и все 24 раздела SUBS. Список исходных команд generate_handler сверён по точным именам, 277 из 277 остаются в клиенте. В сборке Mac дополнительно 7 команд, все за cfg(target_os = "macos").
 
 | Подсистема | Команды Rust | Приёмка |
 |---|---|---|
@@ -143,4 +143,35 @@
 - Уникальность ref относится к строкам каталога. Повторные позиции в альбомах, очереди и собственных списках сохранены. Тип ответа FLAC приводится к audio/flac, записанные ранее файлы читаются без преобразования.
 - В hotkeys.rs дополнительная проверка доступности сочетания на Mac учитывает эксклюзивную регистрацию другой программой. Обработчик и настройка областей действия остаются общими.
 - В secrets.rs формат записей сохранён. Приложение проверяет заменяемые части и пытается вернуть их при ошибке обновления. Временный отдельный набор данных прошёл перезапуск в Связке ключей.
+- В friends-core.ts, DeviceInfo, AccountDevice и на экранах выбора получателя проверено значение macos. Сервер видит тот же id устройства при переходе со старого значения windows. Для пульта на iPhone проверены оба вида адреса, на Android тестовый адрес из QR.
 - Доступность на устройстве и незакрытые сценарии отмечены по ID в [контрольном списке](MACOS_PARITY.md).
+
+## Повторная проверка 19 тестов Rust
+
+T-05. В исходном журнале 15 ошибок доступа, три ошибки общей блокировки и одно превышение времени ожидания. В доступном окружении на Mac все 19 тестов прошли ещё до правок. Установить причину каждого старого отказа без исходного окружения нельзя. Ни один из этих тестов не помечен ignored. Точные имена совпали в первоначальном полном прогоне, двух отдельных запусках и полном прогоне после изменений нативного клиента. Для 1620e4ed снова выполнены точный список и полный прогон в отдельном временном каталоге.
+
+Команда запускается в корне рабочей копии. В результате должно быть 19 passed, 0 failed и 0 ignored. Один из тестов запускает отдельный процесс, его промежуточный результат не входит в число 19 второй раз.
+
+```bash
+cd windows/src-tauri
+CARGO_TARGET_DIR="$PWD/target-check" cargo test --locked --lib -- --exact \
+  account::tests::anonymous_probe_refuses_unsafe_target_without_contacting_either_endpoint \
+  account::tests::health_checks_the_actual_reply_without_treating_http_as_a_transport_failure \
+  account::tests::incomplete_health_after_200_does_not_suggest_a_vpn \
+  account::tests::neutral_then_health_is_anonymous_and_concurrent_checks_share_one_pair \
+  account::tests::route_matrix_with_local_dns_failures_and_no_external_requests \
+  downloads::trial14::download_retry_offline_set \
+  local::watch::tests::new_file_triggers_one_debounced_change \
+  net::tests::active_stream_outlives_single_read_window \
+  net::tests::idle_read_expires_before_headers_and_in_the_body \
+  net::tests::offline_opens_no_connections_even_over_keep_alive \
+  net::tests::strict_offline_never_reaches_rejecting_transport \
+  providers::soundcloud::tests::decode_error_hides_client_id \
+  providers::soundcloud::tests::send_error_hides_client_id \
+  providers::tests::dropped_connection_is_temporary \
+  recent_cache::tests::writes_reads_and_prunes_by_ring \
+  stream::tests::foreign_cover_urls_still_refused \
+  stream::tests::local_file_served_with_range_only_from_index \
+  sync::tests::http_blob_is_fetched_with_range_header \
+  sync::tests::pull_failure_on_second_page_returns_first_with_more
+```
