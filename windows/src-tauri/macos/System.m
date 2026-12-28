@@ -9,8 +9,21 @@ uint32_t sonar_os_major(void) {
   return (uint32_t)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
 }
 
+// У mainAppService до первой регистрации macOS может вернуть NotFound.
+// Для существующего пакета это выключенный автозапуск. Успех включения
+// подтверждаем отдельно и только по фактическому статусу Enabled.
+static SMAppServiceStatus loginStatus(SMAppService *service) {
+  SMAppServiceStatus status = service.status;
+  if (status == SMAppServiceStatusNotFound && NSBundle.mainBundle.bundleIdentifier.length &&
+      [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"] &&
+      [NSFileManager.defaultManager isExecutableFileAtPath:NSBundle.mainBundle.executablePath]) {
+    return SMAppServiceStatusNotRegistered;
+  }
+  return status;
+}
+
 int sonar_login_state(void) {
-  @autoreleasepool { return (int)SMAppService.mainAppService.status; }
+  @autoreleasepool { return (int)loginStatus(SMAppService.mainAppService); }
 }
 
 // Зарегистрированное, но выключенное в настройках Mac приложение не включаем при старте.
@@ -18,7 +31,7 @@ bool sonar_set_login(bool on) {
   @autoreleasepool {
     SMAppService *service = SMAppService.mainAppService;
     if (on && service.status == SMAppServiceStatusEnabled) return true;
-    if (!on && service.status == SMAppServiceStatusNotRegistered) return true;
+    if (!on && loginStatus(service) == SMAppServiceStatusNotRegistered) return true;
     if (on) {
       if (service.status != SMAppServiceStatusRequiresApproval) [service registerAndReturnError:nil];
       if (service.status == SMAppServiceStatusRequiresApproval) {
@@ -26,7 +39,7 @@ bool sonar_set_login(bool on) {
       }
       return service.status == SMAppServiceStatusEnabled;
     }
-    return [service unregisterAndReturnError:nil] && service.status == SMAppServiceStatusNotRegistered;
+    return [service unregisterAndReturnError:nil] && loginStatus(service) == SMAppServiceStatusNotRegistered;
   }
 }
 

@@ -133,11 +133,27 @@ mod tests {
     }
   }
 
-  fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("sonar-files-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+  // В одном прогоне проверки списка создаются 8000 маленьких файлов.
+  // Удаляем только свою папку, в том числе при падении проверки.
+  struct TestDir(std::path::PathBuf);
+
+  impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path { &self.0 }
+  }
+
+  impl Drop for TestDir {
+    fn drop(&mut self) {
+      if let Err(error) = fs::remove_dir_all(&self.0) {
+        if !std::thread::panicking() { panic!("Временная папка пульта: {error}"); }
+      }
+    }
+  }
+
+  fn temp_dir(name: &str) -> TestDir {
+    let dir = std::env::temp_dir().join(crate::store::new_id(&format!("sonar-files-{name}")));
+    fs::create_dir(&dir).unwrap();
+    TestDir(dir)
   }
 
   fn put(dir: &Path, r: &str, bytes: &[u8]) {

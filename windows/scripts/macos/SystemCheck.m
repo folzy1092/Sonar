@@ -1,6 +1,9 @@
 // Тестовый процесс без профиля Sonar. Ни регистрация при входе, ни запрос доступа к уведомлениям не вызываются.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
+extern int sonar_login_state(void);
+extern bool sonar_login_launch(void);
 extern bool sonar_shortcut_available(const char *, bool, bool, bool, bool);
 extern void sonar_setup_window(void *);
 extern char *sonar_screens(void);
@@ -73,6 +76,16 @@ int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--check-login"]) {
+      assert([NSBundle.mainBundle.bundleIdentifier hasPrefix:@"com.folzy.sonar.tests.login."]);
+      SMAppServiceStatus before = SMAppService.mainAppService.status;
+      assert(before == SMAppServiceStatusNotRegistered || before == SMAppServiceStatusNotFound);
+      assert(sonar_login_state() == SMAppServiceStatusNotRegistered);
+      assert(!sonar_login_launch());
+      assert(SMAppService.mainAppService.status == before);
+      printf("AppKit login: OFF (status %ld), no registration\n", (long)before);
+      return 0;
+    }
     CheckDelegate *delegate = [CheckDelegate new];
     NSApp.delegate = delegate;
     assert(sonar_setup_dock(perform));

@@ -70,3 +70,7 @@ jobs:
       - name: Сборка Windows без установщика
         if: runner.os == 'Windows'
         run: npm run tauri -- build --ci --no-bundle --no-sign
+      - name: Проверка окна готового приложения с офлайн-медиатекой
+        if: github.ref == 'refs/heads/task/macos-local'
+        timeout-minutes: 6
+        run: node scripts/check-offline-launch.mjs

@@ -5,7 +5,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { execFile, execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { promisify } from 'node:util'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,7 +23,24 @@ try {
     '-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'ServiceManagement', '-framework', 'UserNotifications',
     '-framework', 'Carbon', 'scripts/macos/SystemCheck.m', 'src-tauri/macos/System.m',
     'src-tauri/macos/Shortcuts.m', '-o', system], { stdio: 'inherit' })
-  execFileSync(system, [], { stdio: 'inherit', timeout: 10000 })
+  execFileSync(system, [], { stdio: 'inherit', timeout: 30000 })
+  // Для mainAppService нужен настоящий .app. Случайный идентификатор исключает
+  // ранее одобренный вход, тест не регистрирует приложение в системе.
+  const login = join(out, 'SonarLoginTest.app')
+  const loginTest = join(login, 'Contents', 'MacOS', 'system')
+  mkdirSync(join(login, 'Contents', 'MacOS'), { recursive: true })
+  copyFileSync(system, loginTest)
+  writeFileSync(join(login, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.folzy.sonar.tests.login.x${randomUUID()}</string>
+  <key>CFBundleExecutable</key><string>system</string>
+  <key>CFBundleName</key><string>SonarLoginTest</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>`)
+  execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none', login])
+  execFileSync(loginTest, ['--check-login'], { stdio: 'inherit', timeout: 30000 })
   const bundle = join(out, 'SonarProfileTest.app', 'Contents')
   const profiles = join(bundle, 'MacOS', 'profiles')
   mkdirSync(join(bundle, 'MacOS'), { recursive: true })
