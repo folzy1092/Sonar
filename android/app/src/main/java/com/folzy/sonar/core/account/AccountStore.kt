@@ -269,11 +269,14 @@ class AccountStore(
         }
     }
 
-    /** Один опрос по ненадёжной сети: сбой сети (`network`) — `null`, «повтори позже»; остальное (отказ сервера, 401, бан) — ошибка. */
+    /**
+     * Один опрос по ненадёжной сети: сбой сети (`network`), 429 и 5xx (сервер перезапускается) — `null`, «повтори позже»;
+     * остальное (отказ сервера, 401, бан) — ошибка.
+     */
     private suspend fun <T> lenient(work: suspend () -> T): T? = try {
         work()
     } catch (error: ApiError) {
-        if (error.code == ApiError.NETWORK_CODE) null else throw error
+        if (error.code == ApiError.NETWORK_CODE || error.status == 429 || error.status >= 500) null else throw error
     }
 
     suspend fun logout() {

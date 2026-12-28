@@ -728,6 +728,25 @@ class AccountStoreTest {
     }
 
     @Test
+    fun waitForLinkSurvivesTemporaryServerErrorButNotRefusal() = runBlocking {
+        // сервер перезапускается или просит подождать — ссылка ещё живая, ждём дальше
+        var polls = 0
+        dispatch {
+            when (++polls) {
+                1 -> reply(502, "<html>Bad Gateway</html>")
+                2 -> reply(503, """{"error":{"code":"unavailable","message":"Подожди"}}""")
+                3 -> reply(429, """{"error":{"code":"rate_limited","message":"Подожди"}}""")
+                4 -> reply(200, """{"status":"approved","session":"tok-link","user":$userJson}""")
+                else -> reply(404, """{"error":{"code":"not_found","message":"Ссылка не найдена"}}""")
+            }
+        }
+
+        assertEquals(AuthLinkPoll.Status.Approved, store.waitForLink(link()))
+        assertEquals(4, polls)
+        assertEquals(404, assertFailsWith<ApiError> { store.waitForLink(link()) }.status)
+    }
+
+    @Test
     fun waitForLinkReturnsRejectedAndExpired() = runBlocking {
         dispatch { reply(200, """{"status":"rejected"}""") }
         assertEquals(AuthLinkPoll.Status.Rejected, store.waitForLink(link()))

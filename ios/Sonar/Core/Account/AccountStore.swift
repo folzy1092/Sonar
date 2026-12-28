@@ -303,11 +303,12 @@ final class AccountStore {
         throw CancellationError()
     }
 
-    /// Один опрос по ненадёжной сети: сбой сети (`network`) — `nil`, «повтори позже»; всё остальное (отказ сервера, 401, бан) — ошибка.
+    /// Один опрос по ненадёжной сети: сбой сети (`network`), 429 и 5xx (сервер перезапускается) — `nil`, «повтори позже»;
+    /// всё остальное (отказ сервера, 401, бан) — ошибка.
     private func lenient<T: Sendable>(_ work: () async throws -> T) async throws -> T? {
         do {
             return try await work()
-        } catch let error as APIError where error.code == "network" {
+        } catch let error as APIError where error.code == "network" || error.status == 429 || error.status >= 500 {
             return nil
         }
     }
