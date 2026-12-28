@@ -47,7 +47,7 @@ final class TravelSetTests: XCTestCase {
         let saved = track("ym:saved")
         try Data([1]).write(to: dir.appendingPathComponent("saved.mp3"))
         let files = DownloadStore.FileSnapshot(directory: dir, entries: [
-            saved.ref: .init(track: saved, file: "saved.mp3", bytes: 1)
+            saved.ref: .init(track: saved, file: "saved.mp3", quality: "MP3", bytes: 1)
         ], queued: ["yt:queued"])
         func list(_ id: String, _ tracks: [Track]) -> SonarPlaylist {
             SonarPlaylist(id: id, name: id, tracks: tracks, hidden: false, createdAt: 0, updatedAt: 0)
