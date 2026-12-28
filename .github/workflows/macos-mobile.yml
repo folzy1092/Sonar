@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   iphone:
-    name: iPhone · выбор Mac и передача
+    name: iPhone · передача, пульт и синхронизация с Mac
     runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
@@ -47,10 +47,13 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DD" CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
             -only-testing:SonarTests/DeviceInfoTests -only-testing:SonarTests/HomeServerTests \
             -only-testing:SonarTests/QueueHandoffTests -only-testing:SonarTests/AccountTests \
+            -only-testing:SonarTests/RemoteTests -only-testing:SonarTests/LANSyncTests \
+            -only-testing:SonarTests/LANSyncCancellationTests \
             >"$log" 2>&1 || { grep -E 'error:|failed|failure|fatal:' "$log" | tail -60 || tail -25 "$log"; exit 1; }
           grep -E 'Test Suite .*passed|Executed .* tests|TEST SUCCEEDED' "$log" | tail -20
           grep -q 'testPlaybackTargetsIncludeMacAndExcludeCurrentAndInvalidSessions.*passed' "$log"
           grep -q 'testMacDeviceName.*passed' "$log"
+          grep -q 'testQRConnectsOverWebSocket.*passed' "$log"
 
   android:
     name: Android · передача, тесты и сборка

@@ -25,20 +25,38 @@ final class RemoteConnection {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = false
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
-        connection = NWConnection(to: Self.endpoint(pc.endpoint), using: parameters)
+        guard let endpoint = Self.endpoint(pc.endpoint) else { return }
+        connection = NWConnection(to: endpoint, using: parameters)
     }
 
-    static func endpoint(_ endpoint: RemotePC.Endpoint) -> NWEndpoint {
+    nonisolated static func endpoint(_ endpoint: RemotePC.Endpoint) -> NWEndpoint? {
         switch endpoint {
         case let .service(name, type, domain):
             return .service(name: name, type: type, domain: domain, interface: nil)
         case let .host(host, port):
-            return .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 53120)
+            // Для IP из QR WebSocket нужен адрес с путём. С hostPort TCP открывался,
+            // но соединение обрывалось ещё до отправки HTTP Upgrade.
+            guard port > 0, !host.isEmpty else { return nil }
+            var url = URLComponents()
+            url.scheme = "ws"
+            url.port = Int(port)
+            url.path = "/"
+            if host.contains(":") {
+                let ip = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+                guard IPv6Address(ip) != nil else { return nil }
+                url.host = "[\(ip)]"
+            } else {
+                guard !host.contains(where: { $0.isWhitespace || "[]%/@?#\\".contains($0) }) else { return nil }
+                url.host = host
+            }
+            guard let address = url.url, address.host()?.isEmpty == false else { return nil }
+            return .url(address)
         }
     }
 
     func start() {
-        guard let connection else { return }
+        guard !closed else { return }
+        guard let connection else { return finish("invalid_host") }
         connection.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated { self?.changed(state) }
         }
