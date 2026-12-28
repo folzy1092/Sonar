@@ -150,11 +150,12 @@ enum LyricsParser {
             let payload = text.substring(from: end).trimmingCharacters(in: .whitespaces)
             let voice = ["v1", "v2", "bg"].first { payload.hasPrefix($0 + ":") && payload.count > 3 }
             let value = voice == nil ? payload : String(payload.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            let (body, words) = parseWords(value, shift: shift, lineStart: times.min() ?? 0)
+            let first = times.min() ?? 0
+            let (body, words) = parseWords(value, shift: shift, lineStart: first)
+            let base = max(0, first - shift)
             for t in times {
                 let time = max(0, t - shift)
                 // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
-                let base = words.first?.start ?? time
                 let moved = words.map { word in
                     var w = word
                     w.start = time + max(0, word.start - base)
@@ -186,9 +187,12 @@ enum LyricsParser {
     /// конца — до следующего слова или конца строки.
     private static func finish(_ lines: [RawLine], trackLength: Double) -> [LyricLine] {
         var out: [LyricLine] = []
+        var next = 0
         for (i, line) in lines.enumerated() {
+            // Все партии с одной меткой длятся до следующей отличающейся метки.
+            while next < lines.count && lines[next].start == line.start { next += 1 }
             let end: Double
-            if i + 1 < lines.count { end = lines[i + 1].start }
+            if next < lines.count { end = lines[next].start }
             else if trackLength > line.start { end = min(line.start + lastLineMax, trackLength) }
             else { end = line.start + lastLineMax }
             let lineEnd = max(end, line.start)

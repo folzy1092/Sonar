@@ -272,7 +272,7 @@ struct LyricsView: View {
 
     @ViewBuilder
     private func lineView(_ line: LyricLine, index: Int, current: Int?, t time: Double) -> some View {
-        let delta = current.map { index - $0 } ?? (lyrics.synced ? index + 1 : 0)
+        let delta = current.map { LyricsClock.lineDistance(lyrics.lines, index: index, current: $0) } ?? (lyrics.synced ? index + 1 : 0)
         let m = LyricsMotion.lineLook(style: look.style, animation: look.animation, delta: delta,
                                       synced: lyrics.synced, reduced: reduceMotion)
         let isCurrent = delta == 0 && lyrics.synced

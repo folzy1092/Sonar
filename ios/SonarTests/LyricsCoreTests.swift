@@ -4,6 +4,18 @@ import XCTest
 /// Ядро текста: часы, текущая строка, прогресс, паузы, сдвиг (порт `core.test.ts`) и формулы вида
 /// (порт `motion.test.ts`), аннотации (`annotations.test.ts`).
 final class LyricsCoreTests: XCTestCase {
+    func testDelayedWordsOnRepeatsAndOverlappingVoices() {
+        let rows = LyricsParser.parseLRC("[offset:500]\n[00:10.00][00:25.00]v1: <00:14.00>A <00:18.00>B\n[00:10.00]v2: C\n[00:10.00]bg: D\n[00:20.00]E", trackLength: 40)
+        XCTAssertEqual(rows.map(\.start), [9.5, 9.5, 9.5, 19.5, 24.5])
+        XCTAssertEqual(rows.first?.words.map(\.start), [13.5, 17.5])
+        XCTAssertEqual(rows.last?.words.map(\.start), [28.5, 32.5])
+        XCTAssertEqual(rows.prefix(3).map(\.end), [19.5, 19.5, 19.5])
+        XCTAssertEqual(rows.first?.words.last?.end, 19.5)
+        let current = LyricsClock.activeLine(rows, at: 14) ?? -1
+        XCTAssertEqual(current, 2)
+        XCTAssertEqual(rows.indices.map { LyricsClock.lineDistance(rows, index: $0, current: current) }, [0, 0, 0, 1, 2])
+    }
+
     func testExplicitVoicesPreserveOrderAndUnknownTags() {
         let rows = LyricsParser.parseLRC("[00:01.00][00:05.00]v1: A\n[00:02.00]v2: B\n[00:03.00]bg: C\n[00:04.00]X: D", trackLength: 6)
         XCTAssertEqual(rows.map(\.agent), ["v1", "v2", nil, nil, "v1"])

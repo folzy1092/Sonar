@@ -41,6 +41,12 @@ enum LyricsClock {
         return found == -1 ? nil : found
     }
 
+    /// Прокрутка привязана к последней партии, подсветка общая для всех голосов.
+    static func lineDistance(_ lines: [LyricLine], index: Int, current: Int) -> Int {
+        if lines.indices.contains(current), lines.indices.contains(index), lines[index].start == lines[current].start { return 0 }
+        return index - current
+    }
+
     private static func binary(_ lines: [LyricLine], _ t: Double) -> Int {
         var lo = 0
         var hi = lines.count - 1
