@@ -11,7 +11,7 @@ import kotlinx.serialization.json.*
 /** Плоские, проверенные значения. Передача по ссылке остаётся на v1. */
 internal object SettingsFileV2 {
     const val LIMIT = 65536
-    private val choices = MobileLook.choices + LyricsOption.entries.associate { it.key to it.profileValues() } + mapOf(
+    private val choices = MobileLook.choices + mapOf(
         "audio.on_interruption" to "duck pause none",
         "audio.quality" to "lossless high medium low", "audio.yt_quality" to "high normal",
         "appearance.glass_type" to "ultra balance no_blur",
@@ -27,7 +27,7 @@ internal object SettingsFileV2 {
         "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
         "audio.blend_type" to "auto bass filter echo smooth drop",
         "audio.blend_timing" to "auto cutLimit startBefore",
-    )
+    ) + LyricsOption.entries.associate { it.key to it.profileValues() }
     private val ranges = MobileLook.ranges + mapOf(
         "player.surface_opacity" to 5..100, "audio.crossfade" to 0..12,
         "audio.blend_length" to 6..16, "audio.blend_start_before" to 1..45, "audio.blend_cut" to 0..45,
