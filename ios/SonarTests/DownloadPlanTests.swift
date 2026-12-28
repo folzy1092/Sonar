@@ -393,7 +393,7 @@ private struct GatedFetcher: DownloadFetcher {
     let gate: FetchGate
 
     func source(for track: Track) async throws -> DownloadSource {
-        DownloadSource(url: URL(string: "https://example.com/\(track.ref)")!, fileExtension: "mp3")
+        DownloadSource(url: URL(string: "https://example.com/\(track.ref)")!, fileExtension: "mp3", quality: "MP3 320")
     }
 
     func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
