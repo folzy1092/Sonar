@@ -10,7 +10,7 @@ import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, onPlaylistEdited, onSyncApplied, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
 import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
-import { applyOutputVolume, connectVolume } from './output-volume'
+import { applyOutputVolume, connectVolume, setCallGain } from './output-volume'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import { fallbackOverlapMs } from './blend/tail'
@@ -61,7 +61,7 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
-import { isCutShort, streamExtent } from './truncated'
+import { isCutShort, playbackDuration, streamExtent } from './truncated'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
@@ -573,6 +573,7 @@ class Player {
     if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => {})
   }
   private masterVolume: GainNode | null = null
+  private callVolume: GainNode | null = null
 
   readonly setMap = new SetMap()
 
@@ -841,12 +842,18 @@ class Player {
     this.initRest()
   }
 
+  private deckDuration(a: HTMLAudioElement, track = this.current) {
+    const local = nativeMacAudio && track && isLocalRef(track.ref)
+    return playbackDuration(a.duration * 1000, local ? track.duration_ms : undefined)
+  }
+
   private updateDuration(a: HTMLAudioElement) {
     // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
     if (this.speedDeck !== a) return
-    if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
+    const duration = this.deckDuration(a)
+    if (duration) this.durationMs = duration
     // Длительность может уточниться уже после подготовки B.
-    if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+    if (streamExtent(this.current?.duration_ms ?? 0, duration, this.explicitPreview) !== 'full') {
       this.blend.abort()
     }
   }
@@ -1038,6 +1045,7 @@ class Player {
     this.macOutput?.dispose()
     this.macOutput = undefined
     this.masterVolume = null
+    this.callVolume = null
     void this.ctx?.close()
   }
 
@@ -1071,8 +1079,13 @@ class Player {
       leveler.node.connect(effects.input)
       effects.output.connect(analyser)
       this.effects = effects
-      if (nativeMacAudio) this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
-      this.masterVolume = connectVolume(analyser, this.macOutput?.input ?? ctx.destination, navigator.platform ?? '')
+      if (nativeMacAudio) {
+        this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
+        this.callVolume = ctx.createGain()
+        this.callVolume.connect(this.macOutput.input)
+        this.setCall(this.inCall)
+      }
+      this.masterVolume = connectVolume(analyser, this.callVolume ?? ctx.destination, navigator.platform ?? '')
       this.leveler = leveler
       this.ctx = ctx
       this.output.attach(this.macOutput ?? ctx, this.macOutput ?? navigator.mediaDevices)
@@ -2032,6 +2045,11 @@ class Player {
     const target = on && settings.get('audio.duck_calls') ? 0.2 : 1
     // таймер, а не кадры: окно может быть свёрнуто в трей, а кадры там не идут
     clearTimeout(this.duckRaf)
+    if (this.callVolume) {
+      this.duckK = 1
+      setCallGain(this.callVolume, target < 1)
+      return
+    }
     const from = this.duckK
     const t0 = performance.now()
     const step = () => {
@@ -2362,8 +2380,9 @@ class Player {
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
     if (this.offlineFade !== null || this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    if (sleep.waitsFor(this.current?.ref)) return
     // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
-    const dur = a.duration * 1000
+    const dur = this.deckDuration(a)
     if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
@@ -2478,7 +2497,7 @@ class Player {
     this.error = null
     this.fallbackNeeded = false
     this.loading = false
-    this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
+    this.durationMs = this.deckDuration(el, track) || track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
     this.startedAt = Date.now() - listenedMs
@@ -2504,6 +2523,7 @@ class Player {
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
     if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.pendingLoad && !this.pendingLoad.issued) return
+    if (sleep.finishAtEnd(this.current?.ref)) return
     if (this.finishingEntry === null && (this.repeatLyrics() || this.cutShortAtEnd())) return
     void this.next(false)
   }

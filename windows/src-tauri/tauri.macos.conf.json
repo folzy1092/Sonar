@@ -9,7 +9,7 @@
         "height": 800,
         "minWidth": 960,
         "minHeight": 640,
-        "center": true,
+        "center": false,
         "visible": false,
         "decorations": false,
         "backgroundThrottling": "throttle",

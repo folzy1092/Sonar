@@ -1,7 +1,7 @@
 import { player } from './player.svelte'
 import { api } from '../lib/api'
 import { describe, expect, it, vi } from 'vitest'
-import { applyOutputVolume, connectVolume } from './output-volume'
+import { applyOutputVolume, connectVolume, setCallGain } from './output-volume'
 
 function graph(platform: string) {
   const gain = { value: 1, cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() }
@@ -75,4 +75,20 @@ it('ползунок плеера, таймер и затухание меняю
     player.setRecapFade(1)
     saved.mockRestore()
   }
+})
+
+it('приглушает и возвращает звук на аудиочасах, даже если JS в фоне', () => {
+  const { gain, context, master } = graph('MacIntel')
+  gain.value = 1
+  setCallGain(master!, true)
+  expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.2, 2.8)
+  gain.value = 0.45
+  context.currentTime = 2.3
+  setCallGain(master!, false)
+  expect(gain.cancelScheduledValues).toHaveBeenLastCalledWith(2.3)
+  expect(gain.setValueAtTime).toHaveBeenLastCalledWith(0.45, 2.3)
+  expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 2.3 + 0.8)
+  context.state = 'suspended'
+  setCallGain(master!, true)
+  expect(gain.setValueAtTime).toHaveBeenLastCalledWith(0.2, 2.3)
 })

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <CoreServices/CoreServices.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
@@ -99,12 +100,25 @@ static void fitWindow(NSWindow *window) {
   if (!NSEqualRects(window.frame, frame)) [window setFrame:frame display:YES];
 }
 
+// WebKit сам определяет, закрыто ли окно другим окном. Во время воспроизведения
+// оставляем очередь событий активной, а после паузы возвращаем экономию.
+void sonar_schedule_media(void *ptr, bool throttle) {
+  NSCAssert(NSThread.isMainThread, @"WebKit");
+  WKWebView *web = (__bridge WKWebView *)ptr;
+  web.underPageBackgroundColor = NSColor.clearColor;
+  if (@available(macOS 14.0, *)) {
+    WKPreferences *prefs = web.configuration.preferences;
+    prefs.inactiveSchedulingPolicy = throttle ? WKInactiveSchedulingPolicyThrottle : WKInactiveSchedulingPolicyNone;
+  }
+}
+
 void sonar_setup_window(void *ptr) {
   NSCAssert(NSThread.isMainThread, @"AppKit");
   NSWindow *window = (__bridge NSWindow *)ptr;
   refreshScreens();
   NSString *name = @"SonarMainWindow";
-  [window setFrameUsingName:name];
+  // Отложенный center в Tauri срабатывает уже после setup и затирает сохранённую позицию.
+  if (![window setFrameUsingName:name]) [window center];
   fitWindow(window);
   [window setFrameAutosaveName:name];
   window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;

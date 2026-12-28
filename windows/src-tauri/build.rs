@@ -7,7 +7,7 @@ fn main() {
       build.file(file);
     }
     build.flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=14.0").compile("sonar_macos");
-    for framework in ["AppKit", "AudioToolbox", "CoreAudio", "ServiceManagement", "MediaPlayer", "ImageIO", "UserNotifications"] {
+    for framework in ["AppKit", "WebKit", "AudioToolbox", "CoreAudio", "ServiceManagement", "MediaPlayer", "ImageIO", "UserNotifications"] {
       println!("cargo:rustc-link-lib=framework={framework}");
     }
   }

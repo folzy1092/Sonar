@@ -8,6 +8,15 @@ export const CUT_RATIO = 0.6
 
 const usable = (ms: number) => Number.isFinite(ms) && ms > 0
 
+// У VBR-файла WebKit оценивает длину по первым пакетам. Для Ogg/Opus она может
+// отличаться на секунды от последней гранулы, которую считывает индексатор.
+// До loadedmetadata не разрешаем переход, даже если индекс уже знает длину.
+export function playbackDuration(elementMs: number, indexedMs?: number) {
+  if (!usable(elementMs)) return 0
+  return indexedMs !== undefined && usable(indexedMs) && Math.abs(elementMs - indexedMs) > 250
+    ? indexedMs : elementMs
+}
+
 /** Трек доиграл до конца потока, но сыграно меньше `CUT_RATIO` ожидаемого: это был отрывок.
  *  `expectedMs` — длина из метаданных трека, `playedMs` — позиция конца потока. */
 export function isCutShort(expectedMs: number, playedMs: number): boolean {

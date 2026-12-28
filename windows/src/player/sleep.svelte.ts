@@ -33,6 +33,18 @@ class Sleep {
     this.run()
   }
 
+  waitsFor(ref: string | undefined) {
+    return this.endOfTrack && !!ref && ref === this.trackRef
+  }
+
+  // В фоне ended может прийти между двумя отсчётами. Не успеть перейти на
+  // следующую запись важнее точности последней четверти секунды затухания.
+  finishAtEnd(ref: string | undefined) {
+    if (!this.waitsFor(ref) && (this.endsAt === null || Date.now() < this.endsAt)) return false
+    this.fire()
+    return true
+  }
+
   cancel() {
     this.stop()
     player.setSleepFade(1)

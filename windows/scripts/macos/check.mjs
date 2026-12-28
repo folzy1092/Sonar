@@ -20,7 +20,7 @@ try {
   })
   const system = join(out, 'system')
   execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-mmacosx-version-min=14.0',
-    '-framework', 'Cocoa', '-framework', 'ServiceManagement', '-framework', 'UserNotifications',
+    '-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'ServiceManagement', '-framework', 'UserNotifications',
     'scripts/macos/SystemCheck.m', 'src-tauri/macos/System.m', '-o', system], { stdio: 'inherit' })
   execFileSync(system, [], { stdio: 'inherit', timeout: 10000 })
   const bundle = join(out, 'SonarProfileTest.app', 'Contents')

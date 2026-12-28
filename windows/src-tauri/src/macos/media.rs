@@ -78,6 +78,9 @@ async fn read_art(url: &str) -> Option<Vec<u8>> {
 }
 
 pub fn update(media: &Media, info: &MediaInfo) {
+  if let Some(window) = APP.get().and_then(|app| app.get_webview_window("main")) {
+    crate::background::playback(&window, info.active && info.playing);
+  }
   let mut lock = media.0.lock().unwrap();
   let Some(state) = lock.as_mut() else { return };
   let art = info.cover_url.as_ref().filter(|_| info.active);
