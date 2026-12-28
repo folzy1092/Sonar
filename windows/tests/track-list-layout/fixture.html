@@ -45,7 +45,7 @@ if (mode === 'capsule') {
 } else {
   tracks[0] = {...tracks[0], ref:'local:example', available:false}
   router.go('playlist', 'pl_fixture')
-  api.playlist = async () => ({name:'Playlist', tracks, covers:[], owner:null, collaborators:[{username:'mock'}]})
+  api.playlist = async (id) => ({id, name:'Playlist', tracks, covers:[], owner:null, collaborators:[{username:'mock'}]})
   mount(PlaylistPage, {target})
 }
 </script></html>
