@@ -73,13 +73,14 @@ func t(_ text:String)->String { text }
     FileHandle.standardOutput.write(Data((line + "\n").utf8))
     return Data(readLine()!.utf8)
 }
-@MainActor func wait(_ test:()->Bool) async {
-    for _ in 0..<1500 { if test() { return };try? await Task.sleep(for:.milliseconds(2)) }
+@MainActor func wait(limit: Int = 1500, _ test:()->Bool) async {
+    for _ in 0..<limit { if test() { return };try? await Task.sleep(for:.milliseconds(2)) }
     fatalError("timeout")
 }
 @main struct Run {
     @MainActor static func main() async throws {
-        for mode in ["ok","lost","slowAck","cancel","different","duration","ref","sourceChanged","sourcePaused","expired","decode","session"] {
+        let outage = ProcessInfo.processInfo.environment["SONAR_HANDOFF_OUTAGE"] == "1"
+        for mode in outage ? ["outage"] : ["ok","lost","slowAck","cancel","different","duration","ref","sourceChanged","sourcePaused","expired","decode","session"] {
             _ = send("reset {}")
             let source = PlaybackEngine(), target = PlaybackEngine()
             source.current = Track()
@@ -87,11 +88,16 @@ func t(_ text:String)->String { text }
             source.playbackPresentation.elapsed = 15
             target.current = Track(ref:"ym:4")
             var lost = Set<String>()
+            var disconnected = false
             func coordinator(_ label:String, _ engine: PlaybackEngine) -> DeviceHandoff {
-                DeviceHandoff(poll:.milliseconds(8),makePlayer:{
+                DeviceHandoff(poll:.milliseconds(outage ? 80 : 8),makePlayer:{
                     PlaybackEngine.shared = engine
                     return PlaybackEngine.Transfer()
                 }) { request in
+                    if disconnected {
+                        precondition(!source.isPlaying)
+                        throw URLError(.notConnectedToInternet)
+                    }
                     let json = String(decoding:try JSONEncoder().encode(request),as:UTF8.self)
                     let actor = mode == "expired" && request.action == .playing ? "expire" : label
                     let data = send(actor + " " + json)
@@ -100,6 +106,12 @@ func t(_ text:String)->String { text }
                         throw URLError(.timedOut)
                     }
                     var reply = try JSONDecoder().decode(HandoffReply.self, from:data)
+                    // Последний полученный пакет — разрешение приёмнику начать.
+                    // С этого момента обе стороны полностью отрезаны от сервера.
+                    if outage, label == "target", reply.phase == .released {
+                        reply.remainingMs = 1600
+                        disconnected = true
+                    }
                     if mode == "slowAck", label == "target" {
                         if reply.phase == .released { reply.remainingMs = 1000 }
                         if request.action == .playing {
@@ -140,9 +152,19 @@ func t(_ text:String)->String { text }
             default: break
             }
             receiver.accept()
-            await wait { !sender.busy && !receiver.busy }
+            if outage {
+                await wait { disconnected && target.starts == 1 }
+                await wait { !target.isPlaying }
+                precondition(!source.isPlaying && target.saved == 0)
+            }
+            await wait(limit: outage ? 40000 : 1500) { !sender.busy && !receiver.busy }
             precondition(sender.generation != senderStamp && receiver.generation != receiverStamp)
-            if ["ok","lost","slowAck"].contains(mode) {
+            if outage {
+                precondition(!source.isPlaying && !target.isPlaying)
+                precondition(sender.notice == .failed && receiver.notice == .failed)
+                precondition(target.current?.ref == "ym:4" && target.saved == 0)
+                precondition(source.starts == 1 && target.starts == 1)
+            } else if ["ok","lost","slowAck"].contains(mode) {
                 precondition(!source.isPlaying && target.isPlaying && target.saved == 1)
                 precondition(source.pauses == 1 && target.starts == (mode == "slowAck" ? 2 : 1) && target.playbackPresentation.elapsed == 31.76)
             } else {

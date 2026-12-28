@@ -54,7 +54,7 @@ describe.each([24000, 44100, 48000])('Проба низа на %i Гц', rate =>
   it('не зависит от разбиения на блоки и от порядка входов при разной громкости', () => {
     const b = tone(rate,64,-0.34)
     const [l] = render(rate,[a,a],[b,b])
-    for (const size of [257, 1024, 4096]) {
+    for (const size of [1, 31, 63, 65, 257, 1024, 4096]) {
       const [r] = render(rate,[b,b],[a,a],size)
       expect(l.every((x,i) => x===r[i])).toBe(true)
     }

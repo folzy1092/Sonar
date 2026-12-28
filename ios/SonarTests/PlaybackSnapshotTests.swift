@@ -543,6 +543,17 @@ final class PlaybackSnapshotTests: XCTestCase {
                      "в офлайне нечего играть — не восстанавливаем")
     }
 
+    func testOfflineSelectionAndFilteringUseOneAvailabilityReadPerRow() throws {
+        let tracks = [track("a"), track("b"), track("c"), track("d")]
+        var checked = Set<String>()
+        let q = try XCTUnwrap(SnapshotRestore.queue(tracks: tracks, order: [2, 0, 3, 1], pos: 1, offline: true) {
+            checked.insert($0.ref).inserted && $0.ref != "a"
+        })
+        XCTAssertEqual(q.order.map { q.tracks[$0].ref }, ["c", "d", "b"])
+        XCTAssertEqual(q.pos, 1)
+        XCTAssertTrue(q.moved)
+    }
+
     func testQueueRejectsOrderOutsideTracks() {
         XCTAssertNil(SnapshotRestore.queue(tracks: [track("a")], order: [0, 3], pos: 0, offline: false, isAvailable: \.available))
     }

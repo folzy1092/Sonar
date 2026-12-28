@@ -459,14 +459,18 @@ export function restorableQueue(
   offline: boolean,
   isAvailable: (t: Track) => boolean,
 ): PlayableQueue | null {
-  const at = nearestAvailable(order.map((i) => tracks[i]), pos, isAvailable)
+  if (!Number.isInteger(pos) || pos < 0 || pos >= order.length ||
+      order.some(i => !Number.isInteger(i) || i < 0 || i >= tracks.length)) return null
+  // Индекс файлов может обновиться между выбором трека и фильтрацией очереди.
+  const local = offline ? tracks.map(t => isAvailable(t)) : null
+  const at = nearestAvailable(order, pos, i => local ? local[i] : isAvailable(tracks[i]))
   if (at === null && offline) return null
   const target = at ?? pos
-  if (!offline) return { tracks: [...tracks], order: [...order], pos: target, moved: target !== pos }
+  if (!local) return { tracks: [...tracks], order: [...order], pos: target, moved: target !== pos }
   const remap = new Map<number, number>()
   const kept: Track[] = []
   tracks.forEach((t, i) => {
-    if (!isAvailable(t)) return
+    if (!local[i]) return
     remap.set(i, kept.length)
     kept.push(t)
   })

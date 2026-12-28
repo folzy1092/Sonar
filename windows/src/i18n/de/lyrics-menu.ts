@@ -1,4 +1,9 @@
 export default {
+  'Версия текста': 'Textversion',
+  'Найти другие версии текста': 'Andere Textversionen suchen',
+  'Другая длительность': 'Andere Dauer',
+  'Нет синхронизации со словами': 'Keine Wort-Synchronisierung',
+  'Слова выходят за конец трека': 'Text reicht über das Titelende hinaus',
   'Настроить по двум отметкам': 'Mit zwei Markierungen synchronisieren',
   'Предыдущая строка': 'Vorherige Zeile',
   'Следующая строка': 'Nächste Zeile',

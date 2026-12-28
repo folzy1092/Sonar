@@ -1,4 +1,5 @@
 export default {
+  "Перетащи в Проводник или нажми для выбора папки": "Arrastra al Explorador o pulsa para elegir una carpeta",
   "Мои очереди": "Mis colas",
   "Название очереди": "Nombre de la cola",
   "Очереди хранятся на этом ПК и открываются на паузе.": "Las colas se guardan en este PC y se abren en pausa.",

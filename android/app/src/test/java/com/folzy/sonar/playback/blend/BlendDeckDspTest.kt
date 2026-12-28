@@ -93,6 +93,26 @@ class BlendDeckDspTest {
     }
 
     @Test
+    fun routeRateChangesPreserveEchoTime() {
+        val core = core()
+        core.start(null, 0.01)
+        core.ramp(BlendRamp.values(rest(DeckParam.ECHO_SEND to 1.0), 0.0))
+        for (rate in listOf(48000, 44100, 16000, 48000)) {
+            core.prepare(rate.toDouble(), 1)
+            val y = run(core, FloatArray(512).also { it[0] = 1f })
+            assertEquals(rate / 100, (1..y.lastIndex).firstOrNull { y[it] > 0.5f })
+            core.unprepare()
+        }
+    }
+
+    @Test
+    fun shortFinalBlocksKeepTheSlopeOfTheRamp() {
+        val core = core().also { it.ramp(BlendRamp.gain(0.0, 0.1)) }
+        val y = run(core, FloatArray(4800) { 1f })
+        for (i in 481..y.lastIndex) assertTrue(y[i-1] - y[i] <= 1.002f / 4800, "скачок на $i")
+    }
+
+    @Test
     fun `echo answers after the delay`() {
         val core = core().also {
             it.start(null, 0.1)

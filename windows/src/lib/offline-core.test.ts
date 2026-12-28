@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { autoplayFromPool, availableOnly, imageSrc, isAvailable, searchOffline, suggestOnNetwork, uniqueByRef } from './offline-core'
+import { autoplayFromPool, availableOnly, imageSrc, isAvailable, searchOffline, searchOfflineAsync, suggestOnNetwork, uniqueByRef } from './offline-core'
 
 const tr = (ref: string, title = ref, artist = 'a', album?: string) => ({
   ref,
@@ -102,4 +102,18 @@ describe('suggestOnNetwork — одна плашка на одну пропаж�
     expect(suggestOnNetwork(false, ev('offline', true)).show).toBe(false)
     expect(suggestOnNetwork(false, ev('offline', false, false)).show).toBe(false)
   })
+})
+
+test.each([100, 10_000, 100_000])('поиск по %i трекам до конца списка и отмена при смене профиля', async count => {
+  const pool = Array.from({ length: count }, (_, i) => tr('local:' + i, 'Трек ' + i))
+  const last = pool[count - 1]
+  last.title = 'Проверка последней строки'
+  let yields = 0
+  const release = async () => { yields++ }
+  expect(await searchOfflineAsync(pool, last.title, 10, () => true, release)).toEqual([last])
+  if (count > 4096) expect(yields).toBeGreaterThan(0)
+  yields = 0
+  const rows = await searchOfflineAsync(pool, last.title, 10, () => yields === 0, release)
+  if (count > 4096) expect(rows).toBeUndefined()
+  else expect(rows).toEqual([last])
 })

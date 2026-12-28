@@ -474,6 +474,19 @@ describe('restorableQueue', () => {
   const only = (...ok: string[]) => (t: Track) => ok.includes(t.ref)
   const refs = (q: { tracks: Track[]; order: number[] }) => q.order.map((i) => q.tracks[i].ref)
 
+  it('использует один результат доступности для выбора и фильтрации', () => {
+    const seen = new Set<Track>()
+    const q = restorableQueue(tracks, [2, 0, 3, 1], 1, true, row => {
+      if (seen.has(row)) return false
+      seen.add(row)
+      return row.ref !== 'a'
+    })!
+    expect(refs(q)).toEqual(['c', 'd', 'b'])
+    expect(q.pos).toBe(1)
+    expect(q.moved).toBe(true)
+    expect(restorableQueue(tracks, [0, 4], 0, true, () => true)).toBeNull()
+  })
+
   it('в сети ничего не удаляет, текущий недоступен — ближайший вперёд', () => {
     const q = restorableQueue(tracks, [0, 1, 2, 3], 1, false, only('a', 'c', 'd'))!
     expect(q.tracks).toHaveLength(4)

@@ -1,4 +1,5 @@
 export default {
+  "Перетащи в Проводник или нажми для выбора папки": "Drag to File Explorer or click to choose a folder",
   "Мои очереди": "My queues",
   "Название очереди": "Queue name",
   "Очереди хранятся на этом ПК и открываются на паузе.": "Queues stay on this PC and open paused.",
