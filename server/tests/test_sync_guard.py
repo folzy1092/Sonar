@@ -1,6 +1,7 @@
 """Защита лайков: восстановление из копии базы и отказ применять массовое удаление в `sync.push`."""
 import json
 import logging
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -218,3 +219,35 @@ def test_api_flag_allow_mass_delete(client, con):
     client.post("/api/sync/push", headers=hd, json={"allow_mass_delete": True,
                                                     "ops": [body_op(f"f{i}", f"sc:{i}", None) for i in range(60)]})
     assert count() == 40
+
+
+# ---- восстановление всей базы ----
+
+def test_changes_after_database_restore_reach_devices_that_were_ahead(user, tmp_path, monkeypatch):
+    con = user
+    add_likes(con, 3)
+    path = tmp_path / "copy.db"
+    with sqlite3.connect(path) as copy:
+        con.backup(copy)
+    copy.close()
+    # после копии телефон успел забрать ещё 40 правок — его курсор впереди восстановленной базы
+    sync.push(con, UID, [op(f"later:{i}", f"sc:{i}", like_value(i)) for i in range(100, 140)])
+    cursor = sync.pull(con, UID, 0).rev
+
+    restore_time = now_ms() + 60_000        # базу вернули через минуту после последней правки
+    monkeypatch.setattr(sync, "now_ms", lambda: restore_time)
+    restored = connect(path)
+    try:
+        sync.push(restored, UID, [op("after", "sc:500", like_value(500))])
+        assert [c["key"] for c in sync.pull(restored, UID, cursor).changes] == ["sc:500"]
+    finally:
+        restored.close()
+
+
+def test_rev_grows_even_when_clock_goes_back(user, monkeypatch):
+    con = user
+    now = now_ms()
+    monkeypatch.setattr(sync, "now_ms", lambda: now)
+    first = sync.next_rev(con)
+    monkeypatch.setattr(sync, "now_ms", lambda: now - 60_000)
+    assert sync.next_rev(con) == first + 1

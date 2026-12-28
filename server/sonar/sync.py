@@ -110,7 +110,10 @@ def parse_ops(raw) -> list[Op]:
 
 
 def next_rev(con: sqlite3.Connection) -> int:
-    return con.execute("UPDATE sync_rev SET value = value + 1 WHERE id = 1 RETURNING value").fetchone()[0]
+    """Новая ревизия = max(прошлая + 1, время в мс): после восстановления базы из копии она выше курсоров, которые
+    устройства получили до сбоя, иначе `pull` не отдал бы им новые правки."""
+    return con.execute("UPDATE sync_rev SET value = MAX(value + 1, ?) WHERE id = 1 RETURNING value",
+                       (now_ms(),)).fetchone()[0]
 
 
 def current_rev(con: sqlite3.Connection) -> int:

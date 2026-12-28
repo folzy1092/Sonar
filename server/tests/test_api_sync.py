@@ -749,8 +749,9 @@ def test_offline_playlist_occurrences_converge_in_all_delivery_orders(client, de
 
 
 @pytest.mark.parametrize("route", ["push", "replace"])
-def test_incomplete_operation_cannot_delete_or_advance_a_batch(client, devices, con, route):
+def test_incomplete_operation_cannot_delete_or_advance_a_batch(client, devices, con, route, monkeypatch):
     """P02. Нет поля value и явное удаление value=null имеют разный смысл."""
+    monkeypatch.setattr(sync, "now_ms", lambda: 1)      # часы стоят: каждая принятая строка — ровно +1 к rev
     pc, phone = devices
     initial = op("initial", "playlist_item", "copy", {"playlist_id": "list", "ref": "sc:1", "position": 2})
     start = client.post("/api/sync/push", headers=h(pc), json={"ops": [initial]}).json()["rev"]
