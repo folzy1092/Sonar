@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   import { t, tn } from '../../lib/i18n.svelte'
   // Приложение → Общее (SETTINGS_NEXT «Общее»): «Сеть» (офлайн-режим, docs/OFFLINE.md), язык и платформа,
   // медиатека, запуск.
@@ -36,7 +37,13 @@
   }
 
   import { autostart } from './autostart.svelte'
-  onMount(() => { void autostart.read() })
+  onMount(() => {
+    const refresh = () => { void autostart.read() }
+    refresh()
+    if (!isMac) return
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  })
 
   // счётчик отрезанных запросов (offline.rs): пока режим включён и страница открыта — раз в пару секунд
   const BLOCKED_POLL_MS = 2000
@@ -127,7 +134,7 @@
 <Card title={t('Запуск')}>
   <Switch title={t('Автозапуск')}
     hint={autostart.phase === 'loading' ? t('Загрузка…') : autostart.phase === 'saving' ? t('Сохраняю…')
-      : autostart.phase === 'read-error' ? t('Не удалось проверить') : t('При входе в Windows, Sonar запустится в трее')}
+      : autostart.phase === 'read-error' ? t('Не удалось проверить') : isMac ? t('При входе в macOS Sonar откроется в строке меню') : t('При входе в Windows, Sonar запустится в трее')}
     on={autostart.on} disabled={['loading','saving','read-error'].includes(autostart.phase)} onchange={(v) => autostart.change(v)} />
   {#if autostart.phase === 'read-error'}
     <button class="press" onclick={() => autostart.read()}>{t('Повторить')}</button>
@@ -135,7 +142,7 @@
     <p class="avail" role="status">{t('Не удалось сохранить настройки')}</p>
     <button class="press" onclick={() => autostart.phase === 'persist-error' ? autostart.retrySave() : autostart.retryWrite()}>{t('Повторить')}</button>
   {/if}
-  <Switch title={t('Сворачивать в трей')} hint={t('Крестик прячет окно, музыка играет дальше')} on={settings.get('system.tray')} onchange={(v) => settings.set('system.tray', v)} />
+  <Switch title={isMac ? t('Скрывать окно при закрытии') : t('Сворачивать в трей')} hint={t('Крестик прячет окно, музыка играет дальше')} on={settings.get('system.tray')} onchange={(v) => settings.set('system.tray', v)} />
   <Choice
     title={t('Экономия ресурсов')}
     hint={t('Когда упрощать эффекты, чтобы не нагружать компьютер')}

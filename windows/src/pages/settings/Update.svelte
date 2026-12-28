@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   // Система → Обновления (ROADMAP W6). Тексты состояний («Проверка…»,
   // «Обновлений нет», «Доступно обновление», «Что нового», «Обновить» / «Установить»).
   // Сверху — карточка версии с кнопкой по состоянию, ниже переключатели. История версий — свой раздел (History.svelte).
@@ -37,17 +38,19 @@
 
   async function addToStart() {
     try {
-      toast.show((await api.addToStartMenu()) ? t('Sonar добавлен в меню «Пуск»') : t('Sonar уже есть в меню «Пуск»'))
+      const added = await api.addToStartMenu()
+      if (isMac) toast.show(added ? t('Ярлык Sonar добавлен в «Программы»') : t('Sonar уже есть в «Программах»'))
+      else toast.show(added ? t('Sonar добавлен в меню «Пуск»') : t('Sonar уже есть в меню «Пуск»'))
     } catch (e) {
-      toast.show(String(e))
+      toast.show(isMac ? t('Не удалось создать ярлык. Проверь, нет ли в «Программах» другой копии Sonar.') : String(e))
     }
   }
   async function pinToTaskbar() {
     try {
       await api.revealStartShortcut()
-      toast.show(t('ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)'))
+      toast.show(isMac ? t('Перетащи Sonar из Finder в Dock') : t('ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)'))
     } catch (e) {
-      toast.show(String(e))
+      toast.show(isMac ? t('Не удалось показать Sonar в Finder') : String(e))
     }
   }
 </script>
@@ -96,11 +99,11 @@
 
 <Group title={t('Быстрый доступ')}>
   <p class="pin-hint">
-    {t('Windows не даёт программе закрепить себя тихо, поэтому панель задач в два клика: покажем ярлык, останется нажать «Закрепить».')}
+    {isMac ? t('Чтобы оставить Sonar в Dock, нажми на значок правой кнопкой и выбери «Параметры» → «Оставить в Dock».') : t('Windows не даёт программе закрепить себя тихо, поэтому панель задач в два клика: покажем ярлык, останется нажать «Закрепить».')}
   </p>
   <div class="pins">
-    <button class="btn" onclick={addToStart}><Icon name="grid" size={16} /> {t('Добавить в меню «Пуск»')}</button>
-    <button class="btn" onclick={pinToTaskbar}><Icon name="layoutBottom" size={16} /> {t('Закрепить на панели задач')}</button>
+    <button class="btn" onclick={addToStart}><Icon name="grid" size={16} /> {isMac ? t('Добавить ярлык в «Программы»') : t('Добавить в меню «Пуск»')}</button>
+    <button class="btn" onclick={pinToTaskbar}><Icon name="layoutBottom" size={16} /> {isMac ? t('Показать в Finder') : t('Закрепить на панели задач')}</button>
   </div>
 </Group>
 

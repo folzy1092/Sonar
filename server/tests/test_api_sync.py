@@ -793,6 +793,33 @@ def test_lost_ack_utf8_pages_keep_whole_rows_and_replay(client, devices):
     assert cursor == expected["rev"]
 
 
+@pytest.mark.parametrize("mobile", ["ios", "android"])
+def test_phone_targets_mac_after_platform_change(client, devices, mobile):
+    pc, phone = devices
+    mac = {**PC, "platform": "macos", "name": "Mac", "os": "macOS 15"}
+    for session, device in [(pc, mac), (phone, {**PHONE, "platform": mobile})]:
+        assert client.put("/api/me/device", headers=h(session), json={"device": device}).status_code == 200
+    rows = client.get("/api/me/devices", headers=h(phone)).json()
+    assert {(d["id"], d["platform"], d["current"]) for d in rows} == {
+        (PC["id"], "macos", False), (PHONE["id"], mobile, True),
+    }
+
+    def send(session, action, **body):
+        result = client.post("/api/player/handoff", headers=h(session), json={"action": action, **body})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    for sender, receiver, target in [(phone, pc, PC["id"]), (pc, phone, PHONE["id"])]:
+        offer = send(sender, "offer", target=target, track=TRACK, position_ms=100)
+        key = offer["id"]
+        assert send(receiver, "inbox")["id"] == key
+        assert send(receiver, "ready", id=key, ref=TRACK["ref"], duration_ms=1000)["phase"] == "ready"
+        assert send(sender, "release", id=key, ref=TRACK["ref"], position_ms=475)["phase"] == "released"
+        assert send(receiver, "status", id=key)["position_ms"] == 475
+        assert send(receiver, "playing", id=key)["phase"] == "playing"
+        assert send(sender, "status", id=key)["phase"] == "playing"
+
+
 def test_playback_transfer_requires_both_sides(client, devices):
     pc, phone = devices
 

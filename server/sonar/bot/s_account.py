@@ -273,8 +273,8 @@ def report_kind() -> Screen:
 def report_platform(kind: str) -> Screen:
     title = "Где произошёл баг?" if kind == "bug" else "В какое приложение добавить?"
     return Screen(banner="main", html=f"<b>{title}</b>", kb=[
-        [Btn("Windows", "logo_windows", f"report:{kind}:windows"), Btn("iOS", "logo_apple", f"report:{kind}:ios")],
-        [Btn("Android", "logo_android", f"report:{kind}:android")],
+        [Btn("Windows", "logo_windows", f"report:{kind}:windows"), Btn("macOS", "logo_apple", f"report:{kind}:macos")],
+        [Btn("iOS", "logo_apple", f"report:{kind}:ios"), Btn("Android", "logo_android", f"report:{kind}:android")],
         [back("report")],
     ])
 

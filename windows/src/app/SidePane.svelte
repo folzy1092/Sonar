@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../lib/desktop-platform'
   import { settings } from '../lib/settings.svelte'
   import { isTauri } from '../lib/tauri'
   // Правая панель «Очередь / Текст» (app/side-pane.svelte.ts). Очередь — те же строки, что в плеере
@@ -104,7 +105,7 @@
               {:else if row.kind === 'party'}
                 <p class="empty">{t('остальное по ходу')}</p>
               {:else if row.kind === 'empty'}
-                <p class="empty">{isTauri ? t('Перетащи файлы или папки из Проводника') : t('Очередь пуста. Включи трек из поиска.')}</p>
+                <p class="empty">{isTauri ? isMac ? t('Перетащи файлы или папки из Finder') : t('Перетащи файлы или папки из Проводника') : t('Очередь пуста. Включи трек из поиска.')}</p>
               {/if}
             </div>
           {/each}

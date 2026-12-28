@@ -2,6 +2,7 @@
   // В мини-плеере ползунок открывается по клику, в полноэкранном всегда виден.
   import Icon from '../components/Icon.svelte'
   import { player } from './player.svelte'
+  import { isMac } from '../lib/desktop-platform'
   import { reducedMotion, slide } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
 
@@ -14,7 +15,10 @@
 </script>
 
 <div class="vol" class:inline title={inline ? description : undefined}>
-  {#if inline}
+  {#if inline && isMac}
+    <button class="ico speaker" aria-label={t('Без звука')} aria-pressed={player.volume === 0}
+      title={t('Без звука')} onclick={() => player.toggleMute()}><Icon name={icon} size={20} /></button>
+  {:else if inline}
     <span class="speaker"><Icon name={icon} size={20} /></span>
   {:else}
     <button

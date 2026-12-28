@@ -1,5 +1,6 @@
 // This setting belongs to the installation. Keep one pending operation when
 // the user leaves General and returns while the registry is still responding.
+import { isMac } from '../../lib/desktop-platform'
 import { api } from '../../lib/api'
 import { settings } from '../../lib/settings.svelte'
 
@@ -23,6 +24,11 @@ export const autostart = new class {
       const confirmed = await this.confirmed()
       if (generation === this.reading) {
         this.on = confirmed
+        if (isMac && this.retryTarget === confirmed) {
+          this.retryTarget = undefined
+          this.phase = 'saving'
+          return this.persist()
+        }
         this.phase = this.retryTarget === undefined ? 'ready' : 'write-error'
       }
     } catch {

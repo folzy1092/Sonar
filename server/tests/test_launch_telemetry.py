@@ -468,3 +468,13 @@ def test_invalid_schema_is_rejected_per_event(site, con, change):
     r = post(site, event(**change))
     assert r.status_code == 200 and r.json()["accepted"] == 0 and len(r.json()["rejected"]) == 1
     assert count(con) == 0
+
+
+def test_mac_requires_own_desktop_build_and_device_family(con):
+    dev = Device("u", "mac-1", "macos")
+    mac = event(platform="macos", device_family="mac", os_major=15)
+    add_build(con, "windows")
+    assert store(con, [mac], dev=dev)[0] == 0
+    add_build(con, "macos")
+    assert store(con, [event(platform="macos", device_family="windows_pc"), mac], dev=dev)[0] == 1
+    assert con.execute("SELECT platform FROM telemetry_launch_events").fetchone()[0] == "macos"

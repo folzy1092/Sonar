@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMac } from '../../lib/desktop-platform'
   import { tick } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { shareURL } from '../../../../shared/settings-profile'
@@ -35,7 +36,7 @@
     else if (value === 'profile_too_large') toast.show(t('Файл настроек больше 64 КБ.'))
     else if (value === 'profile_wrong_platform:ios' || value === 'profile_wrong_platform:android') {
       const platform = value.endsWith(':ios') ? 'iPhone' : 'Android'
-      toast.show(t('Этот файл настроек для {platform}, а не для Windows.', { platform }))
+      toast.show(isMac ? t('Этот файл настроек предназначен для {platform} и не подходит для macOS.', { platform }) : t('Этот файл настроек для {platform}, а не для Windows.', { platform }))
     } else toast.show(t(invalidMessage))
   }
 

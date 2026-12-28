@@ -266,7 +266,7 @@ pub fn server_body(caption: &str, name: &str, body: &[u8], device: &str) -> serd
     "caption": caption,
     "name": name,
     "log": log_tail(body, SERVER_LOG_MAX),
-    "platform": "windows",
+    "platform": crate::desktop::PLATFORM,
     "version": env!("CARGO_PKG_VERSION"),
     "device_id": device,
   })
@@ -362,7 +362,7 @@ pub async fn send_now(http: &reqwest::Client, server: &Server, device: &str) -> 
 
 /// Лог — в «Загрузки» (или в папку журнала): его останется переслать вручную.
 fn save_report(caption: &str, name: &str, body: &[u8]) -> Result<Sent> {
-  let dir = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir());
+  let dir = std::env::var_os(if cfg!(target_os = "macos") { "HOME" } else { "USERPROFILE" }).map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir());
   let dir = dir.or_else(|| DIR.get().cloned()).ok_or_else(|| anyhow!("некуда сохранить"))?;
   let out = dir.join(name);
   std::fs::write(&out, [caption.as_bytes(), b"\n\n", body].concat())?;
@@ -397,7 +397,7 @@ mod tests {
         "caption": "Sonar 0.3 · сбой",
         "name": "sonar.log",
         "log": "PANIC боль",
-        "platform": "windows",
+        "platform": crate::desktop::PLATFORM,
         "version": env!("CARGO_PKG_VERSION"),
         "device_id": "dev-1",
       })

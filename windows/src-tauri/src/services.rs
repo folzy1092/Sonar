@@ -37,6 +37,7 @@ pub use provider::{AnyProvider, Provider};
 /// Ссылки SoundCloud и Яндекса живут минуты — держим чуть меньше, при 403 берём заново.
 const STREAM_TTL: Duration = Duration::from_secs(240);
 const SC_PRIVATE_ACCESS: &str = "SoundCloud: для этого трека нужен личный вход";
+const SC_GUEST_ACCESS: &str = "SoundCloud: трек недоступен без входа";
 
 /// Что нашлось по ссылке из строки поиска.
 #[derive(Debug, Clone, Serialize)]
@@ -283,12 +284,7 @@ impl Core {
   async fn sc_stream(&self, creds: &soundcloud::Creds, id: &str) -> Result<Source> {
     let sc = soundcloud::SoundCloud { http: &self.http(), creds };
     let json = sc.track_json(id).await?;
-    if json["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id) || json["policy"] == "BLOCK" {
-      return Err(unavailable("SoundCloud: трек недоступен"));
-    }
-    if creds.oauth_token.is_none() && !soundcloud::public_playback_metadata(&json) {
-      return Err(unavailable(if json["sharing"] == "private" { SC_PRIVATE_ACCESS } else { "SoundCloud: трек недоступен без входа" }));
-    }
+    check_sc_track(&json, id, creds.oauth_token.is_some())?;
     let src = sc.stream(&json).await?;
     if soundcloud::is_snippet(&json) {
       return Err(Unplayable::preview("SoundCloud: доступен только отрывок", src).into());
@@ -1262,6 +1258,11 @@ impl Core {
 
   /// Поток SoundCloud как есть (публичный client_id обновляется при 401/403).
   async fn sc_resolve(&self, track_ref: &str, id: &str, fresh: bool) -> Result<Source> {
+    self.sc_resolve_using(track_ref, fresh, |c| async move { self.sc_stream(&c, id).await }).await
+  }
+
+  async fn sc_resolve_using<F, Fut>(&self, track_ref: &str, fresh: bool, load: F) -> Result<Source>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<Source>> {
     let epoch = self.sc_epoch.load(Ordering::Acquire);
     // Only successful anonymous full streams enter this cache. Signed-in URLs
     // are never cached here and this cache is never consulted for file downloads.
@@ -1270,7 +1271,7 @@ impl Core {
         if at.elapsed() < STREAM_TTL { self.check_sc_epoch(epoch)?; return Ok(src.clone()); }
       }
     }
-    let public = self.with_sc_public(|c| async move { self.sc_stream(&c, id).await }).await;
+    let public = self.with_sc_public(&load).await;
     self.check_sc_epoch(epoch)?;
     match public {
       Ok(src) => {
@@ -1285,7 +1286,7 @@ impl Core {
         let eligible = sc_account_eligible(&e);
         let account = self.sc.read().await.as_ref().is_some_and(|s| s.creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()));
         if !eligible || !account || self.sc_stale.load(Ordering::Acquire) { return Err(e) }
-        let result = self.with_sc_at(|c| async move { self.sc_stream(&c, id).await }, epoch).await;
+        let result = self.with_sc_at(load, epoch).await;
         self.check_sc_epoch(epoch)?;
         match result { Err(_) if preview_of(&e).is_some() => Err(e), r => r }
       }
@@ -1293,12 +1294,23 @@ impl Core {
   }
 }
 
-// A provider BLOCK, mismatched identity or malformed authorization are not
-// triggers to seek another transport. Only the normal entitled account route
-// can be used after an account-required response or an authorized preview.
+fn check_sc_track(json: &Value, id: &str, signed_in: bool) -> Result<()> {
+  if json["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id) || json["policy"] == "BLOCK" {
+    return Err(unavailable("SoundCloud: трек недоступен"));
+  }
+  if !signed_in && !soundcloud::public_playback_metadata(json) {
+    return Err(unavailable(if json["sharing"] == "private" { SC_PRIVATE_ACCESS } else { SC_GUEST_ACCESS }));
+  }
+  Ok(())
+}
+
+// Отказ гостю допускает отдельный запрос от уже подключённого аккаунта.
+// BLOCK, чужой id и ошибка самой ссылки к таким отказам не относятся.
 fn sc_account_eligible(e: &anyhow::Error) -> bool {
   is_auth_error(e) || e.to_string().contains("HTTP 404") || reason_of(e) == Reason::Preview
-    || e.to_string() == SC_PRIVATE_ACCESS
+    || e.downcast_ref::<Unplayable>().is_some_and(|u| {
+      u.reason == Reason::Unavailable && matches!(u.message.as_str(), SC_PRIVATE_ACCESS | SC_GUEST_ACCESS)
+    })
 }
 
 /// 401/403 от сервиса — ключ не подошёл (публичный client_id SoundCloud время от времени меняется).
@@ -1350,8 +1362,65 @@ mod tests {
     }
   }
 
+  #[tokio::test]
+  async fn sc_missing_guest_access_can_use_the_connected_account() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "test".into(), oauth_token: Some("fixture".into()) });
+    let calls = Mutex::new(Vec::new());
+    let load = |creds: soundcloud::Creds| {
+      let signed_in = creds.oauth_token.is_some();
+      calls.lock().unwrap().push(signed_in);
+      async move {
+        let mut track = serde_json::json!({"id":7, "sharing":"public", "policy":"ALLOW"});
+        if signed_in { track["streamable"] = Value::Bool(true); }
+        check_sc_track(&track, "7", signed_in)?;
+        Ok(Source::Hls { url: "fixture-account".into(), quality: "fixture".into() })
+      }
+    };
+    for _ in 0..2 {
+      let src = core.sc_resolve_using("sc:7", false, load).await.unwrap();
+      assert!(matches!(src, Source::Hls { url, .. } if url == "fixture-account"));
+      assert!(core.streams.lock().unwrap().is_empty());
+    }
+    assert_eq!(*calls.lock().unwrap(), [false, true, false, true]);
+  }
+
+  #[tokio::test]
+  async fn sc_guest_denial_keeps_anonymous_and_expired_sessions_anonymous() {
+    for token in [None, Some(String::new()), Some("expired".into())] {
+      let stale = token.as_deref() == Some("expired");
+      let core = Core::with_soundcloud(soundcloud::Creds { client_id: "test".into(), oauth_token: token });
+      core.sc_stale.store(stale, Ordering::Release);
+      let result = core.sc_resolve_using("sc:7", false, |c| async move {
+        assert!(c.oauth_token.is_none());
+        check_sc_track(&serde_json::json!({"id":7,"sharing":"public","policy":"ALLOW","streamable":false}), "7", false)?;
+        panic!("гостевой запрос должен вернуть ошибку")
+      }).await;
+      assert_eq!(err_text(result), "SoundCloud: трек недоступен без входа");
+    }
+  }
+
+  #[tokio::test]
+  async fn sc_account_change_discards_the_pending_stream() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "test".into(), oauth_token: Some("fixture".into()) });
+    let epoch = &core.sc_epoch;
+    let result = core.sc_resolve_using("sc:7", false, |c| async move {
+      if c.oauth_token.is_none() { return Err(unavailable(SC_GUEST_ACCESS)); }
+      epoch.fetch_add(1, Ordering::AcqRel);
+      Ok(Source::File { url: "fixture-obsolete".into(), quality: "fixture".into() })
+    }).await;
+    assert_eq!(err_text(result), "SoundCloud: аккаунт изменился");
+    assert!(core.streams.lock().unwrap().is_empty());
+  }
+
   #[test]
   fn account_fallback_never_treats_block_or_bad_authority_as_entitlement() {
+    for signed_in in [false, true] {
+      for track in [serde_json::json!({"id":7,"policy":"BLOCK"}), serde_json::json!({"id":8,"sharing":"private"})] {
+        let denial = check_sc_track(&track, "7", signed_in).unwrap_err();
+        assert!(!sc_account_eligible(&denial));
+      }
+    }
+    assert!(!sc_account_eligible(&anyhow!(SC_GUEST_ACCESS)));
     assert!(!sc_account_eligible(&unavailable("SoundCloud: трек недоступен")));
     assert!(!sc_account_eligible(&unavailable("SoundCloud: поток недоступен без входа")));
     assert!(sc_account_eligible(&unavailable(SC_PRIVATE_ACCESS)));

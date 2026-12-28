@@ -582,3 +582,11 @@ def test_admin_telemetry_preview_has_independent_summary_limit(con, tmp_path, mo
     assert mix.status_code == 200 and "На этой странице нет данных." in mix.text
     for kind in ("mix", "blend"):
         assert "older_in_window" in c.get(f"/admin/telemetry/{kind}.csv").text
+
+
+def test_mac_daily_telemetry(site, con):
+    device = {**PC, "platform": "macos", "name": "Mac"}
+    session = site.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": device}).json()["session"]
+    h = {"Authorization": f"Bearer {session}"}
+    assert site.post(LEGACY, headers=h, json=summary(platform="macos")).status_code == 204
+    assert rows(con)[0]["platform"] == "macos"

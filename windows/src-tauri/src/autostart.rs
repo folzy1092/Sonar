@@ -200,8 +200,21 @@ mod sys {
   }
 }
 
-/// Не Windows (тесты на Mac/Linux): реестра нет.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod sys {
+  use super::Registry;
+  use std::path::PathBuf;
+  use crate::macos::system;
+
+  pub fn read() -> anyhow::Result<Registry> { system::login_state() }
+  pub fn write(_command: &str) -> anyhow::Result<()> { system::set_login(true) }
+  pub fn remove() -> anyhow::Result<()> { system::set_login(false) }
+  // На Mac источником истины остаётся системное разрешение, не запись установщика Windows.
+  pub fn installed_dir() -> Option<PathBuf> { None }
+  pub fn take_installer_choice() -> Option<bool> { None }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod sys {
   use super::Registry;
   use std::path::PathBuf;

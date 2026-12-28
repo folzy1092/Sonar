@@ -19,7 +19,14 @@ pub fn set_glass(window: tauri::WebviewWindow, on: bool) -> Result<String, Strin
     window.set_effects(EffectsBuilder::new().effect(effect).build()).map_err(|e| e.to_string())?;
     Ok(if win11 { "mica" } else { "blur" }.into())
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "macos")]
+  {
+    use tauri::window::{Effect, EffectsBuilder};
+    let effects = on.then(|| EffectsBuilder::new().effect(Effect::UnderWindowBackground).build());
+    window.set_effects(effects).map_err(|e| e.to_string())?;
+    Ok(if on { "vibrancy" } else { "off" }.into())
+  }
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     let _ = (window, on);
     Ok("off".into())

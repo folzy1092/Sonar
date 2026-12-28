@@ -13,6 +13,7 @@ import { serverApi, nick } from '../server-api'
 import { isTauri } from '../tauri'
 import { account } from '../account.svelte'
 import { offline } from '../offline.svelte'
+import { macNotify } from '../mac-notifications'
 import { toast } from '../toast.svelte'
 import { errorText } from '../api'
 import { t } from '../i18n.svelte'
@@ -301,6 +302,7 @@ class DMLive {
   }
 
   private notify(m: DMMessage) {
+    macNotify('message')
     toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: t('Трек'), other: t('Вложение') }), 4000, null, null, m.from)
   }
 

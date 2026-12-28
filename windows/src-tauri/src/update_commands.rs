@@ -236,7 +236,7 @@ async fn check_signed(
   let client = crate::net::update_client();
   binding.validate_source(app, binding.reviewed)?;
   let kind = feed_kind(&binding.channel, binding.reviewed);
-  let request = client.get(format!("{ORIGIN}/api/updates/{kind}/windows/{}.json", binding.channel))
+  let request = client.get(format!("{ORIGIN}/api/updates/{kind}/{}/{}.json", crate::desktop::PLATFORM, binding.channel))
     .query(&[("installed", installed.as_str()), ("lang", lang)])
     .timeout(CHECK_TIMEOUT);
   let request = if let Some(token) = token { request.bearer_auth(token) } else { request };
@@ -328,7 +328,7 @@ async fn check_legacy(
   if rejected_prerelease(&update.version, &binding.channel, pinned) {
     return Ok(None);
   }
-  if !legacy_url_allowed(&update.download_url, &binding.channel) {
+  if !legacy_url_allowed(&update.download_url, &binding.channel, &update.version, crate::desktop::CURRENT) {
     return Err(SIGNATURE.into());
   }
   // Для прежней dev-ленты GitHub получает загрузку без учётных данных Sonar.
@@ -345,7 +345,17 @@ async fn check_legacy(
   Ok(Some((update, None, details)))
 }
 
-fn legacy_url_allowed(url: &url::Url, channel: &str) -> bool {
+fn legacy_url_allowed(url: &url::Url, channel: &str, version: &str, desktop: crate::desktop::Desktop) -> bool {
+  if desktop.platform == "macos" {
+    if !is_https_origin(url) || url.host_str() != Some("try-sonar.ru") || semver::Version::parse(version).is_err() {
+      return false;
+    }
+    let path = url.path().replace("%2B", "+");
+    return ["release", "beta"].iter().any(|source| {
+      (*source == "release" || channel == "beta") &&
+        path == format!("/downloads/{source}/{}{version}/{}", desktop.tag, desktop.package)
+    });
+  }
   (is_https_origin(url) && url.host_str() == Some("try-sonar.ru") && url.path().starts_with("/downloads/"))
     || (channel == "dev" && legacy_github_asset(url))
 }
@@ -600,14 +610,25 @@ mod tests {
   }
 
   #[test]
+  fn mac_legacy_feed_accepts_only_the_same_universal_package_and_version() {
+    let valid = |path: &str| legacy_url_allowed(&url::Url::parse(&format!("https://try-sonar.ru/downloads/{path}")).unwrap(),
+                                                "release", "1.2.3+4", crate::desktop::MACOS);
+    assert!(valid("release/macos-v1.2.3%2B4/Sonar.app.tar.gz"));
+    assert!(!valid("release/windows-v1.2.3+4/Sonar-setup.exe"));
+    assert!(!valid("release/macos-v1.2.3+5/Sonar.app.tar.gz"));
+    assert!(!valid("beta/macos-v1.2.3+4/Sonar.app.tar.gz"));
+    assert!(!valid("release/macos-v1.2.3+4/Sonar.dmg"));
+  }
+
+  #[test]
   fn dev_is_the_only_channel_with_legacy_github_downloads() {
     let parse = |value| url::Url::parse(value).unwrap();
     let github = parse("https://github.com/folzy1092/Sonar/releases/download/windows-v1.2.3/Sonar-setup.exe");
     let permitted = parse("https://try-sonar.ru/downloads/release/windows-v1.2.3/Sonar-setup.exe");
     let wrong = parse("https://github.com/another/repo/releases/download/windows-v1.2.3/Sonar-setup.exe");
-    assert!(legacy_url_allowed(&permitted, "release"));
-    assert!(legacy_url_allowed(&github, "dev"));
-    assert!(!legacy_url_allowed(&github, "beta"));
-    assert!(!legacy_url_allowed(&wrong, "dev"));
+    assert!(legacy_url_allowed(&permitted, "release", "1.2.3", crate::desktop::WINDOWS));
+    assert!(legacy_url_allowed(&github, "dev", "1.2.3", crate::desktop::WINDOWS));
+    assert!(!legacy_url_allowed(&github, "beta", "1.2.3", crate::desktop::WINDOWS));
+    assert!(!legacy_url_allowed(&wrong, "dev", "1.2.3", crate::desktop::WINDOWS));
   }
 }

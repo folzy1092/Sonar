@@ -163,6 +163,7 @@ pub fn base(db: &Mutex<Store>) -> String {
 }
 
 /// «Windows 10 (Folzy)» / «Windows 11 (Folzy)» — по номеру сборки, имя ПК в скобках (API.md §1).
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn device_name(build: u32, computer: &str) -> String {
   let os = if build >= 22000 { "Windows 11" } else { "Windows 10" };
   let pc = computer.trim();
@@ -171,20 +172,28 @@ pub fn device_name(build: u32, computer: &str) -> String {
 
 /// `device` из API.md §1. id — постоянный id установки из исходной базы.
 pub fn device(db: &Mutex<Store>) -> Value {
-  #[cfg(windows)]
-  let build = windows_version::OsVersion::current().build;
-  #[cfg(not(windows))]
-  let build = 0; // клиент только под Windows; так крейт собирается для тестов на других системах
-  let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+  #[cfg(target_os = "macos")]
+  let (name, os) = ("Mac".to_owned(), format!("macOS {}", crate::macos::system::os_major()));
+  #[cfg(not(target_os = "macos"))]
+  let (name, os) = {
+    #[cfg(windows)]
+    let build = windows_version::OsVersion::current().build;
+    #[cfg(not(windows))]
+    let build = 0;
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    (device_name(build, &computer), format!("{} (сборка {build})", if build >= 22000 { "Windows 11" } else { "Windows 10" }))
+  };
   let id = db.lock().unwrap().installation_id().unwrap_or_else(|_| "pc".into());
   let version = env!("CARGO_PKG_VERSION");
+  let build = if cfg!(target_os = "macos") { crate::build_info::build_number() }
+              else { version.rsplit('.').next().and_then(|p| p.parse::<u64>().ok()) };
   json!({
     "id": id,
-    "name": device_name(build, &computer),
-    "platform": "windows",
-    "os": format!("{} (сборка {build})", if build >= 22000 { "Windows 11" } else { "Windows 10" }),
+    "name": name,
+    "platform": crate::desktop::PLATFORM,
+    "os": os,
     "app_version": version,
-    "build": version.rsplit('.').next().and_then(|p| p.parse::<u32>().ok()),
+    "build": build,
   })
 }
 
@@ -406,6 +415,9 @@ fn local_refusal(local: &Local) -> Option<&'static str> {
   }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) const UNREADABLE: &str = "Связка ключей не вернула сохранённый вход Sonar — повтори через минуту";
+#[cfg(not(target_os = "macos"))]
 pub(crate) const UNREADABLE: &str = "Windows не отдал сохранённый вход Sonar — повтори через минуту";
 
 /// Настоящий `401 unauthorized`: сессию отозвали. 401 HTML от прокси (код не `unauthorized`) и неверный пароль
@@ -727,6 +739,30 @@ pub(crate) async fn scoped_request(
   profile_request(core, db, method, path, body, true, &stamp).await
 }
 
+// До обновления сервера только поле device.platform требует старого значения.
+// Запрашиваем возможности ДО отправки формы. Повторять вход с паролем нельзя.
+#[cfg(any(target_os = "macos", test))]
+fn legacy_devices(config: &Value) -> bool {
+  let Some(obj) = config.as_object() else { return false };
+  match obj.get("device_platforms") {
+    None => true,
+    Some(platforms) => platforms.as_array().is_some_and(|p| {
+      p.iter().any(|v| v == "windows") && !p.iter().any(|v| v == "macos")
+    }),
+  }
+}
+
+#[cfg(target_os = "macos")]
+static DEVICE_PROTOCOL: Mutex<Option<(String, std::time::Instant, bool)>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+async fn legacy_server(core: &Core, origin: &str) -> bool {
+  if let Some((root, at, legacy)) = DEVICE_PROTOCOL.lock().unwrap().as_ref() {
+    if root == origin && at.elapsed() < Duration::from_secs(600) { return *legacy; }
+  }
+  server_config(core, origin).await.as_ref().is_some_and(legacy_devices)
+}
+
 async fn request_at(
   core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,timeout:Duration,
   stamp:Option<&ProfileAuthStamp>,
@@ -734,6 +770,22 @@ async fn request_at(
   crate::offline::guard().map_err(CallError::Other)?;
   if stamp.is_some_and(|s|!s.current(db)) {return Err(CallError::Other("Сессия сменилась — повтори".into()))}
   let origin=stamp.map(|s|s.namespace.clone()).unwrap_or_else(||base(db));
+  #[cfg(target_os = "macos")]
+  let body = {
+    let mut body = body;
+    if matches!(path, "auth/register" | "auth/login" | "auth/link" | "auth/telegram/start" | "me/device") {
+      if let Some(dev) = body.as_mut().and_then(|b| b.get_mut("device")) {
+        if dev["platform"] == "macos" && legacy_server(core, &origin).await {
+          dev["platform"] = json!("windows");
+        }
+        crate::offline::guard().map_err(CallError::Other)?;
+        if origin != base(db) || stamp.is_some_and(|s| !s.current(db)) {
+          return Err(CallError::Other("Сессия сменилась — повтори".into()));
+        }
+      }
+    }
+    body
+  };
   let url=format!("{}/{}",origin,path.trim_start_matches('/'));
   let mut req = core.sonar().request(method, &url).timeout(timeout);
   let mut sent = None;
@@ -952,7 +1004,12 @@ async fn server_config(core: &Core, root: &str) -> Option<Value> {
   if !r.status().is_success() {
     return None;
   }
-  r.json().await.ok()
+  let config: Value = r.json().await.ok()?;
+  #[cfg(target_os = "macos")]
+  if config.is_object() {
+    *DEVICE_PROTOCOL.lock().unwrap() = Some((root.into(), std::time::Instant::now(), legacy_devices(&config)));
+  }
+  Some(config)
 }
 
 /// ID приложения Discord из конфига: только цифры (снежинка Discord), иначе не трогаем вшитый.
@@ -1149,7 +1206,7 @@ pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db:
   }
 }
 
-/// Путь истории обновлений Windows (`GET /updates/windows/history`, API.md §8): значения проверены — в запрос уходит
+/// Путь истории обновлений текущей платформы (`GET /updates/{platform}/history`, API.md §8): значения проверены — в запрос уходит
 /// только версия, канал и двухбуквенный язык. `None` — что-то не так.
 pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<String> {
   let since_ok = since.is_empty() || (since.len() <= 32 && since.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
@@ -1157,7 +1214,7 @@ pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<Str
   if !since_ok || !lang_ok || !matches!(channel, "release" | "beta" | "stable") {
     return None;
   }
-  Some(format!("updates/windows/history?since={since}&channel={channel}&lang={lang}&steps=1"))
+  Some(format!("updates/{}/history?since={since}&channel={channel}&lang={lang}&steps=1", crate::desktop::PLATFORM))
 }
 
 /// История изменений для «Что нового» с нашего сервера (без входа — релиз; с входом бета отдаётся своим логинам).
@@ -1374,6 +1431,51 @@ pub async fn account_link_decide(core: State<'_, std::sync::Arc<Core>>, db: Stat
 mod tests {
   use super::*;
 
+  // Два адреса подряд проверяют и разделение кеша по серверу.
+  #[cfg(target_os = "macos")]
+  #[tokio::test]
+  async fn mac_device_contract_sends_one_request_to_old_and_new_servers() {
+    use axum::{Router, routing::{get, post}};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let core = Core::new_empty_for_tests();
+    let db = Mutex::new(Store::memory().unwrap());
+    let dev = device(&db);
+    assert_eq!(dev["platform"], "macos");
+    assert!(dev["os"].as_str().unwrap().starts_with("macOS "));
+    for (config, expected) in [
+      (r#"{"room_blend_version":1}"#, "windows"),
+      (r#"{"device_platforms":["windows","macos"]}"#, "macos"),
+    ] {
+      let count = Arc::new(AtomicUsize::new(0));
+      let sent = count.clone();
+      let api = Router::new()
+        .route("/config", get(move || async move { config }))
+        .route("/auth/link", post(move |body: String| async move {
+          sent.fetch_add(1, Ordering::SeqCst);
+          body
+        }));
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let root = format!("http://{}", listener.local_addr().unwrap());
+      db.lock().unwrap().set_setting("sync.server", &json!(root)).unwrap();
+      let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+      let result = call(&core, &db, reqwest::Method::POST, "auth/link", Some(json!({"device": dev})), false).await.unwrap();
+      server.abort();
+      assert_eq!(result["device"]["platform"], expected);
+      assert_eq!(result["device"]["id"], dev["id"]);
+      assert_eq!(result["device"]["os"], dev["os"]);
+      assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+  }
+
+  #[test]
+  fn device_contract_negotiates_old_and_new_servers() {
+    assert!(legacy_devices(&json!({"room_blend_version":1})));
+    assert!(legacy_devices(&json!({"device_platforms":["windows","ios","android"]})));
+    assert!(!legacy_devices(&json!({"device_platforms":["windows","macos"]})));
+    assert!(!legacy_devices(&json!({"device_platforms":true})));
+    assert!(!legacy_devices(&Value::Null));
+  }
+
   #[test]
   fn eq_ids_are_short_lower_hex() {
     assert!(valid_eq_id("0123456789ab"));
@@ -1384,8 +1486,9 @@ mod tests {
 
   #[test]
   fn update_history_path_takes_only_known_values() {
-    assert_eq!(update_history_path("0.3.12", "release", "ru").as_deref(), Some("updates/windows/history?since=0.3.12&channel=release&lang=ru&steps=1"));
-    assert_eq!(update_history_path("", "beta", "en").as_deref(), Some("updates/windows/history?since=&channel=beta&lang=en&steps=1"));
+    let platform = if cfg!(target_os = "macos") { "macos" } else { "windows" };
+    assert_eq!(update_history_path("0.3.12", "release", "ru"), Some(format!("updates/{platform}/history?since=0.3.12&channel=release&lang=ru&steps=1")));
+    assert_eq!(update_history_path("", "beta", "en"), Some(format!("updates/{platform}/history?since=&channel=beta&lang=en&steps=1")));
     assert!(update_history_path("0.3.12-beta.1", "stable", "uk").is_some());
     assert_eq!(update_history_path("0.3.12&x=1", "release", "ru"), None);
     assert_eq!(update_history_path("0.3.12", "release/../me", "ru"), None);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCutShort, isShortStream } from './truncated'
+import { isCutShort, isShortStream, playbackDuration } from './truncated'
 
 describe('isCutShort', () => {
   it('отрывок 30 с у трека на 4 минуты — обрезан', () => {
@@ -55,4 +55,14 @@ describe('isShortStream', () => {
     expect(isShortStream(240_000, Infinity)).toBe(false)
     expect(isShortStream(240_000, 0)).toBe(false)
   })
+})
+
+it('уточняет оценку WebKit по индексу только после метаданных локального файла', () => {
+  expect(playbackDuration(36520, 24000)).toBe(24000)
+  expect(playbackDuration(26306, 25000)).toBe(25000)
+  expect(playbackDuration(21084, 21000)).toBe(21084)
+  expect(playbackDuration(30000)).toBe(30000)
+  expect(playbackDuration(12000, 0)).toBe(12000)
+  expect(playbackDuration(NaN, 24000)).toBe(0)
+  expect(playbackDuration(Infinity, 24000)).toBe(0)
 })

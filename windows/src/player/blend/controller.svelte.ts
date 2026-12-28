@@ -3,6 +3,7 @@
 // Плеер знает о нём только через `BlendHost`, поэтому всё ядро гоняется в тестах на поддельных деках.
 
 import type { TrackSound } from '../../lib/api'
+import { scheduleBlendTick } from './tick'
 import { GLIDE_MS, glideRate } from '../rate-glide'
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
@@ -27,6 +28,8 @@ export interface MediaLike {
 }
 
 export interface BlendDeck {
+  /** Секунды между запуском файла и появлением звука в графе. */
+  startDelay?: number
   el: MediaLike
   chain: ChainLike
 }
@@ -63,6 +66,7 @@ export interface BlendVocalSnapshot {
 export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   /** Время аудиоконтекста, с. */
   now(): number
+  readonly backgroundClock?: AudioContext | null
   nyquist: number
   settings(): BlendSettings
   feedback?(a: BlendAnalysis, b: BlendAnalysis): Promise<PairBinding | undefined>
@@ -222,6 +226,7 @@ interface Live<T, D> {
   bStart: StartAttempt | null
   bStartedAt: number
   bClock: number
+  bOrigin?: { time: number; offset: number; rate: number }
   bAdvancedAt: number
   seekCooldownUntil: number
   promoted: boolean
@@ -261,7 +266,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Топ планировщика для диагностики текущей пары. */
   private options: TransitionPlan[] = []
   private token = 0
-  private timer: ReturnType<typeof setTimeout> | null = null
+  private cancelTick: (() => void) | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
   private pending = new Set<{ run: () => void; timer: ReturnType<typeof setTimeout> }>()
 
@@ -606,16 +611,16 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private loop() {
     this.stopTimer()
-    this.timer = setTimeout(() => {
-      this.timer = null
+    this.cancelTick = scheduleBlendTick(() => {
+      this.cancelTick = null
       this.tick()
       if (this.live && !this.live.paused) this.loop()
-    }, TICK_MS)
+    }, TICK_MS, this.host.backgroundClock)
   }
 
   private stopTimer() {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+    this.cancelTick?.()
+    this.cancelTick = null
   }
 
   private tick() {
@@ -628,7 +633,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!deckB) return
     let join = false
     if (!live.promoted) {
-      if (!live.bPlaying && !live.bStart && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(p, live, deckB)
+      if (!live.bPlaying && !live.bStart) {
+        const delay = deckB.startDelay ?? 0
+        if ((p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC + delay) {
+          this.startB(p, live, deckB, delay, secPerBar)
+        }
+      }
       const attempt = live.bStart
       const recovering = live.bPlaying
       if (attempt) {
@@ -700,9 +710,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       delete watch[key]
       return
     }
-    if (!w || Math.abs(el.currentTime - w.ct) > STALL_EPS_SEC) {
+    const ct = key === 'B' ? this.positionB(live, el, now) : el.currentTime
+    if (!w || Math.abs(ct - w.ct) > STALL_EPS_SEC) {
       if (w?.reported) this.stall(live, key, el, (now - w.since) * 1000, false)
-      watch[key] = { ct: el.currentTime, since: now, reported: false }
+      watch[key] = { ct, since: now, reported: false }
       return
     }
     const ms = (now - w.since) * 1000
@@ -752,8 +763,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   }
 
   /** B стартует чуть раньше своего такта, сразу с позиции под текущий такт; до начала файла — ждём тик. */
-  private startB(p: Pair<T, D>, live: Live<T, D>, deck: D) {
-    const atMs = expectedB(p.plan, p.anB, live.bar)
+  private startB(p: Pair<T, D>, live: Live<T, D>, deck: D, delay: number, secPerBar: number) {
+    const atMs = expectedB(p.plan, p.anB, live.bar + delay / secPerBar)
     if (atMs >= 0) {
       this.host.firstPlay?.(deck)
       this.requestPlay(p, live, deck, atMs / 1000)
@@ -762,6 +773,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private armStart(p: Pair<T, D>, live: Live<T, D>): StartAttempt {
     this.clearStart(live)
+    live.bOrigin = undefined
     live.bAdvancedAt = -Infinity
     const attempt: StartAttempt = {
       timer: setTimeout(() => {
@@ -781,7 +793,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const current = () => this.live === live && live.bStart === attempt
     const reject = () => { if (current()) this.failStart(p, live, 'ошибка_старта_B') }
     try {
-      if (atSec !== undefined) deck.el.currentTime = atSec
+      if (atSec !== undefined) {
+        deck.el.currentTime = atSec
+        if (deck.startDelay) live.bOrigin = { time: attempt.began + deck.startDelay, offset: atSec, rate: deck.el.playbackRate }
+      }
       void deck.el.play().then(() => { if (current()) attempt.playResolved = true }, reject)
     } catch {
       reject()
@@ -792,12 +807,22 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return !el.paused && !el.seeking && el.readyState >= HAVE_CURRENT_DATA && Number.isFinite(el.currentTime)
   }
 
+  /** В начале прямого файла WebKit может показать накопленный буфер раньше звука.
+   * Ограничиваем этот скачок часами графа. Никогда не продвигаемся дальше самого файла. */
+  private positionB(live: Live<T, D>, el: MediaLike, now: number): number {
+    const origin = live.bOrigin
+    if (!origin || now - origin.time >= 0.6) return el.currentTime
+    const rendered = origin.offset + Math.max(0, now - origin.time) * origin.rate
+    return Math.min(rendered, el.currentTime)
+  }
+
   /** Fresh for this seek/play generation, including when a manual or natural next occurs between ticks. */
   private advancing(live: Live<T, D>, deck: D, now: number): boolean {
     const el = deck.el
-    if (!this.mediaReady(el) || el.currentTime < live.bClock - STALL_EPS_SEC) return false
-    if (el.currentTime - live.bClock > STALL_EPS_SEC) {
-      live.bClock = el.currentTime
+    const ct = this.positionB(live, el, now)
+    if (!this.mediaReady(el) || ct < live.bClock - STALL_EPS_SEC) return false
+    if (ct - live.bClock > STALL_EPS_SEC) {
+      live.bClock = ct
       live.bAdvancedAt = now
     }
     return (now - live.bAdvancedAt) * 1000 < STALL_MS
@@ -823,9 +848,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       start.previous = el.currentTime
       return false
     }
-    if (el.currentTime - prev <= STALL_EPS_SEC) return false
+    if (el.currentTime - prev <= STALL_EPS_SEC || (live.bOrigin && now < live.bOrigin.time)) return false
     this.clearStart(live)
-    live.bClock = el.currentTime
+    live.bClock = this.positionB(live, el, now)
     live.bAdvancedAt = now
     if (!live.bPlaying) {
       live.bPlaying = true
@@ -871,7 +896,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       return false
     }
     const wantMs = expectedB(p.plan, p.anB, live.bar)
-    const errMs = (deck.el.currentTime * 1000 - wantMs) / (deck.el.playbackRate || 1)
+    const errMs = (this.positionB(live, deck.el, now) * 1000 - wantMs) / (deck.el.playbackRate || 1)
     this.phaseErrMs = errMs
     // Фазовая поправка нужна в миксе, а не для сольного B. У края перекрытия её вклад плавно исчезает.
     const remain = Math.max(0, p.curves.promoteBar - live.bar) * secPerBar
@@ -968,7 +993,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.host.hold(false)
     live.settleFrom = t
     live.paused = false
-    if (!this.timer) this.loop()
+    if (!this.cancelTick) this.loop()
   }
 
   /** Сдвиг тона B уходит в 0 плавно за 8 тактов (§6.3). */

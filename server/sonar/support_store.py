@@ -28,7 +28,7 @@ from .db import now_ms, tx
 
 KINDS = ("support", "bug", "idea")
 TOPICS = ("error", "payment", "account", "question")
-PLATFORMS = ("windows", "ios", "android", "web")
+PLATFORMS = ("windows", "ios", "android", "web", "macos")
 TEXT_MAX = 4000
 PREVIEW_MAX = 120
 MAX_FILES = 5

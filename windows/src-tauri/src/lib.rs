@@ -7,6 +7,7 @@ mod autostart;
 mod background;
 mod blend;
 mod build_info;
+mod desktop;
 mod commands;
 mod actions;
 mod crashlog;
@@ -19,6 +20,8 @@ mod live;
 mod login;
 mod local;
 mod lyrics;
+#[cfg(target_os = "macos")]
+mod macos;
 mod media;
 mod calls;
 #[cfg(test)]
@@ -90,7 +93,7 @@ pub fn run() {
     .plugin(
       tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {
-          let selected = release.download_url("windows-x86_64").is_ok_and(|url| {
+          let selected = release.download_url(desktop::CURRENT.target).is_ok_and(|url| {
             url.scheme() == "https" && url.host_str() == Some("try-sonar.ru")
               && url.query_pairs().any(|(k, v)| k == "sonar_selected" && v == "1")
           });
@@ -129,6 +132,15 @@ pub fn run() {
       // Локальная база: %APPDATA%/com.folzy.sonar/sonar.db
       let dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
+      #[cfg(target_os = "macos")]
+      {
+        // Потеря дополнительного хранилища входа не должна мешать запуску самой библиотеки.
+        let profiles = macos::login::Profiles::open(&dir).unwrap_or_else(|e| {
+          log::warn!("WKWebsiteDataStore: {e}");
+          macos::login::Profiles::default()
+        });
+        app.manage(profiles);
+      }
       let db = account::startup_library(store::Store::open(&dir.join("sonar.db"))?)?;
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));
@@ -178,12 +190,18 @@ pub fn run() {
       }
       // «Тише во время звонков»: следим, занят ли микрофон другим приложением
       calls::start(app.handle().clone());
+      #[cfg(target_os = "macos")]
+      macos::audio::watch(app.handle());
       // автозапуск: метка установщика → настройка, реестр → по настройке (один раз за запуск)
       let autostart_setting = db.setting(autostart::SETTING).ok().flatten().and_then(|v| v.as_bool());
       if let Some(on) = autostart::reconcile(autostart_setting) {
         let _ = db.set_setting(autostart::SETTING, &serde_json::json!(on));
       }
-      if std::env::args().any(|a| a == autostart::ARG) {
+      #[cfg(target_os = "macos")]
+      let system_login = macos::system::login_launch();
+      #[cfg(not(target_os = "macos"))]
+      let system_login = false;
+      if std::env::args().any(|a| a == autostart::ARG) || system_login {
         tray::START_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = app.get_webview_window("main") {
           let _ = w.hide();
@@ -270,6 +288,20 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_outputs,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_call_active,
+      #[cfg(target_os = "macos")]
+      macos::menu::mac_notification_preference,
+      #[cfg(target_os = "macos")]
+      macos::menu::mac_notify,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_open_output,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_close_output,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_output_pcm,
       track_links::take_shared_link,
       settings_profile::take_settings_profile,
       settings_profile::apply_settings_profile,
@@ -548,6 +580,20 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(|_app, event| {
+      // Крестик может скрыть окно. Щелчок по значку в Dock должен вернуть его.
+      #[cfg(target_os = "macos")]
+      if matches!(event, tauri::RunEvent::Reopen { .. }) {
+        tray::show_main(_app);
+      }
+      #[cfg(target_os = "macos")]
+      if let tauri::RunEvent::Opened { urls } = &event {
+        let links = urls.iter().filter(|u| u.scheme() == "sonar").map(|u| u.as_str().to_owned()).collect::<Vec<_>>();
+        if !links.is_empty() {
+          settings_profile::offer(_app, links.iter().cloned());
+          track_links::offer(_app, links.into_iter());
+          tray::show_main(_app);
+        }
+      }
       // обычный выход приложения — штатное завершение наблюдения запуска (API.md §5ж)
       if matches!(event, tauri::RunEvent::Exit) {
         launch_marker::record_clean();

@@ -52,16 +52,18 @@ describe('Большая медиатека', () => {
     expect(answer).toBeUndefined()
     expect(yields).toBe(1)
   })
-  it('сохраняет сортировку, неодинаковые дубли, лимит и последнюю точную запись', async () => {
+  // Время каждого запроса измеряется отдельно. На Intel все 13 сравнений вместе
+  // могли выйти за предел одного теста, хотя поиск по каждому из них завершался.
+  describe('сохраняет сортировку, неодинаковые дубли, лимит и последнюю точную запись', () => {
     const source = ['Аврора','Аврора!','Авроар','А','…а…','A','!Ё','ё','Ёж','12','Avrora','Север','Ветер','Море','']
     const data = Array.from({length: 11071}, (_, i) =>
       tr('sc:' + (i % 39), source[i%source.length], source[i%7], source[i%11]))
     data.push(tr('sc:11111','Северный ветер'))
-    for (const q of ['Северный ветер','авроар','!','а','ё','е','A','12','Avrora','fdhjhf','ветер','се','море']) {
+    it.each(['Северный ветер','авроар','!','а','ё','е','A','12','Avrora','fdhjhf','ветер','се','море'])('«%s»', async q => {
       const expected = uniqueByRef(orderMatches(data,q,trackFields,true)).slice(0,17)
       expect(searchOffline(data,q,17)).toEqual(expected)
       expect(await searchOfflineAsync(data,q,17,()=>true,async()=>{})).toEqual(expected)
-    }
+    })
   })
   it('одна буква учитывает знаки, ё и точный порядок', () => {
     const data = [tr('1','Ёж'),tr('2','Фонарь','ё'),tr('3','…Е!'),tr('4','🕯е'),tr('5','Это','Тьма')]

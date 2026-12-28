@@ -124,12 +124,13 @@ impl SoundCloud<'_> {
   /// Популярные треки пользователя (сырой JSON треков).
   /// Все треки пользователя (до `max`), постранично по `next_href`.
   pub async fn user_tracks(&self, id: &str, max: usize) -> Result<Vec<Value>> {
+    let mut pages = super::PageCursors::default();
     let mut out: Vec<Value> = Vec::new();
     let mut v = self.get(&format!("{API}/users/{id}/tracks"), &[("limit", "200"), ("linked_partitioning", "true")]).await?;
     loop {
       out.extend(v["collection"].as_array().cloned().unwrap_or_default());
-      let Some(next) = v["next_href"].as_str().filter(|_| out.len() < max).map(str::to_owned) else { break };
-      v = self.get(&next, &[]).await?;
+      let Some(next) = v["next_href"].as_str().filter(|url| out.len() < max && pages.follow(url)) else { break };
+      v = self.get(next, &[]).await?;
     }
     out.truncate(max);
     Ok(out)
@@ -137,13 +138,14 @@ impl SoundCloud<'_> {
 
   /// На кого подписан пользователь (до `max`), постранично — связи карты исполнителей.
   pub async fn followings(&self, id: &str, max: usize) -> Result<Vec<Artist>> {
+    let mut pages = super::PageCursors::default();
     let mut out: Vec<Artist> = Vec::new();
     let mut v =
       self.get(&format!("{API}/users/{id}/followings"), &[("limit", "200"), ("linked_partitioning", "true")]).await?;
     loop {
       out.extend(v["collection"].as_array().into_iter().flatten().filter_map(artist_from_json));
-      let Some(next) = v["next_href"].as_str().filter(|_| out.len() < max).map(str::to_owned) else { break };
-      v = self.get(&next, &[]).await?;
+      let Some(next) = v["next_href"].as_str().filter(|url| out.len() < max && pages.follow(url)) else { break };
+      v = self.get(next, &[]).await?;
     }
     out.truncate(max);
     Ok(out)
@@ -198,6 +200,7 @@ impl SoundCloud<'_> {
 
   /// Лайки пользователя в SoundCloud (до `max` треков, новые первыми).
   pub async fn user_likes(&self, id: &str, max: usize) -> Result<Vec<Value>> {
+    let mut pages = super::PageCursors::default();
     let mut out = Vec::new();
     let mut url = format!("{API}/users/{id}/track_likes?limit=200&linked_partitioning=1");
     loop {
@@ -208,7 +211,7 @@ impl SoundCloud<'_> {
         }
       }
       match page["next_href"].as_str() {
-        Some(next) if out.len() < max => url = next.to_owned(),
+        Some(next) if out.len() < max && pages.follow(next) => url = next.to_owned(),
         _ => break,
       }
     }

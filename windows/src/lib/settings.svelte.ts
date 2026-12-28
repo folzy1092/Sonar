@@ -4,13 +4,15 @@ import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
 import { api } from './api'
+import { defaultWindowButtons } from './window-buttons'
 import { migrateSettings } from './settings-migrate'
 import { WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
 import { preferredLanguages, systemLang, type Lang } from './system-lang'
 import type { CoverStrength, Surface, Tint } from '../theme/palette'
 import type { ServiceId, ServiceKey } from './services'
 import type { NickEffect, NickFont, ProfileColor, ProfileLayout, ProfileLink, ShowcaseItem } from './profile-look'
-import type { AppIconId } from './app-icons'
+import { isMac } from './desktop-platform'
+import { isAppIcon, type AppIconId } from './app-icons'
 import type { AnimLike, AnimNav, AnimTrack, CustomStyle, IconStroke, LoadingLook, ProgressLook, TitleStyle } from '../theme/style'
 import type { ArtistPrefs } from './artist-prefs-core'
 import type { PinItem } from '../app/rail-pins'
@@ -122,7 +124,7 @@ export const DEFAULTS = {
   /** Масштаб, когда окно развёрнуто; `0` — «Авто», как в окне. */
   'appearance.scale_fullscreen': 0 as number,
   /** Кнопки окна: `auto` — как в системе (на Windows — Windows), `windows` — значки, `macos` — три кружка. */
-  'appearance.window_buttons': 'windows' as 'auto' | 'windows' | 'macos',
+  'appearance.window_buttons': defaultWindowButtons() as 'auto' | 'windows' | 'macos',
   /** Значок сервиса рядом с длительностью трека в списках («Показывать площадки»). */
   'appearance.show_sources': false,
   /** Шрифт интерфейса; по умолчанию — как в стиле Sonar (theme/style.ts). */
@@ -310,20 +312,20 @@ export const DEFAULTS = {
    *  в сохранённой карте (новые действия) — берётся отсюда. Всё, что может работать по всей системе, — с
    *  Ctrl+Alt: голый Ctrl+O / Ctrl+T перехватил бы «Открыть» и «Новую вкладку» во всех программах. */
   'hotkeys.map': {
-    toggle: 'Ctrl+Alt+Space',
+    toggle: isMac ? 'Ctrl+Alt+KeyP' : 'Ctrl+Alt+Space',
     next: 'Ctrl+Alt+ArrowRight',
     prev: 'Ctrl+Alt+ArrowLeft',
     seek_back: '',
     seek_fwd: '',
     volume_up: 'Ctrl+Alt+ArrowUp',
     volume_down: 'Ctrl+Alt+ArrowDown',
-    mute: 'Ctrl+Alt+KeyM',
+    mute: isMac ? 'Ctrl+Alt+KeyU' : 'Ctrl+Alt+KeyM',
     shuffle: '',
     repeat: '',
     like: 'Ctrl+Alt+KeyL',
     search: 'Slash',
     lyrics: 'Ctrl+KeyL',
-    queue: 'Ctrl+KeyQ',
+    queue: isMac ? 'Ctrl+KeyJ' : 'Ctrl+KeyQ',
     settings: 'Ctrl+Comma',
     wave: '',
     overlay: 'Ctrl+Alt+KeyO',
@@ -496,7 +498,7 @@ class Settings {
   normalValue(key: string): unknown {
     // Removed choices must not remain hidden, unchangeable customizations on Windows.
     // Keep storage/wire compatibility with legacy profiles, but the effective value is fixed.
-    if (key === 'appearance.app_icon') return 'puff'
+    if (key === 'appearance.app_icon') return isMac && isAppIcon(this.values[key]) ? this.values[key] : 'puff'
     if (key === 'appearance.font_weight') return 'auto'
     const value = this.values[key]
     return value == null && Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key as SettingKey] : value

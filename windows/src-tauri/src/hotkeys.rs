@@ -107,11 +107,32 @@ pub fn parse(accel: &str) -> Option<Shortcut> {
   let norm: Vec<String> = parts
     .iter()
     .map(|p| match p.to_ascii_lowercase().as_str() {
+      #[cfg(target_os = "macos")]
+      "ctrl" | "control" => "Super".to_owned(),
+      #[cfg(target_os = "macos")]
+      "win" | "meta" => "Control".to_owned(),
+      #[cfg(not(target_os = "macos"))]
       "win" | "meta" => "Super".to_owned(),
       _ => (*p).to_owned(),
     })
     .collect();
   norm.join("+").parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn available(sc: &Shortcut) -> bool {
+  use std::ffi::{CString, c_char};
+  use tauri_plugin_global_shortcut::Modifiers;
+  unsafe extern "C" {
+    fn sonar_shortcut_available(code: *const c_char, command: bool, control: bool, option: bool, shift: bool) -> bool;
+  }
+  let Ok(code) = CString::new(sc.key.to_string()) else { return false };
+  unsafe {
+    sonar_shortcut_available(
+      code.as_ptr(), sc.mods.contains(Modifiers::SUPER), sc.mods.contains(Modifiers::CONTROL),
+      sc.mods.contains(Modifiers::ALT), sc.mods.contains(Modifiers::SHIFT),
+    )
+  }
 }
 
 /// Перерегистрировать все сочетания. Вернёт действия, чьё сочетание не встало (неверное или
@@ -120,8 +141,9 @@ pub fn parse(accel: &str) -> Option<Shortcut> {
 pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String> {
   let gs = app.global_shortcut();
   let _ = gs.unregister_all();
-  let mut bound = BOUND.lock().unwrap();
-  bound.clear();
+  // Регистрация может ожидать главный поток. Не держим его блокировку обработчика.
+  BOUND.lock().unwrap().clear();
+  let mut bound = Vec::new();
   let mut failed = Vec::new();
   for action in ACTIONS {
     let Some(accel) = keys.get(*action).filter(|s| !s.is_empty()) else { continue };
@@ -134,6 +156,11 @@ pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String>
       failed.push((*action).to_owned());
       continue;
     }
+    #[cfg(target_os = "macos")]
+    if !available(&sc) {
+      failed.push((*action).to_owned());
+      continue;
+    }
     match gs.register(sc) {
       Ok(()) => bound.push((sc.id(), (*action).to_owned())),
       Err(e) => {
@@ -142,12 +169,21 @@ pub fn set_hotkeys(app: AppHandle, keys: HashMap<String, String>) -> Vec<String>
       }
     }
   }
+  *BOUND.lock().unwrap() = bound;
   failed
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  #[cfg(target_os = "macos")]
+  fn maps_logical_shortcuts_to_the_same_keys_as_the_webview() {
+    assert_eq!(parse("Ctrl+Alt+KeyL"), "Super+Alt+KeyL".parse().ok());
+    assert_eq!(parse("Win+KeyL"), "Control+KeyL".parse().ok());
+    assert_ne!(parse("Win+KeyL"), parse("Ctrl+KeyL"));
+  }
 
   #[test]
   fn parses_codes_and_needs_modifier() {

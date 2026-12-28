@@ -135,6 +135,20 @@ describe('бета и ожидающие записи', () => {
 })
 
 describe('история версий из релизов', () => {
+  it('на Mac показывает общие записи и macos, не подмешивает сборки Windows', () => {
+    const log = parseChangelog([
+      { version: '1.2.1', platform: 'windows', changes: ['Windows'] },
+      { version: '1.2.0', platform: 'macos', changes: ['Mac'] },
+      { version: '1.1.1', changes: ['Оба клиента'] },
+    ], 'macos')
+    const merged = mergeReleases(log, [
+      { tag_name: 'windows-v1.2.3+7', body: '- Задачи Windows' },
+      { tag_name: 'macos-v1.2.2+4', body: '- Меню в Dock' },
+    ], 'macos')
+    expect(merged.map((entry) => entry.version)).toEqual(['1.2.2', '1.2.0', '1.1.1'])
+    expect(parseServerHistory({ items: [{ version: '1.2.2+4', notes: '- Меню в Dock' }] }, 'macos')?.[0].platform).toBe('macos')
+  })
+
   it('добавляет авто-патчи, changelog главнее, служебный релиз мимо', () => {
     const log = parseChangelog([{ version: '0.1.1', title: 'Плавнее', changes: ['a'] }])
     const all = mergeReleases(log, [

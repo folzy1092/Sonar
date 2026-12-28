@@ -1,12 +1,13 @@
 // Чистая логика автообновления (ROADMAP W6): сравнение версий Г.О.Ф, разбор `updates/changelog.json`
 // и заметок релиза. Без Tauri — покрыто тестами. Подписи — на языке интерфейса (lib/i18n.svelte.ts).
+import { currentDesktop } from './desktop-platform'
 import { t } from './i18n.svelte'
 
 /** Запись `updates/changelog.json`. `platform` нет — запись общая для всех клиентов. */
 export interface ChangelogEntry {
   version: string
   date: string
-  platform?: 'windows' | 'ios'
+  platform?: 'windows' | 'macos' | 'ios' | 'android'
   title?: string
   changes: string[]
   /** Те же пункты по разделам, если источник их различает (`new` / `fixed` в changelog.json, тип коммита у авто-патча). */
@@ -48,15 +49,15 @@ export function pendingEntries(log: ChangelogEntry[], current: string, target: s
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string' && !!c.trim()) : [])
 
-/** Записи для Windows (и общие), новые сверху, без мусора. Кроме плоского `changes` читает `new` и `fixed` —
+/** Записи для текущей платформы и общие, новые сверху, без мусора. Кроме плоского `changes` читает `new` и `fixed` —
  *  как у iPhone (UpdateManifest.swift): такие пункты попадают в «Добавлено» и «Исправлено», а не в «Изменено». */
-export function parseChangelog(raw: unknown): ChangelogEntry[] {
+export function parseChangelog(raw: unknown, platform = currentDesktop): ChangelogEntry[] {
   if (!Array.isArray(raw)) return []
   const list: ChangelogEntry[] = []
   for (const r of raw) {
     if (!r || typeof r !== 'object') continue
     const e = r as ChangelogEntry & { new?: unknown; fixed?: unknown; removed?: unknown }
-    if (typeof e.version !== 'string' || (e.platform && e.platform !== 'windows')) continue
+    if (typeof e.version !== 'string' || (e.platform && e.platform !== platform)) continue
     const added = strings(e.new)
     const fixed = strings(e.fixed)
     const removed = strings(e.removed)
@@ -83,10 +84,10 @@ export function parseChangelog(raw: unknown): ChangelogEntry[] {
   return list.sort((a, b) => compareVersions(b.version, a.version))
 }
 
-/** Ответ сервера `GET /api/updates/windows/history` (API.md §8) → записи истории, новые сверху. `sections` сервера
+/** Ответ сервера `GET /api/updates/{platform}/history` (API.md §8) → записи истории, новые сверху. `sections` сервера
  *  (`added` / `changed` / `fixed` / `removed`) идут в разделы как есть; нет их (список коммитов CI) — раздел по типу коммита из `notes`,
  *  как у релизов GitHub. Ответ не тот или записей нет — `null`: вызывающий идёт к запасному источнику. */
-export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
+export function parseServerHistory(raw: unknown, platform = currentDesktop): ChangelogEntry[] | null {
   const items = raw && typeof raw === 'object' ? (raw as { items?: unknown }).items : null
   if (!Array.isArray(items)) return null
   const list: ChangelogEntry[] = []
@@ -105,7 +106,7 @@ export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
     list.push({
       version: e.version,
       date: ms === null ? '' : new Date(ms).toISOString().slice(0, 10),
-      platform: 'windows',
+      platform,
       changes: sections.flatMap((s) => s.items),
       sections,
     })
@@ -226,14 +227,16 @@ export interface GhRelease {
   prerelease?: boolean
 }
 
-/** История версий: записи `changelog.json` (с названиями) + каждый выпущенный релиз `windows-v*`
+/** История версий: записи `changelog.json` (с названиями) + каждый выпущенный релиз настольного клиента
  *  (авто-патчи с CI в changelog не попадают — их пункты берутся из заметок релиза). Новые сверху. */
-export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): ChangelogEntry[] {
+export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[], platform = currentDesktop): ChangelogEntry[] {
   const have = new Set(log.map((e) => e.version))
   const extra: ChangelogEntry[] = []
   for (const r of releases) {
     // тег CI — `windows-v0.5.363`; старые — `windows-v0.5.0+12`: у них номер сборки отбрасывается, сборки одной версии — одна запись
-    const m = /^windows-v(\d+\.\d+\.\d+[\w.-]*)(?:\+\d+)?$/.exec(r.tag_name ?? '')
+    const prefix = platform + '-v'
+    if (!r.tag_name?.startsWith(prefix)) continue
+    const m = /^(\d+\.\d+\.\d+[\w.-]*)(?:\+\d+)?$/.exec(r.tag_name.slice(prefix.length))
     if (!m || r.draft || have.has(m[1])) continue
     have.add(m[1])
     // авто-патч: заметки — сообщения коммитов; служебные (объявления сборок, доки) — мимо
@@ -241,7 +244,7 @@ export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): Cha
     extra.push({
       version: m[1],
       date: (r.published_at ?? '').slice(0, 10),
-      platform: 'windows',
+      platform,
       changes: items.map((i) => i.text),
       sections: CHANGE_KINDS.map((kind) => ({ name: kind, items: items.filter((i) => i.kind === kind).map((i) => i.text) })),
     })

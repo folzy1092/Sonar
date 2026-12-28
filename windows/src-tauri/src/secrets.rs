@@ -1,4 +1,4 @@
-//! Токены сервисов — в Диспетчере учётных данных Windows (keyring), не в базе и не в файлах.
+//! Токены сервисов — в Диспетчере учётных данных Windows или Связке ключей macOS через keyring.
 //! Запись: служба `com.folzy.sonar`, имя `soundcloud` / `yandex` / …, значение — JSON ключей.
 //!
 //! У одной записи Диспетчера предел — 2560 байт (UTF-16), а cookie YouTube Music длиннее. Большой JSON
@@ -144,17 +144,36 @@ fn read_checked(v: &impl Vault, name: &str) -> Result<Option<String>, String> {
 }
 
 fn write(v: &impl Vault, name: &str, json: &str) -> Result<()> {
-  let old = v.get(name).as_deref().and_then(parts_in).unwrap_or(0);
+  let old = v.try_get(name).map_err(anyhow::Error::msg)?.as_deref().and_then(parts_in).unwrap_or(0);
   let parts = split_utf16(json, PART_UNITS);
   let n = if parts.len() == 1 {
     v.set(name, json)?;
     0
   } else {
-    for (i, p) in parts.iter().enumerate() {
-      v.set(&part_name(name, i + 1), p)?;
+    // Старый заголовок указывает на те же имена частей. До первой записи проверяем,
+    // что их можно прочитать, и держим заменяемые значения в памяти только на время записи.
+    let previous = (1..=old.min(parts.len()))
+      .map(|i| v.try_get(&part_name(name, i)).map_err(anyhow::Error::msg))
+      .collect::<Result<Vec<_>>>()?;
+    let mut written = 0;
+    let result = (|| {
+      for (i, part) in parts.iter().enumerate() {
+        v.set(&part_name(name, i + 1), part)?;
+        written += 1;
+      }
+      v.set(name, &format!("{HEADER}{}", parts.len()))
+    })();
+    if let Err(error) = result {
+      for i in (0..written).rev() {
+        let key = part_name(name, i + 1);
+        let restored = match previous.get(i) {
+          Some(Some(value)) => v.set(&key, value),
+          _ => v.remove(&key),
+        };
+        if restored.is_err() { log::warn!("keyring: не удалось восстановить часть записи {key}"); }
+      }
+      return Err(error);
     }
-    // заголовок — последним: пока части не записаны, прежний вход остаётся целым
-    v.set(name, &format!("{HEADER}{}", parts.len()))?;
     parts.len()
   };
   for i in n + 1..=old {
@@ -230,6 +249,79 @@ mod tests {
     fn remove(&self, name: &str) -> Result<()> {
       self.inner.remove(name)
     }
+  }
+
+  /// Ошибки записи при обновлении длинной сессии не должны смешивать старые
+  /// и новые части, даже если заголовок остался от прежнего входа.
+  struct RejectWrite<'a>(&'a Memory, &'a str);
+
+  impl Vault for RejectWrite<'_> {
+    fn try_get(&self, name: &str) -> Result<Option<String>, String> { self.0.try_get(name) }
+    fn set(&self, name: &str, value: &str) -> Result<()> {
+      anyhow::ensure!(name != self.1, "хранилище занято");
+      self.0.set(name, value)
+    }
+    fn remove(&self, name: &str) -> Result<()> { self.0.remove(name) }
+  }
+
+  #[test]
+  fn failed_refresh_keeps_previous_parts_and_removes_new_ones() {
+    for rejected in ["youtube#2", "youtube#4", "youtube"] {
+      for len in [0, 50, 2900] {
+        let v = Memory::default();
+        if len > 0 { write(&v, "youtube", &"a".repeat(len)).unwrap(); }
+        let before = v.0.borrow().clone();
+        let blocked = RejectWrite(&v, rejected);
+        assert!(write(&blocked, "youtube", &"b".repeat(4800)).is_err());
+        assert!(*v.0.borrow() == before, "{rejected}, {len}");
+      }
+    }
+  }
+
+  #[test]
+  fn unreadable_previous_session_is_not_overwritten() {
+    for name in ["youtube", "youtube#2"] {
+      let v = Flaky { inner: Memory::default(), broken: vec![name] };
+      let old = cookie_json(4500);
+      write(&v.inner, "youtube", &old).unwrap();
+      assert!(write(&v, "youtube", &"x".repeat(4000)).is_err());
+      assert_eq!(read_checked(&v.inner, "youtube").unwrap(), Some(old));
+    }
+  }
+
+  /// Реальный формат записей четырёх сервисов, в том числе длинная сессия YouTube.
+  /// В хранилище нет данных машины, все четыре значения вымышленные.
+  #[test]
+  fn desktop_service_sessions_survive_reopen_and_separate_renewal() {
+    use crate::providers::{Account, soundcloud, spotify, yandex, youtube};
+    use crate::services::Stored;
+    fn encode<C: serde::Serialize>(key: &str, creds: C) -> String {
+      let account = Account { name: Some(key.to_owned()), ..Account::default() };
+      serde_json::to_string(&Stored { creds, account, reauth_required: false }).unwrap()
+    }
+    let rows = [
+      ("soundcloud", encode("soundcloud", soundcloud::Creds { client_id: "fixture".into(), oauth_token: Some("sample".into()) })),
+      ("yandex", encode("yandex", yandex::Creds { token: "fixture".into() })),
+      ("spotify", encode("spotify", spotify::Creds { sp_dc: "fixture".into() })),
+      ("youtube", encode("youtube", youtube::Creds { cookie: "fixture".repeat(1500) })),
+    ];
+    let first = Memory::default();
+    for (key, data) in &rows { write(&first, key, data).unwrap(); }
+    let reopened = Memory(RefCell::new(first.0.into_inner()));
+    for (key, data) in &rows {
+      let text = read_checked(&reopened, key).unwrap().unwrap();
+      assert_eq!(&text, data);
+      let record: Stored<serde_json::Value> = serde_json::from_str(&text).unwrap();
+      assert_eq!(record.account.name.as_deref(), Some(*key));
+      assert!(!record.reauth_required);
+      let new = data.replace("fixture", "updated");
+      write(&reopened, key, &new).unwrap();
+      assert_eq!(read_checked(&reopened, key).unwrap().unwrap(), new);
+      write(&reopened, key, data).unwrap();
+    }
+    erase(&reopened, "youtube").unwrap();
+    assert!(read_checked(&reopened, "youtube").unwrap().is_none());
+    for (key, data) in &rows[..3] { assert_eq!(&read_checked(&reopened, key).unwrap().unwrap(), data); }
   }
 
   #[test]

@@ -1,4 +1,8 @@
-// Windows application: legacy auto means Windows, unless the user explicitly chose macOS.
+/** При первом запуске используем стиль системы. Сохранённый выбор имеет приоритет. */
+export function defaultWindowButtons(platform = globalThis.navigator?.platform): 'windows' | 'macos' {
+  return platform?.startsWith('Mac') ? 'macos' : 'windows'
+}
+
 export type WindowButtons = 'auto' | 'windows' | 'macos'
 
 export function windowButtonsLook(setting: WindowButtons, _platform?: string): 'windows' | 'macos' {

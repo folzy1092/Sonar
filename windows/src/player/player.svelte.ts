@@ -4,12 +4,14 @@
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
 import { action } from '../lib/actions'
 import Hls from 'hls.js'
-import { decodedHeader, mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { decodedHeader, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { mountStream } from './mount-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, onPlaylistEdited, onSyncApplied, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
 import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
+import { applyOutputVolume, connectVolume, setCallGain } from './output-volume'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import { fallbackOverlapMs } from './blend/tail'
@@ -28,6 +30,10 @@ import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { OutputDevice } from './output-device.svelte'
+import { MacIdleAudio } from './mac-idle'
+import { MacFileClock } from './mac-file-clock'
+import { MacOutput, nativeMacAudio } from './mac-output'
+import { sleep } from './sleep.svelte'
 import { albumRow } from './continue-context'
 import { bindLegacySegment, ownList, playlistRows, PlaylistProjection, PlaylistRank, restoreOrigins, sourceOf, validOrigins, type QueueSlice, type SavedOrigin } from './playlist-queue'
 import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
@@ -57,7 +63,7 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
-import { isCutShort, streamExtent } from './truncated'
+import { isCutShort, playbackDuration, streamExtent } from './truncated'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
@@ -90,24 +96,6 @@ const OFFLINE_FADE_SEC = 1.2
 const BLEND_FALLBACK_MS = 6000
 /** Сколько сыгранных помнить для короткой памяти последних треков (кольцу нужно 2 разных, повторы съедают места). */
 const RECENT_HISTORY = 32
-
-/**
- * Поток в <audio> без старта: HLS — через hls.js, файл FLAC / MP3 — через MediaSource (держим в памяти
- * только окно вокруг позиции, `player/mse/`), остальное — прямой ссылкой.
- */
-async function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Promise<Hls | null> {
-  releaseMse(el)
-  if (s.kind === 'hls' && Hls.isSupported()) {
-    // сыгранное держим полминуты (перемотка назад рядом — без сети), а не весь трек: по умолчанию hls.js не
-    // выбрасывает из памяти ничего до конца трека
-    const hls = new Hls({ startPosition: atSec, backBufferLength: 30 })
-    hls.loadSource(s.url)
-    hls.attachMedia(el)
-    return hls
-  }
-  await mountFile(el, s.url, s.quality, atSec, settings.get('audio.mse'))
-  return null
-}
 
 /** Снимок очереди плеера (`snapshotQueue` / `restoreQueue`). */
 export interface QueueSnapshot {
@@ -216,6 +204,7 @@ class Player {
     this.loading = false
     this.loadProgress = null
     this.playing = false
+    this.playbackTimers(false)
   }
 
   /** B ещё без звука, A не успел затухнуть. Оставляем A на его реальной позиции, без нового play(). */
@@ -349,7 +338,7 @@ class Player {
     const deck = this.speedDeck
     if (!deck || deck.error || this.error || !this.streamInfo || !this.quality || !this.current) return null
     const context = this.ctx && this.chains.has(deck) && this.ctx.state !== 'closed' ? this.ctx : null
-    const sink = (context ?? deck) as { sinkId?: unknown }
+    const sink = (this.macOutput ?? context ?? deck) as { sinkId?: unknown }
     return {
       ...this.streamInfo, quality: this.quality, ref: this.current.ref, via: this.via, source: this.source,
       header: decodedHeader(deck),
@@ -364,6 +353,16 @@ class Player {
   }
 
   volume = $state(0.8)
+  private beforeMute = 0.5
+  toggleMute() {
+    if (this.volume > 0) {
+      this.beforeMute = this.volume
+      if (nativeMacAudio && !settings.hasProfileOverride('player.volume')) {
+        void api.setSetting('system.volume_before_mute', this.beforeMute).catch(() => {})
+      }
+      this.setVolume(0)
+    } else this.setVolume(this.beforeMute)
+  }
   repeat = $state<Repeat>('off')
   shuffle = $state(false)
 
@@ -516,11 +515,58 @@ class Player {
   private clock = new Clock()
   private frameSubs = new Set<(ms: number) => void>()
   private raf = 0
+  private stopSettings?: () => void
   private offMedia: (() => void) | null = null
   private offOffline: (() => void) | null = null
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
+  private macOutput?: MacOutput
+  private idleAudio?: MacIdleAudio
+  private readonly fileClock = nativeMacAudio ? new MacFileClock() : null
+
+  holdPreview(signal: AbortSignal) { this.idleAudio?.preview(signal) }
+
+  private afterWake?: () => void
+
+  get testDestination() { return this.macOutput?.input ?? this.ctx?.destination }
+
+  // Во сне не теряем позицию. Команда пользователя, смена выхода или аккаунта,
+  // истёкший таймер и запрет воспроизведения отменяют только отложенный запуск.
+  private async powerChanged(kind: 'sleep' | 'wake' | 'devices') {
+    if (kind === 'devices') return
+    if (kind === 'sleep') {
+      this.snap.schedule()
+      // При скрытии окна WebKit может отложить события play и pause до пробуждения.
+      // Свойство paused на самом элементе меняется сразу, флаг интерфейса отстаёт.
+      if (!this.audio || this.audio.paused || this.sharedSessionProtected) return
+      const deck = this.audio, token = this.loadToken, owner = account.sessionGeneration
+      const revision = this.output.revision, intent = this.intentGeneration
+      this.pause()
+      const generation = this.pauseGeneration
+      this.afterWake = () => {
+        if (this.audio !== deck || this.loadToken !== token || account.sessionGeneration !== owner ||
+            this.output.revision !== revision || this.intentGeneration !== intent || this.pauseGeneration !== generation ||
+            !deck.paused || this.inCall || this.sharedSessionProtected || this.output.issue === 'lost' ||
+            (sleep.endsAt !== null && Date.now() >= sleep.endsAt)) return
+        void this.play(false)
+      }
+    } else {
+      const pending = this.afterWake
+      this.afterWake = undefined
+      await this.output.refresh()
+      if (this.audio && !this.audio.paused) this.resumeContext()
+      else pending?.()
+    }
+  }
+
+  private resumeContext() {
+    const ctx = this.ctx
+    // После переключения Bluetooth WebKit может сообщить также interrupted.
+    if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => {})
+  }
+  private masterVolume: GainNode | null = null
+  private callVolume: GainNode | null = null
 
   private get bookmarkOwner() {
     return settings.verifiedProfileStamp() && !this.privateQueue && !isRoomContext(this.context)
@@ -567,6 +613,7 @@ class Player {
   private blendHeld = false
   private readonly blendHost = createBlendHost({
     ctx: () => this.ctx,
+    startDelay: (el) => this.fileClock?.delay(el) ?? 0,
     otherDeck: () => this.decks.find((d) => d !== this.audio) ?? null,
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
@@ -583,7 +630,7 @@ class Player {
     deckError: (el) => {
       if (!this.blend.onDeckError(el) && el === this.audio) void this.onMediaError('HLS')
     },
-    mount: mountStream,
+    mount: (el, stream, atSec) => mountStream(el, stream, atSec, settings.get('audio.mse')),
     deckState: (el) => this.deckState(el),
     via: (el) => (el === this.audio ? (this.via?.service ?? null) : null),
     disabledRemotely: () => remoteFlags.off('blend'),
@@ -752,27 +799,21 @@ class Player {
     this.connectAnalyser()
     this.applyVolume()
     this.applySpeed()
-    $effect.root(() => {
-      let hadOverride = false
-      $effect(() => {
-        const active = settings.hasProfileOverride('player.volume')
-        if (active || hadOverride) {
-          const value = settings.effectiveValue('player.volume')
-          this.volume = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.8
-          untrack(() => this.applyVolume())
-        }
-        hadOverride = active
-      })
-    })
     this.initRest()
+  }
+
+  private deckDuration(a: HTMLAudioElement, track = this.current) {
+    const local = nativeMacAudio && track && isLocalRef(track.ref)
+    return playbackDuration(a.duration * 1000, local ? track.duration_ms : undefined)
   }
 
   private updateDuration(a: HTMLAudioElement) {
     // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
     if (this.speedDeck !== a) return
-    if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
+    const duration = this.deckDuration(a)
+    if (duration) this.durationMs = duration
     // Длительность может уточниться уже после подготовки B.
-    if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+    if (streamExtent(this.current?.duration_ms ?? 0, duration, this.explicitPreview) !== 'full') {
       this.blend.abort()
     }
   }
@@ -789,6 +830,11 @@ class Player {
     a.addEventListener('waiting', () => this.waitReason.set(a, 'waiting'))
     a.addEventListener('stalled', () => this.waitReason.set(a, 'stalled'))
     a.addEventListener('play', () => { if (this.installedBuildBlocked) a.pause() })
+    if (nativeMacAudio) {
+      this.fileClock?.observe(a, () => this.ctx?.state === 'running' ? this.ctx.currentTime : undefined)
+      for (const event of ['play', 'pause', 'ended', 'emptied'])
+        a.addEventListener(event, () => this.idleAudio?.refresh())
+    }
     for (const type of ['playing', 'pause', 'emptied']) a.addEventListener(type, () => this.waitReason.delete(a))
 
     addEventListener('play', () => this.setPlaying(true))
@@ -874,22 +920,29 @@ class Player {
     window.addEventListener('pagehide', this.onPageHide)
     this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
-    $effect.root(() => {
+    this.stopSettings = $effect.root(() => {
+      let hadOverride = false
+      $effect(() => {
+        const active = settings.hasProfileOverride('player.volume')
+        if (active || hadOverride) {
+          const value = settings.effectiveValue('player.volume')
+          this.volume = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.8
+          untrack(() => this.applyVolume())
+        }
+        hadOverride = active
+      })
       $effect(() => {
         const owner = this.accountKey(), server = account.server, epoch = account.sessionGeneration
         const sink = this.output.supported && this.output.issue !== 'lost' ? this.output.current : null
         untrack(() => eq.devices.sync(server, owner, epoch, sink))
       })
-    })
-    // нормализация громкости — включается и выключается сразу, без перезапуска трека
-    $effect.root(() => {
       $effect(() => {
-        const on = settings.get('audio.normalize')
-        const compensate = settings.get('audio.eq_headroom')
-        untrack(() => {
-          this.leveler?.setEnabled(on)
-          eq.updateHeadroom(compensate, on)
-        })
+        const on = settings.get('audio.normalize'), playing = this.playing
+        untrack(() => this.leveler?.setEnabled(on, playing))
+      })
+      $effect(() => {
+        const on = settings.get('audio.normalize'), compensate = settings.get('audio.eq_headroom')
+        untrack(() => eq.updateHeadroom(compensate, on))
       })
       let limited = myQuotasOn()
       $effect(() => {
@@ -926,6 +979,10 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.stopSettings?.()
+    this.stopSettings = undefined
+    this.leveler?.setEnabled(false)
+    this.leveler = null
     this.leaveOffline(false)
     this.stopLyricLoop()
     ++this.loadToken
@@ -944,9 +1001,10 @@ class Player {
     }
     this.audio = null
     this.rateSource = null
-    if (this.heartbeat) clearInterval(this.heartbeat)
-    if (this.snapTimer) clearInterval(this.snapTimer)
-    this.snapTimer = null
+    this.decks = []
+    this.chains.clear()
+    this.playing = false
+    this.playbackTimers(false)
     this.snap.schedule()
     document.removeEventListener('visibilitychange', this.onVisibility)
     window.removeEventListener('pagehide', this.onPageHide)
@@ -958,8 +1016,17 @@ class Player {
     this.offPlaylist?.()
     this.offPlaylistSync?.()
     this.playlistEpoch++
+    this.afterWake = undefined
+    clearTimeout(this.duckRaf)
     this.output.detach()
+    this.idleAudio?.dispose()
+    this.idleAudio = undefined
+    this.macOutput?.dispose()
+    this.macOutput = undefined
+    this.masterVolume = null
+    this.callVolume = null
     void this.ctx?.close()
+    this.ctx = null
   }
 
   private connectAnalyser() {
@@ -992,10 +1059,17 @@ class Player {
       leveler.node.connect(effects.input)
       effects.output.connect(analyser)
       this.effects = effects
-      analyser.connect(ctx.destination)
+      if (nativeMacAudio) {
+        this.idleAudio = new MacIdleAudio(ctx, () => this.decks.some(deck => !deck.paused && !deck.ended))
+        this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
+        this.callVolume = ctx.createGain()
+        this.callVolume.connect(this.macOutput.input)
+      }
+      this.masterVolume = connectVolume(analyser, this.callVolume ?? ctx.destination, navigator.platform ?? '')
+      if (this.callVolume) this.setCall(this.inCall)
       this.leveler = leveler
       this.ctx = ctx
-      this.output.attach(ctx, navigator.mediaDevices)
+      this.output.attach(this.macOutput ?? ctx, this.macOutput ?? navigator.mediaDevices)
       this.mix = mix
       this.analyser = analyser
     } catch {
@@ -1664,6 +1738,7 @@ class Player {
     const epoch = ++this.playEpoch, token = this.loadToken
     const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
+      if (nativeMacAudio) this.resumeContext()
       await playEl(a, owns)
       if (owns()) this.blend.resume()
     } catch (e) {
@@ -1859,7 +1934,10 @@ class Player {
 
   private applyVolume() {
     // квадрат — громкость на слух ровнее, чем линейная; duckK — приглушение на время звонка
-    for (const d of this.decks) d.volume = this.volume * this.volume * this.duckK * this.sleepK * this.recapK
+    const level = this.volume * this.volume * this.sleepK * this.recapK
+    // На Mac звонок приглушает Web Audio отдельным узлом. Повторяем его только для прямого выхода.
+    if (this.callVolume) applyOutputVolume(this.masterVolume, this.decks, level, this.duckK)
+    else applyOutputVolume(this.masterVolume, this.decks, level * this.duckK)
   }
 
   /** Множитель громкости таймера сна (`sleep.svelte.ts`): плавно гасит звук перед паузой. */
@@ -1945,6 +2023,12 @@ class Player {
     const target = on && settings.get('audio.duck_calls') ? 0.2 : 1
     // таймер, а не кадры: окно может быть свёрнуто в трей, а кадры там не идут
     clearTimeout(this.duckRaf)
+    if (this.callVolume) {
+      this.duckK = target
+      setCallGain(this.callVolume, target < 1)
+      this.applyVolume()
+      return
+    }
     const from = this.duckK
     const t0 = performance.now()
     const step = () => {
@@ -2110,7 +2194,7 @@ class Player {
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
     const startMs = intent.startMs
-    const hls = await mountStream(a, s, startMs / 1000)
+    const hls = await mountStream(a, s, startMs / 1000, settings.get('audio.mse'))
     if (token !== this.loadToken || this.pendingLoad !== intent || !this.permits(this.current)) {
       hls?.destroy()
       return
@@ -2139,6 +2223,7 @@ class Player {
       const epoch = ++this.playEpoch
       const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent && this.permits(this.current)
       try {
+        if (nativeMacAudio) this.resumeContext()
         await playEl(a, owns)
       } catch (e) {
         if (owns()) throw e
@@ -2275,8 +2360,9 @@ class Player {
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
     if (this.offlineFade !== null || this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    if (sleep.waitsFor(this.current?.ref)) return
     // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
-    const dur = a.duration * 1000
+    const dur = this.deckDuration(a)
     if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
@@ -2384,7 +2470,7 @@ class Player {
     this.error = null
     this.fallbackNeeded = false
     this.loading = false
-    this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
+    this.durationMs = this.deckDuration(el, track) || track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
     this.startedAt = Date.now() - listenedMs
@@ -2410,6 +2496,7 @@ class Player {
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
     if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.pendingLoad && !this.pendingLoad.issued) return
+    if (sleep.finishAtEnd(this.current?.ref)) return
     if (this.finishingEntry === null && (this.repeatLyrics() || this.cutShortAtEnd())) return
     void this.next(false)
   }
@@ -2443,6 +2530,7 @@ class Player {
     this.loadProgress = null
     this.error = message
     this.playing = false
+    this.playbackTimers(false)
     this.updateMedia()
   }
 
@@ -2492,15 +2580,19 @@ class Player {
   private setPlaying(on: boolean) {
     this.playing = on
     if (on) this.ended = false
-    if (on && this.ctx?.state === 'suspended') void this.ctx.resume()
+    if (on) this.resumeContext()
     if (on) this.error = null
+    this.playbackTimers(on)
+    this.saveState()
+    this.updateMedia()
+  }
+
+  private playbackTimers(on: boolean) {
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = on ? setInterval(() => this.saveState(), HEARTBEAT_MS) : null
     // позиция в снимок — чаще, чем сетевое состояние (`player_state`): отдельный таймер
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = on ? setInterval(() => this.snap.schedule(), SNAPSHOT_INTERVAL_MS) : null
-    this.saveState()
-    this.updateMedia()
   }
 
   /** Засчитать прослушивание текущего трека, если дослушали достаточно (SPEC §3.8). */
@@ -2626,6 +2718,7 @@ class Player {
 
   private onVisibility = () => {
     if (document.visibilityState === 'hidden') this.snap.schedule()
+    else if (this.playing && nativeMacAudio) this.resumeContext()
   }
   private onPageHide = () => this.snap.schedule()
 
@@ -2789,14 +2882,16 @@ class Player {
     let startedEarly = false
     let lastSeq: number | null = null
     try {
-      const [volume, , baseMode, output] = await Promise.all([
+      const [volume, , baseMode, output, beforeMute] = await Promise.all([
         api.getSetting<number>('player.volume'),
         tempo.load(),
         api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
+        nativeMacAudio ? api.getSetting<number>('system.volume_before_mute').catch(() => null) : null,
       ])
+      if (volume === 0 && typeof beforeMute === 'number' && beforeMute > 0 && beforeMute <= 1) this.beforeMute = beforeMute
       if (output && this.output.revision === 0) void this.output.choose(output)
-      if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number') this.volume = volume
+      if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number' && Number.isFinite(volume)) this.volume = Math.min(1, Math.max(0, volume))
       this.applyVolume()
       this.applySpeed()
       key = await this.waitAccountKey()

@@ -27,7 +27,7 @@ export interface NowFriend {
   user: Member
   now_playing: (PublicTrack & { position_ms: number; updated_at: number }) | null
   presence: { online: boolean; seen_at: number } | null
-  device: 'windows' | 'ios' | 'android' | null
+  device: 'windows' | 'macos' | 'ios' | 'android' | null
 }
 
 /** Что делает кнопка отношения в профиле: подпись, действие, можно ли нажать. */
