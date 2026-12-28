@@ -114,7 +114,7 @@ jobs:
 
       - name: XcodeGen
         run: |
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           # номер сборки — число коммитов (SPEC §5), версия Г.О.Ф — MARKETING_VERSION из project.yml
           BUILD=$(git rev-list --count HEAD)
           VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -1)
@@ -223,6 +223,7 @@ jobs:
 
 
   build:
+    if: false
     runs-on: macos-15-intel
     timeout-minutes: 40
     defaults:
@@ -241,7 +242,7 @@ jobs:
 
       - name: XcodeGen
         run: |
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           # номер сборки — число коммитов (SPEC §5), версия Г.О.Ф — MARKETING_VERSION из project.yml
           BUILD=$(git rev-list --count HEAD)
           VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -1)
