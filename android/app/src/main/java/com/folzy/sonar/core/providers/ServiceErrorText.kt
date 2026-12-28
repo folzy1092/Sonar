@@ -7,6 +7,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.net.HttpStatus
 import com.folzy.sonar.core.net.OfflineException
+import com.folzy.sonar.core.storage.SecretStoreException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketException
@@ -63,7 +64,8 @@ object ServiceErrorText {
     private const val MAX_LAYERS = 4
     private const val TOO_MANY = 429
     private const val SERVER_ERRORS = 500
-    private val TEMPORARY = setOf(Spotify.TOTP_STALE, Spotify.GQL_STALE, Spotify.UNREACHABLE, SoundCloud.UNVERIFIED)
+    private val TEMPORARY =
+        setOf(Spotify.TOTP_STALE, Spotify.GQL_STALE, Spotify.UNREACHABLE, SoundCloud.UNVERIFIED, SecretStoreException.MESSAGE)
     private val russian = I18n(emptyMap())
 
     /** Причина по-русски (журнал, тесты); для экрана — `text`, она ещё и переводит. */
@@ -93,7 +95,7 @@ object ServiceErrorText {
 
     /**
      * Временный сбой, который ничего не говорит о самом ключе: нет связи, 429 или 5xx, у Spotify сменилась защита
-     * веб-плеера. Те же правила — `is_temporary` на ПК и `isTemporary` на iPhone.
+     * веб-плеера, ключ не записался на этом телефоне. Те же правила — `is_temporary` на ПК и `isTemporary` на iPhone.
      */
     fun isTemporary(error: Throwable): Boolean {
         val layers = chain(error)

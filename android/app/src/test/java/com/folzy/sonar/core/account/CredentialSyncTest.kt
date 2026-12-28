@@ -8,6 +8,7 @@ import com.folzy.sonar.core.providers.CredentialCommit
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
+import com.folzy.sonar.core.storage.SecretStoreException
 import java.io.IOException
 import java.net.UnknownHostException
 import kotlin.test.assertEquals
@@ -315,7 +316,11 @@ class CredentialSyncTest {
     @Test
     fun temporaryFailureKeepsTheNewerKeyAndTriesAgain() = runBlocking {
         val newer = mapOf("token" to "y0_new")
-        for (error in listOf(IOException("timeout"), UnknownHostException(), ServiceError.http("Яндекс Музыка", 503), ServiceError.http("Яндекс Музыка", 429))) {
+        val failures = listOf(
+            IOException("timeout"), UnknownHostException(), ServiceError.http("Яндекс Музыка", 503), ServiceError.http("Яндекс Музыка", 429),
+            ServiceError(SecretStoreException.MESSAGE), // ключ подошёл, но не записался на телефоне
+        )
+        for (error in failures) {
             host.applied.clear()
             host.local = mapOf("yandex" to Local(ym, "акк"))
             setBase("yandex" to ym)

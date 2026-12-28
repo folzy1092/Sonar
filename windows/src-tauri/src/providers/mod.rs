@@ -203,12 +203,13 @@ fn net_failure(service: &str, timeout: bool) -> anyhow::Error {
 }
 
 /// Временный сбой, который ничего не говорит о самом ключе: запрос не дошёл или оборвался, сервис ответил 429
-/// или 5xx, у Spotify сменилась защита веб-плеера. Те же правила — `CredentialSync` на iPhone и Android.
+/// или 5xx, у Spotify сменилась защита веб-плеера, ключ не записался в хранилище этого компьютера. Те же правила — `CredentialSync` на iPhone и Android.
 pub fn is_temporary(e: &anyhow::Error) -> bool {
   let broken = e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(|r| !r.is_builder()));
   let text = format!("{e:#}");
   let known = [NO_ANSWER, NO_NETWORK, crate::offline::MESSAGE, spotify::TOTP_STALE, spotify::GQL_STALE, soundcloud::UNVERIFIED];
-  broken || known.iter().any(|k| text.contains(k)) || status_in(&text).is_some_and(|s| s == 429 || s >= 500)
+  let unsaved = e.chain().any(|c| c.is::<keyring::Error>());
+  broken || unsaved || known.iter().any(|k| text.contains(k)) || status_in(&text).is_some_and(|s| s == 429 || s >= 500)
 }
 
 /// Код из текста `http_error`: три цифры после «HTTP ».
@@ -238,6 +239,13 @@ mod tests {
     }
     for e in [http(400), http(401), http(403), anyhow::anyhow!(spotify::SP_DC_BAD), anyhow::anyhow!("Яндекс Музыка: токен не подошёл")] {
       assert!(!is_temporary(&e), "{e}");
+    }
+  }
+
+  #[test]
+  fn unwritable_key_store_is_temporary() {
+    for e in [keyring::Error::NoStorageAccess("закрыто".into()), keyring::Error::PlatformFailure("сбой".into())] {
+      assert!(is_temporary(&anyhow::Error::from(e)));
     }
   }
 
