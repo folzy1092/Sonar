@@ -143,7 +143,40 @@ enum PlaybackTrace {
     /// so bursts from unrelated background/auth jobs cannot erase the original attempt.
     struct Ring {
         var limit = exportBytes - 640 * 1024
+        // Поколение вывода и замеры двух дек сохраняются отдельно от объёмного потока PLAY.
+        // Под метку закрепляем 121 секунду (включая обе граничные секунды). При шквале
+        // событий сохраняем по меньшей мере приоритетный срез каждой секунды.
+        private struct Row { let sequence: Int, line: String, priority: Int }
+        private struct Second {
+            var tick = -1, bytes = 0
+            var rows: [Row] = []
+            mutating func append(_ row: Row, tick: Int) {
+                if self.tick != tick { self = Second(tick: tick) }
+                let cost = row.line.utf8.count + 1
+                guard cost <= 3072 else { return }
+                while bytes + cost > 3072 {
+                    guard let index = rows.indices.min(by: { rows[$0].priority < rows[$1].priority }),
+                          rows[index].priority <= row.priority else { return }
+                    bytes -= rows.remove(at: index).line.utf8.count + 1
+                }
+                rows.append(row)
+                bytes += cost
+            }
+        }
+        private var history = Array(repeating: Second(), count: 121)
+        private var pinned: [Row] = []
+        private var sequence = 0
         private var records: [String?] = []
+        mutating func route(_ line: String, uptime: Double, priority: Int, pin: Bool) {
+            guard uptime.isFinite, uptime >= 0, uptime < 1e12, line.utf8.count < limit else { return }
+            add(line)
+            let tick = Int(uptime), index = tick % history.count
+            history[index].append(Row(sequence: sequence, line: line, priority: priority), tick: tick)
+            if pin {
+                pinned = history.filter { $0.tick >= tick - 120 && $0.tick <= tick }
+                    .sorted { $0.tick < $1.tick }.flatMap(\.rows)
+            }
+        }
         private var head = 0
         private(set) var bytes = 0
         mutating func add(_ line: String) {
@@ -155,10 +188,24 @@ enum PlaybackTrace {
                 head += 1
             }
             if head >= 1024 && head * 2 >= records.count { records.removeFirst(head); head = 0 }
+            sequence += 1
             records.append(line)
             bytes += cost
         }
-        var text: String { records[head...].compactMap { $0 }.joined(separator: "\n") }
+        var text: String {
+            // Возвращаем только уже вытесненные замеры. Один снимок в экспорте ровно один раз.
+            var first = head, used = bytes, saved: [String] = []
+            for row in pinned {
+                guard row.sequence <= sequence - (records.count - first) else { break }
+                let cost = row.line.utf8.count + 1
+                while used + cost > limit, first < records.count {
+                    used -= (records[first]?.utf8.count ?? 0) + 1
+                    first += 1
+                }
+                if used + cost <= limit { saved.append(row.line); used += cost }
+            }
+            return (saved + records[first...].compactMap { $0 }).joined(separator: "\n")
+        }
     }
 }
 

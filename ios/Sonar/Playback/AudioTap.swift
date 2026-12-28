@@ -234,6 +234,9 @@ final class TapContext: @unchecked Sendable {
 
     /// Работаем только с float32 PCM (так AVPlayer отдаёт почти всегда); иное — пропускаем как есть.
     func prepare(format: AudioStreamBasicDescription, maxFrames: Int) {
+        blend?.noteFormat(rate: format.mSampleRate, channels: Int(format.mChannelsPerFrame), maxFrames: maxFrames,
+                          id: Int(format.mFormatID), flags: Int(format.mFormatFlags),
+                          bits: Int(format.mBitsPerChannel), stride: Int(format.mBytesPerFrame))
         let isFloat = format.mFormatID == AudioFormatID(kAudioFormatLinearPCM)
             && format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat) != 0
             && format.mBitsPerChannel == 32

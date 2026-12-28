@@ -108,6 +108,14 @@ final class Journal: @unchecked Sendable {
             self.playback.add(line)
         }
     }
+    /// Отдельно от аналитики и журнала аварий. Только численные поля и фиксированные имена.
+    func route(_ stage: StaticString, _ fields: [PlaybackTrace.Field], priority: Int, pin: Bool) {
+        let uptime = ProcessInfo.processInfo.systemUptime, date = Date()
+        queue.async {
+            let line = "\(LogLine.stamp(date)) ROUTE \(stage) " + fields.map(\.text).joined(separator: " ")
+            self.playback.route(line, uptime: uptime, priority: priority, pin: pin)
+        }
+    }
     func flight(_ attempt: PlaybackTrace.Attempt, phase: Int, marker: Int, rows header: [[PlaybackTrace.Field]],
                 compact: (@Sendable () -> String?)? = nil, details: (@Sendable () -> [[PlaybackTrace.Field]])? = nil) {
         let now = ProcessInfo.processInfo.systemUptime, date = Date()

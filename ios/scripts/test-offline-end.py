@@ -167,6 +167,11 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
 @MainActor final class Engine {
  struct MarkerSeek:Sendable {}
  func finishMarkedSeek(_ mark:MarkerSeek?,finished:Bool){}
+ var routeEvents:[String]=[]
+ func beginRouteChange(_ reason:AVAudioSession.RouteChangeReason?,previous:String)->Int{
+    routeEvents.append("before");return routeEvents.count
+ }
+ func routeDidChange(_ generation:Int){precondition(generation==routeEvents.count);routeEvents.append("after")}
  func invalidateMarkerRoute(_ reason:StaticString="route_changed"){}
  var roomDeck:(a:Item,frame:Double?,output:Deck)?
  func discardRoomBlend(){roomDeck?.output.pause();roomDeck=nil}
@@ -218,6 +223,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  let standby=Deck()
  var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,traceDeckA=0,traceReleased=[false,false]
  func now()->Double {0}
+ func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {}
  func releaseRender(_ deck:any BlendDeckControl)->Bool {false}
  func recordFlight(_ trace:Trace,_ phase:ReleasePhase,item:Item,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
  func blendEvent(_ name:String,_ data:String){}
@@ -352,6 +358,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
          if unplug {
            let before=e.paused.count
            e.route(.oldDeviceUnavailable)
+           precondition(e.routeEvents.suffix(2)==["before","after"])
            test("A2DP removed once, graph=\(graph), manual=\(manual)", e.paused.count==before+1)
          }
          e.endInterruption(allow:true);e.endInterruption(allow:true)
@@ -573,6 +580,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      e.pause()
      AVAudioSession.ports=[.builtInSpeaker]
      e.route(.oldDeviceUnavailable)
+     precondition(e.routeEvents.suffix(2)==["before","after"])
      for prior in [again,b,first] { prior.callbacks[0](true); await Task.yield() }
      e.endInterruption(allow:true)
      test("legacy A-B-A and repeat: old seeks and route change preserve user pause and current seek",

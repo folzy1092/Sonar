@@ -559,6 +559,9 @@ final class PlaybackEngine {
     @ObservationIgnored private var postMarkerTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPost: (trace: PlaybackTrace.Attempt, scope: MarkerScope, start: Double)?
     @ObservationIgnored private var diagnosticRoute = 0
+    @ObservationIgnored private var routeTrace = PlaybackRouteTrace()
+    @ObservationIgnored private var routeProbe: Task<Void, Never>?
+    @ObservationIgnored private var seekProbe: Task<Void, Never>?
     @ObservationIgnored private var markedSeekTicket = 0
     @ObservationIgnored private var markedScope: MarkerScope?
     @ObservationIgnored private var markerSequence = 0
@@ -805,6 +808,14 @@ final class PlaybackEngine {
             .init("interrupted", sessionActivation.interrupted), .init("sleepMilli", ms(sleepGain)), .init("recapMilli", ms(recapGain)),
             .init("ramp", rampStart != nil || fadeIn != nil), .init("duck", false), .init("hold", blendHold)]
         Journal.shared.trace(trace, event, fields + Self.traceItem(item) + extra)
+        switch event.description {
+        case "output.marker": recordRoute("marker", extra, priority: 4, pin: true, logs: true)
+        case "output.attached": recordRoute("handoff", priority: 3)
+        case "output.outcome": recordRoute("outcome", extra, priority: 3, logs: true)
+        case "output.post_marker": recordRoute("postMarker", extra, priority: 2)
+        default:
+            if routeTrace.heartbeat(at: now) { recordRoute("monitor", priority: 0) }
+        }
     }
 
     nonisolated private static func traceRouteFamily(_ ports: [AVAudioSession.Port]) -> StaticString {
@@ -843,6 +854,70 @@ final class PlaybackEngine {
         postMarkerTask?.cancel()
         postMarkerTask = nil
         markedScope = nil
+    }
+
+    /// В уведомлении currentRoute уже новый. Последний периодический замер сохраняет
+    /// состояние до события, а willHandle снимается перед действиями приложения.
+    private func recordRoute(_ stage: StaticString, _ extra: [PlaybackTrace.Field] = [],
+                             priority: Int = 1, pin: Bool = false, logs: Bool = false) {
+        let system = AVAudioSession.sharedInstance(), now = BlendClock.now()
+        var fields: [PlaybackTrace.Field] = [.init("routeGeneration", routeTrace.generation),
+            .init("op", currentTrace?.id ?? 0), .init("gen", loadToken), .init("epoch", outputEpoch),
+            .init("route", fixed: Self.traceRouteFamily(system.currentRoute.outputs.map(\.portType))),
+            .init("ready", sessionActivation.ready), .init("interrupted", sessionActivation.interrupted),
+            .init("active", active), .init("blend", blend.isActive), .init("hold", blendHold),
+            .init("promoted", blendPromoted), .init(blendID: blend.traceActive ? blend.traceId : ""),
+            .init("seeking", outputSeekPending != nil), .init("render", rendered != nil)]
+        fields += extra + PlaybackRouteTrace.session(system)
+        for (slot, deck) in decks.enumerated() {
+            let item = deck.currentItem
+            fields += routeTrace.deck(slot: slot, player: deck, item: item,
+                wrapper: item.flatMap { blendDecks[ObjectIdentifier($0)] },
+                primary: currentItem, preload: preloaded?.item, now: now, logs: logs)
+        }
+        // Бесшовная подгрузка может быть второй записью в той же очереди.
+        if let next = preloaded?.item, !decks.contains(where: { $0.currentItem === next }) {
+            let id = routeTrace.identify(next)
+            fields += [.init("queued", id.id), .init("queuedBorn", id.created),
+                       .init("queuedPrepared", id.prepared), .init("queuedState", next.status.rawValue)]
+        }
+        Journal.shared.route(stage, fields, priority: priority, pin: pin)
+    }
+
+    private func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {
+        let fields = routeTrace.deck(slot: slot, player: deck.player, item: deck.item, wrapper: deck,
+            primary: currentItem, preload: preloaded?.item, now: BlendClock.now(), logs: false)
+        Journal.shared.route("deck.released", [.init("routeGeneration", routeTrace.generation),
+            .init("op", currentTrace?.id ?? 0), .init(blendID: blend.traceId)] + fields, priority: 2, pin: false)
+    }
+
+    private func beginRouteChange(_ reason: AVAudioSession.RouteChangeReason?, previous: StaticString?) -> Int {
+        routeProbe?.cancel()
+        routeTrace.change(at: BlendClock.now())
+        let generation = routeTrace.generation
+        recordRoute("willHandle", [.init("reason", Int(reason?.rawValue ?? 0)),
+            .init("previous", fixed: previous ?? "unknown")], priority: 3)
+        return generation
+    }
+
+    private func routeDidChange(_ generation: Int) {
+        guard routeTrace.generation == generation else { return }
+        recordRoute("didHandle", priority: 2)
+        let start = routeTrace.changedAt
+        routeProbe = Task { [weak self] in
+            var previous = 0
+            for target in PlaybackRouteTrace.checkpoints where target > previous {
+                let remaining = Double(target) / 1000 - (BlendClock.now() - start)
+                if remaining > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) } catch { return }
+                }
+                guard !Task.isCancelled, let self, self.routeTrace.generation == generation else { return }
+                let elapsed = PlaybackFlight.ms(BlendClock.now() - start)
+                guard let point = PlaybackRouteTrace.nextPoint(after: previous, elapsed: elapsed) else { continue }
+                self.recordRoute("routeProbe", [.init("targetMs", point), .init("elapsedMs", elapsed)])
+                previous = point
+            }
+        }
     }
 
     private func invalidateMarkerRoute(_ reason: StaticString = "route_changed") {
@@ -891,6 +966,15 @@ final class PlaybackEngine {
               let trace = currentTrace else { return nil }
         markedSeekTicket &+= 1
         let seek = MarkerSeek(scope: scope, ticket: markedSeekTicket, started: BlendClock.now())
+        recordRoute("seek.begin", [.init("marker", id), .init("ticket", seek.ticket)], priority: 2)
+        seekProbe?.cancel()
+        seekProbe = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
+                  self.markerScope(id) == scope, self.outputSeekPending != nil else { return }
+            self.recordRoute("seek.pending", [.init("marker", id), .init("ticket", seek.ticket),
+                .init("elapsedMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
+        }
         Journal.shared.trace(trace, "output.seek_begin", [.init("marker", id), .init("ticket", seek.ticket)])
         return seek
     }
@@ -898,6 +982,16 @@ final class PlaybackEngine {
     private func finishMarkedSeek(_ seek: MarkerSeek?, finished: Bool) {
         guard let seek, seek.ticket == markedSeekTicket, markedScope == seek.scope,
               markerScope(seek.scope.marker) == seek.scope, let trace = currentTrace else { return }
+        seekProbe?.cancel()
+        recordRoute("seek.end", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
+                                .init("finished", finished)], priority: 2)
+        seekProbe = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
+                  self.markerScope(seek.scope.marker) == seek.scope, self.outputSeekPending == nil else { return }
+            self.recordRoute("seek.after", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
+                .init("sinceBeginMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
+        }
         Journal.shared.trace(trace, "output.seek_complete", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
             .init("finished", finished), .init("seekMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
     }
@@ -951,6 +1045,8 @@ final class PlaybackEngine {
 
     private func logMarkedAction(_ action: StaticString) {
         guard let trace = markerAttempt, let mark = soundMarker else { return }
+        recordRoute("action", [.init("marker", mark), .init("action", fixed: action),
+                               .init("first", routeTrace.firstAction(mark))], priority: 2)
         Journal.shared.trace(trace, "output.action", [.init("marker", mark), .init("action", fixed: action),
             .init("nowOp", currentTrace?.id ?? 0)])
     }
@@ -1375,6 +1471,9 @@ final class PlaybackEngine {
             let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
                 .map { Self.traceRouteFamily($0.outputs.map(\.portType)) }
             MainActor.assumeIsolated {
+                guard let engine = self else { return }
+                let generation = engine.beginRouteChange(reason, previous: previous)
+                defer { engine.routeDidChange(generation) }
                 self?.invalidateMarkerRoute()
                 self?.equalizer.resetPreview()
                 self?.refreshEqualizerScope()
@@ -1416,6 +1515,7 @@ final class PlaybackEngine {
     /// прежнего плеера этого слота не относится к новой деке даже при том же статусе.
     private func observePlayer(at index: Int) {
         let deck = decks[index]
+        routeTrace.identify(deck)
         deck.automaticallyWaitsToMinimizeStalling = true
         timeObservers[index] = deck.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self, weak deck] _ in
             MainActor.assumeIsolated {
@@ -2824,15 +2924,27 @@ final class PlaybackEngine {
 
     private func activateSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
-        switch sessionActivation.prepare(category: { try session.setCategory(.playback, mode: .default) },
-                                         activate: { try session.setActive(true) }) {
-        case .cached: return true
+        switch sessionActivation.prepare(category: {
+            recordRoute("category.begin")
+            try session.setCategory(.playback, mode: .default)
+            recordRoute("category.end")
+        }, activate: {
+            recordRoute("activate.begin")
+            try session.setActive(true)
+            recordRoute("activate.end")
+        }) {
+        case .cached:
+            recordRoute("session.cached")
+            return true
         case .ready:
             noteAudioOutput(reason: "старт сессии")
             return true
-        case .invalidated: return false
+        case .invalidated:
+            recordRoute("session.invalidated")
+            return false
         case let .failed(stage, error):
             let event: StaticString = stage == .category ? "session.category.failed" : "session.activate.failed"
+            recordRoute(event, Self.traceError(error), priority: 2)
             if let trace = currentTrace { Journal.shared.trace(trace, event, Self.traceError(error)) }
             // No timer, queue advance or provider fallback. The item stays available for explicit Play.
             pause()
@@ -2865,6 +2977,7 @@ final class PlaybackEngine {
         case let .file(link, _), let .hls(link, _): url = link
         }
         let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        routeTrace.identify(item)
         item.audioTimePitchAlgorithm = pitchAlgorithm
         // буфер вперёд — чтобы мобильная сеть не рвала звук
         item.preferredForwardBufferDuration = 30
@@ -3149,6 +3262,7 @@ final class PlaybackEngine {
                 self.player.removeAllItems()
                 self.attach(item)
                 self.player.insert(item, after: nil)
+                self.recordRoute("deck.attached")
                 Journal.shared.trace(trace, "item.attached", Self.traceItem(item))
                 if deferred != nil || deferredBeforeLoad != nil || attachedStart > 1 || incoming?.handoffTime != nil {
                     self.position = attachedStart
@@ -3210,6 +3324,7 @@ final class PlaybackEngine {
     /// Следить за готовностью элемента: не открылся — ещё раз со свежей ссылкой, потом пропуск.
     private func attach(_ item: AVPlayerItem) {
         currentItem = item
+        routeTrace.identify(item).activated = routeTrace.generation
         itemStatus = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] status in
@@ -3225,6 +3340,8 @@ final class PlaybackEngine {
                     switch status {
                     case .readyToPlay:
                         self.failStreak = 0
+                        let identity = self.routeTrace.identify(item)
+                        if identity.prepared < 0 { identity.prepared = self.routeTrace.generation }
                         // ссылка и буфер есть, звук пошёл — фоновую задачу дальше держит сам звук
                         BackgroundHold.shared.end(&self.loadHold)
                         let seconds = item.duration.seconds
@@ -3233,6 +3350,7 @@ final class PlaybackEngine {
                         if !self.isHLS {
                             let deck = self.blendDeck(for: item, on: self.player, hls: false)
                             AudioTap.attach(to: item, leveler: self.current?.loudness == nil, blend: deck.dsp)
+                            self.recordRoute("deck.ready")
                         }
                         self.nowPlaying.update()
                     case .failed:
@@ -3528,6 +3646,8 @@ final class PlaybackEngine {
                                   self.preloaded?.item === item || self.currentItem === item else { return }
                             let deck = self.blendDeck(for: item, on: self.standbyOrPlayer(holding: item), hls: false)
                             AudioTap.attach(to: item, leveler: leveler, blend: deck.dsp)
+                            self.routeTrace.identify(item).prepared = self.routeTrace.generation
+                            self.recordRoute("preload.ready")
                         }
                     }
             }
@@ -4826,6 +4946,9 @@ final class PlaybackEngine {
         flightOldItem = nil; flightNextItem = nil
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()
+        routeProbe?.cancel()
+        seekProbe?.cancel()
+        routeTrace = PlaybackRouteTrace()
         Journal.shared.clearPlaybackTrace(through: traceSequence)
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
         cancelWaveStart()
@@ -5082,6 +5205,12 @@ extension PlaybackEngine: BlendHost {
             traceActiveBefore = "A"
             traceReleased = [false, false]
         }
+        switch name {
+        case "TRANSITION_STARTED": recordRoute("blend.start", priority: 2)
+        case "TRANSITION_FAILED": recordRoute("blend.failed", priority: 2)
+        case "TRANSITION_COMPLETED": recordRoute("blend.end", priority: 2)
+        default: break
+        }
         let split = BlendTrace.splitOp(extra)
         let detail: String
         if name == "TRANSITION_STARTED" {
@@ -5277,6 +5406,8 @@ extension PlaybackEngine: BlendHost {
                 return
             }
             AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
+            self.routeTrace.identify(item).prepared = self.routeTrace.generation
+            self.recordRoute("blend.ready", [.init("incomingOp", trace.id)])
             Journal.shared.trace(trace, "seek.begin", Self.traceItem(item))
             let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                                              toleranceBefore: .zero, toleranceAfter: .zero)
@@ -5297,6 +5428,7 @@ extension PlaybackEngine: BlendHost {
                     }
                 }
             deck.baseGain = gain
+            self.recordRoute("blend.positioned", [.init("incomingOp", trace.id)])
             Journal.shared.trace(trace, "deck.prepared", Self.traceItem(item))
             done(deck)
         }
@@ -5419,6 +5551,7 @@ extension PlaybackEngine: BlendHost {
             blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
         }
         deck.player.remove(deck.item)
+        recordRelease(deck, slot: index)
         traceReleased[index] = true
         if blendDecks[key] === deck { blendDecks[key] = nil }
         if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }

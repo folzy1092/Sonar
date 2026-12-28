@@ -174,6 +174,20 @@ test("byte budget drops only oldest whole rows and declares exact count", nRows>
 var big=PlaybackTrace.CompactFlights()
 for op in 1...8 { for phase in [6,9,12,13,7,10,8,11] {big.save(phase:phase,marker:[8,11].contains(phase) ? 0:op,text:String(repeating:"b",count:PlaybackTrace.CompactFlights.limit(for:phase)))}}
 test("eight CSV chunks at maximum, regular history stays above 1 MiB",big.text.utf8.count==6*65536+2*8192+7 && PlaybackTrace.Ring().limit>=1024*1024)
+var routes=PlaybackTrace.Ring()
+for i in 0...130 {
+ routes.route("route_\(i)_end",uptime:Double(i),priority:3,pin:false)
+ for _ in 0..<6 {routes.route(String(repeating:"z",count:1200),uptime:Double(i)+0.2,priority:0,pin:false)}
+}
+routes.route("actual_marker",uptime:130.9,priority:4,pin:true)
+test("fresh route data remains unique before eviction",routes.text.components(separatedBy:"actual_marker").count==2)
+for _ in 0..<1700 {routes.add(String(repeating:"r",count:1024))}
+routes.add("late_seek")
+let kept=routes.text
+test("pin retains 120s including earlier route under bursts",!kept.contains("route_9_end") && (10...130).allSatisfy{kept.contains("route_\($0)_end")})
+test("bounded export keeps earlier marker and recent seek without duplicates",kept.utf8.count<=routes.limit && kept.hasSuffix("late_seek") && kept.components(separatedBy:"actual_marker").count==2)
+routes.route("second_marker",uptime:300,priority:4,pin:true)
+test("new marker releases the old prehistory",!routes.text.contains("actual_marker") && routes.text.contains("second_marker"))
 let native=ExportFixture();native.flights=full;native.compactFlights=big
 native.playback.add(String(repeating:"p",count:native.playback.limit-1))
 let delivered=native.sessionText()

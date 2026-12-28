@@ -21,6 +21,21 @@ final class BlendDeckDSPTests: XCTestCase {
         BlendDeckProgram(curves: curves(b: b), side: .b, gainMul: 1, map: BlendBarMap(bar0: 0, ms0: 0, msPerBar: 1000))
     }
 
+    func testRouteFormatAndInvalidReasonAreScopedToCurrentTapPreparation() {
+        let dsp = BlendDeckDSP()
+        dsp.noteFormat(rate: 44_100, channels: 2, maxFrames: 4096, id: 1, flags: 33, bits: 32, stride: 4)
+        let sample = BlendPCMFlightTiming(entered: 10, sourceReady: 11, requested: 8, flags: 0)
+        dsp.recordFlight(sample, ended: 12, frames: 0, rate: 44_100, mask: 1, error: -33)
+        dsp.recordFlight(sample, ended: 13, frames: 0, rate: 44_100, mask: 4)
+        XCTAssertEqual(dsp.routeFormat.badMask, 5)
+        XCTAssertEqual(dsp.routeFormat.badCode, -33)
+        dsp.noteFormat(rate: 48_000, channels: 1, maxFrames: 2048, id: 1, flags: 1, bits: 32, stride: 4)
+        XCTAssertEqual(dsp.routeFormat.rate, 48_000)
+        XCTAssertEqual(dsp.routeFormat.channels, 1)
+        XCTAssertEqual(dsp.routeFormat.badMask, 0)
+        XCTAssertEqual(dsp.routeFormat.badCode, 0)
+    }
+
     func testReturnEdgeCannotCrossGraphOrManualCancellation() {
         let d = BlendDeckDSP()
         d.prepare(sampleRate: 48000, channels: 2, maxFrames: 512)
