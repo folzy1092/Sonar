@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.map
@@ -34,17 +36,18 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.rooms.RoomContext
-import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.PlayerAudioSheet
-import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.features.settings.LinkRow
+import com.folzy.sonar.features.settings.SettingsList
+import com.folzy.sonar.features.settings.audioRows
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Сведение в плеере: выбор характера, оценка и диагностика перехода.
+// Сведение в плеере: ссылка на «Аудио», оценка перехода и сет.
 
 private const val RATE_BUTTON_DP = 40
 private const val RATE_ICON_DP = 18
@@ -61,15 +64,14 @@ fun BlendSheet(player: PlayerController, onDismiss: () -> Unit) {
 
 @Composable
 internal fun BlendSheetContent(player: PlayerController) {
-    val (prefs, editor) = rememberBlendPrefs()
+    var showAudio by remember { mutableStateOf(false) }
+    val blendOff = rememberBlendRemoteOff()
     val playback by player.state.collectAsState()
     val party by SonarApp.blendParty.title.collectAsState()
     // сет идёт, пока контекст плеера — его название (`BlendPartyStore.isActive`)
     val partyActive = BlendScreensLogic.isOn(false, party, playback.context)
-    // замок Sonar Deep: настройка цела, но не звучит — тумблер выглядит выключенным, под ним причина
     val deepUser = rememberBlendDeepUser()
     val locked = BlendDeepLock.locked(deepUser)
-    val on = BlendScreensLogic.shownOn(BlendScreensLogic.isOn(prefs.enabled, party, playback.context), locked)
     val rating by player.blendRating.collectAsState()
     // пульт ПК включён: звук и переходы на ПК, команды сведения телефон не выполняет (`PlaybackCommands.postBlend`)
     val remote by remember { RemoteGraph.controller.ui.map { it.isActive } }.collectAsState(false)
@@ -79,21 +81,19 @@ internal fun BlendSheetContent(player: PlayerController) {
         verticalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
         BlendCard {
-            BlendToggle(
-                title = t("Сведение"),
-                subtitle = if (locked) BlendDeepLock.hint(deepUser) else t("Переход по долям, как у диджея, вместо кроссфейда"),
-                checked = on,
-                onChange = { value ->
-                    // замок закрыт — `setEnabled` включить не даст и покажет причину; выключить настройку можно всегда
-                    editor.setEnabled(value)
-                    if (BlendScreensLogic.endsPartyWhenOff(value, partyActive)) player.endBlendParty()
-                },
-            )
+            LinkRow(R.drawable.ic_sliders, t("Аудио"), null, { showAudio = true })
         }
-        if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
-        if (rating.ask != null) RateRow(rating, player, remote)
-        OptionsCard(prefs, editor)
-        PartyButton(player, partyActive, remote)
+        if (blendOff || locked) {
+            Text(if (blendOff) BlendScreensLogic.remoteOffNote() else BlendDeepLock.hint(deepUser),
+                style = TypeScale.small.style(), color = Theme.textSecondary)
+        } else {
+            if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
+            if (rating.ask != null) RateRow(rating, player, remote)
+            PartyButton(player, partyActive, remote)
+        }
+    }
+    if (showAudio) PlayerAudioSheet(onDismiss = { showAudio = false }) {
+        SettingsList(PaddingValues(bottom = Sp.s5), Modifier.navigationBarsPadding()) { audioRows() }
     }
 }
 
@@ -135,16 +135,6 @@ private fun RateButton(score: Int, chosen: Boolean, answered: Boolean, locked: B
     }
 }
 
-@Composable
-private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
-    val type = prefs.settings.type
-    BlendCard {
-        BlendLabel(t("Сведение::Вид"))
-        BlendChoices(BlendPrefs.types, BlendScreensLogic::kindName, { it == type }) { editor.setType(it.raw) }
-        Text(BlendScreensLogic.kindAbout(type), style = TypeScale.small.style(), color = Theme.textSecondary)
-    }
-}
-
 // MARK: - Сет
 
 @Composable
@@ -170,5 +160,3 @@ private fun PartyButton(player: PlayerController, active: Boolean, remote: Boole
         Text(button.title, style = TypeScale.body.style(FontWeight.SemiBold), color = tint)
     }
 }
-
-// MARK: - Отладка (Dev)

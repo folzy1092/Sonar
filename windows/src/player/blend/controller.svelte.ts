@@ -260,7 +260,6 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private noPlan = $state.raw<{ pair: string; key: string; preservePause: boolean } | null>(null)
   /** Топ планировщика для диагностики текущей пары. */
   private options: TransitionPlan[] = []
-  /** Момент, выбранный «Другим моментом»: переживает перемотку и пересчёт пары. */
   private token = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
@@ -445,7 +444,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return true
   }
 
-  /** Первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом». */
+  /** Лучший план со стартом B впереди (§7.1) с учётом оценок пары. */
   private choose(
     c: Consider<T, D> & { b: T }, key: string, anA: BlendAnalysis, anB: BlendAnalysis,
     soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming, binding?: PairBinding,
@@ -503,7 +502,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   rankedPlans() { return this.next ? this.options.slice(0, 3) : [] }
 
-  /** Не удалось подготовить сведение для пары (карточка следующего перехода). */
+  /** Не удалось подготовить сведение для пары. */
   failedFor(a: string, b: string): boolean {
     return this.failed === `${a}>${b}` || this.noPlan?.pair === `${a}>${b}` || this.needsStraightHandoff(a, b)
   }

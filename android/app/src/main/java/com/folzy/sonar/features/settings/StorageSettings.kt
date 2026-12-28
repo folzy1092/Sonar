@@ -160,7 +160,7 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier, 
                         }
                         val missing = LikedAutoDownload.missing(liked, store)
                         if (missing.isEmpty()) enableLiked()
-                        else likedBatch = DownloadPlan.Batch(missing, appContext.downloadSettings.quality, free = null)
+                        else likedBatch = DownloadPlan.Batch(missing, free = null)
                     },
                 )
                 if (prefs.autoDownloadLiked) {

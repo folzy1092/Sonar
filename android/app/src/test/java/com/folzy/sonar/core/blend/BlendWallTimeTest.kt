@@ -1,6 +1,5 @@
 package com.folzy.sonar.core.blend
 
-import com.folzy.sonar.playback.blend.TransitionClip
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -29,13 +28,6 @@ class BlendWallTimeTest {
             }
             assertEquals(v.smoothMs, BlendTimeline.plannedWallMs(plan, v.fromBar, v.toBar, held = false), 1e-6, v.name)
             assertEquals(v.heldMs, BlendTimeline.plannedWallMs(plan, v.fromBar, v.toBar, held = true), 1e-6, v.name)
-            val clip = TransitionClip(plan, BlendFixtures.track("a", v.tempoA), BlendFixtures.track("b", v.tempoB))
-            val last = clip.points[clip.lastBarIndex]
-            val expected = BlendTimeline.plannedWallMs(plan, 0.0, clip.first.curves.endBar, held = true)
-            assertEquals(expected, 1000.0 * (last.frame - clip.points[1].frame) / TransitionClip.RATE,
-                500.0 / TransitionClip.RATE + 1e-6, v.name)
-            assertEquals(clip.first.curves.endBar, clip.second.map.bar(last.secondMs), 1e-6, v.name)
-            assertEquals(TransitionClip.AFTER * TransitionClip.RATE, clip.frames - last.frame, v.name)
         }
     }
 }

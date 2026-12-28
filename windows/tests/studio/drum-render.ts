@@ -70,4 +70,3 @@ export async function renderDrums(choice: DrumPlan, a: AudioBuffer, b: AudioBuff
   const rendered = await ctx.startRendering()
   return rendered
 }
-

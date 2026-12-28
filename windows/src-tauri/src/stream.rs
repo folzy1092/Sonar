@@ -211,7 +211,6 @@ pub async fn start(core: Arc<Core>) -> std::io::Result<u16> {
     .route("/seg", get(seg))
     .route("/cover", get(cover))
     .route("/blend", get(blend_file))
-    .route("/preview", get(preview_file))
     .with_state(core);
   tokio::spawn(async move {
     if let Err(e) = axum::serve(listener, app).await {
@@ -644,17 +643,6 @@ fn local_file(core: &Core, q: &RefQuery, headers: &HeaderMap) -> Response<Body> 
 }
 
 /// Временный файл сведения (`blend.rs`): только с диска, в сеть не ходит.
-/// Проба не переключается на сеть, даже если файл исчез после открытия меню.
-async fn preview_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<Body> {
-  if q.k.as_deref() != Some(local_key()) || crate::local::is_local_ref(&q.ref_) {
-    return plain(StatusCode::FORBIDDEN, "Нет доступа");
-  }
-  match track_cache::lookup(&q.ref_).or_else(|| track_cache::blend_lookup(&q.ref_)) {
-    Some((path, mime, total)) => serve_cached(&path, &mime, total, headers.get(header::RANGE)),
-    None => plain(StatusCode::NOT_FOUND, "Файл не найден"),
-  }
-}
-
 async fn blend_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<Body> {
   match track_cache::blend_lookup(&q.ref_) {
     Some((path, mime, total)) => serve_cached(&path, &mime, total, headers.get(header::RANGE)),
@@ -1007,11 +995,6 @@ mod tests {
     let port = start(core).await.unwrap();
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{port}");
-
-    let preview = format!("{base}/preview?ref=sc%3Aabsent");
-    assert_eq!(http.get(&preview).send().await.unwrap().status(), 403);
-    let absent = format!("{preview}&k={}", local_key());
-    assert_eq!(http.get(absent).send().await.unwrap().status(), 404);
 
     let url = track_url(port, "file", &r);
     assert!(url.ends_with(&format!("&k={}", local_key())));

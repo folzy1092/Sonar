@@ -32,6 +32,7 @@ mod smart_rules;
 mod snapshot;
 mod stats;
 mod sync;
+mod playlist_conflicts;
 mod system;
 mod taste;
 mod track_sound;

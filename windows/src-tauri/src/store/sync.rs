@@ -690,7 +690,23 @@ impl Store {
   /// строка не пускала бы ревизию вперёд и все следующие плейлисты не применялись бы никогда. Сбой самой базы
   /// (занята, диск, повреждена) — по-прежнему ошибка всего пакета: ревизия не двигается, пакет придёт снова.
   pub fn apply_changes(&mut self, changes: &[Change]) -> Result<usize> {
-    self.apply_changes_with(changes, Self::apply_one)
+    // Снимки и курсор фиксируются вместе. Пропущенные строки по-прежнему изолированы ниже.
+    // Push обычно завершён до начала pull. Сравниваем с последней полностью
+    // дочитанной серией, иначе мгновенно теряется факт локальной правки.
+    let pushed = self.state_i64("versions_seen_rev")?.min(self.pushed_rev()?);
+    self.db.execute_batch("SAVEPOINT pull_versions")?;
+    let result = self.snapshot_conflicts(changes, pushed)
+      .and_then(|_| self.apply_changes_with(changes, Self::apply_one));
+    if result.is_err() { self.db.execute_batch("ROLLBACK TO pull_versions")?; }
+    self.db.execute_batch("RELEASE pull_versions")?;
+    result
+  }
+
+  pub(crate) fn version_pull_complete(&self, sent: i64) -> Result<()> {
+    if sent > self.state_i64("versions_seen_rev")? {
+      self.set_state("versions_seen_rev", &sent.to_string())?;
+    }
+    Ok(())
   }
 
   fn apply_changes_with(&mut self, changes: &[Change], mut apply: impl FnMut(&mut Self, &Change) -> Result<bool>) -> Result<usize> {
@@ -1051,6 +1067,26 @@ mod unpushed_tests {
   }
 
   #[test]
+  fn old_audio_preferences_do_not_override_the_current_mode_or_sync_back() {
+    let mut s = Store::memory().unwrap();
+    s.set_setting("audio.quality", &json!("low")).unwrap();
+    assert!(!s.has_unpushed().unwrap());
+    let batch = [
+      setting_change("audio.quality", json!("medium")),
+      setting_change("audio.yt_quality", json!("normal")),
+      setting_change("audio.blend_timing", json!("startBefore")),
+      setting_change("audio.blend", json!(true)),
+      setting_change("audio.blend_type", json!("filter")),
+    ];
+    assert_eq!(s.apply_changes(&batch).unwrap(), 2);
+    assert_eq!(s.setting("audio.quality").unwrap(), Some(json!("low")));
+    assert_eq!(s.setting("audio.yt_quality").unwrap(), None);
+    assert_eq!(s.setting("audio.blend_timing").unwrap(), None);
+    assert_eq!(s.setting("audio.blend").unwrap(), Some(json!(true)));
+    assert_eq!(s.setting("audio.blend_type").unwrap(), Some(json!("filter")));
+  }
+
+  #[test]
   fn incoming_releases_memory_is_merged_with_local() {
     let mut s = Store::memory().unwrap();
     s.set_setting("notify.releases_seen", &json!(["b", "c", "x"])).unwrap();
@@ -1265,10 +1301,11 @@ mod playlist_apply_tests {
   fn database_failure_still_fails_the_batch_and_keeps_revision() {
     let mut s = Store::memory().unwrap();
     s.db.execute_batch("DROP TABLE likes").unwrap();
-    let batch = [change("like", "sc:1", Some(json!({ "added_at": 1 })), 5), playlist("pl", 6)];
+    let batch = [playlist("pl", 4), change("like", "sc:1", Some(json!({ "added_at": 1 })), 5)];
 
     assert!(s.apply_changes(&batch).is_err());
     assert_eq!(s.pulled_rev().unwrap(), 0);
+    assert!(s.playlist("pl").unwrap().is_none());
   }
 
   #[test]

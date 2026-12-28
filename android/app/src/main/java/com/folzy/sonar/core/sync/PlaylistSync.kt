@@ -9,6 +9,8 @@ import com.folzy.sonar.core.model.number
 import com.folzy.sonar.core.model.string
 import com.folzy.sonar.core.storage.PlaylistMath
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistVersion
+import com.folzy.sonar.core.storage.VersionKind
 import com.folzy.sonar.core.storage.SonarPlaylist
 import kotlin.math.abs
 import kotlin.math.nextUp
@@ -123,6 +125,7 @@ class PlaylistSyncAdapter(
 
     // оба поля — только под замком движка
     private val dirty = HashSet<String>()
+    private val conflicting = mutableMapOf<SyncKey, JsonElement>()
     private val cards = TrackCards()
 
     private class Item(
@@ -298,6 +301,10 @@ class PlaylistSyncAdapter(
         return false
     }
 
+    override fun conflict(change: SyncChange, journal: SyncJournalView) {
+        conflicting[SyncKey(change.type, change.key)] = change.value
+    }
+
     private data class Decoded(val tracks: List<Track>, val ids: List<String>)
 
     private fun decode(knownTracks: List<Track>, entries: List<Item>): Decoded {
@@ -314,7 +321,30 @@ class PlaylistSyncAdapter(
         return Decoded(ids.map(decoded::getValue), ids)
     }
 
+    /** Собираем входящую альтернативу поверх журнала, не помечая локальные изменения отправленными. */
+    private fun preserveConflicts(journal: SyncJournalView) {
+        if (conflicting.isEmpty()) return
+        val incoming = conflicting.toMap()
+        conflicting.clear()
+        val affected = incoming.mapNotNull { (key, value) ->
+            if (key.type == "playlist") key.key else value["playlist_id"].string ?: journal.value(key)?.get("playlist_id")?.string
+        }.toSet()
+        val alternative = object : SyncJournalView by journal {
+            override val rows = journal.rows + incoming.mapValues { SyncJournal.Row(it.value, 0, 0) }
+        }
+        val groups = items(alternative)
+        for (id in affected) {
+            val local = store.playlist(id) ?: continue
+            val head = incoming[SyncKey("playlist", id)] ?: journal.value("playlist", id) ?: continue
+            if (head.isNull) continue
+            val rows = decode(local.tracks, groups[id].orEmpty())
+            val name = head["name"].string?.let(PlaylistMath::cleanName) ?: local.name
+            store.rememberConflict(id, PlaylistVersion(VersionKind.Conflict, now(), name, rows.tracks, rows.ids))
+        }
+    }
+
     override fun finishApply(journal: SyncJournalView): Set<SyncKey> {
+        preserveConflicts(journal)
         if (dirty.isEmpty()) return emptySet()
         val ids = dirty.sorted()
         dirty.clear()

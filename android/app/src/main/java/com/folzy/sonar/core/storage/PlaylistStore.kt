@@ -323,8 +323,25 @@ class PlaylistStore(
         val profile = importProfile()
         return synchronized(lock) {
             histories[list.id]?.takeIf {
-                it.profile == profile && it.ids.size == list.tracks.size && playlist(list.id) == list
+                it.profile == profile && (it.versions.isNotEmpty() || it.importedRepeats) && it.ids.size == list.tracks.size && playlist(list.id) == list
             }?.ids
+        }
+    }
+
+    internal fun versions(id: String): List<PlaylistVersion> {
+        val profile = importProfile()
+        return synchronized(lock) { histories[id]?.takeIf { it.profile == profile }?.versions.orEmpty() }
+    }
+
+    internal fun rememberConflict(id: String, incoming: PlaylistVersion) {
+        val profile = importProfile()
+        synchronized(lock) {
+            val local = playlist(id) ?: return
+            if (degraded || local.owner != null || local.isCollab || !incoming.valid()) return
+            val current = history(local, profile)
+            if (incoming.matches(local, current.ids)) return
+            histories[id] = current.adding(incoming)
+            save()
         }
     }
 
@@ -596,7 +613,12 @@ class PlaylistStore(
                 val ids = entryIds[playlist.id]
                 if (ids != null && ids.size == playlist.tracks.size && ids.toSet().size == ids.size) {
                     val local = list.getOrNull(index)
-                    val next = (local?.let { history(it, profile) } ?: PlaylistHistory(profile, ids)).withIds(ids)
+                    var history = local?.let { history(it, profile) } ?: PlaylistHistory(profile, ids)
+                    if (local != null && local.owner == null && !local.isCollab &&
+                        (local.name != playlist.name || local.tracks != playlist.tracks || history.ids != ids)) {
+                        history = history.adding(PlaylistVersion(VersionKind.BeforeSync, now(), local.name, local.tracks, history.ids))
+                    }
+                    val next = history.withIds(ids)
                     if (histories[playlist.id] != next) historyChanged = true
                     histories[playlist.id] = next
                 } else if (index >= 0) {

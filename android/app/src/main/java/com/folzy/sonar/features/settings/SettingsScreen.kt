@@ -238,13 +238,7 @@ fun SettingsDetail(pane: SettingsEntry, padding: PaddingValues, modifier: Modifi
                     MotionRow()
                 } }
             }
-            SettingsEntry.Audio -> {
-                item { SourceRoutingRows() }
-                item { TransitionSection() }
-                item { BlendDiagnostics() }
-                item { SoundSection() }
-                item { SettingsSection(title = null) { StereoCheckRow() } }
-            }
+            SettingsEntry.Audio -> audioRows()
             SettingsEntry.PlayerView -> playerLookRows()
             SettingsEntry.Queue -> {
                 item { SettingsSection(title = null) { RestoreModeRow() } }
@@ -394,6 +388,14 @@ private fun NotificationsSection(owner: Long?) {
 }
 
 /** Раздел «Звук»: строка «Эквалайзер» со сводкой («Выключен» · «Ровно» · пресет · «Своя кривая») — тап открывает лист. */
+internal fun LazyListScope.audioRows() {
+    item { SourceRoutingRows() }
+    item { TransitionSection() }
+    item { BlendDiagnostics() }
+    item { SoundSection() }
+    item { SettingsSection(title = null) { StereoCheckRow() } }
+}
+
 @Composable
 private fun SoundSection() {
     val context = LocalContext.current

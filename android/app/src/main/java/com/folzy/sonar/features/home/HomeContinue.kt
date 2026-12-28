@@ -69,7 +69,7 @@ internal fun HomeContinue(player: PlayerController, active: Boolean) {
     val store = SonarApp.playlists
     val status by SonarApp.music.status.collectAsState()
     val candidate = remember(
-        shown, store.versionRevision.collectAsState().value, store.playlists.collectAsState().value,
+        shown, store.selectionRevision.collectAsState().value, store.playlists.collectAsState().value,
         SonarApp.account.ownerGeneration.collectAsState().value, SonarApp.account.state.collectAsState().value,
         FreeTestMode.owner.collectAsState().value, SonarApp.privacy.values.collectAsState().value,
         SonarApp.downloads.downloaded.collectAsState().value, OfflineFlag.state.collectAsState().value,

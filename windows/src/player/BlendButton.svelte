@@ -10,6 +10,7 @@
   import { buttonLabel, KIND_TEXT } from './blend/view'
   import { player } from './player.svelte'
   import { pop, scale } from '../lib/motion'
+  import { lyrics } from '../lyrics/lyrics.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
   import { remoteFlags } from '../lib/remote-flags.svelte'
@@ -60,6 +61,12 @@
     open = !open
   }
 
+  function openAudio() {
+    open = false
+    if (lyrics.fullscreen) lyrics.close()
+    settingsPanel.show('player', 'audio')
+  }
+
   function closeKey(e: KeyboardEvent) {
     // Первый Escape обрабатывает вложенный SonarSelect и возвращает фокус на строку.
     if (!open || e.key !== 'Escape' || e.defaultPrevented) return
@@ -105,7 +112,7 @@
 
   {#if open && !blendOff}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
-      <button class="act press" onclick={() => { open = false; settingsPanel.show('player', 'audio') }}>
+      <button class="act press" onclick={openAudio}>
         <Icon name="adjustments" size={16} />{t('Настройки → Аудио')}
       </button>
       <BlendRate />

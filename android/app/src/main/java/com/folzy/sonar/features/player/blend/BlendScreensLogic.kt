@@ -129,12 +129,6 @@ object BlendScreensLogic {
     /** Сведение включено: настройка `audio.blend` или идёт сет (сет сводит и при выключенной настройке). */
     fun isOn(enabled: Boolean, partyTitle: String?, context: String?): Boolean = enabled || (partyTitle != null && partyTitle == context)
 
-    /** Что показывает тумблер: включённая настройка при закрытом замке выглядит выключенной (она цела, но не звучит). */
-    fun shownOn(on: Boolean, locked: Boolean): Boolean = on && !locked
-
-    /** Включатель «Сведение» выключили — идущий сет кончается (на iPhone `if !on, party.isActive { party.end() }`). */
-    fun endsPartyWhenOff(on: Boolean, partyActive: Boolean): Boolean = !on && partyActive
-
     // MARK: - Лист сета
 
     /** Время одного прохода. Сравнение с суммой без переходов показывает возможное расхождение. */

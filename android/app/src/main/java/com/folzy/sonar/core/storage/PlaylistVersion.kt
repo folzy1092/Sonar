@@ -1,12 +1,29 @@
 package com.folzy.sonar.core.storage
 
+import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.sync.PlaylistOrder
 import kotlinx.serialization.Serializable
+
+internal enum class VersionKind { Manual, BeforeSync, Conflict, BeforeRestore }
+
+/** Локальные снимки при синхронизации. Manual и BeforeRestore остаются для чтения старых файлов. */
+@Serializable
+internal data class PlaylistVersion(
+    val kind: VersionKind,
+    val stamp: Long,
+    val name: String,
+    val tracks: List<Track>,
+    val ids: List<String>,
+) {
+    fun valid() = tracks.size == ids.size && ids.none { it.isBlank() } && ids.toSet().size == ids.size
+    fun matches(list: SonarPlaylist, current: List<String>) = name == list.name && tracks == list.tracks && ids == current
+}
 
 @Serializable
 internal data class PlaylistHistory(
     val profile: String?,
     val ids: List<String>,
+    val versions: List<PlaylistVersion> = emptyList(),
     val retired: Set<String> = emptySet(),
     // У подтверждённых повторов идентификатор нужен синку и после отмены импорта.
     val importedRepeats: Boolean = false,
@@ -18,6 +35,14 @@ internal data class PlaylistHistory(
         val bases = next.mapTo(HashSet()) { it.substringBeforeLast("_r") }
         val reserved = (retired + ids).filterTo(hashSetOf()) { it !in active && it.substringBeforeLast("_r") in bases }
         return copy(ids = next, retired = reserved)
+    }
+
+    fun adding(next: PlaylistVersion): PlaylistHistory {
+        val keep = versions.filterNot {
+            it.kind == next.kind && (next.kind != VersionKind.Manual ||
+                (it.name == next.name && it.ids == next.ids && it.tracks == next.tracks))
+        }
+        return copy(versions = listOf(next) + keep)
     }
 }
 

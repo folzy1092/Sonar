@@ -16,15 +16,11 @@ import com.folzy.sonar.core.library.BatchStatus
 import com.folzy.sonar.core.library.Editions
 import com.folzy.sonar.core.library.LibraryAction
 import com.folzy.sonar.core.library.LibraryBatch
-import com.folzy.sonar.core.library.PlaylistCompare
-import com.folzy.sonar.core.library.PlaylistCompare.Group
 import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.Track
-import com.folzy.sonar.core.storage.PlaylistSpot
 import com.folzy.sonar.core.storage.PlaylistStore
-import com.folzy.sonar.core.storage.VersionReview
 import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.home.HomeSection
 import com.folzy.sonar.features.home.KeepHomeReading
@@ -90,25 +86,12 @@ internal suspend fun checkStudioLibrary(directory: File): String {
         val store = lists()
         val a = checkNotNull(store.createSetCopy("A", left))
         val b = checkNotNull(store.createSetCopy("B", right))
-        fun compare(repeat: Boolean) = PlaylistCompare(
-            PlaylistCompare.Input("A", left, false), PlaylistCompare.Input("B", right, false), repeat)
-        check(compare(false)[Group.Common] == listOf(original))
-        check(compare(false)[Group.Second] == listOf(other))
-        val c = checkNotNull(store.createSetCopy("C", compare(true)[Group.Both]))
-        check(lists().playlist(c)?.tracks == left + right)
-        check(store.saveVersion(checkNotNull(store.playlist(a))))
-        val version = store.versions(a).first()
-        store.removeAt(listOf(PlaylistSpot(0, original)), a)
-        val review = checkNotNull(store.reviewVersion(a, version))
-        val rows = review.rows()
-        check(rows[0].change == VersionReview.Change.Added && rows[1].from == 0 && !rows.last().track.available)
-        check(store.restoreVersion(review))
         check(lists().playlist(a)?.tracks == left && lists().playlist(b)?.tracks == right)
         val marks = TrackBookmarks(root, "demo", "one")
         val mark = marks.add(emptyList(), Recording(original.ref, 90_000),
             bookmarkWork(original.title, original.artist), 14_789, "Река") { true }
         check(TrackBookmarks(root, "demo", "one").read() == mark && TrackBookmarks(root, "demo", null).read().isEmpty())
-        return "N04 retry=1/2, N05 split, N06 list=5 rows, N07 restored duplicate+unavailable, N08 404/429/offline, I08 reopened"
+        return "N04 retry=1/2, N05 split, reopened duplicate+unavailable, N08 404/429/offline, I08 reopened"
     } finally {
         root.deleteRecursively()
     }

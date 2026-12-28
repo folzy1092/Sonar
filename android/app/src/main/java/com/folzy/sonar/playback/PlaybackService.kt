@@ -377,7 +377,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { LocalSettings.values.collect { refreshGapless(); refreshSimilar() } }
         // Действует и при погашенном экране, без открытой страницы плейлиста.
         scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
-        scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
+        scope.launch { SonarApp.playlists.selectionRevision.collect { refreshPlaylist() } }
         scope.launch { com.folzy.sonar.core.account.FreeTestMode.owner.collect { refreshPlaylist(); applySound() } }
         scope.launch { SonarApp.account.state.collect { refreshPlaylist(); applySound() } }
         ContextCompat.registerReceiver(
