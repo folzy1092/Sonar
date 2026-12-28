@@ -30,6 +30,8 @@ import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { OutputDevice } from './output-device.svelte'
+import { MacOutput, nativeMacAudio } from './mac-output'
+import { sleep } from './sleep.svelte'
 import { albumRow } from './continue-context'
 import { bindLegacySegment, ownList, playlistRows, PlaylistProjection, PlaylistRank, restoreOrigins, sourceOf, validOrigins, type QueueSlice, type SavedOrigin } from './playlist-queue'
 import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
@@ -351,7 +353,7 @@ class Player {
     const deck = this.speedDeck
     if (!deck || deck.error || this.error || !this.streamInfo || !this.quality || !this.current) return null
     const context = this.ctx && this.chains.has(deck) && this.ctx.state !== 'closed' ? this.ctx : null
-    const sink = (context ?? deck) as { sinkId?: unknown }
+    const sink = (this.macOutput ?? context ?? deck) as { sinkId?: unknown }
     return {
       ...this.streamInfo, quality: this.quality, ref: this.current.ref, via: this.via, source: this.source,
       header: decodedHeader(deck),
@@ -366,6 +368,16 @@ class Player {
   }
 
   volume = $state(0.8)
+  private beforeMute = 0.5
+  toggleMute() {
+    if (this.volume > 0) {
+      this.beforeMute = this.volume
+      if (nativeMacAudio && !settings.hasProfileOverride('player.volume')) {
+        void api.setSetting('system.volume_before_mute', this.beforeMute).catch(() => {})
+      }
+      this.setVolume(0)
+    } else this.setVolume(this.beforeMute)
+  }
   repeat = $state<Repeat>('off')
   shuffle = $state(false)
 
@@ -523,6 +535,43 @@ class Player {
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
+  private macOutput?: MacOutput
+  private afterWake?: () => void
+
+  get testDestination() { return this.macOutput?.input ?? this.ctx?.destination }
+
+  // Во сне не теряем позицию. Команда пользователя, смена выхода или аккаунта,
+  // истёкший таймер и запрет воспроизведения отменяют только отложенный запуск.
+  private async powerChanged(kind: 'sleep' | 'wake' | 'devices') {
+    if (kind === 'devices') return
+    if (kind === 'sleep') {
+      this.snap.schedule()
+      if (!this.audio || !this.playing || this.audio.paused || this.sharedSessionProtected) return
+      const deck = this.audio, token = this.loadToken, owner = account.sessionGeneration
+      const revision = this.output.revision, intent = this.intentGeneration
+      this.pause()
+      const generation = this.pauseGeneration
+      this.afterWake = () => {
+        if (this.audio !== deck || this.loadToken !== token || account.sessionGeneration !== owner ||
+            this.output.revision !== revision || this.intentGeneration !== intent || this.pauseGeneration !== generation ||
+            !deck.paused || this.inCall || this.sharedSessionProtected || this.output.issue === 'lost' ||
+            (sleep.endsAt !== null && Date.now() >= sleep.endsAt)) return
+        void this.play(false)
+      }
+    } else {
+      const pending = this.afterWake
+      this.afterWake = undefined
+      await this.output.refresh()
+      if (this.playing) this.resumeContext()
+      else pending?.()
+    }
+  }
+
+  private resumeContext() {
+    const ctx = this.ctx
+    // После переключения Bluetooth WebKit может сообщить также interrupted.
+    if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => {})
+  }
   private masterVolume: GainNode | null = null
 
   readonly setMap = new SetMap()
@@ -983,7 +1032,11 @@ class Player {
     this.offPlaylist?.()
     this.offPlaylistSync?.()
     this.playlistEpoch++
+    this.afterWake = undefined
+    clearTimeout(this.duckRaf)
     this.output.detach()
+    this.macOutput?.dispose()
+    this.macOutput = undefined
     this.masterVolume = null
     void this.ctx?.close()
   }
@@ -1018,10 +1071,11 @@ class Player {
       leveler.node.connect(effects.input)
       effects.output.connect(analyser)
       this.effects = effects
-      this.masterVolume = connectVolume(analyser, ctx.destination, navigator.platform ?? '')
+      if (nativeMacAudio) this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
+      this.masterVolume = connectVolume(analyser, this.macOutput?.input ?? ctx.destination, navigator.platform ?? '')
       this.leveler = leveler
       this.ctx = ctx
-      this.output.attach(ctx, navigator.mediaDevices)
+      this.output.attach(this.macOutput ?? ctx, this.macOutput ?? navigator.mediaDevices)
       this.mix = mix
       this.analyser = analyser
     } catch {
@@ -2532,7 +2586,7 @@ class Player {
   private setPlaying(on: boolean) {
     this.playing = on
     if (on) this.ended = false
-    if (on && this.ctx?.state === 'suspended') void this.ctx.resume()
+    if (on) this.resumeContext()
     if (on) this.error = null
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = on ? setInterval(() => this.saveState(), HEARTBEAT_MS) : null
@@ -2666,6 +2720,7 @@ class Player {
 
   private onVisibility = () => {
     if (document.visibilityState === 'hidden') this.snap.schedule()
+    else if (this.playing && nativeMacAudio) this.resumeContext()
   }
   private onPageHide = () => this.snap.schedule()
 
@@ -2829,14 +2884,16 @@ class Player {
     let startedEarly = false
     let lastSeq: number | null = null
     try {
-      const [volume, , baseMode, output] = await Promise.all([
+      const [volume, , baseMode, output, beforeMute] = await Promise.all([
         api.getSetting<number>('player.volume'),
         tempo.load(),
         api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
+        nativeMacAudio ? api.getSetting<number>('system.volume_before_mute').catch(() => null) : null,
       ])
+      if (volume === 0 && typeof beforeMute === 'number' && beforeMute > 0 && beforeMute <= 1) this.beforeMute = beforeMute
       if (output && this.output.revision === 0) void this.output.choose(output)
-      if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number') this.volume = volume
+      if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number' && Number.isFinite(volume)) this.volume = Math.min(1, Math.max(0, volume))
       this.applyVolume()
       this.applySpeed()
       key = await this.waitAccountKey()

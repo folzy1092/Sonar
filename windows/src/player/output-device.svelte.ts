@@ -59,6 +59,8 @@ export class OutputDevice {
     void this.inspect()
   }
 
+  refresh() { return this.inspect() }
+
   private inspect = async () => {
     if (!this.devices) return
     const ticket = ++this.scan

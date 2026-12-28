@@ -1,0 +1,112 @@
+import { connectVolume, applyOutputVolume } from '../../src/player/output-volume'
+import { OUTPUT_WORKLET } from '../../src/player/mac-output'
+import { eq, EQ_FREQS } from '../../src/player/eq.svelte'
+import { Effects } from '../../src/player/effects'
+import { Leveler } from '../../src/player/leveler'
+import { HeadphoneStage } from '../../src/player/headphones'
+import { DeckChain } from '../../src/player/blend/deck-chain'
+import { addLowCorrection } from '../../src/player/blend/low-mix'
+import { syncSpeedFlags } from '../../src/player/rate-glide'
+
+const bridge = window as Window & { webkit: { messageHandlers: { check: { postMessage: (s: string) => void } } } }
+const log = (message: string) => bridge.webkit.messageHandlers.check.postMessage(message)
+const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms))
+function check(condition: boolean, name: string) {
+  if (!condition) throw Error(name)
+}
+
+async function run() {
+  log([location.origin, devicePixelRatio, isSecureContext, typeof AudioWorkletNode, typeof crypto.randomUUID].join(' '))
+  check(isSecureContext && location.origin === 'tauri://localhost', 'origin')
+  const ctx = new AudioContext()
+  const meter = ctx.createAnalyser(), silent = ctx.createGain()
+  silent.gain.value = 0
+  meter.connect(silent).connect(ctx.destination)
+  const a = new DeckChain(ctx), b = new DeckChain(ctx)
+  const mix = ctx.createGain(), phones = new HeadphoneStage(ctx)
+  const normal = new Leveler(ctx), effects = new Effects(ctx)
+  a.output.connect(mix)
+  b.output.connect(mix)
+  b.gain.gain.value = 0
+  mix.connect(phones.input)
+  eq.connect(ctx, phones.output, normal.input)
+  normal.node.connect(effects.input)
+  const volume = connectVolume(effects.output, meter, navigator.platform)!
+  await ctx.resume()
+  await addLowCorrection(ctx, a.output, b.output, mix)
+  const work = URL.createObjectURL(new Blob([OUTPUT_WORKLET], {type:'application/javascript'}))
+  await ctx.audioWorklet.addModule(work)
+  URL.revokeObjectURL(work)
+  const sink = new AudioWorkletNode(ctx, 'sonar-output', {outputChannelCount:[2]})
+  let packets = 0
+  sink.port.onmessage = ({ data }) => {
+    if (data.byteLength === 8196 && new Float32Array(data).some(n => Math.abs(n) > .001)) packets++
+  }
+  volume.connect(sink).connect(silent)
+  const wave = ctx.createOscillator(), other = ctx.createOscillator()
+  wave.frequency.value = 1000
+  other.frequency.value = 500
+  wave.connect(a.gain)
+  other.connect(b.gain)
+  wave.start()
+  other.start()
+  const data = new Float32Array(meter.fftSize)
+  const rms = () => {
+    meter.getFloatTimeDomainData(data)
+    return Math.sqrt(data.reduce((sum, n) => sum + n*n, 0) / data.length)
+  }
+  const levels = []
+  for (const v of [1, .5, 0, .8, 1]) {
+    applyOutputVolume(volume, [], v*v)
+    await wait(160)
+    levels.push(rms())
+  }
+  log('RMS ' + levels.join(' ') + ', packets ' + packets)
+  check(levels[0] > .1 && packets > 0 && levels.every((v,i) => Math.abs(v / levels[0] - [1,.25,0,.64,1][i]) < .035), 'volume')
+  eq.setBand(EQ_FREQS.indexOf(1000), -12)
+  await wait(300)
+  const cut = rms()/levels[0]
+  log('EQ ' + cut)
+  check(cut < .4 && cut > .15, 'EQ')
+  eq.set(EQ_FREQS.map(() => 0))
+  phones.apply({ id:'test', name:'test', source:'local', preamp_db: -6, filters: [{type:'PK',fc:1000,q:1,gain_db:-6}] }, true)
+  await wait(300)
+  check(rms() / levels[0] < .35, 'AutoEq')
+  phones.apply(null, false)
+  normal.setEnabled(true)
+  await wait(1500)
+  log('normalized ' + rms()/levels[0])
+  check(rms() / levels[0] < .7, 'leveler')
+  normal.setEnabled(false)
+  await a.setUserPitch(1.5)
+  await wait(350)
+  meter.getFloatTimeDomainData(data)
+  const hz = data.reduce((n,v,i) => n + Number(i && v >= 0 && data[i-1] < 0), 0) * ctx.sampleRate / data.length
+  log('pitch ' + hz)
+  check(hz > 1300 && hz < 1700, 'pitch')
+  await a.setUserPitch(1)
+  effects.setReverb(.4)
+  effects.setSpace(8)
+  await wait(400)
+  check(!!effects['space'] && !!effects['conv'] && rms() > 0, 'space/reverb')
+  const end = ctx.currentTime + .5
+  a.gain.gain.setValueAtTime(1, ctx.currentTime).linearRampToValueAtTime(0, end)
+  b.gain.gain.setValueAtTime(0, ctx.currentTime).linearRampToValueAtTime(1, end)
+  for (let i=0; i<9; i++) {
+    await wait(80)
+    check(rms() > .01, 'crossfade ' + i)
+  }
+  const el = new Audio()
+  syncSpeedFlags(el, false, 1.25)
+  check(!el.preservesPitch && el.defaultPlaybackRate === 1.25, 'speed')
+  const before = packets
+  await ctx.suspend()
+  await wait(160)
+  await ctx.resume()
+  await wait(250)
+  check(rms() > .01 && packets > before, 'resume')
+  wave.stop()
+  other.stop()
+  await ctx.close()
+}
+run().then(() => log('PASS'), e => log('FAIL ' + String(e) + ' ' + e.stack))

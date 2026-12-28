@@ -49,8 +49,6 @@ class Hotkeys {
   suspended = $state(false)
   /** Что сейчас стоит по всей системе — внутри окна их не дублируем (Rust пришлёт сам). */
   private global = $state<Record<string, string>>({})
-  /** Громкость до «Без звука» — второе нажатие её возвращает. */
-  private unmuted: number | null = null
   /** Клавиша, нажатие которой стало командой: её отпускание не должно «нажать» кнопку в фокусе (пробел, Enter). */
   private eatUp: string | null = null
   private started = false
@@ -137,7 +135,7 @@ class Hotkeys {
       case 'volume_down':
         return player.setVolume(player.volume - VOLUME_STEP)
       case 'mute':
-        return this.toggleMute()
+        return player.toggleMute()
       case 'shuffle':
         return player.toggleShuffle()
       case 'repeat':
@@ -158,13 +156,6 @@ class Hotkeys {
       case 'overlay':
         return void mini.overlay()
     }
-  }
-
-  private toggleMute() {
-    if (player.volume > 0) {
-      this.unmuted = player.volume
-      player.setVolume(0)
-    } else player.setVolume(this.unmuted ?? 0.5)
   }
 
   private focusSearch() {

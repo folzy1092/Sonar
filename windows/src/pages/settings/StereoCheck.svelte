@@ -67,7 +67,7 @@
       if (ctx.state === 'suspended') await ctx.resume()
       if (signal.aborted) return
       if (ctx.state !== 'running' || player.previewBus !== bus || player.media !== media || !media.volume || media.muted) return stop()
-      output = stereoSource(ctx, Math.min(media.volume, player.volume ** 2))
+      output = stereoSource(ctx, Math.min(media.volume, player.volume ** 2), player.testDestination)
       output.source.onended = stop
       ctx.addEventListener('statechange', () => { if (ctx.state !== 'running') stop() }, { signal })
       output.source.start()

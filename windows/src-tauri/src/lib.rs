@@ -19,6 +19,8 @@ mod live;
 mod login;
 mod local;
 mod lyrics;
+#[cfg(target_os = "macos")]
+mod macos;
 mod media;
 mod calls;
 #[cfg(test)]
@@ -184,6 +186,8 @@ pub fn run() {
       }
       // «Тише во время звонков»: следим, занят ли микрофон другим приложением
       calls::start(app.handle().clone());
+      #[cfg(target_os = "macos")]
+      macos::audio::watch(app.handle());
       // автозапуск: метка установщика → настройка, реестр → по настройке (один раз за запуск)
       let autostart_setting = db.setting(autostart::SETTING).ok().flatten().and_then(|v| v.as_bool());
       if let Some(on) = autostart::reconcile(autostart_setting) {
@@ -276,6 +280,16 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_outputs,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_call_active,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_open_output,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_close_output,
+      #[cfg(target_os = "macos")]
+      macos::audio::mac_output_pcm,
       track_links::take_shared_link,
       settings_profile::take_settings_profile,
       settings_profile::apply_settings_profile,

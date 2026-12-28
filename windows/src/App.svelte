@@ -64,6 +64,7 @@
   import { watchSharedLinks } from './lib/track-link-live'
   import { afterWorkspacePaint } from './lib/workspace-start'
   import { isTauri } from './lib/tauri'
+  import { nativeMacAudio } from './player/mac-output'
   import { mini } from './lib/mini.svelte'
   import { watchQueueFiles } from './player/queue-files'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -309,7 +310,10 @@
     // SoundCloud: ключи не починились — плашка «Войди в SoundCloud заново»
     initScRelogin()
     // «Тише во время звонков» (calls.rs): микрофон занят другим приложением — музыка стихает
-    if (isTauri) void listen<boolean>('call:active', (e) => player.setCall(e.payload))
+    if (isTauri) void listen<boolean>('call:active', (e) => player.setCall(e.payload)).then(async () => {
+      // Вход мог быть занят ещё до подключения слушателя.
+      if (nativeMacAudio) player.setCall(await invoke<boolean>('mac_call_active'))
+    }).catch(() => {})
     // кнопки в превью на панели задач — когда окно уже показано
     setTimeout(() => void startThumbbar(), 1500)
     // плашка OBS: строка караоке и акцент обложки

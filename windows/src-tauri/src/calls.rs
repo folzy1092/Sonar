@@ -72,7 +72,12 @@ fn mic_busy() -> windows::core::Result<bool> {
   Ok(false)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn mic_busy() -> Result<bool, ()> {
+  Ok(crate::macos::audio::input_busy())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn mic_busy() -> Result<bool, ()> {
   Ok(false)
 }

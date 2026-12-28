@@ -13,13 +13,13 @@ export function stereoBuffer(ctx: BaseAudioContext) {
   return buffer
 }
 
-export function stereoSource(ctx: BaseAudioContext, level: number) {
+export function stereoSource(ctx: BaseAudioContext, level: number, destination: AudioNode = ctx.destination) {
   if (!Number.isFinite(level) || level <= 0 || level > 1) throw new RangeError('level')
   const gain = ctx.createGain()
   gain.gain.value = level
   const source = ctx.createBufferSource()
   source.buffer = stereoBuffer(ctx)
-  source.connect(gain).connect(ctx.destination)
+  source.connect(gain).connect(destination)
   return {
     source,
     dispose() {

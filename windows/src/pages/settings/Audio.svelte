@@ -4,6 +4,8 @@
   // с «Тише во время звонков»; «Переход между треками» — обычный, кроссфейд или сведение (docs/BLEND.md §10.2); плюс своё — «Резервный сервис» (порядок перетаскиванием) и «SoundCloud
   // в качестве Яндекса» (тот же механизм резерва, services/fallback.rs). «Наушники» — коррекция AutoEq (Headphones.svelte).
   import { onMount } from 'svelte'
+  import { macOutputs, nativeMacAudio } from '../../player/mac-output'
+  import { listen } from '@tauri-apps/api/event'
   import { settingsPanel } from '../settings-section.svelte'
   import Rows from '../../components/settings/Rows.svelte'
   import Switch from '../../components/settings/Switch.svelte'
@@ -34,6 +36,10 @@
    *  `--use-fake-ui-for-media-stream` выдаёт его без окна; если список всё равно
    *  пустой — один раз открываем и сразу закрываем доступ к звуку, чтобы Chromium показал устройства. */
   async function outputDevices() {
+    // На Mac Core Audio перечисляет выходы без запроса доступа к микрофону.
+    if (nativeMacAudio) return (await macOutputs()).map((d, i) => ({
+      id: d.id, label: d.label, n: i + 1, sub: 'Устройство вывода',
+    }))
     const read = async () => {
       const seen = new Set([''])
       return (await navigator.mediaDevices.enumerateDevices()).filter(
@@ -57,6 +63,10 @@
   onMount(() => {
     // устройства подключили или отключили — список обновляется сам
     const onChange = () => settingsPanel.open && void outputDevices().then((outs) => (devices = [devices[0], ...outs])).catch(() => {})
+    if (nativeMacAudio) {
+      const stop = listen('mac:audio', onChange)
+      return () => void stop.then(fn => fn()).catch(() => {})
+    }
     navigator.mediaDevices?.addEventListener?.('devicechange', onChange)
     return () => navigator.mediaDevices?.removeEventListener?.('devicechange', onChange)
   })
