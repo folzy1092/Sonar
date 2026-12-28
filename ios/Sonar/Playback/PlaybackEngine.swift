@@ -564,6 +564,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var seekProbe: Task<Void, Never>?
     @ObservationIgnored private var markedSeekTicket = 0
     @ObservationIgnored private var markedScope: MarkerScope?
+    @ObservationIgnored private var markedOutputGeneration = -1
+    @ObservationIgnored private var markedRouteGeneration = -1
     @ObservationIgnored private var markerSequence = 0
     private(set) var soundMarker: Int?
     @ObservationIgnored private weak var markedItem: AVPlayerItem?
@@ -931,6 +933,8 @@ final class PlaybackEngine {
         cancelMarkerWindow("new_marker")
         guard let trace = currentTrace, let scope = markerScope(markerSequence) else { return }
         markedScope = scope
+        markedOutputGeneration = diagnosticRoute
+        markedRouteGeneration = routeTrace.generation
         let start = BlendClock.now()
         pendingPost = (trace, scope, start)
         postMarkerTask = Task { [weak self] in
@@ -970,11 +974,15 @@ final class PlaybackEngine {
     }
 
     private func beginMarkedSeek() -> MarkerSeek? {
-        guard let id = currentOutputMarker, let scope = markedScope, markerScope(id) == scope,
+        guard let id = currentOutputMarker, let scope = markerScope(id),
               let trace = currentTrace else { return nil }
+        // Новый явный запрос измеряется на текущем выходе. Старое окно не возобновляем.
+        if markedScope == nil, diagnosticRoute != markedOutputGeneration { markedScope = scope }
+        guard markedScope == scope else { return nil }
         markedSeekTicket &+= 1
         let seek = MarkerSeek(scope: scope, ticket: markedSeekTicket, started: BlendClock.now())
-        recordRoute("seek.begin", [.init("marker", id), .init("ticket", seek.ticket)], priority: 2)
+        recordRoute("seek.begin", [.init("marker", id), .init("ticket", seek.ticket),
+            .init("markRoute", markedRouteGeneration), .init("sameRoute", markedRouteGeneration == routeTrace.generation)], priority: 2)
         seekProbe?.cancel()
         seekProbe = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
@@ -1039,7 +1047,9 @@ final class PlaybackEngine {
         let nowOp = currentTrace?.generation == loadToken ? (currentTrace?.id ?? 0) : 0
         let sameItem = markedItem != nil && markedItem === currentItem && markedItem === player.currentItem
         let fields: [PlaybackTrace.Field] = [.init("marker", mark), .init("markOp", trace.id),
-            .init("sameItem", sameItem), .init("nowOp", nowOp), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)]
+            .init("sameItem", sameItem), .init("nowOp", nowOp), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1),
+            .init("markRoute", markedRouteGeneration), .init("sameRoute", markedRouteGeneration == routeTrace.generation),
+            .init("uninterrupted", markedOutputGeneration == diagnosticRoute)]
         if nowOp == trace.id, sameItem, let item = markedItem {
             currentFlight(.outcome, marker: mark, heard: heard.map { $0 ? 1 : 0 } ?? -1)
             noteOutput(trace, item: item, now: BlendClock.now(), explicit: "output.outcome", extra: fields)
@@ -2939,12 +2949,12 @@ final class PlaybackEngine {
         }, activate: {
             recordRoute("activate.begin")
             try session.setActive(true)
-            recordRoute("activate.end")
         }) {
         case .cached:
             recordRoute("session.cached")
             return true
         case .ready:
+            recordRoute("activate.end")
             noteAudioOutput(reason: "старт сессии")
             return true
         case .invalidated:
@@ -3332,7 +3342,7 @@ final class PlaybackEngine {
     /// Следить за готовностью элемента: не открылся — ещё раз со свежей ссылкой, потом пропуск.
     private func attach(_ item: AVPlayerItem) {
         currentItem = item
-        routeTrace.identify(item).activated = routeTrace.generation
+        routeTrace.identify(item).attached = routeTrace.generation
         itemStatus = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] status in
@@ -3493,8 +3503,10 @@ final class PlaybackEngine {
                 // это B сведения: затихнет и отпустится сам (`release`)
                 blend.cancel()
             } else if preloaded.onStandby {
+                recordRoute("standby.removing")
                 standby.removeAllItems()
             } else {
+                recordRoute("queued.removing")
                 player.remove(preloaded.item)
             }
         }
@@ -3636,6 +3648,7 @@ final class PlaybackEngine {
             if separate {
                 let deck = self.standby
                 deck.pause()
+                if deck.currentItem != nil { self.recordRoute("standby.replacing") }
                 deck.removeAllItems()
                 deck.volume = 0
                 deck.insert(item, after: nil)
@@ -5218,7 +5231,10 @@ extension PlaybackEngine: BlendHost {
         }
         switch name {
         case "TRANSITION_STARTED": recordRoute("blend.start", priority: 2)
-        case "TRANSITION_SECOND_DECK_STARTED": recordRoute("blend.playB", priority: 2)
+        case "TRANSITION_SECOND_DECK_STARTED":
+            // Запрос play() не означает ни передачу основной роли, ни слышимость.
+            if let item = decks[1 - traceDeckA].currentItem { routeTrace.requestedPlay(item) }
+            recordRoute("blend.playB", priority: 2)
         case "TRANSITION_CROSSFADE_STARTED": recordRoute("blend.overlap", priority: 2)
         case "TRANSITION_FAILED": recordRoute("blend.failed", priority: 2)
         case "TRANSITION_COMPLETED": recordRoute("blend.end", priority: 2)
@@ -6353,6 +6369,8 @@ private extension PlaybackEngine {
     func reportRender(_ heard: Bool?) -> Bool {
         guard renderMarkerCurrent else { return false }
         recordRoute("outcome", [.init("marker", markerSequence),
+            .init("markRoute", markedRouteGeneration), .init("sameRoute", markedRouteGeneration == routeTrace.generation),
+            .init("uninterrupted", markedOutputGeneration == diagnosticRoute),
             .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)], priority: 3)
         renderSnapshot("output.outcome", heard: heard)
         markedDeck = nil

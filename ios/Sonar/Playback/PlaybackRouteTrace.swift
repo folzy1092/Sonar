@@ -12,7 +12,8 @@ final class PlaybackRouteTrace {
         let id: Int
         let created: Int
         var prepared = -1
-        var activated = -1
+        var attached = -1
+        var playRequest = -1
         init(_ object: AnyObject, id: Int, created: Int) {
             owner = object
             self.id = id
@@ -35,6 +36,10 @@ final class PlaybackRouteTrace {
         let identity = Identity(object, id: next, created: generation)
         objects[key] = identity
         return identity
+    }
+
+    func requestedPlay(_ item: AnyObject) {
+        identify(item).playRequest = generation
     }
 
     func change(at now: Double) {
@@ -128,7 +133,8 @@ final class PlaybackRouteTrace {
         fields.append(Field("item", key.id))
         fields.append(Field("itemBorn", key.created))
         fields.append(Field("prepared", key.prepared))
-        fields.append(Field("activated", key.activated))
+        fields.append(Field("attached", key.attached))
+        fields.append(Field("playRequested", key.playRequest))
         fields.append(Field("serial", wrapper?.traceSerial ?? -1))
         fields.append(Field("native", owns))
         fields.append(Field("primary", item === primary))

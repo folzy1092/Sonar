@@ -39,6 +39,8 @@ class TestRender { let slot = 0 }; class TestOutput {var slots: [TestRender?] = 
  typealias MarkerScope = FixtureScope
  struct FixtureScope:Equatable,Sendable {let marker,op,generation,slot,route:Int;let owner:ObjectIdentifier}
  var rendered:TestRender?,output:TestOutput?,diagnosticRoute=0,markedScope:MarkerScope?
+ struct RouteTraceFixture { var generation=0 }
+ var routeTrace=RouteTraceFixture(),markedOutputGeneration = -1,markedRouteGeneration = -1
  var pendingPost:(trace:PlaybackTrace.Attempt, scope:MarkerScope,start:Double)?
  var postMarkerTask:Task<Void,Never>?
  func renderMarkerFlight(_ p:PlaybackFlightPhase,marker:Int){};func renderSnapshot(_ s:StaticString,marker:Int?=nil,extra:[PlaybackTrace.Field]=[]){}
@@ -99,6 +101,8 @@ _ = e.markMissingSound();let lateCount=Journal.shared.history.count;e.simulateWa
 test("suspension cannot fabricate the post window",Journal.shared.history.count==lateCount)
 _ = e.markMissingSound();let routeCount=Journal.shared.history.count;e.diagnosticRoute+=1;e.simulateWake(e.markedScope,after:2.1)
 test("route change suppresses a late measurement",Journal.shared.history.count==routeCount)
+e.routeTrace.generation += 1
+test("saved marker still identifies its original output", e.markedOutputGeneration != e.diagnosticRoute && e.routeTrace.generation != e.markedRouteGeneration)
 _ = e.markMissingSound();let count=Journal.shared.history.count;e.currentItem=AVPlayerItem();e.player.currentItem=e.currentItem
 e.simulateWake(e.markedScope,after:2.1)
 test("replacement item invalidates automatic measurement",Journal.shared.history.count==count)
