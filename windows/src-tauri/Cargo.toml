@@ -11,7 +11,9 @@ rust-version = "1.90"
 
 [lib]
 name = "sonar_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Оба настольных приложения запускают src/main.rs. iPhone и Android собираются отдельно.
+# Не дублируем зависимости в неиспользуемых библиотеках для встраивания.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }

@@ -29,11 +29,19 @@ plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == "$MACOSX_DEPLOYMENT_TARGET" ]]
 version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
 binary="Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
+if [[ ! -s "$app/$binary" || ! -x "$app/$binary" ]]; then
+  echo 'В Sonar.app нет исполняемого файла' >&2
+  exit 1
+fi
 # В разных версиях Xcode lipo по-разному разбирает список после -verify_arch.
 targets=("$arch")
 if [[ "$arch" == universal ]]; then targets=(arm64 x86_64); fi
 for cpu in "${targets[@]}"; do
   lipo "$app/$binary" -verify_arch "$cpu"
+  if ! otool -arch "$cpu" -hv "$app/$binary" | grep -qw EXECUTE; then
+    echo "В Sonar.app нет исполняемого Mach-O для $cpu" >&2
+    exit 1
+  fi
 done
 lipo -archs "$app/$binary"
 codesign --force --sign - --timestamp=none "$app"

@@ -555,7 +555,9 @@ class Player {
     if (kind === 'devices') return
     if (kind === 'sleep') {
       this.snap.schedule()
-      if (!this.audio || !this.playing || this.audio.paused || this.sharedSessionProtected) return
+      // При скрытии окна WebKit может отложить события play и pause до пробуждения.
+      // Свойство paused на самом элементе меняется сразу, флаг интерфейса отстаёт.
+      if (!this.audio || this.audio.paused || this.sharedSessionProtected) return
       const deck = this.audio, token = this.loadToken, owner = account.sessionGeneration
       const revision = this.output.revision, intent = this.intentGeneration
       this.pause()
@@ -571,7 +573,7 @@ class Player {
       const pending = this.afterWake
       this.afterWake = undefined
       await this.output.refresh()
-      if (this.playing) this.resumeContext()
+      if (this.audio && !this.audio.paused) this.resumeContext()
       else pending?.()
     }
   }

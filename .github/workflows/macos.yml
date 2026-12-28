@@ -25,8 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS · Apple Silicon + Intel
-            runner: macos-15
+          # На Intel прогоняем WKWebView, Rust и сборку обеих архитектур. Apple Silicon проверяем также локально.
+          - name: macOS · Intel и Universal
+            runner: macos-15-intel
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Windows · x64
             runner: windows-latest
