@@ -9,8 +9,8 @@ from .s_base import BUILD_PLATFORMS, Btn, Screen, quote
 # ---- выпуск сборок из бота (только владелец, bot/publishing.py) ----
 
 def _tag_label(tag: str) -> str:
-    if tag.startswith("windows-v"):
-        version, number = windows_display_parts(tag.removeprefix("windows-v"))
+    if tag.startswith(("windows-v", "macos-v")):
+        version, number = windows_display_parts(tag.partition("-v")[2])
         if number is not None:
             return f"{version} ({number})"
     return tag

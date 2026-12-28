@@ -160,7 +160,7 @@ def _build_released(con, platform: str, build_id: str, channel: str) -> bool:
     number = int(build_id)
     channels = [c for c in builds.CHANNELS if builds.RANK[c] <= builds.RANK[channel]]
     marks = ",".join("?" * len(channels))
-    if platform not in ("windows", "macos"):
+    if platform not in builds.DESKTOP:
         return con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND build = ? AND revoked = 0 AND channel IN ({marks}) LIMIT 1",
                            (platform, number, *channels)).fetchone() is not None
     rows = con.execute(f"SELECT version, build FROM builds WHERE platform = ? AND revoked = 0 AND channel IN ({marks})",

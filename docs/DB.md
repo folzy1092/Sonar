@@ -547,7 +547,7 @@ CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NO
 
 `update_artifacts` хранит неизменяемые метаданные подписанного тега (SHA-256, размер, дата UTC в мс и JWS CI). Запись сохраняется после очистки файла, чтобы тег нельзя было использовать повторно с другим содержимым. `update_decisions` хранит цель и номер ревизии для хеша области аккаунта, платформы и канала. Срок и временные ссылки в БД не записываются. [Подписанная лента](UPDATE_SIGNING.md)
 
-Файлы лежат в `data/builds/<канал>/<платформа>/<тег>/` (имя файла своё — `Sonar-setup.exe` / `Sonar.ipa`).
+Файлы лежат в `data/builds/<канал>/<платформа>/<тег>/` (имя файла своё — `Sonar-setup.exe` / `Sonar.app.tar.gz` / `Sonar.ipa` / `Sonar.apk`).
 Для каждой платформы и канала `builds.prune` оставляет файлы трёх последних публикаций,
 старшей общедоступной версии и общедоступных сборок, закреплённых на сайте.
 Только что перевыпущенный тег сохраняется до следующей очистки с исходной датой.
@@ -557,9 +557,9 @@ CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NO
 | Поле | Тип | Что |
 |---|---|---|
 | `id` | INTEGER PK | |
-| `platform` | TEXT | `windows` / `ios` |
+| `platform` | TEXT | `windows` / `macos` / `ios` / `android` |
 | `channel` | TEXT | `release` / `beta` / `dev` (2026-12-07, Э9): CI кладёт только в `dev`, дальше — руками владельца (`builds.promote`); старые строки `beta` остались бетой |
-| `tag` | TEXT | релиз GitHub: `windows-v0.3.12`, `ios-build-751` |
+| `tag` | TEXT | теги `windows-v0.3.12`, `macos-v1.2.0+42`, `ios-build-751`, `android-build-751` |
 | `version` | TEXT | `0.3.12` |
 | `build` | INTEGER NULL | CFBundleVersion iPhone, versionCode Android или номер новой Windows CI. У архивных Windows NULL. |
 | `notes_json` | TEXT | «Что нового» по языкам: `{"ru": "…", "en": "…"}` (ru и en обязательны) |

@@ -19,8 +19,8 @@
     ]
   },
   "bundle": {
-    "targets": ["app"],
+    "targets": ["app", "dmg"],
     "macOS": { "minimumSystemVersion": "14.0" }
   },
-  "plugins": { "updater": { "endpoints": [] } }
+  "plugins": { "updater": { "endpoints": ["https://try-sonar.ru/api/updates/macos/release.json"] } }
 }

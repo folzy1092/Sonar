@@ -19,7 +19,7 @@ from . import screens as S
 from .emoji import e, h
 
 router = Router()
-PLATFORMS = ("windows", "ios", "android")   # платформы, у которых бот показывает сборки CI (теги windows-v…, ios-build-…, android-build-…)
+PLATFORMS = ("windows", "ios", "android", "macos")   # платформы, у которых бот показывает сборки CI (теги windows-v…, ios-build-…, android-build-…)
 BUILD_PLATFORMS = tuple(builds.FILES)        # платформы, у которых есть каналы сборок
 
 

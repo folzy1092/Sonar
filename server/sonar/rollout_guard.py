@@ -35,7 +35,7 @@ THRESHOLDS = {
 
 def _build_ids(b: builds.Build) -> list[str]:
     """Номера сборки, под которыми клиент присылает события (как `api.telemetry._build_released`)."""
-    if b.platform != "windows":
+    if b.platform not in builds.DESKTOP:
         numbers = [b.build]
     else:
         numbers = [b.build, builds.windows_key(b.version)[3]]

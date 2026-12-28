@@ -93,7 +93,7 @@ pub fn run() {
     .plugin(
       tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {
-          let selected = release.download_url("windows-x86_64").is_ok_and(|url| {
+          let selected = release.download_url(desktop::CURRENT.target).is_ok_and(|url| {
             url.scheme() == "https" && url.host_str() == Some("try-sonar.ru")
               && url.query_pairs().any(|(k, v)| k == "sonar_selected" && v == "1")
           });

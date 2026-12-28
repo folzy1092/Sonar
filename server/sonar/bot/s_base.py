@@ -27,4 +27,5 @@ def notice(s: Settings | None) -> str:
     return "\n" + quote(h(s.bot_notice)) if s and s.bot_notice.strip() else ""
 
 
-BUILD_PLATFORMS = {"windows": ("Windows", "logo_windows"), "ios": ("iPhone", "logo_apple"), "android": ("Android", "logo_android")}
+BUILD_PLATFORMS = {"windows": ("Windows", "logo_windows"), "ios": ("iPhone", "logo_apple"), "android": ("Android", "logo_android"),
+                   "macos": ("macOS", "logo_apple")}

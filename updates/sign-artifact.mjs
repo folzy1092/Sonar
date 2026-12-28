@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 const [platform, id, timestamp, file] = process.argv.slice(2);
 const tags = {
   windows: /^windows-v\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,32}$/,
+  macos: /^macos-v\d+\.\d+\.\d+\+[1-9]\d{0,8}$/,
   ios: /^ios-build-\d{1,9}$/,
   android: /^android-build-\d{1,9}$/,
 };

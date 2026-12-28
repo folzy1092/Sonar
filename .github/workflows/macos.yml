@@ -1,0 +1,71 @@
+name: Sonar · проверка macOS и Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [task/macos-local]
+    paths:
+      - windows/**
+      - shared/**
+      - updates/**
+      - .github/workflows/macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-desktop-check-${{ github.ref }}
+  cancel-in-progress: true
+
+# Только проверка. Ключей выпуска, загрузки файлов и обращения к серверу выдачи нет.
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS · Apple Silicon + Intel
+            runner: macos-15
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - name: Windows · x64
+            runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - run: npm ci
+      - run: npm run check
+      - run: npm test -- --maxWorkers=3
+      - name: Rust
+        working-directory: windows/src-tauri
+        run: cargo test --locked
+      - name: WKWebView, Core Audio и AppKit
+        if: runner.os == 'macOS'
+        run: node scripts/macos/check.mjs
+      - name: Сборка universal и проверка .app и .dmg
+        if: runner.os == 'macOS'
+        run: bash scripts/macos/build.sh --universal
+      - name: Сборка Windows без установщика
+        if: runner.os == 'Windows'
+        run: npm run tauri -- build --ci --no-bundle --no-sign

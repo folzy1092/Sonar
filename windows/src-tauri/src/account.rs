@@ -163,6 +163,7 @@ pub fn base(db: &Mutex<Store>) -> String {
 }
 
 /// «Windows 10 (Folzy)» / «Windows 11 (Folzy)» — по номеру сборки, имя ПК в скобках (API.md §1).
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn device_name(build: u32, computer: &str) -> String {
   let os = if build >= 22000 { "Windows 11" } else { "Windows 10" };
   let pc = computer.trim();
@@ -1205,7 +1206,7 @@ pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db:
   }
 }
 
-/// Путь истории обновлений Windows (`GET /updates/windows/history`, API.md §8): значения проверены — в запрос уходит
+/// Путь истории обновлений текущей платформы (`GET /updates/{platform}/history`, API.md §8): значения проверены — в запрос уходит
 /// только версия, канал и двухбуквенный язык. `None` — что-то не так.
 pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<String> {
   let since_ok = since.is_empty() || (since.len() <= 32 && since.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
@@ -1213,7 +1214,7 @@ pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<Str
   if !since_ok || !lang_ok || !matches!(channel, "release" | "beta" | "stable") {
     return None;
   }
-  Some(format!("updates/windows/history?since={since}&channel={channel}&lang={lang}&steps=1"))
+  Some(format!("updates/{}/history?since={since}&channel={channel}&lang={lang}&steps=1", crate::desktop::PLATFORM))
 }
 
 /// История изменений для «Что нового» с нашего сервера (без входа — релиз; с входом бета отдаётся своим логинам).
@@ -1485,8 +1486,9 @@ mod tests {
 
   #[test]
   fn update_history_path_takes_only_known_values() {
-    assert_eq!(update_history_path("0.3.12", "release", "ru").as_deref(), Some("updates/windows/history?since=0.3.12&channel=release&lang=ru&steps=1"));
-    assert_eq!(update_history_path("", "beta", "en").as_deref(), Some("updates/windows/history?since=&channel=beta&lang=en&steps=1"));
+    let platform = if cfg!(target_os = "macos") { "macos" } else { "windows" };
+    assert_eq!(update_history_path("0.3.12", "release", "ru"), Some(format!("updates/{platform}/history?since=0.3.12&channel=release&lang=ru&steps=1")));
+    assert_eq!(update_history_path("", "beta", "en"), Some(format!("updates/{platform}/history?since=&channel=beta&lang=en&steps=1")));
     assert!(update_history_path("0.3.12-beta.1", "stable", "uk").is_some());
     assert_eq!(update_history_path("0.3.12&x=1", "release", "ru"), None);
     assert_eq!(update_history_path("0.3.12", "release/../me", "ru"), None);
