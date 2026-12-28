@@ -94,6 +94,9 @@ data class MiniPlayerState(
     val trackRef: String? = null,
     val nextTitle: String? = null,
     val showPauseNote: Boolean = false,
+    val queuePosition: Int = -1,
+    val queueEpoch: Long = -1,
+    val timelineEpoch: Long = -1,
 ) {
     internal fun withRoom(controls: RoomControls) = copy(
         artist = controls.pauseNote ?: artist,
@@ -166,6 +169,9 @@ fun miniPlayerState(
         progress = progress,
         coverUrl = track.coverUrl,
         trackRef = track.ref,
+        queuePosition = playback.pos,
+        queueEpoch = playback.queueLayoutEpoch,
+        timelineEpoch = playback.timelineEpoch,
         nextTitle = if (!playback.isRecap && !RoomContext.isRoom(playback.context) &&
             com.folzy.sonar.features.settings.MobilePlaybackRules.preview(playback.positionMs, playback.durationMs))
             playback.nextTrackPreview?.title else null,

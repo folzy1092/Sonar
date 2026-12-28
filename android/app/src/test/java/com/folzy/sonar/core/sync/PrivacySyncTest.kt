@@ -2,6 +2,7 @@ package com.folzy.sonar.core.sync
 
 import com.folzy.sonar.core.account.PrivacyPersistence
 import com.folzy.sonar.core.account.PrivacyStore
+import com.folzy.sonar.core.account.PrivacyKey
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -28,6 +29,28 @@ class PrivacySyncTest {
         SyncEngine("android", listOf(PrivacySyncAdapter(store)), blobDir = tempDir(), retryPauseMs = 0)
 
     private val noJournal = SyncJournal()
+
+    @Test
+    fun notificationsAreIndependentTypedAndAccountScoped() {
+        val disk = MemoryPersistence()
+        val store = PrivacyStore(disk)
+        val adapter = PrivacySyncAdapter(store)
+        val key = "notify.reactions"
+        assertTrue(PrivacyKey.notificationEnabled(store.values.value[key]))
+        store.setNotification(key, false)
+        assertFalse(PrivacyKey.notificationEnabled(PrivacyStore(disk).values.value[key]))
+        assertEquals(JsonPrimitive(false), adapter.snapshot(noJournal)[SyncKey("setting", key)])
+        fun receive(name: String, data: JsonPrimitive) =
+            adapter.apply(SyncChange("setting", name, data, rev = 1), noJournal)
+        assertFalse(receive(key, JsonPrimitive("true")))
+        assertFalse(receive("notify.other", JsonPrimitive(true)))
+        assertTrue(receive("notify.messages", JsonPrimitive(false)))
+        assertTrue(receive(key, JsonNull))
+        assertTrue(PrivacyKey.notificationEnabled(store.values.value[key]))
+        assertFalse(PrivacyKey.notificationEnabled(store.values.value["notify.messages"]))
+        store.clear()
+        assertTrue(PrivacyStore(disk).values.value.isEmpty())
+    }
 
     @Test
     fun snapshotIsSettingRowsWithPlainStrings() {

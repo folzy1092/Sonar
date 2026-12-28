@@ -18,15 +18,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import com.folzy.sonar.features.offline.DownloadReport
 import com.folzy.sonar.features.offline.downloadProblem
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +45,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.features.settings.LibrarySwipeRow
+import com.folzy.sonar.features.settings.ListContext
+import com.folzy.sonar.features.settings.listSwipes
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.i18n.t
@@ -72,7 +71,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 // Страница списка треков: Любимые и свой плейлист. Порт `PlaylistScreen` iPhone (`ios/Sonar/Features/Library/PlaylistScreen.swift`):
-// крупная обложка, название, «N треков, время», ряд «Слушать» + «Перемешать», строки треков. Трек убирается свайпом влево
+// крупная обложка, название, «N треков, время», ряд «Слушать» + «Перемешать», строки треков. При назначенном удалении трек убирается свайпом
 // с плашкой «Отменить» (в своём плейлисте то же — из меню трека). Порядок перетаскиванием, поиск внутри списка и «Скачать» — позже.
 
 private const val UNDO_VISIBLE_MS = 5_000L
@@ -106,6 +105,7 @@ fun TrackListScreen(
     onUndo: (UndoRemoval) -> Unit,
     modifier: Modifier = Modifier,
     removable: Boolean = true,
+    confirmFileDeletion: Boolean = false,
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
@@ -124,6 +124,7 @@ fun TrackListScreen(
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     PageScrollEffects(listState, env)
+    val swipes = listSwipes(ListContext.Library)
     // свечение сверху страницы едет вместе со списком: дальше первого элемента его на экране уже нет
     val headerSlot = LocalHeaderSlot.current
     val pinnedControls = LocalPinnedPlaylistControls.current
@@ -270,7 +271,23 @@ fun TrackListScreen(
                                 modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                             )
                         }
-                        if (removable) SwipeToRemove(onRemove = { showRemoval(onRemove(origin, track)) }, content = row) else row()
+                        var confirm by remember(track.ref, origin) { mutableStateOf(false) }
+                        val remove: (() -> Unit)? = if (!removable) null else ({
+                            if (confirmFileDeletion) confirm = true else showRemoval(onRemove(origin, track))
+                        })
+                        LibrarySwipeRow(swipes, track, origin, valid, locked,
+                            originAt?.let { resolve -> { resolve(origin) } }, remove, row)
+                        if (confirm && confirmFileDeletion && removable) {
+                            com.folzy.sonar.ui.components.ConfirmDialog(
+                                title = t("Удалить скачанное"), message = track.title,
+                                confirmLabel = t("Удалить"), destructive = true,
+                                onConfirm = {
+                                    confirm = false
+                                    if (valid?.invoke() != false) showRemoval(onRemove(origin, track))
+                                },
+                                onDismiss = { confirm = false },
+                            )
+                        }
                     }
                 }
             }
@@ -390,29 +407,6 @@ private fun EmptyList(kind: ListEmpty, modifier: Modifier = Modifier) {
         ListEmpty.Downloaded -> R.drawable.ic_download to t("Скачанные треки играют без интернета. Скачать — в меню трека или плейлиста")
     }
     HintCard(icon, text, modifier.padding(top = Sp.s6))
-}
-
-/** Свайп влево убирает строку: красный фон со значком корзины, строка уходит сразу. */
-@Composable
-private fun SwipeToRemove(onRemove: () -> Unit, content: @Composable () -> Unit) {
-    val latestRemove by rememberUpdatedState(onRemove)
-    val state = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) latestRemove()
-            // Строка уходит только после подтверждения хранилища. При отказе или отмене она остаётся видимой.
-            false
-        },
-    )
-    SwipeToDismissBox(
-        state = state,
-        enableDismissFromStartToEnd = false,
-        backgroundContent = {
-            Box(Modifier.fillMaxSize().background(Theme.danger).padding(end = Sp.gutter), contentAlignment = Alignment.CenterEnd) {
-                Icon(painterResource(R.drawable.ic_trash), contentDescription = t("Удалить"), tint = Theme.background, modifier = Modifier.size(24.dp))
-            }
-        },
-        content = { content() },
-    )
 }
 
 /** Плашка над панелью: что случилось и одна кнопка — «Отменить» после удаления, «Открыть» после «Сохранить к себе». */

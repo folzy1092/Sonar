@@ -75,7 +75,7 @@ internal fun UpdatesLinkRow(onClick: () -> Unit) {
 }
 
 @Composable
-fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier, section: Int = 0) {
     val checker = SonarApp.updates
     val prefs = SonarApp.updatePrefs
     val status by checker.status.collectAsState()
@@ -92,9 +92,14 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
     val installerRow = UpdateUiLogic.stageRow(stage)
 
     val reviewed = channelSetting == UpdateChannels.REVIEWED
-    var offeredReviewed by remember(accountState) { mutableStateOf(false) }
     val offline by com.folzy.sonar.core.net.OfflineFlag.state.collectAsState()
-    LaunchedEffect(accountState, offline) { offeredReviewed = !offline && checker.reviewedCapability() == true }
+    var eligibility by remember(accountState, offline) { mutableStateOf<Boolean?>(null) }
+    var checking by remember(accountState, offline) { mutableStateOf(!offline) }
+    LaunchedEffect(accountState, offline) {
+        if (!offline) eligibility = checker.reviewedCapability()
+        checking = false
+    }
+    val offeredReviewed = eligibility == true
     fun select(setting: String) {
         if (setting == channelSetting) return
         prefs.setChannel(setting)
@@ -109,6 +114,11 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
         checker.loadArchive()
     }
     LazyColumn(
+        state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = when (section) {
+            3 -> 3 + (if (UpdateChannels.showsPicker(allowed)) 1 else 0)
+            4 -> 3 + (if (UpdateChannels.showsPicker(allowed)) 1 else 0) + (if (offeredReviewed || reviewed) 1 else 0)
+            else -> section
+        }),
         modifier = modifier.fillMaxSize(),
         contentPadding = updateListPadding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
@@ -148,9 +158,18 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
                 )
             }
         }
-        if (offeredReviewed || reviewed) item {
+        if (offeredReviewed || reviewed || section == 3) item {
             SettingsSection(title = t("Бета для подписчиков")) {
-                ToggleRow(icon = R.drawable.ic_sparkles, title = t("Получать проверенные бета-версии"),
+                if (!offeredReviewed && !reviewed) {
+                    val reason = when {
+                        offline -> "Недоступно в офлайне"
+                        checking -> "Загрузка…"
+                        eligibility == false -> "Бета недоступна для этого аккаунта"
+                        else -> "Не удалось проверить доступ к бете. Попробуй позже."
+                    }
+                    com.folzy.sonar.features.settings.InfoRow(R.drawable.ic_sparkles,
+                        t("Получать проверенные бета-версии"), t(reason))
+                } else ToggleRow(icon = R.drawable.ic_sparkles, title = t("Получать проверенные бета-версии"),
                     subtitle = t("Только на этом устройстве. Именные тестовые сборки сюда не попадают."),
                     checked = reviewed, onChange = { on -> select(if (on) UpdateChannels.REVIEWED else "stable") })
             }

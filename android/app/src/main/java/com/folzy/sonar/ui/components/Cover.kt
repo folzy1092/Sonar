@@ -19,6 +19,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
+import okio.Path.Companion.toOkioPath
 import coil3.compose.AsyncImage
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
@@ -41,8 +42,21 @@ object CoverLoader {
     @Volatile
     private var loader: ImageLoader? = null
 
+    internal fun limit(context: Context): Int {
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        return CoverLimits.checked(prefs.getInt(CoverLimits.KEY, CoverLimits.DEFAULT))
+    }
+
+    internal fun disk(context: Context): CoverDiskCache =
+        checkNotNull(get(context).diskCache as? CoverDiskCache)
+
     fun get(context: Context): ImageLoader = loader ?: synchronized(this) {
-        loader ?: ImageLoader.Builder(context.applicationContext)
+        val app = context.applicationContext
+        loader ?: ImageLoader.Builder(app)
+            .diskCache {
+                // Тот же каталог Coil 3, чтобы офлайн остались старые обложки.
+                CoverDiskCache(app.cacheDir.resolve("coil3_disk_cache").toOkioPath(), CoverLimits.bytes(limit(app)))
+            }
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { Http.client })) }
             .build()
             .also { loader = it }

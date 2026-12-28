@@ -45,6 +45,7 @@ import com.folzy.sonar.core.community.CommunityEqShelf
 import com.folzy.sonar.core.account.ApiHttp
 import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.PrefsPrivacyPersistence
+import com.folzy.sonar.playback.wave.WaveSources
 import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.core.account.PrivacyStore
 import com.folzy.sonar.core.account.SyncSwitch
@@ -106,6 +107,8 @@ import com.folzy.sonar.core.rooms.RoomSelectionOwner
 import com.folzy.sonar.core.rooms.RoomPlayback
 import com.folzy.sonar.core.rooms.RoomToast
 import com.folzy.sonar.core.storage.FileLibraryBackup
+import com.folzy.sonar.core.storage.TrackCache
+import com.folzy.sonar.core.storage.TrackCachePolicy
 import com.folzy.sonar.core.storage.KeystoreSecretStore
 import com.folzy.sonar.core.storage.LibraryDB
 import com.folzy.sonar.core.storage.LibraryStore
@@ -182,22 +185,33 @@ import kotlinx.coroutines.launch
 class SonarApp : Application() {
     private val musicCoreDelegate = lazy {
         MusicCore(KeystoreSecretStore(this)).also { core ->
-            // качество YouTube Music из настроек (`audio.yt_quality`); потолок Яндекса и «SoundCloud через Яндекс» остаются как были
-            core.configure(
-                maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
-                soundCloudViaYandex = core.soundCloudViaYandex,
-                youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
-            )
+            configureSources(core)
+            downloadScope.launch(Dispatchers.IO) {
+                // Предварительная пустая запись до чтения входов с диска не является выходом.
+                core.ready()
+                core.status.map { status ->
+                    status.soundCloud?.let { it.uid.orEmpty() } to status.yandex?.let { it.uid.orEmpty() to it.premium }
+                }.distinctUntilChanged().drop(1).collect { invalidateTrackCache() }
+            }
         }
     }
 
     val musicCore: MusicCore by musicCoreDelegate
 
+    private fun configureSources(core: MusicCore) {
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val plan = com.folzy.sonar.core.providers.FallbackPlan
+        core.configure(
+            maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
+            soundCloudViaYandex = prefs.getBoolean("audio.sc_via_yandex", false),
+            fallback = com.folzy.sonar.core.providers.FallbackSettings.parse(
+                prefs.getBoolean(plan.ENABLED_KEY, true), prefs.getString(plan.ORDER_KEY, null)),
+            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
+        )
+    }
+
     internal fun refreshSourceQuality() {
-        if (!musicCoreDelegate.isInitialized()) return
-        val core = musicCore
-        core.configure(MusicCore.qualityKbps(downloadSettings.quality), core.soundCloudViaYandex,
-            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality))
+        if (musicCoreDelegate.isInitialized()) configureSources(musicCore)
     }
 
     /**
@@ -256,7 +270,7 @@ class SonarApp : Application() {
 
     private val waveOptions: WaveOptionsStore by lazy { WaveOptionsStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
 
-    /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
+    /** Оформление профиля синхронизируется через ProfileLookSyncAdapter. */
     val profileLook: ProfileLookStore by lazy { ProfileLookStore(File(filesDir, "profile_look.json")) }
 
     /**
@@ -332,6 +346,7 @@ class SonarApp : Application() {
             selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
+                invalidateTrackCache()
                 com.folzy.sonar.features.widget.WidgetLaunch.invalidate(this)
                 publicPlaylistPrefs.edit().clear().apply()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
@@ -418,6 +433,35 @@ class SonarApp : Application() {
             store.onRemoved = { ref -> lyricsStore.unpin(ref) }
         }
     }
+
+    // При смене пользователя ключ старых файлов сразу перестаёт действовать, удаление идёт на IO.
+    private val cacheIdentity by lazy { getSharedPreferences("track_cache_scope", Context.MODE_PRIVATE) }
+    private fun invalidateTrackCache() {
+        cacheIdentity.edit().putString("session", java.util.UUID.randomUUID().toString()).apply()
+        if (trackCacheDelegate.isInitialized()) trackCache.maintain()
+    }
+
+    private val trackCacheDelegate = lazy {
+        val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+        TrackCache(File(cacheDir, "TrackCache"), downloadScope,
+            session = { cacheIdentity.getString("session", "local").orEmpty() },
+            enabled = {
+                prefs.getBoolean(TrackCachePolicy.ENABLED, false) && !OfflineFlag.isOn &&
+                    networkStatus.state.value.let { it.wifi && it.isUnmetered } && !com.folzy.sonar.playback.privateListening.active
+            },
+            limit = { TrackCachePolicy.bytes(prefs.getInt(TrackCachePolicy.LIMIT, TrackCachePolicy.DEFAULT_MB)) },
+            excluded = { ref ->
+                downloads.isDownloaded(ref) || waveCache.has(ref) || library.source(ref) != null || removedTracks.isMarked(ref)
+            },
+            busy = {
+                val player = PlaybackService.state.value
+                val blend = PlaybackService.blendState.value
+                setOfNotNull(player.current?.ref, player.nextTrackPreview?.ref, player.queue.getOrNull(player.pos + 1)?.ref,
+                    blend.current?.from, blend.current?.to, blend.next?.from, blend.next?.to)
+            },
+        )
+    }
+    internal val trackCache: TrackCache by trackCacheDelegate
 
     /**
      * Кэш волны без сети (A7): следующие треки волны в `filesDir/WaveCache` (не «Скачанные»), качает на безлимитной сети тем
@@ -593,6 +637,7 @@ class SonarApp : Application() {
     val offlineAvailability: OfflineAvailability by lazy {
         OfflineAvailability(isDownloaded = downloads::isDownloaded, downloaded = { downloads.downloaded.value }).also {
             it.addSource(has = waveCache::has, tracks = { waveCache.tracks })
+            it.addSource(has = trackCache::has, tracks = trackCache::tracks)
         }
     }
 
@@ -642,7 +687,7 @@ class SonarApp : Application() {
 
     /** Один активный профиль и отдельные файлы его подборок. Старые общие кэши не имеют владельца. */
     private class Suggestions(
-        val source: PlayLog.Source, val scope: CoroutineScope, val feed: HomeFeed, val capsule: CapsuleStore,
+        val platform: com.folzy.sonar.core.model.ServiceID?, val source: PlayLog.Source, val scope: CoroutineScope, val feed: HomeFeed, val capsule: CapsuleStore,
     )
 
     private val suggestionsLock = Any()
@@ -652,7 +697,7 @@ class SonarApp : Application() {
 
     private fun invalidateSuggestions() = synchronized(suggestionsLock) {
         val old = suggestions ?: return@synchronized
-        if (old.source == suggestionSource()) return@synchronized
+        if (old.source == suggestionSource() && old.platform == WaveSources.platform.value) return@synchronized
         old.feed.invalidate()
         old.capsule.invalidate()
         old.scope.cancel()
@@ -663,11 +708,12 @@ class SonarApp : Application() {
         invalidateSuggestions()
         suggestions?.let { return it }
         val source = suggestionSource()
-        val current = { source == suggestionSource() }
-        val key = com.folzy.sonar.playback.eqLocalId(requireNotNull(source.profile))
+        val platform = WaveSources.platform.value
+        val current = { source == suggestionSource() && platform == WaveSources.platform.value }
+        val key = com.folzy.sonar.playback.eqLocalId(requireNotNull(source.profile)) + (platform?.let { "." + it.raw } ?: "")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val feed = HomeFeed(
-            source = musicCore.homeSource(),
+            source = musicCore.homeSource(), platform = platform,
             liked = { library.liked.value },
             recent = { playHistory.recommendationRecent() },
             disliked = library.disliked,
@@ -678,7 +724,7 @@ class SonarApp : Application() {
         val capsule = capsuleStore(
             File(filesDir, "capsule.$key.json"), library, feed, playHistory, playLog, artistPrefs, source.edits, current,
         )
-        Suggestions(source, scope, feed, capsule).also { suggestions = it }
+        Suggestions(platform, source, scope, feed, capsule).also { suggestions = it }
     }
 
     val homeFeed: HomeFeed get() = activeSuggestions().feed
@@ -874,6 +920,7 @@ class SonarApp : Application() {
                 library.onChange = onChange
                 playlists.onChange = onChange
                 privacy.onChange = onChange
+                profileLook.onChange = onChange
                 waveOptions.onChange = onChange
                 folderChange = onChange
             },
@@ -881,6 +928,7 @@ class SonarApp : Application() {
                 library.onChange = null
                 playlists.onChange = null
                 privacy.onChange = null
+                profileLook.onChange = null
                 waveOptions.onChange = null
                 folderChange = null
             },
@@ -915,8 +963,7 @@ class SonarApp : Application() {
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
             FolderSync(foldersFor(apiClient.currentBase(), accountStore.user?.id),
-                WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy))),
-            ProfileLookSyncAdapter(profileLook),
+                ProfileLookSyncAdapter(profileLook, WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy)))),
         )
         return SyncEngine(
             deviceId = sessionVault.deviceId,
@@ -960,6 +1007,7 @@ class SonarApp : Application() {
     /** Друзья, входящие, ЛС, «Сообщество», группы — в одном месте (`app/SocialGraph`). */
     private val social: SocialGraph by lazy {
         SocialGraph(
+            notifyReactions = { PrivacyKey.notificationEnabled(privacy.values.value[PrivacyKey.NOTIFY_REACTIONS]) },
             api = { apiClient },
             scope = syncScope,
             filesDir = filesDir,
@@ -1030,6 +1078,7 @@ class SonarApp : Application() {
             }
         }
         instance = this
+        WaveSources.configure(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).getString(WaveSources.PLATFORM_KEY, null))
         // офлайн-флаг — самым первым делом, до любого сетевого запроса (docs/OFFLINE.md §4.1)
         OfflineMode.restore(PrefsOfflineFlagStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))
         // аккаунт — первым: его чтение Keystore идёт на IO и должно начаться раньше, чем окно дойдёт до `SonarApp.account`
@@ -1063,6 +1112,16 @@ class SonarApp : Application() {
                 store.schedule(networkStatus.state.value.limited, null)
                 store.load()
                 waveCache
+                runCatching { trackCache.load() }
+                launch {
+                    PlaybackService.state.map { it.current?.ref to it.nextTrackPreview?.ref }.distinctUntilChanged().drop(1)
+                        .collect { trackCache.maintainIfNeeded() }
+                }
+                launch { library.sources.drop(1).collect { trackCache.maintain() } }
+                launch { downloads.downloaded.drop(1).collect { trackCache.maintain() } }
+                launch { com.folzy.sonar.playback.privateListening.state.drop(1).collect { trackCache.maintain() } }
+                launch { OfflineFlag.state.drop(1).collect { trackCache.maintain() } }
+                launch { networkStatus.state.map { it.wifi && it.isUnmetered }.distinctUntilChanged().drop(1).collect { trackCache.maintain() } }
                 val offline = offlineMode
                 val network = networkStatus
                 network.start()
@@ -1418,6 +1477,7 @@ class SonarApp : Application() {
 
         /** Кэш волны без сети: файлы следующих треков волны. */
         val waveCache: WaveCache get() = instance.waveCache
+        internal val trackCache: TrackCache get() = instance.trackCache
 
         /** Анализ сведения: очередь, готовые анализы, склеенные файлы SoundCloud. */
         val blend: BlendAnalysisHub get() = instance.blendHub

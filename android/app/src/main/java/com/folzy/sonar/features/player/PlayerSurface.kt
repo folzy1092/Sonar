@@ -171,10 +171,9 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
                 small.getPixels(pixels, 0, side, 0, 0, side, side)
                 val roles = CoverAccent.roles(pixels)
                 val accent = roles.accent ?: roles.base
-                val image = if (Build.VERSION.SDK_INT >= PlayerSurfaceSpec.GLASS_MIN_SDK) {
-                    Bitmap.createBitmap(PlayerSurfacePolicy.blurredArtwork(pixels, accent, light), side, side, Bitmap.Config.ARGB_8888)
-                        .asImageBitmap()
-                } else null
+                // Маленькая текстура нужна и для фона плеера на устройствах без RenderEffect.
+                val image = Bitmap.createBitmap(PlayerSurfacePolicy.blurredArtwork(pixels, accent, light),
+                    side, side, Bitmap.Config.ARGB_8888).asImageBitmap()
                 ArtworkLayer(accent, image, small.asImageBitmap(), roles.base)
             }
         }
@@ -203,6 +202,9 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
 
 @Composable
 internal fun miniArtwork() = LocalPlayerSurface.current.thumbnail
+
+@Composable
+internal fun blurredPlayerArtwork() = LocalPlayerSurface.current.image
 
 @Composable
 internal fun chromeFadeAlpha(): Float = LocalPlayerSurface.current.spec.chromeFadeAlpha

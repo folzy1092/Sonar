@@ -76,4 +76,13 @@ class AddToPlaylistLogicTest {
         assertNull(AddToPlaylistLogic.createWith(store, "   ", track(3)))
         assertEquals(0, store.playlists.value.size)
     }
+
+    @Test fun additionPositionOnlyAffectsNewEntries() {
+        val store = store()
+        val id = store.create("Список")!!
+        for (i in 1..3) AddToPlaylistLogic.tap(store, id, track(i), atStart = i != 2)
+        assertEquals(listOf("sc:3", "sc:1", "sc:2"), store.playlist(id)!!.tracks.map { it.ref })
+        assertEquals(AddOutcome.Removed, AddToPlaylistLogic.tap(store, id, track(1), atStart = false))
+        assertEquals(listOf("sc:3", "sc:2"), store.playlist(id)!!.tracks.map { it.ref })
+    }
 }

@@ -40,8 +40,11 @@ data class PlaybackSnapshot(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @SerialName("pinned_indices") val pinnedIndices: List<Int> = emptyList(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("similar_indices") val similarIndices: Set<Int> = emptySet(),
 ) {
-    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail, albumOrigins, pinnedIndices.toSet())
+    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail, albumOrigins, pinnedIndices.toSet(), similar = similarIndices)
 
     companion object {
         const val VERSION = 2
@@ -127,6 +130,7 @@ data class PlaybackSnapshot(
                 manualIndices = sources.manual,
                 pinnedIndices = kept.drop(pos - start + 1).filter { it in origins.pinned }.map { remap.getValue(it) },
                 autoIndices = sources.automatic,
+                similarIndices = sources.similar,
                 playlistOrigins = sources.playlists,
                 albumOrigins = sources.albums.filter { (i, row) -> row.matches(list[i]) },
                 playlistTail = sources.tail,
@@ -168,6 +172,10 @@ data class PlaybackSnapshot(
                 pinnedIndices = pins.takeIf { it.toSet().size == it.size && upcoming.containsAll(it) }.orEmpty(),
                 albumOrigins = data.albumOrigins.filter { (i, row) ->
                     i !in data.playlistOrigins && data.tracks.getOrNull(i)?.let(row::matches) == true
+                },
+                similarIndices = data.similarIndices.filterTo(hashSetOf()) {
+                    it in data.tracks.indices && it in data.autoIndices && it !in manual &&
+                        it !in data.playlistOrigins && it !in data.albumOrigins
                 },
                 autoIndices = data.autoIndices.filterTo(hashSetOf()) { it in data.tracks.indices && it !in manual },
             )

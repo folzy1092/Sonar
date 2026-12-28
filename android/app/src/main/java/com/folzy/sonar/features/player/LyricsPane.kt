@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -116,7 +118,6 @@ private val DotsHeight = 28.dp
 private val DotsStart = 4.dp
 private val EmptyIcon = 34.dp
 private val SpinnerSide = 28.dp
-private const val LINE_ANIM_MS = 700
 private const val FRAME_MIN_NANOS = 33_000_000L
 private const val DOT_BASE_ALPHA = 0.3f
 private const val DOT_FILL_ALPHA = 0.7f
@@ -214,6 +215,8 @@ internal fun LyricsList(
     lyrics: Lyrics, track: Track, player: PlayerController, playback: PlaybackState, onMenu: () -> Unit,
 ) {
     val store = SonarApp.lyrics
+    val appearance = lyricsAppearance()
+    val motion = rememberPlayerMotionAllowed()
     val offsets by store.offsets.collectAsState()
     val offset = LyricsClock.offsetFromMs(offsets[track.ref])
     fun snapshot(state: PlaybackState, rate: Double): LyricsPlayerSnapshot {
@@ -294,12 +297,13 @@ internal fun LyricsList(
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().nestedScroll(userScroll)) {
             val lineWidth = (maxWidth - SideInset * 2).value
-            val font = LyricsPaneLogic.fontSize(lineWidth)
+            val font = appearance.font(lineWidth)
             // Увеличение активной строки не должно выходить за отступ даже в альбомной ориентации.
-            val maxScale = 1f + SideInset.value / lineWidth.coerceAtLeast(1f)
+            val reserve = if (appearance.style == "shift") 14f else 0f
+            val maxScale = 1f + (SideInset.value - reserve) / lineWidth.coerceAtLeast(1f)
             val topInset = if (lyrics.synced) maxHeight * LyricsPaneLogic.ANCHOR else PlainInset
             val bottom = if (lyrics.synced) maxHeight * (1f - LyricsPaneLogic.ANCHOR) else PlainInset
-            if (reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot) { active }
+            if (reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot, motion, font) { active }
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(start = SideInset, end = SideInset, top = topInset, bottom = bottom),
@@ -316,7 +320,7 @@ internal fun LyricsList(
                 items(lyrics.lines, key = { it.id }) { line ->
                     LyricLineRow(
                         line = line,
-                        font = font, maxScale = maxScale,
+                        font = font, maxScale = maxScale, appearance = appearance, motion = motion,
                         lyrics = lyrics,
                         delta = if (active?.let { LyricsPaneLogic.samePartTime(line, lyrics.lines[it]) } == true) 0
                             else LyricsPaneLogic.delta(line.id, active, lyrics.synced),
@@ -350,9 +354,11 @@ private fun FollowActiveLine(
     lyrics: Lyrics,
     trackRef: String,
     introSlot: Boolean,
+    motion: Boolean,
+    font: Float,
     active: () -> Int?,
 ) {
-    LaunchedEffect(lyrics, trackRef) {
+    LaunchedEffect(lyrics, trackRef, motion, font) {
         var previous: Int? = null
         snapshotFlow(active).collectLatest { line ->
             val from = previous
@@ -365,7 +371,7 @@ private fun FollowActiveLine(
             val height = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
             // точка строки на высоте 32 % встаёт на точку 32 % экрана: контентный отступ сверху уже равен 32 %
             val offset = (height * LyricsPaneLogic.ANCHOR).roundToInt()
-            if (LyricsClock.scrollsSmoothly(from, line)) listState.animateScrollToItem(index, offset) else listState.scrollToItem(index, offset)
+            if (motion && LyricsClock.scrollsSmoothly(from, line)) listState.animateScrollToItem(index, offset) else listState.scrollToItem(index, offset)
         }
     }
 }
@@ -395,6 +401,8 @@ private fun LyricLineRow(
     line: LyricLine,
     font: Float,
     maxScale: Float,
+    appearance: LyricsAppearance,
+    motion: Boolean,
     lyrics: Lyrics,
     delta: Int,
     reading: Boolean,
@@ -404,10 +412,28 @@ private fun LyricLineRow(
     onMenu: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    val look = LyricsPaneLogic.lineLook(delta, lyrics.synced && !reading)
-    val alpha by animateFloatAsState(look.alpha, tween(LINE_ANIM_MS), label = "line-alpha")
-    val scale by animateFloatAsState(look.scale, tween(LINE_ANIM_MS), label = "line-scale")
-    val blur by animateFloatAsState(look.blur, tween(LINE_ANIM_MS), label = "line-blur")
+    val look = appearance.line(delta, lyrics.synced && !reading, motion)
+    val transform = if (look.bounce) spring<Float>(dampingRatio = .62f, stiffness = 95f) else tween(look.duration)
+    val alpha by animateFloatAsState(look.alpha, tween(look.duration), label = "line-alpha")
+    val scale by animateFloatAsState(look.scale, transform, label = "line-scale")
+    val blur by animateFloatAsState(look.blur, tween(look.duration), label = "line-blur")
+    val dx by animateFloatAsState(look.dx, transform, label = "line-x")
+    val dy by animateFloatAsState(look.dy, transform, label = "line-y")
+    val rx by animateFloatAsState(look.rx, transform, label = "line-flip")
+    val rz by animateFloatAsState(look.rz, transform, label = "line-tilt")
+    val ladder = if (look.ladder) {
+        val offset = remember { Animatable(0f) }
+        var previous by remember { mutableStateOf(delta) }
+        LaunchedEffect(delta) {
+            val step = look.ladderStep(previous, delta)
+            previous = delta
+            if (step > 0) {
+                offset.animateTo(5f * step, tween(110))
+                offset.animateTo(0f, tween(260, delayMillis = 35 * step))
+            } else offset.snapTo(0f)
+        }
+        offset
+    } else null
     val isCurrent = delta == 0 && lyrics.synced && !reading
     val reply = LyricsPaneLogic.reply(line)
     val align = if (reply) TextAlign.Right else TextAlign.Left
@@ -434,6 +460,11 @@ private fun LyricLineRow(
             )
             .graphicsLayer {
                 this.alpha = alpha
+                translationX = (if (reply) -dx else dx).dp.toPx()
+                translationY = (dy + (ladder?.value ?: 0f)).dp.toPx()
+                rotationX = rx
+                rotationZ = rz
+                cameraDistance = 800.dp.toPx()
                 scaleX = minOf(scale, maxScale)
                 scaleY = minOf(scale, maxScale)
                 transformOrigin = TransformOrigin(if (reply) 1f else 0f, 0.5f)
@@ -446,23 +477,23 @@ private fun LyricLineRow(
                 progress = { if (isCurrent) LyricsClock.gapProgress(lyrics.lines, time()) else 0.0 },
                 time = { if (isCurrent) time() else 0.0 },
             )
-            line.isPause -> InstrumentalNote()
-            isCurrent -> KaraokeText(line, lyrics.wordSynced, time, align, font)
-            else -> LineText(line, align, font)
+            line.isPause -> InstrumentalNote(font)
+            isCurrent && appearance.byWord -> KaraokeText(line, lyrics.wordSynced, time, align, font, appearance.spacing)
+            else -> LineText(line, align, font, appearance.spacing)
         }
     }
 }
 
 /** Non-synced empty lyric line: a vector note, with the original text line's metrics. */
 @Composable
-private fun InstrumentalNote() {
+private fun InstrumentalNote(font: Float) {
     val style = LocalTextStyle.current.merge(TypeScale.display.style(FontWeight.Bold)
-        .copy(fontSize = LyricsPaneLogic.FONT_SP.sp))
+        .copy(fontSize = font.sp))
     val measurer = rememberTextMeasurer()
     val lineHeight = with(LocalDensity.current) {
         measurer.measure(AnnotatedString(" "), style = style).size.height.toDp()
     }
-    val noteSide = with(LocalDensity.current) { LyricsPaneLogic.FONT_SP.sp.toDp() * 0.75f }
+    val noteSide = with(LocalDensity.current) { font.sp.toDp() * 0.75f }
     Box(Modifier.height(maxOf(lineHeight, noteSide)), contentAlignment = Alignment.CenterStart) {
         Icon(painterResource(R.drawable.ic_music), contentDescription = t("Проигрыш"),
             tint = Theme.text, modifier = Modifier.size(noteSide))
@@ -470,27 +501,27 @@ private fun InstrumentalNote() {
 }
 
 @Composable
-internal fun lyricStyle(line: LyricLine, font: Float) =
+internal fun lyricStyle(line: LyricLine, font: Float, spacing: Float = 0f) =
     TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold).copy(
         fontSize = (font * if (line.isBackground) 0.84f else 1f).sp,
-        lineHeight = 1.2.em, textDirection = TextDirection.Content, lineBreak = LineBreak.Paragraph,
+        letterSpacing = spacing.em, lineHeight = 1.2.em, textDirection = TextDirection.Content, lineBreak = LineBreak.Paragraph,
     )
 
 @Composable
-private fun LineText(line: LyricLine, align: TextAlign, font: Float) {
-    Text(line.text, style = lyricStyle(line, font), color = Theme.text, textAlign = align)
+private fun LineText(line: LyricLine, align: TextAlign, font: Float, spacing: Float) {
+    Text(line.text, style = lyricStyle(line, font, spacing), color = Theme.text, textAlign = align)
 }
 
 /** Текущая строка по словам: спетые — яркие, ещё нет — приглушённые, текущее слово — между. */
 @Composable
-private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double, align: TextAlign, font: Float) {
+private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double, align: TextAlign, font: Float, spacing: Float) {
     val base = Theme.text
     val text = buildAnnotatedString {
         for (word in LyricsPaneLogic.karaoke(line, time(), wordSynced)) {
             withStyle(SpanStyle(color = base.copy(alpha = word.alpha))) { append(word.text) }
         }
     }
-    Text(text, style = lyricStyle(line, font), textAlign = align)
+    Text(text, style = lyricStyle(line, font, spacing), textAlign = align)
 }
 
 /** Пауза между строками: три точки наливаются по очереди и чуть дышат. Состояние читается при рисовании — без перекомпоновки. */

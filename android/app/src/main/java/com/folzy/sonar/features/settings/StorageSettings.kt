@@ -12,7 +12,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import com.folzy.sonar.ui.components.CoverLoader
+import com.folzy.sonar.ui.components.CoverLimits
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -30,8 +35,7 @@ import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 
 // Профиль → «Хранилище» (`StorageSettingsView.swift` iPhone, раздел «Скачанные» и «Волна без сети»): сколько занято
-// скачанным, «Только по Wi‑Fi», автоскачивание Любимых с лимитом, «Удалить все скачанные» с подтверждением. Кэша треков,
-// обложек и текстов на Android в этом разделе пока нет — только то, что есть в приложении.
+// скачанным, «Только по Wi‑Fi», автоскачивание Любимых с лимитом, удаление и дисковый кэш обложек Coil.
 
 /** Ссылка из настроек на экран «Хранилище»: справа — сколько занято скачанным. */
 @Composable
@@ -64,7 +68,7 @@ internal fun NetworkSection() {
         ToggleRow(
             icon = R.drawable.ic_cloud_off,
             title = t("Офлайн-режим"),
-            subtitle = t("Sonar не выходит в интернет и показывает только скачанные треки и кэш волны. Для роуминга и слабой сети"),
+            subtitle = t("Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети"),
             checked = offline,
             onChange = { SonarApp.offline.set(it) },
         )
@@ -94,7 +98,7 @@ private fun rememberOfflinePrefs(): OfflinePrefs {
 }
 
 @Composable
-fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier, section: Int = 0) {
     val context = LocalContext.current
     val prefs = rememberOfflinePrefs()
     val store = SonarApp.downloads
@@ -114,6 +118,7 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
     }
 
     LazyColumn(
+        state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = section),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Theme.gutter + contentPadding.calculateStartPadding(direction),
@@ -188,6 +193,8 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
                 )
             }
         }
+        item("cover-cache") { CoverStorageSection() }
+        item("track-cache") { TrackCacheSection() }
     }
 
     if (confirmClear) {
@@ -233,4 +240,59 @@ internal fun QueueOfflineWaveSection() {
             onChange = prefs::changeWaveOffline,
         )
     }
+}
+
+@Composable
+private fun CoverStorageSection() {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var limit by remember { mutableStateOf(CoverLoader.limit(context)) }
+    var size by remember { mutableStateOf<Long?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+
+    suspend fun refresh(newLimit: Int = limit, clear: Boolean = false) {
+        if (busy) return
+        busy = true
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val disk = CoverLoader.disk(context)
+                if (clear) disk.clear()
+                withTimeoutOrNull(10_000L) {
+                    disk.resize(CoverLimits.bytes(newLimit))
+                    val used = disk.size
+                    if (newLimit != limit) {
+                        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                            .edit().putInt(CoverLimits.KEY, newLimit).apply()
+                    }
+                    used
+                }
+            }
+            if (result == null) toast(context, t("Не удалось выполнить операцию"))
+            else {
+                size = result
+                limit = newLimit
+            }
+        } catch (_: java.io.IOException) {
+            toast(context, t("Не удалось выполнить операцию"))
+        } finally { busy = false }
+    }
+    androidx.compose.runtime.LaunchedEffect(context) { refresh() }
+    SettingsSection(t("Обложки")) {
+        InfoRow(R.drawable.ic_pic, t("Размер кэша обложек"),
+            size?.let { android.text.format.Formatter.formatFileSize(context, it) } ?: t(if (busy) "Загрузка…" else "Не удалось проверить"))
+        Segments(CoverLimits.choices.map { mb ->
+            mb to if (mb < 1024) t("{n} МБ", mapOf("n" to mb.toString())) else t("{n} ГБ", mapOf("n" to "1"))
+        }, limit, { mb -> if (mb != limit) scope.launch { refresh(mb) } },
+            disabled = if (busy) CoverLimits.choices.toSet() else emptySet())
+        RowDivider()
+        if ((size ?: 0L) > 0L) ActionRow(t("Очистить"), { confirm = true }, color = Theme.danger, enabled = !busy)
+        else ActionRow(t("Обновить"), { scope.launch { refresh() } }, enabled = !busy)
+    }
+    if (confirm) ConfirmDialog(
+        title = t("Точно очистить?"), message = t("Обложки"), confirmLabel = t("Очистить"), destructive = true,
+        onDismiss = { confirm = false }, onConfirm = {
+            confirm = false
+            scope.launch { refresh(clear = true) }
+        })
 }

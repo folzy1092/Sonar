@@ -51,4 +51,34 @@ class CoverTapGestureTest {
         assertFalse(gesture().release(25f, 0f, 50L))
         assertFalse(gesture().release(Float.NaN, 0f, 50L))
     }
+
+    @Test fun onlyExplicitMultiTapsDelayPlayback() {
+        val single = CoverTapSequence(true, "off", "off")
+        assertEquals("toggle", single.release())
+        val taps = CoverTapSequence(true, "like", "next")
+        assertEquals(null, taps.release())
+        assertEquals(null, taps.release())
+        assertEquals("next", taps.release())
+        assertEquals("off", taps.finish())
+        taps.release()
+        taps.release()
+        assertEquals("like", taps.finish())
+        taps.release()
+        taps.cancel()
+        assertEquals("off", taps.finish())
+        val noSingle = CoverTapSequence(false, "like", "off")
+        noSingle.release()
+        assertEquals("off", noSingle.finish())
+        noSingle.release()
+        assertEquals("like", noSingle.release())
+    }
+
+    @Test fun diagonalCloseDoesNotStealThePlayerOrSkipATrack() {
+        assertFalse(coverHorizontal(10f, 32f))
+        assertFalse(coverHorizontal(-150f, 180f))
+        assertFalse(coverHorizontal(0f, 0f))
+        assertFalse(coverHorizontal(Float.NaN, 0f))
+        assertTrue(coverHorizontal(-72f, 22f))
+        assertTrue(coverHorizontal(74f, -23f))
+    }
 }

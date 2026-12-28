@@ -42,6 +42,14 @@ class PlaylistQueueTest {
         return PlaybackSnapshot.parse(encoded, "user")!!
     }
 
+    @Test fun aFilteredSliceCannotInviteAutoplayAcrossTheLimit() {
+        val slice = queue(500, listOf(498, 499))
+        assertFalse(slice.origins.hasRestrictedSource(library()))
+        limited = true
+        assertTrue(slice.origins.hasRestrictedSource(library()))
+        assertFalse(QueueOrigins().hasRestrictedSource(library()))
+    }
+
     @Test fun borderUsesSavedOccurrenceForNextPreviousAndBothRepeatModes() {
         val full = queue(499)
         assertSame(full, full.checked(library(), null, false).queue)

@@ -31,6 +31,12 @@ internal class QueueBatchResult<T>(
     val deleted: Set<Int>,
     val moved: List<Int>,
 ) {
+    /** Новые рекомендации идут в конец обеих версий очереди, чтобы «Отменить» не теряло продолжение. */
+    fun withTail(append: (QueueModel<T>) -> QueueModel<T>) =
+        QueueBatchResult(append(before), append(after), deleted, moved)
+
+    fun deletedItems() = deleted.map(before.items::get)
+
     /** Допустим только тот же снимок после правки. Позиция могла уйти вперёд, в том числе во время Blend. */
     fun undo(live: QueueModel<T>, keepNext: Boolean, available: (T) -> Boolean): QueueModel<T>? {
         if (live.pos < before.pos || live.current == null || live.order != after.order || live.items != after.items) return null

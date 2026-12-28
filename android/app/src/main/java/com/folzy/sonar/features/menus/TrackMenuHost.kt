@@ -170,12 +170,13 @@ fun TrackMenuHost(
         val states by downloads.states.collectAsState()
         val downloaded by downloads.downloaded.collectAsState()
         val state = states[track.ref]
-        var stored by remember(open, downloaded, state) { mutableStateOf<StoredAudio?>(null) }
-        LaunchedEffect(open, downloaded, state) {
+        val cacheVersion by SonarApp.trackCache.version.collectAsState()
+        var stored by remember(open, downloaded, state, cacheVersion) { mutableStateOf<StoredAudio?>(null) }
+        LaunchedEffect(open, downloaded, state, cacheVersion) {
             val row = DownloadMenuLogic.row(track, false, state)
             if (row != DownloadRow.Download && row !is DownloadRow.Retry) return@LaunchedEffect
             stored = withContext(Dispatchers.IO) {
-                StoredAudio.status(downloads.localFile(track.ref), { SonarApp.waveCache.localFile(track.ref) }) {
+                StoredAudio.status(downloads.localFile(track.ref), { SonarApp.waveCache.localFile(track.ref) ?: SonarApp.trackCache.file(track.ref) }) {
                     BlendStitchCache(File(context.cacheDir, BlendAnalysisHub.STITCH_DIR)).localFile(track.ref)
                 }
             }

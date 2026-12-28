@@ -1,6 +1,13 @@
 package com.folzy.sonar.features.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,7 +39,7 @@ private val swatches = listOf("track" to "Под трек", "neutral" to "Neutra
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChoiceRow(title: String, icon: Int, options: List<Pair<String, String>>, selected: String,
+internal fun ChoiceRow(title: String, icon: Int, options: List<Pair<String, String>>, selected: String,
                       fallback: String = "Свой", onPick: (String) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     LinkRow(icon, t(title), t(options.find { it.first == selected }?.second ?: fallback), { open = true })
@@ -55,18 +62,28 @@ private fun ChoiceRow(title: String, icon: Int, options: List<Pair<String, Strin
 
 /** Equal-width native tiles; a narrow or enlarged layout wraps labels instead of truncating the choice. */
 @Composable
-private fun ChoiceTiles(options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
+internal fun ChoiceTiles(
+    options: List<Pair<String, String>>, selected: String,
+    icons: List<Int> = emptyList(), subtitles: List<String> = emptyList(), onPick: (String) -> Unit,
+) {
+    val columns = if (options.size == 3 && LocalDensity.current.fontScale <= 1.2f) 3 else 2
     Column(Modifier.fillMaxWidth().padding(Sp.s2).selectableGroup(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
-        for (pair in options.chunked(2)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        for (pair in options.chunked(columns)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
             for ((id, label) in pair) {
                 val on = id == selected
-                Box(Modifier.weight(1f).background(if (on) Theme.accent else Theme.raised, RoundedCornerShape(14.dp))
-                    .selectable(on, role = Role.RadioButton) { onPick(id) }.heightIn(min = 48.dp).padding(Sp.s2),
-                    contentAlignment = Alignment.Center) {
-                    Text(t(label), style = TypeScale.body.style(), color = if (on) Theme.accentInk else Theme.text)
+                val index = options.indexOfFirst { it.first == id }
+                val ink = if (on) Theme.text else Theme.textSecondary
+                Column(Modifier.weight(1f).background(if (on) Theme.raisedHigh else Theme.raised, RoundedCornerShape(22.dp))
+                    .selectable(on, role = Role.RadioButton) { onPick(id) }.heightIn(min = 80.dp).padding(Sp.s2),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
+                    icons.getOrNull(index)?.let { Icon(painterResource(it), null, tint = ink, modifier = Modifier.size(28.dp)) }
+                    Text(t(label), style = TypeScale.small.style(), color = ink, textAlign = TextAlign.Center)
+                    subtitles.getOrNull(index)?.let {
+                        Text(t(it), style = TypeScale.meta.style(), color = Theme.textSecondary, textAlign = TextAlign.Center)
+                    }
                 }
             }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
+            if (pair.size < columns) Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -75,12 +92,15 @@ private fun ChoiceTiles(options: List<Pair<String, String>>, selected: String, o
 internal fun LookThemeRows() {
     val look = LocalMobileLook.current
     SettingsSection(t("Тема")) {
-        ChoiceTiles(modes, look.text(MobileLook.MODE)) { look.set(MobileLook.MODE, it) }
-        val swatch = if (look.flag(MobileLook.TRACK_COLOR)) "track" else look.text(MobileLook.PRESET)
-        ChoiceRow("Цвет", R.drawable.ic_palette, swatches, swatch) {
-            if (it == "track") look.set(MobileLook.TRACK_COLOR, true)
-            else look.apply(mapOf(MobileLook.TRACK_COLOR to false, MobileLook.PRESET to it))
-        }
+        ChoiceTiles(modes, look.text(MobileLook.MODE), listOf(R.drawable.ic_moon, R.drawable.ic_sun, R.drawable.ic_contrast)) { look.set(MobileLook.MODE, it) }
+    }
+}
+
+@Composable
+internal fun LookColorRows() {
+    val look = LocalMobileLook.current
+    SettingsSection(t("Цвет")) {
+        ColorTiles(look)
         if (look.flag(MobileLook.TRACK_COLOR)) ChoiceRow("Сила темы под обложку", R.drawable.ic_contrast,
             listOf("weak" to "Слабо","medium" to "Средне","strong" to "Сильно"),look.text(MobileLook.STRENGTH)) {
             look.set(MobileLook.STRENGTH,it)
@@ -89,12 +109,21 @@ internal fun LookThemeRows() {
         val tints = listOf("calm" to "Спокойно","full" to "Весь интерфейс") + if (cover) listOf("duo" to "Два цвета") else emptyList()
         val tint = look.text(MobileLook.TINT).let { if (!cover && it == "duo") "full" else it }
         ChoiceRow("Подкраска",R.drawable.ic_palette,tints,tint) { look.set(MobileLook.TINT,it) }
-        ChoiceRow("Стиль",R.drawable.ic_paint_brush,listOf("classic" to "Классика","echo" to "Эхо","signal" to "Сигнал","edge" to "Грань",
-            "tactile" to "Тактиль","monolith" to "Монолит"),look.text(MobileLook.STYLE)) { look.set(MobileLook.STYLE,it) }
-        ChoiceRow("Фон", R.drawable.ic_image_plus, listOf("standard" to "Стандартный") + miniArt.filter { it.first != "theme" } +
-            listOf("custom" to "Свой"),look.text(MobileLook.BACKDROP)) { look.set(MobileLook.BACKDROP,it) }
+    }
+}
+
+@Composable
+internal fun LookBackgroundRows() {
+    val look = LocalMobileLook.current
+    SettingsCard {
         val background = look.text(MobileLook.BACKDROP)
-        if (background == "custom") BackdropPhotoRow()
+        val choosePhoto = rememberBackdropPicker()
+        ChoiceRow("Фон", R.drawable.ic_image_plus, listOf("standard" to "Стандартный") + miniArt.filter { it.first != "theme" } +
+            listOf("custom" to "Свой"), background) {
+            if (it == "custom") choosePhoto.select() else look.set(MobileLook.BACKDROP, it)
+        }
+        if (background == "custom") ActionRow(t("Другая картинка"), choosePhoto.replace,
+            enabled = !choosePhoto.busy, busy = choosePhoto.busy)
         if (background == "custom" || background == "cover") {
             BackdropSlider("Затемнение",MobileLook.DIM)
             if (android.os.Build.VERSION.SDK_INT >= 31) BackdropSlider("Размытие",MobileLook.BLUR)
@@ -111,16 +140,21 @@ internal fun LookCornerRow() {
 @Composable
 internal fun MotionRow() {
     val look = LocalMobileLook.current
-    ToggleRow(R.drawable.ic_wave, t("Анимации"), null, look.flag(MobileLook.MOTION), onChange = { look.set(MobileLook.MOTION, it) })
+    ToggleRow(R.drawable.ic_wave, t("Анимации"),
+        if (look.flag(MobileLook.MOTION)) t("Переходы, листы, списки") else t("Только короткие переходы"), look.flag(MobileLook.MOTION), onChange = { look.set(MobileLook.MOTION, it) })
 }
 
 @Composable
 internal fun TabLookRows() {
     val look = LocalMobileLook.current
     SettingsSection(t("Стиль вкладок")) {
-        ChoiceTiles(tabs, look.text(MobileLook.TAB)) { look.set(MobileLook.TAB, it) }
+        ChoiceTiles(tabs, look.text(MobileLook.TAB),
+            listOf(R.drawable.ic_tab_standard, R.drawable.ic_tab_rounded, R.drawable.ic_capsule, R.drawable.ic_dash),
+            listOf("Во всю ширину у края", "Во всю ширину, углы сверху", "Парящая капсула", "Узкая капсула, только значки")) { look.set(MobileLook.TAB, it) }
         RowDivider()
-        ToggleRow(R.drawable.ic_palette, t("Подстраивать вкладки"), null, look.flag(MobileLook.ADAPT), onChange = { look.set(MobileLook.ADAPT, it) })
+        com.folzy.sonar.app.root.TabStylePreview()
+        ToggleRow(R.drawable.ic_palette, t("Подстраивать вкладки"),
+            if (look.flag(MobileLook.ADAPT)) t("Панель в цвет темы") else t("Панель цвета поверхности"), look.flag(MobileLook.ADAPT), onChange = { look.set(MobileLook.ADAPT, it) })
     }
 }
 
@@ -131,15 +165,21 @@ internal fun MiniLookRows() {
     val mini = look.mini
     var showProgress by rememberSaveable { mutableStateOf(false) }
     val bits = MobileLook.flags(mini.progress)
-    SettingsCard {
-        val preset = MobileLook.presets.entries.firstOrNull { it.value == mini }?.key.orEmpty()
-        ChoiceTiles(presets, preset) { look.apply(MobileLook.presets.getValue(it).fields()) }
-        RowDivider()
-        ChoiceRow("Фон", R.drawable.ic_palette, miniArt, mini.art) { look.set(MobileLook.ART, it) }
-        val title = if (bits.isEmpty()) t("Нет") else progress.filter { it.first in bits }.map { t(it.second) }.joinToString(", ")
-        LinkRow(R.drawable.ic_wave, t("Индикаторы прогресса"), title, { showProgress = true })
-        ChoiceRow("Форма обложки", R.drawable.ic_square, covers, mini.shape) { look.set(MobileLook.SHAPE, it) }
-        ChoiceRow("Скругление границ", R.drawable.ic_square, corners, mini.corners) { look.set(MobileLook.CORNERS, it) }
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        LiveMiniPreview()
+        SettingsCard {
+            val preset = MobileLook.presets.entries.firstOrNull { it.value == mini }?.key.orEmpty()
+            ChoiceTiles(presets, preset, listOf(R.drawable.ic_square, R.drawable.ic_capsule, R.drawable.ic_layers, R.drawable.ic_pic)) {
+                look.apply(MobileLook.presets.getValue(it).fields())
+            }
+        }
+        SettingsCard {
+            ChoiceRow("Фон", R.drawable.ic_palette, miniArt, mini.art) { look.set(MobileLook.ART, it) }
+            val title = if (bits.isEmpty()) t("Нет") else progress.filter { it.first in bits }.map { t(it.second) }.joinToString(", ")
+            LinkRow(R.drawable.ic_wave, t("Индикаторы прогресса"), title, { showProgress = true })
+            ChoiceRow("Форма обложки", R.drawable.ic_square, covers, mini.shape) { look.set(MobileLook.SHAPE, it) }
+            ChoiceRow("Скругление границ", R.drawable.ic_square, corners, mini.corners) { look.set(MobileLook.CORNERS, it) }
+        }
     }
     if (showProgress) ModalBottomSheet(onDismissRequest = { showProgress = false }, containerColor = Theme.background) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Sp.s4)) {
@@ -167,4 +207,65 @@ private fun BackdropSlider(title: String, key: String) {
             steps = limit.last / (if (key == MobileLook.DIM) 5 else 1) - 1,
             onValueChangeFinished = { look.set(key, draft.toInt()) })
     }
+}
+
+@Composable
+private fun ColorTiles(look: MobileLookState) {
+    val selected = if (look.flag(MobileLook.TRACK_COLOR)) "track" else look.text(MobileLook.PRESET)
+    val light = Theme.tokens.light
+    val style = look.text(MobileLook.STYLE)
+    val track = com.folzy.sonar.features.player.playerSurfaceTint(com.folzy.sonar.features.player.PlayerSurfaceRole.Context)
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(Sp.s2)) {
+        val columns = (maxWidth.value / (70f * scale)).toInt().coerceIn(2, 4)
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            for (row in swatches.chunked(columns)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                    for ((id, label) in row) {
+                        val on = selected == id
+                        val palette = remember(light, style, id) { mobileTokens(light, id, style, "full", "medium") }
+                        val shape = RoundedCornerShape(16.dp)
+                        Column(Modifier.weight(1f).clip(shape)
+                            .background(if (on) Theme.raisedHigh else Theme.raised.copy(alpha = .6f))
+                            .border(1.5.dp, if (on) Theme.accent.copy(alpha = .7f) else Color.Transparent, shape)
+                            .selectable(on, role = Role.RadioButton) {
+                                if (id == "track") look.set(MobileLook.TRACK_COLOR, true)
+                                else look.apply(mapOf(MobileLook.TRACK_COLOR to false, MobileLook.PRESET to id))
+                            }.heightIn(min = 70.dp).padding(vertical = Sp.s2),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterVertically)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy((-7).dp)) {
+                                Box(Modifier.size(22.dp).background(if (id == "track") track else palette.accent, CircleShape))
+                                Box(Modifier.size(22.dp).background(if (id == "track") Theme.background else palette.bg, CircleShape)
+                                    .border(1.dp, Theme.line, CircleShape))
+                            }
+                            Text(t(label), color = if (on) Theme.text else Theme.textSecondary,
+                                style = TypeScale.meta.style(), textAlign = TextAlign.Center)
+                        }
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+internal fun lookLabel(key: String, value: String): String {
+    val options = when (key) {
+        MobileLook.MODE -> modes
+        MobileLook.PRESET -> swatches
+        MobileLook.STRENGTH -> listOf("weak" to "Слабо", "medium" to "Средне", "strong" to "Сильно")
+        MobileLook.TINT -> listOf("calm" to "Спокойно", "full" to "Весь интерфейс", "duo" to "Два цвета")
+        MobileLook.STYLE -> listOf("classic" to "Классика", "echo" to "Эхо", "signal" to "Сигнал", "edge" to "Грань",
+            "tactile" to "Тактиль", "monolith" to "Монолит")
+        MobileLook.BACKDROP -> miniArt + listOf("standard" to "Стандартный", "custom" to "Свой")
+        MobileLook.CORNERS -> corners
+        MobileLook.TAB -> tabs
+        MobileLook.ART -> miniArt
+        MobileLook.SHAPE -> covers
+        "appearance.glass_type" -> com.folzy.sonar.features.player.GlassFinish.entries.map { it.raw to it.title }
+        MobileLook.PROGRESS -> return if (value == "none") t("Нет") else progress
+            .filter { it.first in MobileLook.flags(value) }.joinToString(", ") { t(it.second) }
+        else -> emptyList()
+    }
+    return t(options.firstOrNull { it.first == value }?.second ?: value)
 }

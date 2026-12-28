@@ -1,6 +1,5 @@
 package com.folzy.sonar.features.player
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,11 +15,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -48,6 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.features.settings.ListAction
+import com.folzy.sonar.features.settings.ListContext
+import com.folzy.sonar.features.settings.ListSwipes
+import com.folzy.sonar.features.settings.ListSwipeRow
+import com.folzy.sonar.features.settings.listSwipes
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlayerController
@@ -78,11 +79,10 @@ import kotlinx.coroutines.flow.map
 
 // Лист очереди — порт `QueueSheet` iPhone (`Features/Player/FullPlayerView.swift`): заголовок — откуда играет,
 // разделы «Ранее» · «Сейчас играет» · «Далее», открыт на текущем треке. Тап по строке — играть с неё; у «Далее» ещё
-// меню («Следующим», «В конец», «Убрать») и свайп влево — убрать. «Сохранить очередь», «Авто похожие» и
+// меню («Следующим», «В конец», «Убрать») и свайп — действие из «Жестов». «Сохранить очередь», «Авто похожие» и
 // перемешивание в шапке листа iPhone — не в этом этапе. Менять в обоих местах: состав разделов, прозрачность «Ранее».
 
 private const val HISTORY_COVER_ALPHA = 0.55f
-private val SwipeIconSide = 22.dp
 
 /** В «Ранее» приглушены обложка и название. Исполнитель и время сохраняют контраст очереди. */
 internal fun queueRowColors(light: Boolean, history: Boolean): TrackRowColors {
@@ -98,6 +98,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     // Прогресс трека не требует собирать ключи всех вхождений каждые полсекунды.
     val state by remember(player) { player.state.map { it.withoutPosition() }.distinctUntilChanged() }
         .collectAsState(player.state.value.withoutPosition())
+    val swipes = listSwipes(ListContext.Queue)
     val origins = state.queueOrigins
     val tagged = origins.manual.isNotEmpty() || origins.automatic.isNotEmpty()
     fun title(label: String, position: Int): String =
@@ -205,6 +206,8 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                                 pos = state.pos,
                                 queueLayoutEpoch = state.queueLayoutEpoch,
                                 openTrackMenu = realMenu,
+                                swipes = swipes,
+                                account = state.accountGeneration,
                             )
                         }
                     }
@@ -249,7 +252,7 @@ private fun SectionTitle(text: String) {
     )
 }
 
-/** Строка «Далее»: тап — играть с неё, «⋯» и долгое нажатие — меню очереди, свайп влево — убрать. */
+/** Строка «Далее»: тап — играть с неё, «⋯» и долгое нажатие — меню очереди, свайп — действие из «Жестов». */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UpcomingRow(
@@ -263,29 +266,34 @@ private fun UpcomingRow(
     pos: Int,
     queueLayoutEpoch: Long,
     openTrackMenu: TrackMenuOpener?,
+    swipes: ListSwipes,
+    account: Long,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val target = UpcomingRowTarget(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch)
-    val swipe = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            val remove = value == SwipeToDismissBoxValue.EndToStart
-            if (remove) player.removeUpcoming(target)
-            // Во время перехода удаление могут отклонить. Строку убирает только подтверждённая очередь.
-            false
-        },
-    )
     val rowMenu = remember { TrackMenuOpener { _, _ -> menuOpen = true } }
     val actions = queueMenuItems(track, offset, count, keepNext, target, player, openTrackMenu) { menuOpen = false }
-    SwipeToDismissBox(
-        state = swipe,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = !keepNext || offset > 0,
-        backgroundContent = {
-            Box(Modifier.fillMaxWidth().background(Theme.danger).padding(end = Sp.gutter), contentAlignment = Alignment.CenterEnd) {
-                Icon(painterResource(R.drawable.ic_trash), contentDescription = t("Убрать из очереди"), tint = Theme.background, modifier = Modifier.size(SwipeIconSide))
+    val bindings = swipes.map { action -> queueSwipe(action, offset, count, keepNext) }
+    ListSwipeRow(bindings, target, perform = perform@{ action ->
+        val live = player.state.value
+        if (live.accountGeneration != account || live.pos != pos || live.keepPartyHead != keepNext ||
+            live.isRecap || RoomContext.isRoom(live.context) ||
+            target.offset(live.pos, live.queueLayoutEpoch, live.queue.size) != offset ||
+            live.queue[target.position].ref != track.ref) return@perform false
+        val first = pos + if (keepNext) 2 else 1
+        val destination = when (action) {
+            ListAction.Next -> first
+            ListAction.End -> live.queue.size
+            ListAction.Delete -> null
+            ListAction.Like -> {
+                com.folzy.sonar.SonarApp.library.toggleLike(track)
+                return@perform true
             }
-        },
-    ) {
+            ListAction.Off -> return@perform false
+        }
+        player.editUpcoming(com.folzy.sonar.playback.QueueBatch(target.epoch, account, setOf(target.position), destination))
+        true
+    }) {
         Box(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape)) {
             val rank = queuePositionLabel(target.position, pos + 1 + count)
             val label = if (pinned) rank + " · " + t("Закреплённые треки") else rank
@@ -316,6 +324,16 @@ private fun UpcomingRow(
                 items = actions,
             )
         }
+    }
+}
+
+internal fun queueSwipe(action: ListAction, offset: Int, count: Int, keepNext: Boolean): ListAction {
+    if (offset !in 0 until count) return ListAction.Off
+    val allowed = QueueLogic.actions(offset, count, keepNext)
+    return when (action) {
+        ListAction.Next -> if (QueueAction.PlayNext in allowed) action else ListAction.Off
+        ListAction.End -> if (QueueAction.ToEnd in allowed) action else ListAction.Off
+        else -> if (allowed.isNotEmpty()) action else ListAction.Off
     }
 }
 

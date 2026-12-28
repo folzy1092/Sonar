@@ -411,4 +411,14 @@ class HomeFeedTest {
         assertFalse("sc:liked" in all)
         assertFalse("ym:recent" in all)
     }
+
+    @Test
+    fun catalogKeepsOrderAndDoesNotMutateMixedLibrary() {
+        val sources = com.folzy.sonar.playback.wave.WaveSources
+        val mixed = listOf(track("sc:1", "A"), track("ym:2", "B"), track("sc:3", "C"))
+        assertEquals(listOf(mixed[0], mixed[2]), HomeMath.catalogTracks(mixed, sources.decodePlatform("soundcloud")))
+        assertEquals(listOf(mixed[1]), HomeMath.catalogTracks(mixed, sources.decodePlatform("yandex")))
+        assertEquals(mixed, HomeMath.catalogTracks(mixed, sources.decodePlatform("any")))
+        assertEquals(null, sources.decodePlatform("unknown"))
+    }
 }

@@ -84,6 +84,7 @@ class HomeFeed(
     writer: Executor = SnapshotFile.defaultWriter,
     private val edits: String? = null,
     private val current: () -> Boolean = { true },
+    private val platform: com.folzy.sonar.core.model.ServiceID? = null,
 ) {
     @Serializable
     private data class Snapshot(
@@ -187,9 +188,11 @@ class HomeFeed(
         }
         loadingFlow.value = true
 
-        val seeds = HomeMath.seeds(liked, recent, random)
-        val artists = WaveMath.favoriteArtistRefs(liked, recent, HomeMath.TOP_ARTISTS)
-        val releaseArtists = WaveMath.favoriteArtistRefs(liked, recent, HomeMath.RELEASE_ARTISTS)
+        val selectedLikes = HomeMath.catalogTracks(liked, platform)
+        val selectedRecent = HomeMath.catalogTracks(recent, platform)
+        val seeds = HomeMath.seeds(selectedLikes, selectedRecent, random)
+        val artists = WaveMath.favoriteArtistRefs(selectedLikes, selectedRecent, HomeMath.TOP_ARTISTS)
+        val releaseArtists = WaveMath.favoriteArtistRefs(selectedLikes, selectedRecent, HomeMath.RELEASE_ARTISTS)
         val fetched = coroutineScope {
             val similarLists = async { mapParallel(seeds, HomeMath.PARALLEL) { if (current()) source.similar(it, HomeMath.SIMILAR_PER_SEED) else null } }
             val topLists = async { mapParallel(artists, HomeMath.PARALLEL) { if (current()) source.artistTop(it, HomeMath.TOP_PER_ARTIST) else null } }
@@ -331,6 +334,9 @@ object HomeMath {
     private const val DAY_MS = 86_400_000L
 
     /** Сиды подборок: [LIKED_SEEDS] случайных из 40 свежих Любимых и [RECENT_SEEDS] последних из истории, без повторов. */
+    fun catalogTracks(rows: List<Track>, platform: com.folzy.sonar.core.model.ServiceID?): List<Track> =
+        if (platform == null) rows else rows.filter { com.folzy.sonar.core.model.ServiceRegistry.serviceOf(it.ref) == platform }
+
     fun seeds(liked: List<Track>, recent: List<Track>, random: () -> Double): List<String> {
         val out = WaveMath.sample(liked.take(LIKED_SEED_POOL).map { it.ref }, LIKED_SEEDS, random).toMutableList()
         val total = out.size + RECENT_SEEDS

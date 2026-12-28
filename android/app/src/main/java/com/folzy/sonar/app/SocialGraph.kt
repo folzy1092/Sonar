@@ -60,6 +60,7 @@ class SocialGraph(
     private val ownerGeneration: () -> Long = { 0L },
     private val connector: LiveConnector = OkHttpLiveConnector,
     private val offline: StateFlow<Boolean> = OfflineFlag.state,
+    private val notifyReactions: () -> Boolean = { true },
 ) {
     @Volatile
     private var appInForeground = false
@@ -75,11 +76,12 @@ class SocialGraph(
     /**
      * Входящие от друзей (A9): реакции и предложения. Опрос раз в минуту сюда не включён — его запускает экран или жизненный
      * цикл ([syncInboxPolling]), иначе сервер решит, что приложение слушает, и перестанет слать реакции в Telegram.
-     * `notify.reactions` на Android пока без настройки (A7) — по умолчанию включено, как на ПК и iPhone.
+     * `notify.reactions` читается в момент события из настроек текущего аккаунта.
      */
     val inbox: InboxStore by lazy {
         InboxStore(
             ApiInbox(api()),
+            notifyReactions = notifyReactions,
             isOffline = { offline.value },
             hasSession = hasSession,
             myUsername = {

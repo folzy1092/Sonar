@@ -72,6 +72,7 @@ internal fun PlayerSlider(
     enabled: Boolean = true,
     timelineCenter: (@Composable () -> Unit)? = null,
     waveform: WaveformPeaks? = null,
+    playing: Boolean = false,
 ) {
     val durationMs = source.durationMs
     var scrub by remember(source, enabled) { mutableStateOf<Long?>(null) }
@@ -88,12 +89,13 @@ internal fun PlayerSlider(
     val fraction = PlayerTime.fraction(shownMs, durationMs)
     val barHeight by animateDpAsState(if (scrubbing) BarHeightScrubbing else BarHeight, tween(SCRUB_ANIM_MS), label = "slider-height")
     val description = t("Перемотка")
+    val style = com.folzy.sonar.ui.theme.LocalMobileLook.current.text(com.folzy.sonar.ui.theme.MobileLook.SLIDER)
 
     Column(modifier) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(TouchHeight)
+                .height(if (style == "wave_bars") 36.dp else TouchHeight)
                 .semantics {
                     contentDescription = description
                     progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
@@ -156,11 +158,11 @@ internal fun PlayerSlider(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (waveform != null) {
-                WaveformTrack(waveform, fraction, barHeight + 14.dp)
+                WaveformTrack(waveform, fraction, if (style == "wave_bars") {
+                    if (scrubbing) 34.dp else 28.dp
+                } else barHeight + 14.dp)
             } else {
-                Box(Modifier.fillMaxWidth().height(barHeight).background(Theme.text.copy(alpha = TRACK_ALPHA), CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Theme.text, CircleShape))
-                }
+                PlayerSliderTrack(style, fraction, playing, source.trackRef, scrubbing, barHeight)
             }
         }
         PlayerTimeRow(shownMs, durationMs, timelineCenter)

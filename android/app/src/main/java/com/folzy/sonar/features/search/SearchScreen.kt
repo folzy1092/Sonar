@@ -71,6 +71,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.features.settings.LibrarySwipeRow
+import com.folzy.sonar.features.settings.ListContext
+import com.folzy.sonar.features.settings.ListSwipes
+import com.folzy.sonar.features.settings.listSwipes
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.i18n.t
@@ -168,12 +172,13 @@ fun SearchScreen(
         }
         if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
         val following = com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.FOLLOW, true)
+        val swipes = listSwipes(ListContext.Library)
         LazyColumn(
             state = visibleState,
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
-            body(state, shown, selected, controller, onOpenArtist, onOpenAlbum, onOpenServices,
+            body(state, shown, selected, swipes, controller, onOpenArtist, onOpenAlbum, onOpenServices,
                 { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following, onPlay) }, onNext, { focus.clearFocus() })
         }
     }
@@ -309,6 +314,7 @@ private fun LazyListScope.body(
     state: SearchState,
     shown: SearchMatching,
     selectedRow: MutableState<Int?>,
+    swipes: ListSwipes,
     controller: SearchController,
     onOpenArtist: (Artist) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -327,7 +333,7 @@ private fun LazyListScope.body(
             } else if (state.offline) OfflineHint() else NothingFound()
         }
         SearchBody.Results -> results(
-            shown.displayed, SearchActions(shown.original, selectedRow, onNext) { controller.current(state) },
+            shown.displayed, SearchActions(shown.original, selectedRow, swipes, onNext) { controller.current(state) },
             onPlay = { list, index ->
                 controller.openResult(state) {
                     dismissKeyboard()
@@ -451,7 +457,7 @@ private fun LazyListScope.results(
 
 private class SearchActions(
     val original: List<Int>, val selectedRow: MutableState<Int?>,
-    val onNext: (Track) -> Unit, val current: () -> Boolean,
+    val swipes: ListSwipes, val onNext: (Track) -> Unit, val current: () -> Boolean,
 )
 
 private fun LazyListScope.trackRows(
@@ -470,29 +476,31 @@ private fun LazyListScope.trackRows(
         }
         val opener = menu?.let { TrackMenuOpener { _, _ -> open() } }
         CompositionLocalProvider(LocalTrackMenu provides opener) {
-            TrackRow(track, onClick = { select(); onPlay(all, index + offset) },
-                actionSemantics = Modifier.semantics { selected = chosen },
-                modifier = SideGutter
-                    .background(if (chosen) Theme.raised else androidx.compose.ui.graphics.Color.Transparent,
-                        androidx.compose.foundation.shape.RoundedCornerShape(Sp.s3))
-                    .onFocusChanged { if (it.hasFocus) select() }
-                    .onPreviewKeyEvent { event ->
-                        val key = event.nativeKeyEvent
-                        val action = searchShortcut(key.keyCode, key.isShiftPressed, key.isCtrlPressed)
-                            ?: return@onPreviewKeyEvent false
-                        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0 && actions.current()) {
-                            select()
-                            when (action) {
-                                SearchShortcut.Menu -> open()
-                                SearchShortcut.Next -> if (track.available &&
-                                    !SonarApp.removedTracks.isMarked(track.ref) &&
-                                    (!OfflineFlag.isOn || SonarApp.offline.isAvailable(track.ref))
-                                ) actions.onNext(track)
+            LibrarySwipeRow(actions.swipes, track, row, valid = actions.current) {
+                TrackRow(track, onClick = { select(); onPlay(all, index + offset) },
+                    actionSemantics = Modifier.semantics { selected = chosen },
+                    modifier = SideGutter
+                        .background(if (chosen) Theme.raised else androidx.compose.ui.graphics.Color.Transparent,
+                            androidx.compose.foundation.shape.RoundedCornerShape(Sp.s3))
+                        .onFocusChanged { if (it.hasFocus) select() }
+                        .onPreviewKeyEvent { event ->
+                            val key = event.nativeKeyEvent
+                            val action = searchShortcut(key.keyCode, key.isShiftPressed, key.isCtrlPressed)
+                                ?: return@onPreviewKeyEvent false
+                            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0 && actions.current()) {
+                                select()
+                                when (action) {
+                                    SearchShortcut.Menu -> open()
+                                    SearchShortcut.Next -> if (track.available &&
+                                        !SonarApp.removedTracks.isMarked(track.ref) &&
+                                        (!OfflineFlag.isOn || SonarApp.offline.isAvailable(track.ref))
+                                    ) actions.onNext(track)
+                                }
                             }
-                        }
-                        true
-                    },
-            )
+                            true
+                        },
+                )
+            }
         }
     }
 }

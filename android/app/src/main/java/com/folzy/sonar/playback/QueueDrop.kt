@@ -4,7 +4,7 @@ import com.folzy.sonar.core.model.Track
 
 // «Нет» оттенку и «Никогда» артисту убирают из «Далее» уже поставленные треки артиста — порт `PlaybackEngine.dropArtists`
 // iPhone и `ArtistTaste.dropArtists` на ПК (`windows/src/lib/artist-prefs.svelte.ts`), **менять во всех местах**. Как и там,
-// трогаем только очередь волны (на iPhone — ещё «Авто похожие», их на Android пока нет): своя очередь — ручное главнее.
+// для обычной очереди «Авто похожие» обрабатывает SimilarAutoplay.dropArtists. Ручные вставки приоритетны.
 // Играющий трек не убирается из очереди — если он под правилом, сервис просто переходит дальше.
 
 object QueueDrop {

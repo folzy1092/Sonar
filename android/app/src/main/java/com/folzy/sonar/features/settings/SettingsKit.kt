@@ -235,3 +235,23 @@ internal fun HintCard(@DrawableRes icon: Int, text: String, modifier: Modifier =
 
 /** Недоступное (офлайн): половинная яркость, как `.opacity(0.5)` на iPhone. */
 internal fun Modifier.dimmed(on: Boolean): Modifier = if (on) alpha(DISABLED_ALPHA) else this
+
+@Composable
+internal fun SearchLinkRow(@DrawableRes icon: Int, title: String, path: String, query: String, open: () -> Unit) {
+    val label = androidx.compose.ui.text.buildAnnotatedString {
+        append(title)
+        for (range in highlightRanges(title, query)) {
+            addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold), range.first, range.last + 1)
+        }
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = LinkRowHeight).clickable(onClick = open)
+        .padding(horizontal = Sp.s4, vertical = Sp.s2), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s4)) {
+        Icon(painterResource(icon), null, Modifier.size(IconSide), tint = Theme.textSecondary)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = TypeScale.body.style(), color = Theme.text)
+            Text(path, style = TypeScale.small.style(), color = Theme.textSecondary)
+        }
+        Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(IconSide), tint = Theme.textTertiary)
+    }
+}

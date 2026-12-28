@@ -26,7 +26,7 @@ internal object MobileOption {
 }
 
 @Composable
-private fun <T> observe(key: String, load: (SharedPreferences) -> T): T {
+internal fun <T> observe(key: String, load: (SharedPreferences) -> T): T {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var value by remember(prefs, key) { mutableStateOf(load(prefs)) }
@@ -116,35 +116,48 @@ internal fun AddFollowingOption() {
     SettingsCard { ToggleRow(R.drawable.ic_list_check, t("Добавлять следующие"), null, mobileFlag(MobileOption.FOLLOW, true),
         { ctx.setFlag(MobileOption.FOLLOW, it) }) }
 }
-@Composable
-internal fun coverSwipeAction(left: Boolean): String {
-    val key = if (left) MobileOption.LEFT else MobileOption.RIGHT
-    val fallback = if (left) "next" else "previous"
-    val base = observe(key) { it.getString(key, fallback) }
-    val layer by LocalSettings.values.collectAsState()
-    return (layer[key] as? String ?: base)?.takeIf { it in swipeValues } ?: fallback
+internal enum class PlayerGesture(val key: String, val label: String, val fallback: String) {
+    Left(MobileOption.LEFT, "Свайп влево", "next"),
+    Right(MobileOption.RIGHT, "Свайп вправо", "previous"),
+    MiniLeft("gestures.mini.left", "Свайп влево", "next"),
+    MiniRight("gestures.mini.right", "Свайп вправо", "previous"),
+    DoubleTap("gestures.cover.double_tap", "Двойной тап", "off"),
+    TripleTap("gestures.cover.triple_tap", "Тройной тап", "off");
+
+    @Composable fun selected(): String {
+        val base = observe(key) { it.getString(key, fallback) }
+        val layer by LocalSettings.values.collectAsState()
+        return (layer[key] as? String ?: base)?.takeIf { it in swipeValues } ?: fallback
+    }
 }
+
+@Composable
+internal fun coverSwipeAction(left: Boolean) = (if (left) PlayerGesture.Left else PlayerGesture.Right).selected()
+
 private val swipeValues = listOf("off", "next", "previous", "like")
 private val swipeLabels = listOf("Выключено", "Следующий трек", "Предыдущий трек", "Нравится")
+
+@Composable internal fun CoverSwipeOptions() = GestureRows("Плеер", PlayerGesture.Left, PlayerGesture.Right)
+@Composable internal fun MiniSwipeOptions() = GestureRows("Мини-плеер", PlayerGesture.MiniLeft, PlayerGesture.MiniRight)
+@Composable internal fun CoverMultiTapOptions() = GestureRows("Обложка плеера", PlayerGesture.DoubleTap, PlayerGesture.TripleTap)
+
 @Composable
-internal fun CoverSwipeOptions() {
+private fun GestureRows(title: String, first: PlayerGesture, second: PlayerGesture) {
     val ctx = LocalContext.current
-    var which by remember { mutableStateOf<Boolean?>(null) }
-    SettingsSection(t("Плеер")) {
-        for (left in listOf(true, false)) {
-            if (!left) RowDivider()
-            val value = coverSwipeAction(left)
-            LinkRow(R.drawable.ic_finger_tap, t(if (left) "Свайп влево" else "Свайп вправо"),
-                t(swipeLabels[swipeValues.indexOf(value)]), { which = left })
+    var which by remember { mutableStateOf<PlayerGesture?>(null) }
+    SettingsSection(t(title)) {
+        for (gesture in listOf(first, second)) {
+            if (gesture == second) RowDivider()
+            LinkRow(R.drawable.ic_finger_tap, t(gesture.label),
+                t(swipeLabels[swipeValues.indexOf(gesture.selected())]), { which = gesture })
         }
     }
-    which?.let { left ->
-        val key = if (left) MobileOption.LEFT else MobileOption.RIGHT
-        val current = coverSwipeAction(left)
-        MobileChoiceSheet(t(if (left) "Свайп влево" else "Свайп вправо"),
-            swipeValues.zip(swipeLabels.map { t(it) }), current, { which = null }) { value ->
-            LocalSettings.drop(key)
-            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString(key, value).apply()
+    which?.let { gesture ->
+        MobileChoiceSheet(t(gesture.label), swipeValues.zip(swipeLabels.map { t(it) }),
+            gesture.selected(), { which = null }) { value ->
+            LocalSettings.drop(gesture.key)
+            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString(gesture.key, value).apply()
+            which = null
         }
     }
 }

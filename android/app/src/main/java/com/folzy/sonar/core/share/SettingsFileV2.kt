@@ -4,6 +4,7 @@ import com.folzy.sonar.ui.theme.MobileLook
 import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.player.EqualizerUserPresets
+import com.folzy.sonar.features.player.LyricsOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
 
@@ -11,9 +12,14 @@ import kotlinx.serialization.json.*
 internal object SettingsFileV2 {
     const val LIMIT = 65536
     private val choices = MobileLook.choices + mapOf(
+        "audio.on_interruption" to "duck pause none",
         "audio.quality" to "lossless high medium low", "audio.yt_quality" to "high normal",
         "appearance.glass_type" to "ultra balance no_blur",
         "player.surface_material" to "matte glass", "look.library_density" to "normal compact roomy",
+        "gestures.library.left" to "play_next enqueue like delete off", "gestures.library.right" to "play_next enqueue like delete off",
+        "gestures.queue.left" to "delete play_next enqueue like off", "gestures.queue.right" to "delete play_next enqueue like off",
+        "gestures.mini.left" to "next previous like off", "gestures.mini.right" to "previous next like off",
+        "gestures.cover.double_tap" to "off like next previous", "gestures.cover.triple_tap" to "off like next previous",
         "gestures.player.left" to "next previous like off", "gestures.player.right" to "previous next like off",
         "queue.view" to "extended normal",
         "general.restore" to "queue none track",
@@ -21,7 +27,7 @@ internal object SettingsFileV2 {
         "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
         "audio.blend_type" to "auto bass filter echo smooth drop",
         "audio.blend_timing" to "auto cutLimit startBefore",
-    )
+    ) + LyricsOption.entries.associate { it.key to it.profileValues() }
     private val ranges = MobileLook.ranges + mapOf(
         "player.surface_opacity" to 5..100, "audio.crossfade" to 0..12,
         "audio.blend_length" to 6..16, "audio.blend_start_before" to 1..45, "audio.blend_cut" to 0..45,
@@ -34,6 +40,7 @@ internal object SettingsFileV2 {
         "look.type_grid" to false, "player.waveform" to false, "audio.eq_headroom" to false,
         "home.sections" to HomeLayout().encode(),
         "player.pitch_linked" to false, "player.surface_opacity" to 35, "player.sleep_button" to false,
+        "audio.gapless" to true, "general.similar_autoplay" to true,
         "audio.blend" to false, "audio.blend_key" to true, "audio.crossfade" to 0,
         "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
     )
