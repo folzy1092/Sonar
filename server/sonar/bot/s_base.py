@@ -10,7 +10,7 @@ from .ui import Btn, Screen, code, quote   # noqa: F401  (Screen, code, e — д
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
 DAYS = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"]
 PERIODS = {"day": ("День", 1), "week": ("Неделя", 7), "month": ("Месяц", 30), "half": ("Полгода", 182), "year": ("Год", 365)}
-PLATFORMS = {"windows": "Windows", "ios": "iOS", "android": "Android"}
+PLATFORMS = {"windows": "Windows", "macos": "macOS", "ios": "iOS", "android": "Android"}
 
 
 def back(cb: str) -> Btn:

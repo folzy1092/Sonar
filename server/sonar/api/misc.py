@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import builds, events, feature_flags, rooms, subsign, update_keys
+from .. import builds, events, feature_flags, rooms, sessions, subsign, update_keys
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
@@ -91,7 +91,7 @@ async def whoami(request: Request):
 async def get_config(request: Request):
     con = request.app.state.con
     out = {**prefs.public_config(con), "payments": prefs.public_payments(con, request.app.state.settings),
-           "room_limit": rooms.limits(), "room_blend_version": 1}
+           "room_limit": rooms.limits(), "room_blend_version": 1, "device_platforms": list(sessions.PLATFORMS)}
     settings = request.app.state.settings
     out['promotions_enabled'] = bool(settings.promotions_enabled and out['payments']['enabled']
                                      and any(m['id'] in settings.promo_method_minimums for m in out['payments']['methods']))

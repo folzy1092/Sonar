@@ -214,7 +214,8 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
   устройства заменяет его прежнюю сессию, а не добавляет строку в «Устройства». Тот же id — в `op_id` синка.
 - `name` — человекочитаемо: iPhone — модель по `utsname.machine` («iPhone 15 Pro», таблица — `ios/Sonar/Core/Account/DeviceInfo.swift`);
   ПК — «Windows 10 (Folzy)» / «Windows 11 (Folzy)» (имя ПК в скобках). Пользователь может переименовать.
-- `platform` — `ios` | `windows` | `android`. `os` — «iOS 18.1», «Windows 10 22H2».
+- `platform` — `ios` | `windows` | `android` | `macos`. `os` — «iOS 18.1», «Windows 10 22H2», «macOS 15».
+  Ветка task/macos-local. Клиент Mac смотрит `GET /config` до первого запроса с `device`. Для старого API без `device_platforms` только в этом поле сохраняется `windows`. При обновлении сервера `PUT /me/device` меняет платформу той же сессии и сохраняет id. Ошибка чтения конфига не вызывает повторную отправку формы. Телеметрия и сведения об ошибке всегда указывают собственную ОС.
 - `app_version` + `build` — версия Sonar; приходят при входе и при каждом запуске (`PUT /me/device`), поэтому
   сервер знает последнюю версию каждого устройства.
 
@@ -1404,7 +1405,9 @@ JSON, который читают selfbot и внешние виджеты:
  "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""},
  "payments": {"enabled": true, "methods": [{"id": 2, "key": "sbp"}, {"id": 13, "key": "crypto"}], "any": false},
  "room_limit": {"free": 4, "deep": 8},
+ "device_platforms": ["ios", "windows", "android", "macos"],
  "feature_flags": "<JWS>"}
+// device_platforms — допустимые платформы приложения для device. В подписанной политике функций v1 windows остаётся общей областью обоих клиентов ПК.
 // feature_flags (RELIABILITY_7 п. 6, 2026-12-17) — дистанционное отключение функций, подробности ниже («Флаги функций»).
 // room_limit (2026-12-11) — участников в комнате: бесплатно / с Sonar Deep у хоста (docs/ROOMS.md); клиенты до сети держат те же числа в ядре.
 // payments (2026-12-02) — оплата Sonar Deep на сайте: enabled = PAYMENTS_ENABLED=1, ключи Platega и не выключено в админке; methods — коды
@@ -1988,7 +1991,7 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 не собирает и не шлёт). Тело — несжатый JSON до 256 КБ (без `Content-Encoding`), схема строгая: любое лишнее поле — `422`.
 
 ```
-{ "v": 1, "platform": "windows"|"ios"|"android", "app_version": "0.6.387",   // ≤ 32 знаков: буквы, цифры, . _ + -
+{ "v": 1, "platform": "windows"|"macos"|"ios"|"android", "app_version": "0.6.387",   // ≤ 32 знаков: буквы, цифры, . _ + -
   "day": "2026-12-12",           // YYYY-MM-DD, не в будущем (UTC+1 день запаса) и не старше 7 дней
   "mix": { "modes": { "<режим>": {"served": 0, "skipped": 0, "finished": 0} },          // ≤ 16, ключ [a-z0-9_-]{1,32}
            "tracks": [ {"mode", "outcome": "skip"|"finish"|"partial", "bpm": >0..400|null, "key": "8A"|null,
@@ -2032,12 +2035,12 @@ finish — прослушано ≥ 90 % длины; трек сменился �
 | `event_id`, `observation_id` | случайный UUID v4 в каноническом виде; наблюдение — один запуск процесса |
 | `kind` | `start`, `clean` (штатное завершение) или `crash` (подтверждённый сбой) |
 | `occurred_at`, `observation_started_at` | Unix-миллисекунды; у `start` они равны |
-| `platform` | `windows`, `ios`, `android` |
+| `platform` | `windows`, `macos`, `ios`, `android` |
 | `app_version` | `X.Y[.Z[.W]]` из цифр |
 | `build_id` | номер сборки из цифр: iOS — `CFBundleVersion`, Android — `versionCode`, Windows — номер CI-сборки `N` из `X.Y.Z+N`. Локальная сборка без номера события не собирает |
 | `channel` | `release`, `beta`, `dev` |
 | `os_major` | Windows: `11` при номере сборки ОС ≥ 22000, иначе `10` (старше — фактическая основная версия); iOS: `operatingSystemVersion.majorVersion`; Android: целая часть `Build.VERSION.RELEASE`, при ошибке разбора `0` |
-| `device_family` | `windows_pc`; `iphone` или `ipad`; `android_phone` или `android_tablet` (наименьшая сторона ≥ 600 dp); иначе `other`. Должно соответствовать платформе |
+| `device_family` | `windows_pc` для Windows, `mac` для macOS, `iphone` или `ipad`; `android_phone` или `android_tablet` (наименьшая сторона ≥ 600 dp); иначе `other`. Должно соответствовать платформе |
 | `category`, `fingerprint` | только для `crash`, иначе отсутствуют или `null` |
 
 **Категории сбоя.** `native` — сигнал или исключение ОС в нативном коде (iOS: сигнал из `crash.marker`; Android: `REASON_CRASH_NATIVE`; Windows: аварийное завершение без паники Rust); `managed` — необработанное исключение среды (Rust `panic` в главном потоке, Swift/ObjC `NSException`, Kotlin/Java `Throwable`; Android `REASON_CRASH`); `fatal` — зависание или принудительное снятие системой за нарушение (Android `REASON_ANR`, `REASON_EXCESSIVE_RESOURCE_USAGE`, `REASON_INITIALIZATION_FAILURE`; iOS watchdog из MetricKit); `other` — прочий подтверждённый сбой (iOS: `MXCrashDiagnostic` без сигнала и исключения). Сигнальные сбои и исключения из MetricKit iOS не учитывает: их уже ловит `crash.marker`, иначе один сбой попадал бы в чужое открытое наблюдение.

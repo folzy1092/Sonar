@@ -13,6 +13,12 @@ const event = (over: Partial<LaunchEvent> = {}): LaunchEvent => ({
   platform: 'windows', app_version: '1.0.1', build_id: '1442', channel: 'release', os_major: 10,
   device_family: 'windows_pc', observation_started_at: over.occurred_at ?? now, ...over,
 })
+it('различает запуски Mac и Windows и отклоняет чужое семейство', () => {
+  expect(validEvent(event({ platform: 'macos', device_family: 'mac', os_major: 15 }), now)).toBe(true)
+  expect(validEvent(event({ platform: 'macos' }), now)).toBe(false)
+  expect(validEvent(event({ device_family: 'mac' }), now)).toBe(false)
+})
+
 /** Наблюдение из старта и исхода: `n` — номер, `at` — время старта. */
 const observation = (n: number, at: number, kind: 'clean' | 'crash' = 'clean'): LaunchEvent[] => [
   event({ event_id: id(1000 + n * 2), observation_id: id(500 + n), occurred_at: at }),

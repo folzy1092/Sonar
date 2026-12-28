@@ -28,4 +28,5 @@ export default {
   'Уведомления доступны в установленном приложении Sonar': 'Mitteilungen sind in der installierten Sonar-App verfügbar',
   'Новое сообщение в Sonar': 'Neue Nachricht in Sonar',
   'Новая реакция на трек': 'Neue Reaktion auf einen Titel',
+  'Связка ключей не вернула сохранённый вход Sonar — повтори через минуту': 'Der Schlüsselbund konnte die Sonar-Anmeldung nicht abrufen. Versuch es in einer Minute erneut',
 }

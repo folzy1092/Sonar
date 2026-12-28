@@ -5,6 +5,10 @@
 #import <objc/runtime.h>
 #include <sys/statvfs.h>
 
+uint32_t sonar_os_major(void) {
+  return (uint32_t)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+}
+
 int sonar_login_state(void) {
   @autoreleasepool { return (int)SMAppService.mainAppService.status; }
 }

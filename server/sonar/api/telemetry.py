@@ -95,12 +95,12 @@ class LaunchEvent(BaseModel):
     kind: Literal["start", "clean", "crash"]
     occurred_at: int
     observation_started_at: int
-    platform: Literal["windows", "ios", "android"]
+    platform: Literal["windows", "ios", "android", "macos"]
     app_version: str = Field(max_length=32, pattern=r"^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$")
     build_id: str = Field(max_length=20, pattern=r"^[0-9]{1,20}$")
     channel: Literal["release", "beta", "dev"]
     os_major: int = Field(ge=0, le=999)
-    device_family: Literal["windows_pc", "iphone", "ipad", "android_phone", "android_tablet", "other"]
+    device_family: Literal["windows_pc", "mac", "iphone", "ipad", "android_phone", "android_tablet", "other"]
     category: Literal["native", "managed", "fatal", "other"] | None = None
     fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -118,7 +118,7 @@ class LaunchEvent(BaseModel):
                 raise ValueError("сбой требует категорию и отпечаток")
         elif self.category is not None or self.fingerprint is not None:
             raise ValueError("ошибка разрешена только для сбоя")
-        families = {"windows": {"windows_pc", "other"}, "ios": {"iphone", "ipad", "other"},
+        families = {"windows": {"windows_pc", "other"}, "macos": {"mac", "other"}, "ios": {"iphone", "ipad", "other"},
                     "android": {"android_phone", "android_tablet", "other"}}
         if self.device_family not in families[self.platform]:
             raise ValueError("семейство не соответствует платформе")
@@ -160,11 +160,11 @@ def _build_released(con, platform: str, build_id: str, channel: str) -> bool:
     number = int(build_id)
     channels = [c for c in builds.CHANNELS if builds.RANK[c] <= builds.RANK[channel]]
     marks = ",".join("?" * len(channels))
-    if platform != "windows":
+    if platform not in ("windows", "macos"):
         return con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND build = ? AND revoked = 0 AND channel IN ({marks}) LIMIT 1",
                            (platform, number, *channels)).fetchone() is not None
-    rows = con.execute(f"SELECT version, build FROM builds WHERE platform = 'windows' AND revoked = 0 AND channel IN ({marks})",
-                       tuple(channels)).fetchall()
+    rows = con.execute(f"SELECT version, build FROM builds WHERE platform = ? AND revoked = 0 AND channel IN ({marks})",
+                       (platform, *channels)).fetchall()
     return number > 0 and any(number in (r["build"], builds.windows_key(r["version"])[3]) for r in rows)
 
 

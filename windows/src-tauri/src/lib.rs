@@ -7,6 +7,7 @@ mod autostart;
 mod background;
 mod blend;
 mod build_info;
+mod desktop;
 mod commands;
 mod actions;
 mod crashlog;

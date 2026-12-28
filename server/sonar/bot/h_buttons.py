@@ -147,7 +147,7 @@ async def report_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx
     kind = parts[0] if parts[0] in ("bug", "idea") else "bug"
     if len(parts) == 1:
         return await edit(S.report_platform(kind))
-    platform = parts[1] if parts[1] in ("windows", "ios", "android") else "windows"
+    platform = parts[1] if parts[1] in S.PLATFORMS else "windows"
     await state.set_state(Report.first)
     await state.update_data(kind=kind, platform=platform)
     return await edit(S.report_prompt(kind))

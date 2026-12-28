@@ -28,4 +28,5 @@ export default {
   'Уведомления доступны в установленном приложении Sonar': 'Las notificaciones están disponibles en la app Sonar instalada',
   'Новое сообщение в Sonar': 'Nuevo mensaje en Sonar',
   'Новая реакция на трек': 'Nueva reacción a una canción',
+  'Связка ключей не вернула сохранённый вход Sonar — повтори через минуту': 'El Llavero no pudo recuperar tu inicio de sesión de Sonar. Vuelve a intentarlo en un minuto',
 }

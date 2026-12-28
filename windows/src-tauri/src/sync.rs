@@ -794,7 +794,7 @@ pub async fn background(app: tauri::AppHandle) {
       Access::Unreadable => {
         // вход есть, но Windows его не отдал: молча пропускать нельзя — правки копятся, а синк «стоит»
         if unreadable_warn.due(Instant::now()) {
-          log::warn!("синхронизация пропущена: Windows не отдал сохранённый вход (повторим)");
+          log::warn!("синхронизация пропущена: не удалось получить сохранённый вход (повторим)");
         }
         tokio::time::sleep(NUDGE_TICK).await;
         continue;

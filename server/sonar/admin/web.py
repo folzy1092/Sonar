@@ -47,7 +47,7 @@ CSS_HASH = base64.b64encode(hashlib.sha256(ADMIN_CSS.encode("utf-8")).digest()).
 
 SERVICE_NAMES = {"soundcloud": "SoundCloud", "yandex": "Яндекс Музыка", "youtube": "YouTube Music",
                  "spotify": "Spotify", "local": "Локальные файлы", None: "Без сервиса"}
-PLATFORM_NAMES = {"windows": "Windows", "ios": "iPhone", "android": "Android", "other": "Другое"}
+PLATFORM_NAMES = {"windows": "Windows", "macos": "macOS", "ios": "iPhone", "android": "Android", "other": "Другое"}
 MESSAGES = {
     "lyrics_saved": "Текст сохранён — клиенты возьмут его при следующем открытии трека (у кого текст уже в кэше — в течение нескольких часов)",
     "lyrics_removed": "Свой текст снят — трек снова ищет текст как обычно", "lyrics_rules": "Правила сохранены",

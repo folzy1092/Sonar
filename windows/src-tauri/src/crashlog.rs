@@ -266,7 +266,7 @@ pub fn server_body(caption: &str, name: &str, body: &[u8], device: &str) -> serd
     "caption": caption,
     "name": name,
     "log": log_tail(body, SERVER_LOG_MAX),
-    "platform": "windows",
+    "platform": crate::desktop::PLATFORM,
     "version": env!("CARGO_PKG_VERSION"),
     "device_id": device,
   })
@@ -397,7 +397,7 @@ mod tests {
         "caption": "Sonar 0.3 · сбой",
         "name": "sonar.log",
         "log": "PANIC боль",
-        "platform": "windows",
+        "platform": crate::desktop::PLATFORM,
         "version": env!("CARGO_PKG_VERSION"),
         "device_id": "dev-1",
       })

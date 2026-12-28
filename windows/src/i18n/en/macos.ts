@@ -28,4 +28,5 @@ export default {
   'Уведомления доступны в установленном приложении Sonar': 'Notifications are available in the installed Sonar app',
   'Новое сообщение в Sonar': 'New message in Sonar',
   'Новая реакция на трек': 'New reaction to a track',
+  'Связка ключей не вернула сохранённый вход Sonar — повтори через минуту': 'Keychain couldn’t retrieve your saved Sonar sign-in. Try again in a minute',
 }

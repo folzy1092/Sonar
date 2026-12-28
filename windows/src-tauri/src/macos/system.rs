@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 
 unsafe extern "C" {
+  fn sonar_os_major() -> u32;
   fn sonar_login_state() -> i32;
   fn sonar_set_login(on: bool) -> bool;
   fn sonar_login_launch() -> bool;
@@ -14,6 +15,8 @@ unsafe extern "C" {
   fn sonar_set_icon(png: *const u8, size: usize);
   fn free(ptr: *mut c_void);
 }
+
+pub fn os_major() -> u32 { unsafe { sonar_os_major() } }
 
 pub fn login_state() -> Result<crate::autostart::Registry> {
   use crate::autostart::Registry;

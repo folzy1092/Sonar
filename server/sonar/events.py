@@ -14,11 +14,11 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from .db import now_ms, tx
+from .sessions import PLATFORMS
 
 KINDS = {"open", "play"}
 # Префикс ref → сервис (API.md §2 «Префиксы ref»); local — локальные файлы ПК.
 SERVICES = {"sc": "soundcloud", "ym": "yandex", "yt": "youtube", "vk": "vk", "sp": "spotify", "local": "local"}
-PLATFORMS = {"windows", "ios", "android"}
 BATCH_MAX = 200
 PAST_MAX_MS = 7 * 86400_000     # офлайн-очередь клиента — не старше недели
 FUTURE_MAX_MS = 5 * 60_000      # часы устройства могут спешить
