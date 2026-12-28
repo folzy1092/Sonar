@@ -92,4 +92,29 @@ final class NaturalEndReplayTests: XCTestCase {
         let playing = try await wait { engine.isPlaying && engine.exactPosition > 0.3 }
         XCTAssertTrue(playing, "«Играть» после конца очереди не запустило трек")
     }
+
+    /// Минуты таймера вышли, пока музыка стояла на паузе: выбранный после этого трек играет дальше.
+    func testSleepTimerThatRanOutDuringAPauseDoesNotStopTheNextChoice() async throws {
+        let engine = PlaybackEngine.shared
+        try XCTSkipIf(engine.current != nil || OfflineFlag.isOn, "Не заменять личную очередь и режим устройства")
+        let url = try tone("sleep.wav", hz: 440)
+        let track = makeTrack("sc:3", "C", durationMs: Int(Self.seconds * 1000))
+        defer {
+            engine.setSleep(nil)
+            drop(engine, track, url)
+        }
+        engine.play([track], at: 0, context: "test", prepared: prepared(track, url))
+        let started = try await wait { engine.isPlaying && engine.exactPosition > 0.1 }
+        XCTAssertTrue(started)
+        engine.pause()
+        let paused = try await wait { !engine.isPlaying }
+        XCTAssertTrue(paused)
+        engine.setSleep(.minutes(0))
+
+        engine.play([track], at: 0, context: "test", prepared: prepared(track, url))
+
+        XCTAssertNil(engine.sleep)
+        let playing = try await wait { engine.isPlaying && engine.exactPosition > Self.seconds * 0.5 }
+        XCTAssertTrue(playing, "вышедший таймер остановил новый трек")
+    }
 }

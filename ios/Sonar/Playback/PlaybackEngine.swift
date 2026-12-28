@@ -2068,9 +2068,9 @@ final class PlaybackEngine {
         touch()
         sessionActivation.endedInterruption() // explicit Play can retry even if iOS omitted .ended
         pausedOutsideRoom = false
+        if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         if resumeParkedNaturalEnd() { return }
         if rendered != nil {
-            if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
             loadIntent = .play
             resumeRender()
             return
@@ -2084,7 +2084,6 @@ final class PlaybackEngine {
         case .playItem:
             break
         }
-        if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         guard activateSession() else { return }
         if player.currentItem == nil { returnEndedItem() }
         // возврат после сведения на паузе уже сделан (`pause` → `settle`); если дек остановил не человек — «по умолчанию» на цель
@@ -3185,6 +3184,8 @@ final class PlaybackEngine {
         let token = loadToken
         let selection = legacySelection
         loadIntent = newLoadIntent(autoplay: autoplay, fresh: fresh, userSelection: userSelection)
+        // Таймер сна вышел на паузе: новый выбор человека он уже не останавливает.
+        if autoplay, userSelection, let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         if !fresh {
             retried = false
             safeRetried = false
