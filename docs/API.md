@@ -17,8 +17,8 @@
 Сверх — `429 too_many` с `Retry-After: 60`. IP за прокси хостера — только из заголовков доверенного прокси (`SONAR_TRUSTED_PROXIES`).
 `GET /api/version` (без авторизации, `no-store`, 2026-12-06, `api/misc.py`) — что стоит на сервере: `sha` (коммит кода из
 `sync.py`, 12 знаков; вне хостинга `null`), `started_at` (секунды Unix, запуск процесса), `site` {`version` — хэш архива
-сайта, `installed_at` — когда поставлен}, `builds` {`windows`, `ios`, `android` (с 2026-12-08): `version`, `build`, `published_at` текущего релиза или
-`null`}. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`.
+сайта, `installed_at` — когда поставлен}, `builds` {`windows`, `macos`, `ios`, `android`} с полями `version`, `build`, `published_at` текущего релиза или
+`null` для каждой платформы без релиза. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`.
 
 CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.ru`); приложениям он не нужен.
 
@@ -144,7 +144,7 @@ PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 |---|---|---|
 | GET | `/friends` | → `{friends: [Member + {since}]}` (свежие сверху) |
 | GET | `/friends/requests` | → `{incoming: [{id, user: Member, created_at}], outgoing: [...]}` (только ждущие) |
-| GET | `/friends/now` | «Сейчас слушают друзья» → `{now, friends: [{user: Member, now_playing: PublicTrack + {position_ms, updated_at} \| null, presence: {online, seen_at} \| null, device: "windows" \| "ios" \| "android" \| null}]}` — каждое поле по приватности друга: `privacy.now_playing`, `privacy.online`, `privacy.device` (по умолчанию «друзья»); играющие первыми |
+| GET | `/friends/now` | «Сейчас слушают друзья» → `{now, friends: [{user: Member, now_playing: PublicTrack + {position_ms, updated_at} \| null, presence: {online, seen_at} \| null, device: "windows" \| "macos" \| "ios" \| "android" \| null}]}` — каждое поле по приватности друга: `privacy.now_playing`, `privacy.online`, `privacy.device` (по умолчанию «друзья»); играющие первыми |
 | POST | `/friends/requests` | `{username}` (с `@` или без) → `201 {relation: "pending_out", request_id}`; встречная заявка уже была — `200 {relation: "friend"}` |
 | POST | `/friends/requests/{id}/accept` | только получатель → `{relation: "friend"}` |
 | POST | `/friends/requests/{id}/decline` | получатель — отклонить, отправитель — отозвать → `204` |
@@ -968,6 +968,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | POST | `/player/stream` | `{expected_generation, nonce}` (JSON до 512 байт, `nonce` — 32 hex) → `{generation}`: открывает следующее поколение (`expected_generation + 1`), номер снимка обнуляется; повтор с тем же `nonce` после потерянного ответа возвращает то же поколение; другой владелец потока — `409 player_stream_conflict` |
 | PUT | `/player/stream/state` | то же тело, что `PUT /player/state`, плюс заголовки `X-Sonar-Player-Generation` и `X-Sonar-Player-Seq` (оба обязательны, целые > 0) → `204`. Снимок с номером не больше уже принятого в этом поколении игнорируется, старое поколение — `409 player_stream_conflict`; нет заголовков — `400 bad_player_order`. Клиент, не знающий порядка, по-прежнему шлёт `PUT /player/state` |
 | GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}, tracks: [{ref, title, artist, cover_url?, duration_ms?, album?}]}` (`tracks` — с 2026-12-02: карточки треков окна очереди из кэша сервера, до 200; каких нет — клиент дотягивает у сервиса) — если последним **играло** (не просто прислало состояние на паузе) **другое** устройство, не раньше 7 дней назад и не прямо сейчас (пульс свежее 90 с); иначе `204` |
+| POST | `/player/handoff` | Передача между приложениями одного аккаунта. Получатель — другое устройство из `GET /me/devices` с платформой `windows`, `macos`, `ios` или `android`. Через `offer` отправляется карточка без файла и адреса. После `inbox` и `ready` отправитель фиксирует позицию в `release`. Получатель подтверждает старт через `playing`. Браузер не принимает воспроизведение. |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}], ack_version?: 2}` → `{accepted: n, ack?: PlaysAck}` |
 | POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
 | GET | `/stats?period=day\|week\|month\|half_year\|year\|all&metric=time\|tracks` | `Stats` |
@@ -1543,18 +1544,20 @@ JSON, который читают selfbot и внешние виджеты:
 | Метод | Путь | Ответ |
 |---|---|---|
 | GET | `/updates/windows/{release\|beta\|dev}.json` (без авт.) | формат `tauri-plugin-updater`, 404 — сборок нет |
+| GET | `/updates/macos/{release\|beta\|dev}.json` (без авт.) | Лента Tauri для `darwin-aarch64` и `darwin-x86_64`, один универсальный файл. 404 при отсутствии сборки, 204 при отсутствии подходящего обновления. |
 | GET | `/updates/ios/{release\|beta\|dev}.json` (без авт.) | формат прежнего `ios-update.json`, 404 — сборок нет |
 | GET | `/updates/android/{release\|beta\|dev}.json` (без авт.) | лента Android (A8, 2026-12-08): поля как у iPhone, но `apk_url` вместо `ipa_url` и `size` (байты файла); 404 — сборок нет |
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa\|Sonar.apk}` (без `/api`; `.apk` отдаётся как `application/vnd.android.package-archive`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
 
-Канал «Только мне» в клиентах 1.2.0+ сервер не использует: проверка и файл идут прямо с GitHub Releases ([UPDATE_CHANNELS.md](UPDATE_CHANNELS.md)). Ленты и файлы `dev` здесь остаются для старых версий.
 | GET | `/builds/site` (авт. необязательна — cookie `sonar_web`; гостю и вошедшему без беты `Cache-Control: public, max-age=300`, иначе `private, no-store`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
 | GET | `/updates/signed/{platform}/{channel}.json?installed={version}` (необязательная Bearer-сессия приложения) | Подписанные метаданные и решение. 204 без подходящей сборки. Верхний уровень ответа расширяемый (например, `sections` у Windows): клиенты строго проверяют только `artifact` и `decision`. [Формат и настройки](UPDATE_SIGNING.md) |
-| GET | `/updates/access/{platform}/{build}?tag=` (Bearer-сессия приложения для закрытой сборки) | Допуск установленной сборки; не меняет выбранный канал. Точный тег обязателен для Windows; для iOS и Android восстанавливается из номера. `Cache-Control: private, no-store`. |
-| GET | `/updates/{windows\|ios\|android}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
-| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` (`windows-v…`, `ios-build-…`, `android-build-…`) → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
+| GET | `/updates/access/{platform}/{build}?tag=` (Bearer-сессия приложения для закрытой сборки) | Допуск установленной сборки; не меняет выбранный канал. Точный тег обязателен для Windows и macOS, для iOS и Android восстанавливается из номера. `Cache-Control: private, no-store`. |
+| GET | `/updates/{windows\|macos\|ios\|android}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
+| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` (`windows-v…`, `macos-v…`, `ios-build-…`, `android-build-…`) → `202 {queued, tag, channel: "dev"}`. Записывает отметку для входящих владельца. Сам запрос не загружает пакет и не меняет канал или аудиторию. Без настроенного токена возвращает 404, при несовпадении 401. |
+
+Для «Только мне» при включённой проверке подписанных обновлений на ПК требуется выбранная сборка. macOS обращается к своей платформе. Файл Windows ей не подходит.
 
 **Допуск установленной сборки.** Ответ содержит `platform`, `build`, `tag`, `allowed`, `reason`, `channel`, `valid_until_ms`,
 `offline_until_ms` и `fallback_channel` (`release`). Публичный допуск (`public`) и отказ не содержат временного допуска (оба срока `null`).
@@ -1664,7 +1667,7 @@ JSON, который читают selfbot и внешние виджеты:
  "channels": ["release"]}
 ```
 
-**История для «Что нового» и «Архива версий» (2026-12-06).** `GET /api/updates/<windows|ios|android>/history` — сборки платформы
+**История для «Что нового» и «Архива версий» (2026-12-06).** `GET /api/updates/<windows|macos|ios|android>/history` — сборки платформы
 новее `since` и не новее текущей для канала, без отозванных и без закрытых от этого человека (аудитория, процент, Deep — сборка для Deep видна только тому, у кого Deep сейчас действует, бета не из
 `SONAR_BETA_USERS`). Без авторизации, как соседние ответы; сессия (`Authorization: Bearer`) нужна только для беты и закрытых
 сборок. Новые сверху, не больше 50. Параметры:

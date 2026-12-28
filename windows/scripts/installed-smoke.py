@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 import socket
+import sqlite3
+import sys
 from http.client import HTTPConnection
 from tempfile import TemporaryDirectory
 import time
@@ -175,9 +177,9 @@ def webview_endpoint(port, host):
 
 @contextmanager
 def driven_webview(pw, exe, profile):
-    if (os.name != "nt" or os.getenv("GITHUB_REF") != "refs/heads/dev" or
+    if (os.name != "nt" or os.getenv("GITHUB_REF") not in ("refs/heads/dev", "refs/heads/task/macos-local") or
             os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"):
-        raise RuntimeError("Requires an isolated Windows dev job")
+        raise RuntimeError("Requires an isolated Windows test job")
     profile.mkdir()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -931,7 +933,37 @@ def run():
                 app.wait(timeout=10)
 
 
+def offline_desktop(stage):
+    """T08 без установщика, на свежем одноразовом Windows с гостевой базой из Rust."""
+    if (os.name != "nt" or os.getenv("GITHUB_REF") != "refs/heads/task/macos-local"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"):
+        raise RuntimeError("Requires an isolated Windows parity job")
+    exe = Path("src-tauri/target/release/sonar.exe").resolve(strict=True)
+    db = Path(os.environ["APPDATA"]) / "com.folzy.sonar" / "sonar.db"
+    fixture = stage / "t08-guest.db"
+    if not db.is_file() or not fixture.is_file() or not stage.name.startswith("sonar-launch-"):
+        raise RuntimeError("Missing T08 guest fixture")
+    with sqlite3.connect(fixture.as_uri() + "?mode=ro", uri=True) as connection:
+        expected = {key: (name, 100) for key, name in connection.execute("SELECT id, name FROM playlists WHERE deleted = 0")}
+    assert len(expected) == 100 and {v[0] for v in expected.values()} == {f"T08 {k:03}" for k in range(100)}
+    print("WebView2:", runtime_version(), flush=True)
+    installed_process(exe, "closed")
+    with sync_playwright() as pw, driven_webview(pw, exe, stage / "WebView2-keys") as browser:
+        page = connect(browser)
+        page.wait_for_function("performance.getEntriesByName('sonar-library-ready').length === 1")
+        target = page.locator('button[data-onboard-tip="library"]:visible')
+        print("Library button:", target.count(), "English:", target.get_attribute("aria-label") == "Library", flush=True)
+        times = measure_startup(page, db, exe, expected)
+        with page.expect_event("close", timeout=12000):
+            page.locator(".controls button.close:visible").click(no_wait_after=True)
+    installed_process(exe, "closed")
+    print("WebView2 T08 PASS", json.dumps(times))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--offline-desktop"]:
+        offline_desktop(Path(sys.argv[2]))
+        raise SystemExit(0)
     try:
         run()
     except Exception as error:

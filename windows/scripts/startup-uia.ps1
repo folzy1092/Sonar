@@ -26,6 +26,18 @@ function Wait-SonarControl($process, $name, $kind) {
         }
         Start-Sleep -Milliseconds 40
     } while ([DateTime]::UtcNow -lt $end)
+    if ($env:GITHUB_REF -eq 'refs/heads/task/macos-local' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        $appWindow = $process.MainWindowHandle
+        $buttons = 0
+        $matchesFound = 0
+        if ($appWindow -ne 0) {
+            $root = $auto::FromHandle($appWindow)
+            $buttonCondition = [System.Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, $button)
+            $buttons = $root.FindAll($scope, $buttonCondition).Count
+            $matchesFound = $root.FindAll($scope, $condition).Count
+        }
+        Write-Host "UIA window=$appWindow buttons=$buttons matches=$matchesFound"
+    }
     throw "UIA timeout for $name"
 }
 

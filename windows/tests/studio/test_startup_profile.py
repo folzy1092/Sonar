@@ -71,6 +71,10 @@ class StartupProfile(TestCase):
                     self.fail('unexpected launch')
             self.assertFalse(profile.exists())
 
+    def test_offline_desktop_requires_disposable_job_before_opening_any_file(self):
+        with patch.dict(smoke.os.environ, {}, clear=True), self.assertRaises(RuntimeError):
+            smoke.offline_desktop(None)
+
     def test_v2_export_must_have_all_fields_once(self):
         keys = smoke.profile_fields()
         self.assertTrue({'appearance.mode', 'lyrics.size', 'audio.eq', 'hotkeys.quick'} <= keys)

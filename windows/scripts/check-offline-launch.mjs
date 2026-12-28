@@ -30,9 +30,20 @@ if (mac) {
   execFileSync(check, [app], { stdio: 'inherit', timeout: 90000 })
 } else {
   // Повторяем навигацию, скрытие и возврат из трея из проверки установленного клиента.
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/startup-uia.ps1'], {
-    stdio: 'inherit', timeout: 144000,
-    env: { ...env, SONAR_CHECK_EXE: resolve('src-tauri/target/release/sonar.exe'),
-      WEBVIEW2_USER_DATA_FOLDER: join(stage, 'WebView2') },
-  })
+  const exe = resolve('src-tauri/target/release/sonar.exe')
+  const webview = join(stage, 'WebView2')
+  mkdirSync(webview)
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/startup-uia.ps1'], {
+      stdio: 'inherit', timeout: 144000,
+      env: { ...env, SONAR_CHECK_EXE: exe, WEBVIEW2_USER_DATA_FOLDER: webview,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--force-renderer-accessibility=complete' },
+    })
+  } finally {
+    // Независимый результат через клавиатуру и фактическую страницу приложения.
+    // Ошибка первого способа не теряется при успешной второй проверке.
+    execFileSync('python', ['-X', 'utf8', 'scripts/installed-smoke.py', '--offline-desktop', stage], {
+      stdio: 'inherit', timeout: 165000,
+    })
+  }
 }
