@@ -169,6 +169,9 @@ pub struct Core {
   sc_retry_at: Mutex<Option<Instant>>,
   sc_profile_verified_at: Mutex<Option<Instant>>,
   streams: Mutex<HashMap<String, (Source, Instant)>>,
+  /// Для тестов: чем сервис отвечает по этому ref (`true` — только отрывок).
+  #[cfg(test)]
+  own_stub: Mutex<HashMap<String, (Source, bool)>>,
   /// Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC без потерь).
   pub max_kbps: AtomicU32,
   /// Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`) — через резерв.
@@ -244,6 +247,8 @@ impl Core {
       sc_retry_at: Mutex::new(None),
       sc_profile_verified_at: Mutex::new(None),
       streams: Mutex::new(HashMap::new()),
+      #[cfg(test)]
+      own_stub: Mutex::default(),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       // по умолчанию выключено (решение владельца 2026-11-17): на Яндексе треки бывают заблюрены
       sc_via_yandex: AtomicBool::new(false),
@@ -305,6 +310,12 @@ impl Core {
     core
   }
 
+  /// Для тестов: ответ сервиса по этому ref без сети; `preview` — только отрывок.
+  #[cfg(test)]
+  pub fn stub_own(&self, track_ref: &str, src: Source, preview: bool) {
+    self.own_stub.lock().unwrap().insert(track_ref.to_owned(), (src, preview));
+  }
+
   /// Для тестов других модулей: пустое ядро без keyring.
   #[cfg(test)]
   pub fn new_empty_for_tests() -> Self {
@@ -334,6 +345,8 @@ impl Core {
       sc_retry_at: Mutex::new(None),
       sc_profile_verified_at: Mutex::new(None),
       streams: Mutex::new(HashMap::new()),
+      #[cfg(test)]
+      own_stub: Mutex::default(),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       sc_via_yandex: AtomicBool::new(false),
       fallback: fallback::Fallback::default(),
@@ -1181,12 +1194,18 @@ impl Core {
   /// кэша (ссылка протухла). Трек сейчас играет с резервного сервиса (`resolve_playable`) — поток
   /// замены; свой сервис отдаёт только отрывок — отрывок.
   pub async fn resolve(&self, track_ref: &str, fresh: bool) -> Result<Source> {
+    Ok(self.resolve_marked(track_ref, fresh).await?.0)
+  }
+
+  /// Как `resolve`, но говорит, что это только отрывок (`true`): играть его можно, а класть в кэш под ref
+  /// трека — нет.
+  pub async fn resolve_marked(&self, track_ref: &str, fresh: bool) -> Result<(Source, bool)> {
     if let Some(alias) = self.fallback.routed_ref(track_ref) {
-      return self.resolve_own(&alias, fresh).await;
+      return Ok((self.resolve_own(&alias, fresh).await?, false));
     }
     match self.resolve_own(track_ref, fresh).await {
-      Err(e) => preview_of(&e).ok_or(e),
-      ok => ok,
+      Ok(src) => Ok((src, false)),
+      Err(e) => preview_of(&e).map(|src| (src, true)).ok_or(e),
     }
   }
 
@@ -1204,11 +1223,16 @@ impl Core {
         return Ok(source);
       }
     }
-    self.resolve(track_ref, false).await
+    // отрывок сюда не годится: на диск он лёг бы как целый трек
+    self.resolve_own(r, false).await
   }
 
   /// Поток со своего сервиса трека, без резерва.
   async fn resolve_own(&self, track_ref: &str, fresh: bool) -> Result<Source> {
+    #[cfg(test)]
+    if let Some((src, preview)) = self.own_stub.lock().unwrap().get(track_ref).cloned() {
+      return if preview { Err(Unplayable::preview("доступен только отрывок", src).into()) } else { Ok(src) };
+    }
     let is_sc = crate::providers::registry::is_kind(track_ref, ServiceId::Sc, RefKind::Track);
     if !fresh && !is_sc {
       if let Some((src, at)) = self.streams.lock().unwrap().get(track_ref) {
@@ -1507,6 +1531,18 @@ mod tests {
     assert!(core.similar(&r, 5).await.unwrap().is_empty());
     assert!(core.search("x", "local", 5).await.unwrap().is_empty());
     let _ = std::fs::remove_dir_all(dir);
+  }
+
+  /// Отрывок можно слушать, но в скачанное, в кэш и в сведение он не идёт: иначе 30 секунд лягут на диск
+  /// под именем целого трека.
+  #[tokio::test]
+  async fn preview_is_played_but_never_downloaded() {
+    let core = Core::new_empty();
+    let src = Source::File { url: "https://example.invalid/preview.mp3".into(), quality: "отрывок".into() };
+    core.stub_own("ym:1", src, true);
+    assert!(core.resolve("ym:1", false).await.is_ok());
+    let e = core.resolve_for_download("ym:1").await.unwrap_err();
+    assert_eq!(reason_of(&e), Reason::Preview);
   }
 
   #[tokio::test]

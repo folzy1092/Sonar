@@ -668,12 +668,18 @@ async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers:
   online_response(file_online(core, q, range)).await
 }
 
+/// Класть ли проигранное на диск под ref трека. Отрывок — нет: он сыграл бы потом как целый трек. Замену после
+/// сбоя — тоже: «Вернуть» должен дойти до своего потока.
+fn keeps_copy(core: &Core, track_ref: &str, preview: bool) -> bool {
+  track_cache::writes() && !preview && !core.fallback.routed_after_failure(track_ref)
+}
+
 async fn file_online(core: Arc<Core>, q: RefQuery, range: Option<&HeaderValue>) -> Response<Body> {
   let from_start = range.is_none_or(|r| r.as_bytes() == b"bytes=0-");
   for fresh in [false, true] {
-    let url = match core.resolve(&q.ref_, fresh).await {
-      Ok(Source::File { url, .. }) => url,
-      Ok(Source::Hls { .. }) => return plain(StatusCode::BAD_REQUEST, "этот трек — HLS, нужен /hls"),
+    let (url, preview) = match core.resolve_marked(&q.ref_, fresh).await {
+      Ok((Source::File { url, .. }, preview)) => (url, preview),
+      Ok((Source::Hls { .. }, _)) => return plain(StatusCode::BAD_REQUEST, "этот трек — HLS, нужен /hls"),
       // повтор — только YouTube Music (новая visitorData); у остальных ошибка не временная
       Err(e) if !fresh && crate::services::retries_resolve(&q.ref_) => {
         log::warn!("поток {}: {e}; пробую ещё раз", q.ref_);
@@ -697,8 +703,7 @@ async fn file_online(core: Arc<Core>, q: RefQuery, range: Option<&HeaderValue>) 
     }
     let res = if gvideo::is_gvideo(&url) {
       Ok(serve_gvideo(&core, &url, range, &q.ref_).await)
-    } else if track_cache::writes() && from_start && !core.fallback.routed_after_failure(&q.ref_) {
-      // замену после сбоя в кэш под ref трека не кладём: «Вернуть» должен дойти до своего потока
+    } else if from_start && keeps_copy(&core, &q.ref_, preview) {
       proxy_cached(&core, &url, range, &q.ref_).await
     } else {
       proxy(&core, &url, range).await
@@ -751,9 +756,9 @@ async fn hls(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>) -> Respon
 
 async fn hls_online(core: Arc<Core>, q: RefQuery) -> Response<Body> {
   for fresh in [false, true] {
-    let url = match core.resolve(&q.ref_, fresh).await {
-      Ok(Source::Hls { url, .. }) => url,
-      Ok(Source::File { .. }) => return plain(StatusCode::BAD_REQUEST, "этот трек — файл, нужен /file"),
+    let (url, preview) = match core.resolve_marked(&q.ref_, fresh).await {
+      Ok((Source::Hls { url, .. }, preview)) => (url, preview),
+      Ok((Source::File { .. }, _)) => return plain(StatusCode::BAD_REQUEST, "этот трек — файл, нужен /file"),
       Err(e) => return plain(StatusCode::BAD_GATEWAY, e.to_string()),
     };
     let up = match core.http().get(&url).header("User-Agent", UA).send().await {
@@ -769,7 +774,7 @@ async fn hls_online(core: Arc<Core>, q: RefQuery) -> Response<Body> {
     let base = up.url().clone();
     let text = up.text().await.unwrap_or_default();
     // кэш треков (или короткая память): в фоне скачать и склеить весь трек, в следующий раз он сыграет файлом с диска
-    if track_cache::writes() && !core.fallback.routed_after_failure(&q.ref_) && track_cache::claim(&q.ref_) {
+    if keeps_copy(&core, &q.ref_, preview) && track_cache::claim(&q.ref_) {
       tokio::spawn(cache_hls(core.clone(), q.ref_.clone(), text.clone(), base.clone()));
     }
     let mut r = Response::new(Body::from(rewrite_m3u8(&text, &base)));
