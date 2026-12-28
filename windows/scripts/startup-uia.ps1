@@ -5,13 +5,31 @@ $auto = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]::Descendants
 $invoke = [System.Windows.Automation.InvokePattern]::Pattern
 
+# MainWindowHandle can select a different top-level window after a hide.
+# Track the HWND that contained the Library tab throughout the round trip.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SonarWindowState {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+}
+'@
+
+function Test-SonarWindowVisible($process, [IntPtr]$handle) {
+    [uint32]$ownerId = 0
+    $threadId = [SonarWindowState]::GetWindowThreadProcessId($handle, [ref]$ownerId)
+    if (!$threadId -or $ownerId -ne $process.Id) { throw 'Lost the initial window' }
+    return [SonarWindowState]::IsWindowVisible($handle)
+}
+
 function Wait-SonarControl($process, $name, $kind) {
     $end = [DateTime]::UtcNow.AddSeconds(25)
     $condition = [System.Windows.Automation.PropertyCondition]::new($auto::NameProperty, $name)
     do {
         $process.Refresh()
         if ($process.HasExited) { throw 'NSIS process exited' }
-        if ($process.MainWindowHandle -ne 0) {
+        if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
             try {
                 $window = $auto::FromHandle($process.MainWindowHandle)
                 foreach ($node in $window.FindAll($scope, $condition)) {
@@ -30,7 +48,7 @@ function Wait-SonarControl($process, $name, $kind) {
         $appWindow = $process.MainWindowHandle
         $buttons = 0
         $matchesFound = 0
-        if ($appWindow -ne 0) {
+        if ($appWindow -ne [IntPtr]::Zero) {
             $root = $auto::FromHandle($appWindow)
             $buttonCondition = [System.Windows.Automation.PropertyCondition]::new($auto::ControlTypeProperty, $button)
             $controls = $root.FindAll($scope, $buttonCondition)
@@ -65,20 +83,30 @@ try {
     $library.GetCurrentPattern($invoke).Invoke()
     $null = Wait-SonarControl $app 'Playlists' $tab
     $ready = $clock.ElapsedMilliseconds
+    $initialWindow = $app.MainWindowHandle
+    if (!(Test-SonarWindowVisible $app $initialWindow)) { throw 'Main window was hidden at startup' }
     if (!$app.CloseMainWindow()) { throw 'Close request failed' }
     $end = [DateTime]::UtcNow.AddSeconds(10)
     do {
         Start-Sleep -Milliseconds 50
         $app.Refresh()
         if ($app.HasExited) { throw 'Expected a running tray process' }
-    } while ($app.MainWindowHandle -ne 0 -and [DateTime]::UtcNow -lt $end)
-    if ($app.MainWindowHandle -ne 0) { throw 'Window is still visible' }
+        $visible = Test-SonarWindowVisible $app $initialWindow
+    } while ($visible -and [DateTime]::UtcNow -lt $end)
+    if ($env:GITHUB_REF -eq 'refs/heads/task/macos-local') {
+        Write-Host "UIA tray visible=$visible main=$($app.MainWindowHandle) initial=$initialWindow"
+    }
+    if ($visible) { throw 'Initial window is still visible' }
     $clock.Restart()
     $wake = Start-Process -FilePath $exe -PassThru
     try {
         $null = Wait-SonarControl $app 'Playlists' $tab
         $returnTime = $clock.ElapsedMilliseconds
         if (!$wake.WaitForExit(10000) -or $wake.ExitCode -ne 0) { throw 'Second launch did not hand off' }
+        $app.Refresh()
+        if ($app.MainWindowHandle -ne $initialWindow -or !(Test-SonarWindowVisible $app $initialWindow)) {
+            throw 'Second launch did not restore the initial window'
+        }
         $player = Wait-SonarControl $app 'Player' $button
         $player.GetCurrentPattern($invoke).Invoke()
         if ($app.HasExited -or $app.Path -ne $exe) { throw 'Lost initial process' }

@@ -133,6 +133,17 @@ class StartupProfile(TestCase):
             with self.assertRaises(RuntimeError):
                 smoke.native_times(json.dumps(invalid))
 
+    def test_tray_tracks_the_exact_window_and_compares_handles_as_pointers(self):
+        scripts = Path(smoke.__file__).parent
+        native = (scripts / "startup-uia.ps1").read_text(encoding="utf-8")
+        for source in (native, Path(smoke.__file__).read_text(encoding="utf-8")):
+            self.assertNotRegex(source, r"MainWindowHandle\s+-(ne|eq)\s+0\b")
+            self.assertIn("[IntPtr]::Zero", source)
+        self.assertIn("GetWindowThreadProcessId", native)
+        self.assertIn("IsWindowVisible", native)
+        self.assertIn("Test-SonarWindowVisible $app $initialWindow", native)
+        self.assertIn("$app.MainWindowHandle -ne $initialWindow", native)
+
     def test_native_fixture_never_overwrites_and_is_retired_on_error(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
