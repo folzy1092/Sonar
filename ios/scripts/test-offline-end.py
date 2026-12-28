@@ -21,6 +21,8 @@ names=['    func release(_ deck: any BlendDeckControl)', '    private func seekW
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
+if 'private func returnEndedItem()' in s:
+    names.append('    private func returnEndedItem()')
 if 'private func keepLyricLoop(' in s:
     names.append('    private func keepLyricLoop(')
 methods=[]
@@ -112,7 +114,7 @@ struct AVURLAsset {let url:URL}
     callbacks.append(completionHandler)
  }
  var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
-@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func insert(_ item:Item,after:Item?){currentItem=item};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 protocol BlendDeckControl: AnyObject {}
 @MainActor final class BlendPlayerDeck: BlendDeckControl {
  let item:Item, player:Deck
@@ -233,6 +235,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var lastPlayingGeneration:Int?, interruptionOwner:Int?
  var privateBeforeInterruption=false
  var naturalEndGate=PlaybackNaturalEndGate(), currentTrace:Trace?, outputTask:Int?, snapshotCount=0
+ func returnAfterRemoval(_ item:Item) {}
  func stopOutgoing() {outgoing=nil}
  func armOutputWatch(){};func stopOutputWatch(){};func logMarkedAction(_ action:StaticString){}
  static func traceItem(_ item:Item?) -> [Tag] {[]}

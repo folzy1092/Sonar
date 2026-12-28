@@ -1307,6 +1307,8 @@ final class PlaybackEngine {
     /// (замена с другого сервиса грузится секунд пять) — бот отстаёт на эту задержку. Первый тик с идущим звуком
     /// шлёт снимок ещё раз, уже с настоящей позицией.
     @ObservationIgnored private var startPushPending = false
+    /// Ждёт, пока дека вынет доигравший элемент, чтобы вернуть его (`returnEndedItem`).
+    @ObservationIgnored private var endedItemReturn: AnyCancellable?
     /// Последние применённые качество и «SoundCloud через Яндекс» — чтобы не дёргать MusicCore зря.
     @ObservationIgnored private var appliedQuality: (kbps: Int, viaYandex: Bool, youTubeHigh: Bool, fallback: FallbackSettings)?
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
@@ -2084,6 +2086,7 @@ final class PlaybackEngine {
         }
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         guard activateSession() else { return }
+        if player.currentItem == nil { returnEndedItem() }
         // возврат после сведения на паузе уже сделан (`pause` → `settle`); если дек остановил не человек — «по умолчанию» на цель
         if !blendHold, player.rate == 0 { rateReturn.settle() }
         player.playImmediately(atRate: blendHold ? player.defaultRate : effectiveRate)
@@ -3807,6 +3810,34 @@ final class PlaybackEngine {
         return true
     }
 
+    /// Доиграв последний элемент, AVQueuePlayer вынимает его из очереди: перемотка и «Играть» по пустой деке
+    /// ничего не делают. Для повтора и остановки в конце возвращаем тот же элемент, без новой загрузки.
+    private func returnEndedItem() {
+        guard rendered == nil, let item = currentItem, item.status == .readyToPlay else { return }
+        guard player.currentItem == nil else { return returnAfterRemoval(item) }
+        player.insert(item, after: nil)
+    }
+
+    /// `didPlayToEnd` приходит раньше, чем плеер вынет элемент. Вставленный до этого тут же «доигрывает» ещё раз,
+    /// поэтому ждём пустую деку. Новая загрузка, другой трек или другая дека ожидание отменяют.
+    private func returnAfterRemoval(_ item: AVPlayerItem) {
+        let deck = player, token = loadToken
+        endedItemReturn = deck.publisher(for: \.currentItem)
+            .filter { $0 == nil }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak deck, weak item] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let deck, let item, token == self.loadToken, self.player === deck,
+                          self.currentItem === item, deck.currentItem == nil else { return }
+                    deck.insert(item, after: nil)
+                    guard self.loadIntent.autoplay, !self.queueEnded, !self.playbackBlocked, !self.holdsOfflineStop,
+                          !self.sessionActivation.interrupted else { return }
+                    deck.playImmediately(atRate: self.effectiveRate)
+                }
+            }
+    }
+
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
         guard !endPlaylistPass(), refreshPlaylistQueue() else { return }
@@ -3843,11 +3874,13 @@ final class PlaybackEngine {
                 load(autoplay: false)
             } else {
                 player.pause()
+                returnEndedItem()
                 seek(to: 0)
                 queueEnded = target == nil
             }
             return
         case .replay:
+            returnEndedItem()
             seek(to: 0)
             player.playImmediately(atRate: effectiveRate)
             return
@@ -3892,6 +3925,7 @@ final class PlaybackEngine {
             // очередь кончилась
             BlendAnalysisHub.shared.stopFollowing()
             player.pause()
+            returnEndedItem()
             seek(to: 0)
             queueEnded = true
             return
