@@ -4,7 +4,8 @@
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
 import { action } from '../lib/actions'
 import Hls from 'hls.js'
-import { decodedHeader, mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { decodedHeader, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { mountStream } from './mount-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, onPlaylistEdited, onSyncApplied, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
@@ -96,24 +97,6 @@ const OFFLINE_FADE_SEC = 1.2
 const BLEND_FALLBACK_MS = 6000
 /** Сколько сыгранных помнить для короткой памяти последних треков (кольцу нужно 2 разных, повторы съедают места). */
 const RECENT_HISTORY = 32
-
-/**
- * Поток в <audio> без старта: HLS — через hls.js, файл FLAC / MP3 — через MediaSource (держим в памяти
- * только окно вокруг позиции, `player/mse/`), остальное — прямой ссылкой.
- */
-async function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Promise<Hls | null> {
-  releaseMse(el)
-  if (s.kind === 'hls' && Hls.isSupported()) {
-    // сыгранное держим полминуты (перемотка назад рядом — без сети), а не весь трек: по умолчанию hls.js не
-    // выбрасывает из памяти ничего до конца трека
-    const hls = new Hls({ startPosition: atSec, backBufferLength: 30 })
-    hls.loadSource(s.url)
-    hls.attachMedia(el)
-    return hls
-  }
-  await mountFile(el, s.url, s.quality, atSec, settings.get('audio.mse'))
-  return null
-}
 
 /** Снимок очереди плеера (`snapshotQueue` / `restoreQueue`). */
 export interface QueueSnapshot {
@@ -670,7 +653,7 @@ class Player {
     deckError: (el) => {
       if (!this.blend.onDeckError(el) && el === this.audio) void this.onMediaError('HLS')
     },
-    mount: mountStream,
+    mount: (el, stream, atSec) => mountStream(el, stream, atSec, settings.get('audio.mse')),
     deckState: (el) => this.deckState(el),
     via: (el) => (el === this.audio ? (this.via?.service ?? null) : null),
     disabledRemotely: () => remoteFlags.off('blend'),
@@ -1104,9 +1087,9 @@ class Player {
         this.macOutput = new MacOutput(ctx, kind => void this.powerChanged(kind))
         this.callVolume = ctx.createGain()
         this.callVolume.connect(this.macOutput.input)
-        this.setCall(this.inCall)
       }
       this.masterVolume = connectVolume(analyser, this.callVolume ?? ctx.destination, navigator.platform ?? '')
+      if (this.callVolume) this.setCall(this.inCall)
       this.leveler = leveler
       this.ctx = ctx
       this.output.attach(this.macOutput ?? ctx, this.macOutput ?? navigator.mediaDevices)
@@ -1981,7 +1964,10 @@ class Player {
 
   private applyVolume() {
     // квадрат — громкость на слух ровнее, чем линейная; duckK — приглушение на время звонка
-    applyOutputVolume(this.masterVolume, this.decks, this.volume * this.volume * this.duckK * this.sleepK * this.recapK)
+    const level = this.volume * this.volume * this.sleepK * this.recapK
+    // На Mac звонок приглушает Web Audio отдельным узлом. Повторяем его только для прямого выхода.
+    if (this.callVolume) applyOutputVolume(this.masterVolume, this.decks, level, this.duckK)
+    else applyOutputVolume(this.masterVolume, this.decks, level * this.duckK)
   }
 
   /** Множитель громкости таймера сна (`sleep.svelte.ts`): плавно гасит звук перед паузой. */
@@ -2068,8 +2054,9 @@ class Player {
     // таймер, а не кадры: окно может быть свёрнуто в трей, а кадры там не идут
     clearTimeout(this.duckRaf)
     if (this.callVolume) {
-      this.duckK = 1
+      this.duckK = target
       setCallGain(this.callVolume, target < 1)
+      this.applyVolume()
       return
     }
     const from = this.duckK
@@ -2237,7 +2224,7 @@ class Player {
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
     const startMs = intent.startMs
-    const hls = await mountStream(a, s, startMs / 1000)
+    const hls = await mountStream(a, s, startMs / 1000, settings.get('audio.mse'))
     if (token !== this.loadToken || this.pendingLoad !== intent || !this.permits(this.current)) {
       hls?.destroy()
       return

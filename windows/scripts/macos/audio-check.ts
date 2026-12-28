@@ -1,4 +1,6 @@
 import { connectVolume, applyOutputVolume } from '../../src/player/output-volume'
+import { mountStream } from '../../src/player/mount-stream'
+import { releaseMse } from '../../src/player/mse/mse-stream'
 import { OUTPUT_WORKLET } from '../../src/player/mac-output'
 import { eq, EQ_FREQS } from '../../src/player/eq.svelte'
 import { Effects } from '../../src/player/effects'
@@ -14,6 +16,51 @@ const log = (message: string) => bridge.webkit.messageHandlers.check.postMessage
 const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms))
 function check(condition: boolean, name: string) {
   if (!condition) throw Error(name)
+}
+
+// Генератор в Web Audio не обнаружит потерю громкости у HLS. Меняем источник
+// настоящего <audio> на том же деке. MP3 состоит только из кадров тишины.
+async function checkStreams(ctx: AudioContext, silent: GainNode) {
+  const audio = new Audio()
+  audio.crossOrigin = 'anonymous'
+  const master = connectVolume(ctx.createMediaElementSource(audio), silent, navigator.platform)!
+  const frames = new Uint8Array(160 * 417)
+  for (let offset = 0; offset < frames.length; offset += 417) frames.set([0xff, 0xfb, 0x90, 0], offset)
+  const track = URL.createObjectURL(new Blob([frames], { type: 'audio/mpeg' }))
+  const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-VERSION:3\n#EXTINF:4.18,\n' + track + '\n#EXT-X-ENDLIST\n'
+  const list = URL.createObjectURL(new Blob([manifest], { type: 'application/vnd.apple.mpegurl' }))
+  try {
+    for (const mode of ['hls', 'file', 'mse', 'file']) {
+      const hls = mode === 'hls'
+      applyOutputVolume(master, [audio], 0.22 ** 2)
+      const handle = await mountStream(audio, {
+        kind: hls ? 'hls' : 'file', url: hls ? list : track, quality: 'MP3', via: null, source: null,
+      }, 0, mode === 'mse')
+      try {
+        check(!hls || !!handle, 'hls.js')
+        const direct = hls || audio.src !== track
+        const matches = (v: number) => Math.abs(audio.volume - (direct ? v ** 2 : 1)) < 1e-6
+        check(matches(0.22), mode + ' before play')
+        await audio.play()
+        for (const level of [1, 0.5, 0, 0.8, 1]) {
+          applyOutputVolume(master, [audio], level ** 2)
+          await wait(80)
+          check(matches(level), mode + ' volume ' + level)
+        }
+        check(audio.currentTime > 0, mode + ' playback')
+        log(mode + ' volume PASS, direct ' + direct)
+      } finally {
+        audio.pause()
+        handle?.destroy()
+        releaseMse(audio)
+        audio.removeAttribute('src')
+        audio.load()
+      }
+    }
+  } finally {
+    URL.revokeObjectURL(list)
+    URL.revokeObjectURL(track)
+  }
 }
 
 async function run() {
@@ -121,6 +168,7 @@ async function run() {
   log('blend timer PASS, 16 × 50 ms in ' + elapsed)
   wave.stop()
   other.stop()
+  await checkStreams(ctx, silent)
   await ctx.close()
 }
 run().then(() => log('PASS'), e => log('FAIL ' + String(e) + ' ' + e.stack))

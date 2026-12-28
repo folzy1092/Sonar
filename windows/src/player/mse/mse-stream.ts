@@ -1,9 +1,10 @@
 // FLAC и MP3 с локального аудио-сервера — через MediaSource, а не прямой ссылкой: движок держит в памяти
 // только окно вокруг позиции (≈20 с позади, 10…60 с впереди), а не весь сыгранный файл, и быстрое
-// перещёлкивание не копит буферы. Эквалайзер, скорость, тон, реверб и пространство висят на том же
-// <audio>, им всё равно, откуда звук. Что-то не так (формат, ошибка разбора, сеть кончилась) — тот же
+// перещёлкивание не копит буферы. В WKWebView у MSE собственный регулятор громкости.
+// Что-то не так (формат, ошибка разбора, сеть кончилась) — тот же
 // файл прямой ссылкой с той же позиции, а адрес запоминается и второй раз через MSE не идёт.
 
+import { setDeckOutput } from '../output-volume'
 import { concatAll } from './bytes'
 import { FlacFramer, MORE, parseFlacHeader, type FlacHeader } from './flac'
 import { FLAC_MP4, flacInit, flacSegment } from './fmp4'
@@ -327,9 +328,8 @@ class Session {
     const at = this.snapTo ?? el.currentTime
     const playing = !el.paused
     this.life.abort()
-    el.src = this.url
+    plain(el, this.url, at)
     fallbacks.set(el, el.src)
-    if (at) el.currentTime = at
     if (playing) void playEl(el).catch(() => {})
   }
 
@@ -518,6 +518,7 @@ export function releaseMse(el: HTMLMediaElement) {
 
 function plain(el: HTMLMediaElement, url: string, atSec: number) {
   el.src = url
+  setDeckOutput(el, 'file')
   if (atSec) el.currentTime = atSec
 }
 
@@ -555,6 +556,7 @@ export async function mountFile(el: HTMLAudioElement, url: string, quality: stri
   const ms = new MediaSource()
   const objectUrl = URL.createObjectURL(ms)
   el.src = objectUrl
+  setDeckOutput(el, 'stream')
   try {
     await until(ms, 'sourceopen', life.signal)
     URL.revokeObjectURL(objectUrl)

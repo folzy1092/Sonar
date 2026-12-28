@@ -32,14 +32,36 @@ export function setCallGain(node: GainNode, quiet: boolean) {
   }
 }
 
-export function applyOutputVolume(master: GainNode | null, decks: HTMLAudioElement[], level: number) {
+// В WKWebView обычный файл проходит через Web Audio, а HLS и MediaSource
+// звучат прямо из <audio>. Один и тот же дек за время жизни меняет оба пути.
+const outputs = new WeakMap<HTMLMediaElement, { direct: boolean; level: number }>()
+
+export function setDeckOutput(deck: HTMLMediaElement, route: 'stream' | 'file') {
+  const output = outputs.get(deck)
+  if (!output) return // Без отдельного мастера ползунок всегда управляет самим элементом.
+  output.direct = route === 'stream'
+  // Установить до play(), даже если после смены трека ползунок не двигали.
+  deck.volume = output.direct ? output.level : 1
+}
+
+export function applyOutputVolume(master: GainNode | null, decks: HTMLAudioElement[], level: number, streamDuck = 1) {
   const target = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
   if (!master) {
-    for (const deck of decks) deck.volume = target
+    for (const deck of decks) {
+      outputs.delete(deck)
+      deck.volume = target
+    }
     return
   }
-  // Деки остаются на единичном уровне. Иначе там, где WebKit учитывает
-  // громкость элемента, одно и то же приглушение применилось бы дважды.
+  for (const deck of decks) {
+    let output = outputs.get(deck)
+    if (!output) {
+      output = { direct: false, level: 0 }
+      outputs.set(deck, output)
+    }
+    output.level = target * streamDuck
+    if (output.direct) deck.volume = output.level
+  }
   const { gain, context } = master
   const now = context.currentTime
   const current = gain.value

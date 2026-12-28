@@ -4,6 +4,7 @@ import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodedHeader, mountFile, recoverMse, playEl, releaseMse } from './mse-stream'
+import { applyOutputVolume } from '../output-volume'
 
 const file = new Uint8Array(readFileSync(new URL('./fixtures/tone.flac', import.meta.url)))
 /** столько байт аудио-сервер отдаёт за один ответ (заголовок файла — 8286 байт, он целиком в первом) */
@@ -173,6 +174,23 @@ describe('MSE-поток', () => {
     // первый ответ + переподключения, все с одного и того же байта
     expect(new Set(starts.slice(1))).toEqual(new Set([SERVE_LIMIT]))
   }, 10_000)
+})
+
+it('на Mac при откате MSE на файл регулятор остаётся только на общем выходе', async () => {
+  stubServer(from => serve(from))
+  const media = new FakeAudio() as unknown as HTMLAudioElement
+  const gain = { value: 0, cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn() }
+  const master = { context: { currentTime: 0, state: 'suspended' }, gain } as unknown as GainNode
+  applyOutputVolume(master, [media], 0.36)
+  await mountFile(media, 'http://127.0.0.1/volume.flac', 'FLAC', 0, true)
+  expect(media.volume).toBe(0.36)
+  applyOutputVolume(master, [media], 0)
+  expect(media.volume).toBe(0)
+  expect(recoverMse(media)).toBe(true)
+  expect(media.volume).toBe(1)
+  applyOutputVolume(master, [media], 0.25)
+  expect(media.volume).toBe(1)
+  expect(gain.setValueAtTime).toHaveBeenLastCalledWith(0.25, 0)
 })
 
 it.each([false, true])('при откате MSE повторяет прерванный play только для актуальной команды: %s', async active => {
