@@ -124,3 +124,21 @@
 - `local::queue` — `queue_drop_preview`, `queue_copy_preview`, `queue_files_accept`, `queue_files_cancel`.
 - `local::commands` — `local_pick_folder`, `local_rescan`, `local_choices`, `local_choose`, `local_tracks`, `local_search`.
 - `dupes::commands` — `find_duplicates`, `remove_duplicates`, `restore_duplicates`.
+
+## Повторный аудит от 28 декабря 2026
+
+Сопоставлены 9e58b199 и 1e109750 с правкой S-13. В DEFAULTS сохранены все 195 ключей и все 24 раздела SUBS. Список исходных команд generate_handler сверён по точным именам, 277 из 277 остаются в клиенте. В сборке Mac дополнительно 7 команд, все за cfg(target_os = "macos").
+
+| Подсистема | Команды Rust | Приёмка |
+|---|---|---|
+| Аудиовыход CoreAudio и очередь PCM | `mac_outputs`, `mac_open_output`, `mac_close_output`, `mac_output_pcm` | S-08, S-09, S-10 |
+| Активный аудиовход | `mac_call_active` | S-12 |
+| Разрешение и отправка уведомления | `mac_notification_preference`, `mac_notify` | M-07 |
+
+В src-tauri/src теперь 170 файлов Rust, в src — 684 файла TS, Svelte и CSS по прежнему фильтру без тестов и переводов. Поиск условий cfg, Windows API и команд по исходной маске дал 165 строк в 26 файлах. Отдельно проверены нативные исходники macos и модули src/macos.
+
+- В account.rs имя и ОС Mac вычисляются до ветки с номером сборки Windows. В monitors.rs AppKit опрашивается до общего запасного построения списка. Пустая таблица моделей Windows не заменяет экраны NSScreen.
+- В app_icon.rs на Mac иконка передаётся AppKit. thumbbar_init проверяет готовность Dock, thumbbar_state обновляет подписи его меню. В media.rs реализация MPRemoteCommandCenter отделена от Windows.
+- Вызовы explorer, powershell и rundll32 ограждены cfg. Выбор файлов, открытие папок, ссылки и показ отчёта на Mac проходят через системный open. Старые пути в пояснениях Windows не участвуют в выборе каталога на Mac.
+- Уникальность ref относится к строкам каталога. Повторные позиции в альбомах, очереди и собственных списках сохранены. Тип ответа FLAC приводится к audio/flac, записанные ранее файлы читаются без преобразования.
+- Доступность на устройстве и незакрытые сценарии отмечены по ID в [контрольном списке](MACOS_PARITY.md).
