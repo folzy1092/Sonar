@@ -166,8 +166,14 @@ class BlendSetStore(
             val visible = if (rebuild) {
                 SetSlots.order(input, before, confirmed.pins, state.curve, rebuild)
             } else before
-            val rest = input.indices.filterNot { it in before }
-            visible + SetSlots.order(input, rest, emptySet(), state.curve, false)
+            // При смене длительности возвращаем скрытые треки в уже рассчитанном порядке.
+            val tail = if (!rebuild && confirmed.order != null) {
+                confirmed.order.filterNot { it in before }
+            } else {
+                val rest = input.indices.filterNot { it in before }
+                SetSlots.order(input, rest, emptySet(), state.curve, false)
+            }
+            visible + tail
         } else null
         previous = confirmed.takeIf { state.pins.isNotEmpty() }
         stateFlow.value = state.copy(
