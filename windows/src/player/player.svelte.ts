@@ -1687,7 +1687,8 @@ class Player {
       if (joining) return pending.done
     }
     const a = this.audio
-    if (!a.src) return this.load(true, this.positionMs)
+    // После сбоя в деке остаётся мёртвый источник: играть его бесполезно, нужна свежая ссылка с того же места.
+    if (!a.src || (user && this.error)) return this.load(true, this.positionMs)
     const epoch = ++this.playEpoch, token = this.loadToken
     const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
