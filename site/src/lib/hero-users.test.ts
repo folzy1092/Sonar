@@ -1,19 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { usersFromStatus, usersText } from './hero-users'
+import { parseUserCount, usersText } from './hero-users'
 
-const ok = { state: 'ok', checked_at: 1_800_000_000, users: 1234 }
+const ok = { users: 1234 }
 
 describe('счётчик пользователей в герое', () => {
-  it('число берётся из поля users ответа /status', () => {
-    expect(usersFromStatus(ok)).toBe(1234)
+  it('число берётся из поля users ответа /status/users', () => {
+    expect(parseUserCount(ok)).toBe(1234)
   })
 
   it('нет поля, ноль, не число или чужой ответ — таблетка скрыта', () => {
-    expect(usersFromStatus({ ...ok, users: 0 })).toBeNull()
-    expect(usersFromStatus({ ...ok, users: '5' })).toBeNull()
-    expect(usersFromStatus({ state: 'ok', checked_at: 1 })).toBeNull()
-    expect(usersFromStatus({ users: 10 })).toBeNull()
-    expect(usersFromStatus(null)).toBeNull()
+    expect(parseUserCount({ ...ok, users: 0 })).toBeNull()
+    expect(parseUserCount({ ...ok, users: '5' })).toBeNull()
+    expect(parseUserCount({ state: 'ok', checked_at: 1 })).toBeNull()
+    expect(parseUserCount({ users: 10, avatars: [] })).toBeNull()
+    expect(parseUserCount({ users: 1.5 })).toBeNull()
+    expect(parseUserCount({ users: Infinity })).toBeNull()
+    expect(parseUserCount({ users: -1 })).toBeNull()
+    expect(parseUserCount(null)).toBeNull()
   })
 
   it('число с разделителями тысяч по языку, шаблон из словаря', () => {

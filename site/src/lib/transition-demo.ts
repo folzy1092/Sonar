@@ -12,10 +12,3 @@ export function clock(seconds: number) {
   const s = Math.floor(seconds)
   return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`
 }
-export function curve(deck: 0|1) {
-  return Array.from({length:121},(_,i)=>{
-    const phase=Math.min(1,Math.max(0,(i*clip.seconds/120-clip.enterAt)/clip.blend))
-    const gain=deck===0?Math.cos(phase*Math.PI/2):Math.sin(phase*Math.PI/2)
-    return (i===0?'M':'L')+(i*3)+','+(42-gain*33).toFixed(2)
-  }).join(' ')
-}

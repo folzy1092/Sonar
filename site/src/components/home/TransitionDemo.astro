@@ -1,6 +1,7 @@
 ---
+import { curve } from '../../lib/demo-graph'
 import { useT, type Lang } from '../../i18n'
-import { clip, clock, curve, demoUrl } from '../../lib/transition-demo'
+import { clip, clock, demoUrl } from '../../lib/transition-demo'
 import Icon from '../Icon.astro'
 import { Image } from 'astro:assets'
 import cover from '../../assets/onda-andar-blend.jpg'
@@ -32,16 +33,16 @@ const { t } = useT(Astro.props.lang)
   document.querySelectorAll<HTMLElement>('[data-transition-demo]').forEach(setupTransition)
 </script>
 <style>
-  .demo{--a:#ecd8be;--b:#93bbff;min-width:0;color:var(--text);font-variant-numeric:tabular-nums;display:grid;gap:8px}
+  .demo{--a:#ecd8be;--b:#93bbff;min-width:0;color:var(--text);font-variant-numeric:tabular-nums;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .sheet,.points,.transport,.badge,.chips{display:flex;align-items:center;gap:8px}
-  .sheet,.points{justify-content:space-between}
+  .sheet,.points{justify-content:space-between;flex-wrap:wrap}
   .sheet small,.credit b,.points,output{font:500 12px/1.35 var(--font);color:var(--text-2)}
   .sheet small{text-align:end}.badge{gap:4px;color:var(--deep);font-size:12px}
   .credit b{letter-spacing:.09em}.credit strong{display:block;font:650 clamp(20px,7cqw,29px)/1.15 var(--font);letter-spacing:-.04em}
   .credit{display:flex;align-items:center;gap:12px}.credit img{width:48px;height:48px;object-fit:cover;border-radius:8px}.source-pos{margin-inline-start:auto}.source-pos{color:var(--text-2)}[data-now]{color:var(--a)}.incoming [data-now]{color:var(--b)}
   .chips{flex-wrap:wrap;gap:4px}.chips span{padding:3px 7px;background:var(--surface-2);border-radius:8px;color:var(--text-2);font-size:12px}
-  .graph{height:44px;position:relative;background:var(--surface-2);border-radius:6px;overflow:hidden}.graph svg{width:100%;height:100%}.head{position:absolute;inset:0 auto 0 var(--position,0%);width:2px;background:var(--text)}
-  .points{margin-top:-5px}.transport input{flex:1;min-width:0;appearance:none;-webkit-appearance:none;background:transparent;margin:0;height:44px;cursor:pointer}.listen{display:grid;place-items:center;cursor:pointer;width:44px;height:44px;border:0;border-radius:50%;background:var(--text);color:var(--bg);flex:none}.listen:focus-visible,input:focus-visible{outline:2px solid var(--deep);outline-offset:2px}
+  .graph{height:44px;position:relative;background:var(--surface-2);border-radius:6px;overflow:hidden}.graph svg{width:100%;height:100%}.head{position:absolute;inset:0 auto 0 clamp(0px,var(--position,0%),100% - 2px);width:2px;background:var(--text)}
+  .points{margin-top:-5px}.transport input{flex:1 1 0;width:0;min-width:0;appearance:none;-webkit-appearance:none;background:transparent;margin:0;height:44px;cursor:pointer}.listen{display:grid;place-items:center;cursor:pointer;width:44px;height:44px;border:0;border-radius:50%;background:var(--text);color:var(--bg);flex:none}.listen:focus-visible,input:focus-visible{outline:2px solid var(--deep);outline-offset:2px}
   .demo:not(.playing) :global(.pause),.demo.playing :global(.play){display:none}
   @media(prefers-reduced-motion:no-preference){.credit strong{transition:color .25s ease}}
   .transport[hidden]{display:none}
@@ -52,4 +53,9 @@ const { t } = useT(Astro.props.lang)
   .transport input::-moz-range-progress{height:4px;background:var(--text)}
   .transport input::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:var(--text)}
   output{white-space:nowrap}
+  @container(max-width:300px) {
+    .transport{gap:8px;padding-inline-end:10px}
+    .credit{gap:8px}
+    .credit b{letter-spacing:0}
+  }
 </style>

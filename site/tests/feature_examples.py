@@ -17,9 +17,29 @@ def check(browser, lang, width):
     page = browser.new_page(viewport={'width':width, 'height':900}, reduced_motion='reduce', has_touch=width < 500)
     page.set_default_timeout(12000)
     page.on('pageerror', lambda e: errors.append(str(e)))
-    page.route('**/*', serve)
+    counter_requests = []
+    def respond(route):
+        url = route.request.url
+        assert '/api/public/users/' not in url, 'Запрос данных слушателя на главной'
+        if url == HOST + '/api/status/users':
+            counter_requests.append(route.request)
+            if width == 320:
+                return route.fulfill(status=404, body='Not found')
+            return route.fulfill(json={'users': 321})
+        return serve(route)
+    page.route('**/*', respond)
     page.goto(HOST + ('/' if lang == 'ru' else f'/{lang}/'),wait_until='load')
     page.evaluate('document.fonts.ready')
+    assert len(counter_requests) == 1
+    assert counter_requests[0].method == 'GET'
+    assert '/api/public/users/' not in page.content()
+    assert not page.locator('.hero__face,[data-users] [src*="avatar"]').count()
+    pill = page.locator('[data-users]')
+    if width == 320:
+        expect(pill).to_be_hidden()
+    else:
+        expect(pill).to_contain_text('321')
+        expect(pill).to_be_visible()
     root = page.locator('#features')
     if page.locator('[data-cookie-ok]').is_visible():
         page.locator('[data-cookie-ok]').click()
@@ -43,7 +63,7 @@ def check(browser, lang, width):
     sample = lambda name: root.locator(f'[data-feature="{name}"]')
     assert page.evaluate("innerWidth >= document.documentElement.scrollWidth")
     def measure():
-        broken = root.evaluate("""e=>[...e.querySelectorAll('.feat__art,.sample,button,.line,.bar,.mix,.now,.week,.source,.report,.surface,.devices')].filter(x=>x.clientWidth && (x.scrollWidth>x.clientWidth+1 || x.scrollHeight>x.clientHeight+1)).map(x=>[x.className,x.textContent.slice(0,35),x.clientWidth,x.scrollWidth,x.clientHeight,x.scrollHeight])""")
+        broken = root.evaluate("""e=>[...e.querySelectorAll('.feat__art,.sample,button,.line,.bar,.mix,.now,.week,.source,.report,.surface,.devices,.demo,.transport,.record,.lyric-player,.style-mini,.credit,.chips,.points,.sheet')].filter(x=>x.clientWidth && (x.scrollWidth>x.clientWidth+1 || x.scrollHeight>x.clientHeight+1)).map(x=>[x.className,x.textContent.slice(0,35),x.clientWidth,x.scrollWidth,x.clientHeight,x.scrollHeight])""")
         assert not broken,(lang,width,broken)
     measure()
     click = lambda b: b.tap() if width<500 else b.press('Enter') if width==1280 else b.click()
@@ -86,7 +106,32 @@ def check(browser, lang, width):
         expect(img).to_be_visible()
         img.evaluate('async el=>{el.loading="eager";await el.decode()}')
     assert sum(map(int,sample('stats').locator('.week span').all_text_contents()))==252
-    assert not sample('lyrics').evaluate('e=>e.getAnimations({subtree:true}).length')
+    karaoke = sample('lyrics')
+    expect(karaoke.locator('blockquote p')).to_have_count(3)
+    assert not karaoke.evaluate('e=>e.getAnimations({subtree:true}).length')
+    assert karaoke.locator('audio').count() == 0
+    # Уменьшение движения останавливает часы. Перелистывание доступно вручную.
+    expect(karaoke.locator('.lyric-player.running')).to_have_count(0)
+    expect(karaoke.locator('blockquote p').nth(1)).to_have_class('active')
+    click(karaoke.locator('[data-step="1"]'))
+    expect(karaoke.locator('blockquote p').nth(2)).to_have_class('active')
+    click(karaoke.locator('[data-step="-1"]'))
+    expect(karaoke.locator('blockquote p').nth(1)).to_have_class('active')
+    # При обычной скорости меняется и слово, и время. Пауза сохраняет оба.
+    if lang == 'ru' and width in (375,1280):
+        page.emulate_media(reduced_motion='no-preference')
+        click(karaoke.locator('[data-play]'))
+        page.wait_for_function('''() => document.querySelector('[data-feature="lyrics"] blockquote p:nth-child(3)').classList.contains("active")''')
+        click(karaoke.locator('[data-play]'))
+        def position():
+            return karaoke.evaluate('''e=>[e.querySelector("output").value,
+              ...[...e.querySelectorAll(".active span")].map(s=>s.style.getPropertyValue("--fill"))]''')
+        paused = position()
+        page.wait_for_timeout(200)
+        assert paused == position()
+        assert karaoke.evaluate('''e=>[...e.querySelectorAll("blockquote p")].every((line,i,lines)=>
+          !i||line.getBoundingClientRect().top>=lines[i-1].getBoundingClientRect().bottom-1)''')
+        items.nth(2).screenshot(path=out/f'karaoke-paused-{width}.png')
     assert not errors,errors
     print(lang,width,'10 examples', flush=True)
     page.close()
@@ -96,6 +141,6 @@ if __name__ == '__main__':
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--mute-audio'])
         for lang in (['ru'] if before or quick else LANGS):
-            for width in ([375,1280] if before or quick else [375,1280,320,768,1024,1920]):
+            for width in ([375,1280] if before or quick else [320,375,390,430,768,1024,1280,1440,1920,2560]):
                 check(browser,lang,width)
         browser.close()

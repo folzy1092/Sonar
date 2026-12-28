@@ -20,7 +20,7 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero__inner wrap">
     <div class="hero__text">
-      <!-- Счётчик: место под него занято сразу (без сдвига вёрстки), таблетка скрыта, пока `GET /status` не ответил числом ≥ 1 -->
+      <!-- Счётчик: место под него занято сразу (без сдвига вёрстки), таблетка скрыта, пока `GET /status/users` не ответил числом ≥ 1 -->
       <div class="hero__count-slot">
         <div
           class="hero__count"
@@ -92,7 +92,7 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
 <script>
   import { browserPlatform } from '../../lib/account-download'
   import type { Lang } from '../../i18n'
-  import { usersFromStatus, usersText } from '../../lib/hero-users'
+  import { parseUserCount, usersText } from '../../lib/hero-users'
   import { mountField } from '../../scripts/sonar-field'
 
   // iPhone и iPad → страница iOS, Android → страница Android, остальное — exe.
@@ -116,13 +116,14 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
     const text = pill.querySelector<HTMLElement>('[data-users-text]')
     if (!api || !template || !text) return
     try {
-      const res = await fetch(`${api.replace(/\/+$/, '')}/status`, {
+      const res = await fetch(`${api.replace(/\/+$/, '')}/status/users`, {
         signal: AbortSignal.timeout(8_000),
         headers: { Accept: 'application/json' },
+        credentials: 'omit',
       })
       if (!res.ok) return
       const json = await res.json()
-      const n = usersFromStatus(json)
+      const n = parseUserCount(json)
       if (n === null) return
       text.textContent = usersText(template, n, (lang ?? 'ru') as Lang)
       pill.hidden = false

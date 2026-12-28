@@ -115,6 +115,19 @@ def summary(status: Status, con) -> dict:
     }
 
 
+@router.get("/status/users")
+async def get_user_count(request: Request, response: Response) -> dict[str, int]:
+    """Главная страница запрашивает только число аккаунтов."""
+    st = request.app.state
+    now = time.monotonic()
+    cached = getattr(st, "user_count_cache", None)
+    if cached is None or now - cached[0] >= CACHE_S:
+        cached = (now, accounts.users_count(st.con))
+        st.user_count_cache = cached
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_S}"
+    return {"users": cached[1]}
+
+
 @router.get("/status")
 async def get_status(request: Request, response: Response):
     st = request.app.state

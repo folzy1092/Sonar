@@ -1,0 +1,78 @@
+---
+import { useT, type Lang } from '../../i18n'
+import { demoLines } from '../../lib/karaoke-demo'
+import Icon from '../Icon.astro'
+import Logo from '../Logo.astro'
+interface Props { lang: Lang }
+const { t } = useT(Astro.props.lang)
+// Собственный короткий текст для показа синхронизации.
+const lines = demoLines([t('Дождь на стекле'), t('Свет уходит под мост'), t('Город плывёт назад')])
+---
+<div class="lyric-player">
+  <div class="record">
+    <Logo size={28}/><div><b>{t('Ночные маршруты')}</b><small>{t('Пример без звука')}</small></div>
+    <output aria-live="off"></output>
+  </div>
+  <div class="viewport">
+    <blockquote>
+      {lines.map(words => <p>{words.map(w => <><span>{w.text}</span>{w.hasSpaceAfter ? ' ' : ''}</>)}</p>)}
+    </blockquote>
+  </div>
+  <div class="transport">
+    <div class="track-rule" aria-hidden="true"><i></i></div>
+    <div class="controls">
+      <button type="button" data-step="-1" aria-label={t('Предыдущая строка')}><Icon name="mc:skip-previous-fill" size={16}/></button>
+      <button type="button" data-play={t('Запустить караоке')} data-pause={t('Пауза')} aria-label={t('Запустить караоке')}>
+        <Icon name="mc:play-fill" class="start" size={20}/><Icon name="mc:pause-fill" class="pause" size={20}/>
+      </button>
+      <button type="button" data-step="1" aria-label={t('Следующая строка')}><Icon name="mc:skip-forward-fill" size={16}/></button>
+    </div>
+  </div>
+</div>
+<script>
+  import { setupKaraoke } from '../../scripts/karaoke-demo'
+  document.querySelectorAll<HTMLElement>('.lyric-player').forEach(setupKaraoke)
+</script>
+<style>
+  .lyric-player {
+    display:grid; gap:8px; min-width:0; color:#f5f5f6; background:#121215;
+    border-radius:16px; padding:14px clamp(10px,4cqi,18px);
+  }
+  .record,.transport,.controls { display:flex; align-items:center; gap:12px; }
+  .record>div,.track-rule { min-width:0; flex:1; }
+  .record b { font-size:15px; overflow-wrap:anywhere; }
+  .record small,output { display:block; color:rgba(255,255,255,.76); font-size:12px; }
+  output { white-space:nowrap; }
+  .viewport {
+    font:600 clamp(18px,5.2cqi,27px)/1.32 var(--font);
+    position:relative; overflow:hidden;
+  }
+  .interactive .viewport {
+    height:5.25em;
+    mask-image:linear-gradient(to bottom,transparent,#000 12%,#000 82%,transparent);
+  }
+  blockquote,p { margin:0; }
+  .interactive blockquote { position:absolute; inset:50% 0 auto; }
+  p { padding-block:.23em; overflow-wrap:anywhere; }
+  .active span {
+    display:inline-block; max-width:100%;
+    background:linear-gradient(to right,currentColor var(--fill,0%),rgba(255,255,255,.5) var(--fill,0%));
+    background-clip:text; -webkit-text-fill-color:transparent;
+  }
+  .transport { display:none; }
+  .interactive .transport { display:flex; }
+  .track-rule { height:4px; background:rgba(255,255,255,.22); overflow:hidden; border-radius:4px; }
+  .track-rule i { display:block; height:100%; background:currentColor; transform-origin:left; transform:scaleX(var(--progress)); }
+  .controls { gap:0; background:rgba(255,255,255,.08); border-radius:99px; }
+  button {
+    cursor:pointer; display:grid; place-items:center; width:44px; height:44px;
+    border-radius:50%; color:inherit; background:transparent; border:0;
+  }
+  button:hover { background:rgba(255,255,255,.14); }
+  button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+  .running :global(.start),.lyric-player:not(.running) :global(.pause) { display:none; }
+  @media(prefers-reduced-motion:no-preference) {
+    .interactive blockquote { transition:transform 700ms cubic-bezier(.22,1,.36,1); }
+  }
+  @media(forced-colors:active) { .active span { -webkit-text-fill-color:currentColor; } }
+</style>

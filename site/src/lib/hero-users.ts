@@ -1,11 +1,10 @@
-// Счётчик пользователей в герое главной: число берётся из публичного `GET /status` (поле `users`, как на странице статуса).
 import type { Lang } from '../i18n'
-import { parseStatus } from './status'
 
-/** Сколько пользователей в ответе `/status`; нет поля, не число или меньше одного — null (таблетка остаётся скрытой). */
-export function usersFromStatus(json: unknown): number | null {
-  const n = parseStatus(json)?.people.users ?? null
-  return n !== null && n >= 1 ? Math.floor(n) : null
+/** GET /status/users передаёт только общее число пользователей. */
+export function parseUserCount(json: unknown): number | null {
+  if (!json || typeof json !== 'object' || !('users' in json) || Object.keys(json).length !== 1) return null
+  const n = json.users
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
 /** «Пользователей: 1 234» — шаблон из словаря, число с разделителями тысяч по языку страницы. */
