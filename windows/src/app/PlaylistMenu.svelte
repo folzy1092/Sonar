@@ -1,6 +1,7 @@
 <script lang="ts">
   import { focusLayer, ownsLayer } from '../lib/focus-layer'
   import { tick } from 'svelte'
+  import { bindMenuLayout } from './track-menu-layout'
   import { playlistRows } from '../player/playlist-queue'
   // Меню плейлиста (правый клик по плитке в медиатеке): открыть, слушать, перемешать, следующими, в
   // очередь, скопировать название. У плейлиста сервиса ещё ⊕ «В мои плейлисты» и сайт сервиса, у своего
@@ -52,6 +53,7 @@
   const p = $derived(playlistMenu.target)
   const own = $derived(playlistMenu.own)
   const fav = $derived(playlistMenu.fav)
+  const repairState = $derived(playlistMenu.pageActions?.repairState())
   /** Сервис плейлиста (lib/services); не распознан — Яндекс, как раньше. */
   const svc = $derived(byId(serviceOf(p?.ref)) ?? byId('ym')!)
 
@@ -101,7 +103,16 @@
   // не вылезать за окно
   $effect(() => {
     if ((!p && !own && !fav) || !el) return
+    const page = playlistMenu.pageActions
+    if (page) return bindMenuLayout(el, page.anchor, playlistMenu.x, playlistMenu.y, true, () => {
+      if (playlistMenu.pageActions === page) playlistMenu.close()
+    })
     view // подменю «Экспорт» короче — после смены пересчитать
+    repairState // новый статус или число недоступных ссылок меняет высоту меню
+    // Anchored and right-click opens can reuse the DOM while the previous outro is still in flight.
+    el.style.visibility = ''
+    el.style.maxHeight = ''
+    el.style.width = `${W}px`
     const h = el.offsetHeight
     const left = Math.min(Math.max(8, playlistMenu.x), innerWidth - W - 8)
     const top = Math.min(playlistMenu.y, innerHeight - h - 8)
@@ -338,11 +349,24 @@
   </button>
 {/snippet}
 
+{#snippet repairEntry()}
+  {#if repairState?.count}
+    <button class="item repair" role="menuitem" disabled={!!repairState.disabledReason} onclick={() => {
+      const action = playlistMenu.pageActions
+      if (action) playlistMenu.runAndClose(action.repair)
+    }}>
+      <Icon name="link" size={17} />
+      <span>{t('Недоступные ссылки: {n}',{n:repairState.count})}</span>
+    </button>
+    {#if repairState.disabledReason}<p class="hint">{repairState.disabledReason}</p>{/if}
+  {/if}
+{/snippet}
+
 {#if fav}
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey}}
+    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey, anchor:playlistMenu.pageActions?.anchor}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -374,6 +398,7 @@
         {@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withPlayableFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
+        {@render repairEntry()}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', 'favorites')
@@ -395,7 +420,7 @@
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey}}
+    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey, anchor:playlistMenu.pageActions?.anchor}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -432,6 +457,7 @@
         {@render item('playNext', t('Следующими'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), false), t('Треки добавлены в очередь')))}
         <hr />
+        {@render repairEntry()}
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {
             const n = await library.likeAll(list)
@@ -638,6 +664,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .item.repair { min-height: 36px; height: auto; padding-block: 8px; }
+  .item.repair span { white-space: normal; overflow-wrap: anywhere; }
   .item:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);

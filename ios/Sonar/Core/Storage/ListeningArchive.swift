@@ -62,6 +62,9 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
     private let empty: () -> Snapshot
     private var file: URL?
     private var cached: Snapshot?
+    // Точная копия последнего успешно прочитанного/записанного снимка. Никакого
+    // второго формата на диске: старый клиент видит тот же JSON после каждого события.
+    private var serialized: Data?
     private(set) var generation = 0
     private(set) var existed = false
 
@@ -87,10 +90,13 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
         generation &+= 1
         file = next
         cached = nil
+        serialized = nil
         existed = false
         guard let next else { return nil }
         do {
-            cached = try decoder.decode(Snapshot.self, from: Data(contentsOf: next))
+            let data = try Data(contentsOf: next)
+            cached = try decoder.decode(Snapshot.self, from: data)
+            serialized = data
             existed = true
         } catch CocoaError.fileReadNoSuchFile {
             cached = empty()
@@ -103,13 +109,46 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
 
     @discardableResult
     func save(_ value: Snapshot, encoder: JSONEncoder) -> Bool {
-        guard value === cached, let file, file == path(), let data = try? encoder.encode(value) else { return false }
+        guard value === cached, let file, file == path() else { return false }
+        guard let data = try? encoder.encode(value) else { serialized = nil; return false }
+        return write(data, to: file)
+    }
+
+    /// На смене трека меняется ровно одна строка в известном снимке. Кодируем только её,
+    /// но записываем один полный атомарный JSON, как раньше. При несоответствии — обычное сохранение.
+    @discardableResult
+    func replaceElement<Element: Encodable>(_ value: Snapshot, array: String, count: Int, index: Int,
+                                            element: Element, fields: [String], encoder: JSONEncoder) -> Bool {
+        guard value === cached, let file, file == path() else { return false }
+        guard let serialized, let element = try? encoder.encode(element),
+              let data = ListeningJSON.replace(serialized, array: array, count: count, index: index, element: element, fields: fields)
+        else { return save(value, encoder: encoder) }
+        return write(data, to: file)
+    }
+
+    /// Сигнал исхода добавляется в конец, старые записи уходят с начала. Срез
+    /// проверен вызывающим кодом; если менялось что-то ещё, используется save.
+    @discardableResult
+    func appendElement<Element: Encodable>(_ value: Snapshot, array: String, count: Int, drop: Int,
+                                           element: Element, encoder: JSONEncoder) -> Bool {
+        guard value === cached, let file, file == path() else { return false }
+        guard let serialized, let element = try? encoder.encode(element),
+              let data = ListeningJSON.append(serialized, array: array, count: count, drop: drop, element: element)
+        else { return save(value, encoder: encoder) }
+        return write(data, to: file)
+    }
+
+    private func write(_ data: Data, to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
             existed = true
+            serialized = data
             return true
         } catch {
+            // Снимок в памяти мог уже измениться, поэтому следующий раз нельзя
+            // дописывать к прежним байтам: восстанавливаем обычным полным сохранением.
+            serialized = nil
             return false
         }
     }

@@ -1288,6 +1288,7 @@ extension I18n {
         "Медиатека": "Mediathek",
         "Меньше": "Weniger",
         "Меньше такого": "Weniger davon",
+        "Меню плейлиста": "Playlistmenü",
         "Меню трека": "Titelmenü",
         "Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.": "Titelmenü — Umschalt + F10, als Nächstes spielen — Strg + Eingabe.",
         "Меняет значок окна, панели задач и трея. Ярлыки и закреплённая кнопка на панели задач остаются прежними: их значок берёт Windows из самого exe": "Ändert das Symbol von Fenster, Taskleiste und Infobereich. Verknüpfungen und eine angeheftete Taskleistenschaltfläche behalten das alte: Windows nimmt ihr Symbol aus der exe selbst",

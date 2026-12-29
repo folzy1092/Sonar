@@ -32,13 +32,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -208,6 +213,49 @@ fun MiniPlayer(
     onToggleLike: () -> Unit,
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
+    onGesture: ((String) -> Boolean)? = null,
+    neighbor: ((String) -> MiniPlayerState?)? = null,
+) {
+    // Без жестов (превью настроек/пульт) сохраняем обычную капсулу.
+    if (onGesture == null) {
+        MiniPlayerCard(state, compact, onOpen, onToggleLike, onTogglePlay, modifier)
+        return
+    }
+    val motion = remember { MiniSwipeMotion() }
+    val animate = com.folzy.sonar.features.player.rememberPlayerMotionAllowed()
+    BoxWithConstraints(modifier) {
+        val width = with(LocalDensity.current) { maxWidth.toPx() }
+        val step = width + with(LocalDensity.current) { 8.dp.toPx() }
+        val frame = motion.frame.takeIf { animate }
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer { clip = animate && motion.frame != null }
+                .then(miniGestureModifier(state, onGesture, neighbor, motion, animate, width, step)),
+        ) {
+            MiniPlayerCard(frame?.current ?: state, compact, onOpen, onToggleLike, onTogglePlay,
+                Modifier.fillMaxSize().graphicsLayer { translationX = if (animate) motion.shift else 0f },
+                interactive = frame == null)
+            frame?.left?.let { page ->
+                MiniPlayerCard(page, compact, {}, {}, {}, Modifier.fillMaxSize()
+                    .graphicsLayer { translationX = motion.shift + step }, interactive = false)
+            }
+            frame?.right?.let { page ->
+                MiniPlayerCard(page, compact, {}, {}, {}, Modifier.fillMaxSize()
+                    .graphicsLayer { translationX = motion.shift - step }, interactive = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerCard(
+    state: MiniPlayerState,
+    compact: Boolean,
+    onOpen: () -> Unit,
+    onToggleLike: () -> Unit,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier,
+    interactive: Boolean = true,
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val look = LocalMobileLook.current
@@ -216,10 +264,12 @@ fun MiniPlayer(
     val hasCover = style.shape != "hidden"
     val coverRadius = if (style.shape == "circle") CoverSide / 2 else CoverRadius
     val motion = LocalCoverMotion.current
-    val point = androidx.compose.runtime.remember(motion, state.trackRef, state.coverUrl, hasCover, coverRadius) {
-        if (!hasCover || motion == null || state.trackRef == null) null else CoverPoint(state.trackRef, coverRadius)
+    val point = androidx.compose.runtime.remember(motion, state.trackRef, state.coverUrl, hasCover, coverRadius, interactive) {
+        if (!interactive || !hasCover || motion == null || state.trackRef == null) null else CoverPoint(state.trackRef, coverRadius)
     }
-    BoxWithConstraints(modifier = modifier) {
+    BoxWithConstraints(modifier = modifier.then(
+        if (interactive) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() },
+    )) {
         val radius = MobileLook.radius(style.corners, maxHeight.value).dp
         // Высота капсулы задана нижней панелью. Обеим строкам нужно место над полоской прогресса.
         val oneLine = with(LocalDensity.current) {
@@ -236,7 +286,7 @@ fun MiniPlayer(
                 .then(if (style.art == "cover") Modifier.miniCoverWash() else Modifier)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
-                .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = {
+                .clickable(enabled = interactive, role = Role.Button, onClickLabel = t("Открыть"), onClick = {
                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     motion?.launch(point, expand = true)
                     onOpen()
@@ -295,6 +345,7 @@ fun MiniPlayer(
                             tint = if (liked) Theme.accent else Theme.text,
                             description = if (liked) t("Убрать из Любимых") else t("В Любимые"),
                             onClick = onToggleLike,
+                            enabled = interactive,
                         )
                     }
                 }
@@ -303,16 +354,18 @@ fun MiniPlayer(
                     icon = if (state.isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
                     tint = if (state.canToggle) Theme.text else Theme.textTertiary,
                     description = state.toggleLabel ?: if (state.isPlaying) t("Пауза") else t("Играть"),
-                    enabled = state.canToggle,
+                    enabled = interactive && state.canToggle,
                     onClick = onTogglePlay,
                 )
             }
-            if ("line" in indicators) ProgressLine(
-                progress = state.progress,
-                start = padStart + if (hasCover) CoverSide + gap else 0.dp,
-                end = maxOf(radius, Sp.s4),
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
+            if ("line" in indicators) key(state.trackRef, state.queuePosition, state.queueEpoch, state.timelineEpoch) {
+                ProgressLine(
+                    progress = state.progress,
+                    start = padStart + if (hasCover) CoverSide + gap else 0.dp,
+                    end = maxOf(radius, Sp.s4),
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+            }
         }
     }
 }

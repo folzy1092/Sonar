@@ -276,7 +276,6 @@ struct PlaylistScreen: View {
                         .padding(.top, Sp.s1)
                 }
                 if !editing {
-                    brokenLinks
                     actions
                         .padding(.top, 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
@@ -344,6 +343,7 @@ struct PlaylistScreen: View {
         .task(id: source) { recoOwner = RemoteLibraryScope.ownerKey; await load() }
         .onChange(of: RemoteLibraryScope.ownerKey) { _, _ in invalidateRemotePage() }
         .onChange(of: ListeningSession.current) { _, owner in
+            if let menuID { playlistMenu.close(id: menuID) }
             if editing, editOwner != owner { finishEditing(apply: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in invalidateRemotePage() }
@@ -547,7 +547,7 @@ struct PlaylistScreen: View {
                 download: { if owner == .current { downloadAll() } },
                 edit: { if owner == .current { startEditing() } },
                 convert: { if owner == .current { showConvert = true } },
-                rows: menuRows, hint: limitHint, menuID: id
+                rows: owner == .current ? menuRows : [], hint: limitHint, menuID: id
             )
         }
     }
@@ -1151,27 +1151,25 @@ struct PlaylistScreen: View {
         .accessibilityLabel(label)
     }
 
-    @ViewBuilder private var brokenLinks: some View {
-        if let source = dupesSource, !RemovedTracks.shared.refs.isEmpty {
-            let marks = RemovedTracks.shared.refs
-            let tracks = allTracks
-            let limit = SonarDeep.myPlaylistLimit
-            let result = RemovedTracks.Broken(tracks: tracks, removed: marks, indices: allowedIndices)
-            if result.count > 0 {
-                let key = source.scanKey
-                Button(t("Недоступные ссылки: {n}", ["n": String(result.count)])) {
-                    guard key == source.scanKey, !offline.isOn else { return }
-                    libraryBatch = .init(owner: key.session, tracks: result.allowed, excluded: result.excluded, repair: true) {
-                        source.scanKey == key && SonarDeep.myPlaylistLimit == limit &&
-                            result.allowed.allSatisfy { RemovedTracks.shared.refs.contains($0.ref) }
-                    }
-                }
-                .foregroundStyle(Theme.accent).frame(minHeight: 44)
-                .disabled(offline.isOn || result.allowed.isEmpty)
-                if result.allowed.isEmpty || offline.isOn {
-                    Text(result.allowed.isEmpty ? t("За лимитом этого плейлиста") : t("Недоступно в офлайне"))
-                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                }
+    /// Восстановление ссылок — второстепенный инструмент списка, а не действие в шапке.
+    private var repairRow: PlaylistSheet.Row? {
+        guard let source = dupesSource else { return nil }
+        let marks = RemovedTracks.shared.refs
+        guard !marks.isEmpty else { return nil }
+        let limit = SonarDeep.myPlaylistLimit
+        let result = RemovedTracks.Broken(tracks: allTracks, removed: marks, indices: allowedIndices)
+        guard result.count > 0 else { return nil }
+        let key = source.scanKey
+        let enabled = !offline.isOn && !result.allowed.isEmpty
+        let note = result.allowed.isEmpty ? t("За лимитом этого плейлиста")
+            : offline.isOn ? t("Недоступно в офлайне") : t("Подобрать другой источник")
+        return .init(icon: .link, title: t("Недоступные ссылки: {n}", ["n": String(result.count)]),
+                     subtitle: note, enabled: enabled) {
+            guard enabled, !offline.isOn, key == source.scanKey, SonarDeep.myPlaylistLimit == limit,
+                  result.allowed.allSatisfy({ RemovedTracks.shared.refs.contains($0.ref) }) else { return }
+            libraryBatch = .init(owner: key.session, tracks: result.allowed, excluded: result.excluded, repair: true) {
+                source.scanKey == key && SonarDeep.myPlaylistLimit == limit &&
+                    result.allowed.allSatisfy { RemovedTracks.shared.refs.contains($0.ref) }
             }
         }
     }
@@ -1352,6 +1350,7 @@ struct PlaylistScreen: View {
                 })
             }
         }
+        if let repair = repairRow { rows.append(repair) }
         // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
         if dupesSource != nil, editable, list.count >= 2 {
             rows.append(.init(icon: .copy, title: t("Найти дубли"), subtitle: t("Без сети, по названию, исполнителю и длительности")) {
@@ -1530,6 +1529,7 @@ struct PlaylistSheet: View {
         let title: String
         var subtitle: String?
         var tint: Color?
+        var enabled = true
         let action: @MainActor () -> Void
     }
 
@@ -1565,19 +1565,27 @@ struct PlaylistSheet: View {
                 }
                 SheetMenuRow(icon: .transfer, title: "Конвертировать", subtitle: "На другой сервис") { close(convert) }
                 ForEach(rows) { row in
-                    SheetMenuRow(icon: row.icon, title: row.title, subtitle: row.subtitle, tint: row.tint) { close(row.action) }
+                    SheetMenuRow(icon: row.icon, title: row.title, subtitle: row.subtitle, tint: row.tint, enabled: row.enabled) { close(row.action) }
                 }
             }
             .padding(.top, 26)
             .padding(.horizontal, 6)
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 6)
         .padding(.bottom, 20)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: PlaylistMenuContentHeight.self, value: proxy.size.height)
+            }
+        }
+        .background(alignment: .topLeading) {
+            PlaylistMenuScrollBounds()
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+        }
         }
         .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
     }
 
     /// Новое действие (включая следующий лист) запускается один раз, без таймера UIKit.

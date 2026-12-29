@@ -104,6 +104,7 @@ fun BottomChrome(
     modifier: Modifier = Modifier,
     nested: Boolean = false,
     onMiniGesture: ((String) -> Boolean)? = null,
+    onMiniNeighbor: ((String) -> MiniPlayerState?)? = null,
 ) {
     val look = LocalMobileLook.current
     val style = look.text(MobileLook.TAB)
@@ -195,6 +196,8 @@ fun BottomChrome(
                 onOpen = onMiniOpen,
                 onToggleLike = onMiniToggleLike,
                 onTogglePlay = onMiniTogglePlay,
+                onGesture = onMiniGesture,
+                neighbor = onMiniNeighbor,
                 modifier = Modifier
                     .placed(
                         cx = (miniLeft + miniRight) / 2,
@@ -203,7 +206,6 @@ fun BottomChrome(
                         height = lerp(ChromeLayout.MINI_HEIGHT, circle, collapse),
                     )
                     // подсказка первого запуска «Плеер» (как `.onboardingTip("player")` на iPhone)
-                    .then(miniGestureModifier(mini, onMiniGesture))
                     .onboardingTip("player")
                     .zIndex(3f),
             )

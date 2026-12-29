@@ -149,6 +149,18 @@ final class LookThemeTests: XCTestCase {
         XCTAssertEqual(GlassType(rawValue: "no_blur"), .noBlur)
     }
 
+    func testBackdropReadsTrackArtworkOnlyInCoverMode() {
+        var reads = 0
+        func artwork() -> String? { reads += 1; return "https://example.test/cover" }
+        for mode in [BackdropMode.standard, .coverColor, .custom] {
+            XCTAssertNil(mode.coverSource(artwork()))
+        }
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(BackdropMode.cover.coverSource(artwork()), "https://example.test/cover")
+        XCTAssertEqual(reads, 1)
+        XCTAssertNil(BackdropMode.cover.coverSource(nil))
+    }
+
     @MainActor
     func testDefaultsAndInputs() {
         let suite = "look-tests-\(UUID().uuidString)"

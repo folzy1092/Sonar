@@ -363,7 +363,7 @@ struct AppBackdrop: View {
         let mode = BackdropMode(rawValue: settings.string(LookKey.background)) ?? .coverColor
         let dim = min(0.9, max(0, settings.number(LookKey.bgDim, fallback: 0) / 100))
         let blur = min(40, max(0, settings.number(LookKey.bgBlur, fallback: 0)))
-        let cover = engine.current?.coverURL
+        let cover = mode.coverSource(engine.current?.coverURL)
         ZStack {
             Theme.background
             switch mode {
@@ -375,11 +375,14 @@ struct AppBackdrop: View {
                                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.6))
                     .transition(.opacity)
             case .cover:
-                if let cover {
-                    picture(CoverImage(url: cover, cornerRadius: 0), blur: 34 + blur, scrim: 0.5, dim: dim)
-                        .id(cover)
-                        .transition(.opacity)
+                Group {
+                    if let cover {
+                        picture(CoverImage(url: cover, cornerRadius: 0), blur: 34 + blur, scrim: 0.5, dim: dim)
+                            .id(cover)
+                            .transition(.opacity)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.6), value: cover)
             case .custom:
                 if let image = BackdropStore.shared.image {
                     picture(Image(uiImage: image).resizable().scaledToFill(), blur: blur, scrim: 0.32, dim: dim)
@@ -388,7 +391,6 @@ struct AppBackdrop: View {
             }
         }
         .animation(.easeInOut(duration: 0.45), value: mode)
-        .animation(.easeInOut(duration: 0.6), value: cover)
         .accessibilityHidden(true)
     }
 

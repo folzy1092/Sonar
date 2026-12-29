@@ -15,6 +15,23 @@ final class PlayerCompactTests: XCTestCase {
 
     // MARK: Карусель обложек (COMMUNITY Э9 п.3)
 
+    func testMiniNativePanUsesDisplacementAndOnlyHorizontalFling() {
+        XCTAssertTrue(MiniPageMotion.beginsHorizontally(dx: 10, dy: 2))
+        XCTAssertTrue(MiniPageMotion.beginsHorizontally(dx: -10, dy: 2))
+        XCTAssertFalse(MiniPageMotion.beginsHorizontally(dx: 10, dy: 9))
+        XCTAssertFalse(MiniPageMotion.beginsHorizontally(dx: 0, dy: 20))
+        XCTAssertFalse(MiniPageMotion.beginsHorizontally(dx: 0, dy: 0))
+        for width in [140.0, 360.0, 420.0] {
+            XCTAssertEqual(MiniPageMotion.release(dx: width * 0.4, dy: 2, velocity: 0, width: width), .right)
+            XCTAssertEqual(MiniPageMotion.release(dx: -width * 0.4, dy: 2, velocity: 0, width: width), .left)
+            XCTAssertNil(MiniPageMotion.release(dx: width * 0.2, dy: 2, velocity: 0, width: width))
+            XCTAssertEqual(MiniPageMotion.release(dx: width * 0.2, dy: 2, velocity: width * 4, width: width), .right)
+            XCTAssertNil(MiniPageMotion.release(dx: width * 0.2, dy: 2, velocity: -width * 8, width: width))
+            XCTAssertNil(MiniPageMotion.release(dx: width * 0.4, dy: width * 0.5, velocity: width * 4, width: width))
+            XCTAssertNil(MiniPageMotion.release(dx: 0, dy: 0, velocity: width * 4, width: width))
+        }
+    }
+
     func testMiniPlayerMovesOneWholePagePerGesture() {
         for width in [140.0, 360.0, 420.0] {
             let step = CoverCarousel.step(width: width)

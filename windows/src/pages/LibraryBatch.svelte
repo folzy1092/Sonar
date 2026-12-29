@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
+  import { openFocusDialog } from '../lib/focus-layer'
   import './playlist-actions.css'
   import IconButton from '../components/IconButton.svelte'
   import Choice from '../components/settings/Choice.svelte'
@@ -126,8 +127,8 @@
   onMount(() => {
     const modal = dialog
     const stop = onImportScopeChange(onclose)
-    modal.showModal()
-    return () => { mounted = false; stop(); modal.close() }
+    const close = openFocusDialog(modal)
+    return () => { mounted = false; stop(); close() }
   })
 </script>
 

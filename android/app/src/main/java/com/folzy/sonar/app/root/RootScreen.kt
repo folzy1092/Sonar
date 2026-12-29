@@ -865,6 +865,9 @@ private fun RootContent(
                             else -> false
                         }
                     }),
+                    onMiniNeighbor = if (remoteMini != null || mini?.trackRef == null || mini.roomReturn != null) null else ({ action ->
+                        miniSwipeNeighbor(mini, player.state.value, player.liked.value, action)
+                    }),
                     onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else ({ player.toggleMini(mini?.roomReturn) }),
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
                     nested = nested,

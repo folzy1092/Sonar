@@ -2,6 +2,7 @@
 """U03. Разделение осей, приоритет края и прерывание завершения анимации мини-плеера."""
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 
 src = Path(__file__).resolve().parents[1] / "Sonar"
@@ -13,7 +14,7 @@ assert ".sheet(item: $dialogs.route, onDismiss: dialogDismissed" in full
 assert "swipeIntent.begin(" in full.split("private var closeDrag:",1)[1]
 assert "!voiceOver, !dialogs.busy" in full
 assert ".accessibilityHidden(chromeHidden)" in full
-swift = (src / "App/SwipeIntent.swift").read_text() + (src / "Features/Player/PlayerDialogs.swift").read_text() + r"""
+swift = (src / "App/SwipeIntent.swift").read_text().replace("import CoreGraphics", "import Foundation") + (src / "Features/Player/PlayerDialogs.swift").read_text() + r"""
 struct TrackMenuItem {}
 struct Track {}
 struct LyricCardRequest {}
@@ -23,7 +24,7 @@ enum Completion { case removed }
 func withTransaction(_ t:Transaction,_ run:()->Void) { run() }
 final class Mini {
     var generation = 0, touching = false, settling = false, ignoreUntilLift = false
-    var reduceMotion = false, frozen:Int?, shift:CGFloat = 0, complete:(()->Void)?
+    var motionEnabled = true, frozen:Int?, shift:CGFloat = 0, complete:(()->Void)?
     func withAnimation(_ a:Animation,completionCriteria:Completion, _ action:()->Void,completion:@escaping ()->Void){
         action(); complete = completion
     }
@@ -91,10 +92,14 @@ for _ in 0..<100 {
     mini.complete?()
     precondition(mini.frozen == 2 && mini.shift == 12)
     mini.complete = nil
+    mini.motionEnabled = false
+    mini.finish(at: 320)
+    precondition(mini.frozen == nil && mini.shift == 0 && !mini.settling)
 }
 print("PASS 100 edge, horizontal, vertical and interrupted animation cycles")
 """
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "gestures.swift"
     path.write_text(swift)
-    subprocess.run(["xcrun", "swift", "-swift-version", "6", path], check=True)
+    command = ["xcrun", "swift"] if shutil.which("xcrun") else ["swift"]
+    subprocess.run(command + ["-swift-version", "6", path], check=True)

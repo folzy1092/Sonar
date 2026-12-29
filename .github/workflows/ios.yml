@@ -96,6 +96,8 @@ jobs:
           python3 scripts/test_analyze_playback.py
           python3 scripts/test-track-haptics.py
           python3 scripts/test-player-surfaces.py
+          python3 scripts/test-mini-pan.py
+          python3 scripts/test-swipe-intent.py
           python3 scripts/test-settings-pinned-headers.py
           python3 scripts/test-next-footer.py
           python3 scripts/test-output-rewrite-wiring.py

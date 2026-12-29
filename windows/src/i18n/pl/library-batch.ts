@@ -1,4 +1,5 @@
 export default {
+  "Меню плейлиста": "Menu playlisty",
   "Изменить выбранные треки": "Edytuj wybrane utwory",
   "Добавить тег": "Dodaj tag",
   "Снять тег": "Usuń tag",

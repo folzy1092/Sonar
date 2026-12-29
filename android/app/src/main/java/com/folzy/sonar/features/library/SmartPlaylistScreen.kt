@@ -157,7 +157,7 @@ fun SmartPlaylistScreen(
         actions = {
             CircleButton(R.drawable.ic_sliders, t("Изменить правила"), onClick = ::openEditor, size = Ctl.l)
         },
-        headerMenu = {
+        headerMenu = { _, _ ->
             Box {
                 CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { menu = true }, size = Ctl.l)
                 PopupMenu(

@@ -39,6 +39,7 @@ import com.folzy.sonar.app.nav.HeaderActions
 import com.folzy.sonar.app.nav.LocalHeaderSlot
 import com.folzy.sonar.app.nav.LocalPinnedPlaylistControls
 import com.folzy.sonar.playback.PlaylistOrigin
+import com.folzy.sonar.ui.components.DialogButton
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
@@ -112,7 +113,7 @@ fun TrackListScreen(
     showDownloads: Boolean = false,
     titleInHeader: Boolean = false,
     onQueueShown: ((List<Track>) -> Unit)? = null,
-    headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
+    headerMenu: (@Composable (showUndo: (ListUndo) -> Unit, repair: MenuItem?) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     allowed: Set<Int>? = null,
     itemIds: List<String>? = null,
@@ -179,10 +180,12 @@ fun TrackListScreen(
     val find = if (tracks.isNotEmpty() && placeholder == null) {
         FindState(searching, query, source, { searching = !searching; if (!searching) query = "" }, { query = it }, { source = it })
     } else null
+    val batchTools = if (showDownloads && batchSource != null)
+        rememberBatchTools(batchSource, shown, playable, keys, valid) else null
     if (headerMenu != null || (pinnedControls && find != null)) {
         HeaderActions {
             if (pinnedControls && find != null) FindButtons(find)
-            headerMenu?.invoke { undo = it }
+            headerMenu?.invoke({ undo = it }, batchTools?.repair)
         }
     }
     Column(modifier.fillMaxSize()) {
@@ -227,7 +230,9 @@ fun TrackListScreen(
                 }
                 if (showDownloads) item(key = "download-summary") {
                     DownloadReport(downloadable, Modifier.padding(horizontal = PageGutter), valid)
-                    if (batchSource != null) BatchTools(batchSource, shown, playable, keys, valid)
+                    batchTools?.select?.let { onSelect ->
+                        Column(Modifier.padding(horizontal = Sp.gutter)) { DialogButton(t("Выбрать треки"), onSelect) }
+                    }
                 }
                 if (placeholder != null) {
                     item(key = "placeholder") { placeholder() }

@@ -62,10 +62,12 @@ private data class BatchRequest(
     val owner: Long, val repair: Boolean, val tracks: List<Track>, val keys: List<String>, val offline: Boolean,
 )
 
+internal data class BatchToolsActions(val select: (() -> Unit)?, val repair: MenuItem?)
+
 @Composable
-internal fun BatchTools(
+internal fun rememberBatchTools(
     source: DupesSource, shown: List<Track>, admitted: List<Track>, keys: List<String>, valid: (() -> Boolean)?,
-) {
+): BatchToolsActions {
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val offline = OfflineFlag.state.collectAsState().value
     val marks = SonarApp.removedTracks.refs.collectAsState().value
@@ -77,23 +79,28 @@ internal fun BatchTools(
     val latestBroken by rememberUpdatedState(broken)
     val latestKeys by rememberUpdatedState(keys)
     fun begin(repair: Boolean) {
+        if (owner != SonarApp.account.ownerGeneration.value || offline != OfflineFlag.isOn ||
+            latestCheck?.invoke() == false || latestKeys != keys || latestTracks != admitted ||
+            repair && (offline || broken.isEmpty() || latestBroken != broken ||
+                !broken.all { SonarApp.removedTracks.isMarked(it.ref) })) return
         request = BatchRequest(owner, repair, if (repair) broken else admitted, keys, offline)
-    }
-    Column(Modifier.padding(horizontal = Sp.gutter)) {
-        if (admitted.isNotEmpty()) DialogButton(t("Выбрать треки"), { begin(false) })
-        if (missing.isNotEmpty()) {
-            DialogButton(t("Недоступные ссылки: {n}", mapOf("n" to missing.size.toString())), { begin(true) },
-                enabled = !offline && broken.isNotEmpty())
-            if (broken.isEmpty() || offline) Text(if (broken.isEmpty()) t("За лимитом этого плейлиста") else t("Недоступно в офлайне"),
-                style = TypeScale.small.style(), color = Theme.textSecondary)
-        }
     }
     request?.let { start ->
         BatchSheet(start, current = {
             start.owner == SonarApp.account.ownerGeneration.value && start.offline == OfflineFlag.isOn &&
-                latestCheck?.invoke() != false && latestKeys == start.keys && (if (start.repair) latestBroken else latestTracks) == start.tracks
+                latestCheck?.invoke() != false && latestKeys == start.keys &&
+                (if (start.repair) latestBroken else latestTracks) == start.tracks &&
+                (!start.repair || start.tracks.all { SonarApp.removedTracks.isMarked(it.ref) })
         }, dismiss = { request = null })
     }
+    // Не загромождаем шапку списка. Ремонт доступен через существующее «⋯» с причиной блокировки.
+    val repair = if (missing.isEmpty()) null else {
+        val label = t("Недоступные ссылки: {n}", mapOf("n" to missing.size.toString()))
+        val note = if (broken.isEmpty()) t("За лимитом этого плейлиста") else if (offline) t("Недоступно в офлайне") else null
+        MenuItem(note?.let { "$label · $it" } ?: label, onClick = { begin(true) },
+            enabled = note == null)
+    }
+    return BatchToolsActions(if (admitted.isNotEmpty()) ({ begin(false) }) else null, repair)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

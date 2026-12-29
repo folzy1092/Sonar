@@ -1,4 +1,6 @@
 import SwiftUI
+import Observation
+import UIKit
 
 /// Вся капсула — одна страница: обложка, подписи, кнопки и ее собственный фон.
 struct MiniPlayer: View {
@@ -10,22 +12,31 @@ struct MiniPlayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.coverTransit) private var transit
     @Environment(\.dynamicTypeSize) private var textSize
-    @State private var intent = SwipeIntent.undecided
-    @GestureState private var touching = false
+    @State private var touching = false
     @State private var frozen: Snapshot?
-    @State private var shift: CGFloat = 0
+    @State private var translation = MiniPageTranslation()
+    private var shift: CGFloat {
+        get { translation.shift }
+        nonmutating set { translation.shift = newValue }
+    }
     @State private var settling = false
     @State private var ignoreUntilLift = false
     @State private var generation = 0
     @State private var showSpeed = false
+    @Environment(\.displayScale) private var displayScale
+
+    private var motionEnabled: Bool { !reduceMotion && settings.bool(LookKey.animations) }
 
     private struct Page: Identifiable {
         let id: String
         let track: Track
         let slot: Int
+        let occurrence: Int?
     }
     private struct Snapshot {
         let position: Int
+        let queue: Int
+        let selection: Int
         let readout: MiniReadout
         let pages: [Page] // сначала текущая; порядок/дубли не меняются, пока едет лента
         let left: GestureAction
@@ -45,40 +56,50 @@ struct MiniPlayer: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 let height = geo.size.height
-                let idle = Page(id: track.ref, track: track, slot: 0)
-                let pages = reduceMotion ? [idle] : (frozen?.pages ?? [idle])
+                let idle = Page(id: track.ref, track: track, slot: 0, occurrence: currentOccurrence)
+                let pages = motionEnabled ? (frozen?.pages ?? [idle]) : [idle]
+                let prefetch = prefetchInputs(track: track, width: width)
                 ZStack(alignment: .leading) {
                     ForEach(pages) { page in
-                        MiniTrackCard(track: page.track, compact: compact, live: frozen == nil,
-                                      captured: page.slot == 0 ? frozen?.readout : nil,
+                        MiniTrackCard(track: page.track, compact: compact, live: (frozen == nil || !motionEnabled) && page.slot == 0,
+                                      captured: page.slot == 0 && motionEnabled ? frozen?.readout : nil,
+                                      snapshotPlaying: motionEnabled ? frozen?.readout.playing : nil,
                                       occluded: occluded, open: open, showSpeed: $showSpeed)
                             .frame(width: width, height: height)
                             .allowsHitTesting(frozen == nil && page.slot == 0)
                             .accessibilityHidden(page.slot != 0)
                             .offset(x: CGFloat(page.slot) * CoverCarousel.step(width: width))
+                            .transition(.identity)
                     }
                 }
-                .offset(x: reduceMotion ? 0 : shift)
+                .modifier(MiniDragOffset(translation: translation, motionEnabled: motionEnabled))
                 .frame(width: width, height: height, alignment: .leading)
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(pan(width: width))
-                .onChange(of: touching) { _, down in
-                    guard !down else { transit?.cancel(); return }
-                    intent = .undecided
-                    let token = generation
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard token == generation, !touching else { return }
-                        ignoreUntilLift = false
-                        if !settling, frozen != nil { finish(at: 0) }
-                    }
+                .gesture(
+                    MiniHorizontalPan(
+                        began: { dx in beginPan(dx: dx, width: width) },
+                        changed: { dx in movePan(dx: dx, width: width) },
+                        ended: { dx, dy, velocity in endPan(dx: dx, dy: dy, velocity: velocity, width: width) },
+                        cancelled: cancelPan
+                    )
+                )
+                .onChange(of: motionEnabled) { _, _ in interrupt() }
+                .onChange(of: occluded) { _, hidden in if hidden { interrupt() } }
+                .task(id: prefetch) {
+                    // Не ставим новую задачу декодирования на каждый промежуточный размер при сворачивании панели.
+                    guard !prefetch.sources.isEmpty else { return }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    // Готовим максимум две обложки до касания, штатный загрузчик сам ограничивает очередь.
+                    for px in prefetch.pixels { ImageLoader.shared.prefetch(prefetch.sources, px: px) }
                 }
                 .onChange(of: textSize) { _, _ in interrupt() }
                 .onChange(of: width) { _, _ in interrupt() }
                 .onChange(of: engine.pos) { _, _ in queueChanged() }
+                .onChange(of: currentOccurrence) { _, _ in queueChanged() }
                 .onChange(of: track.ref) { _, _ in queueChanged() }
-                .onDisappear { intent = .undecided; reset() }
+                .onDisappear { touching = false; reset() }
             }
             .onAppear { Haptics.preparePlayer() }
             .sheet(isPresented: $showSpeed) {
@@ -92,61 +113,125 @@ struct MiniPlayer: View {
     private func snapshot(_ track: Track) -> Snapshot {
         let left = Gestures.action(settings, .mini, .left)
         let right = Gestures.action(settings, .mini, .right)
-        var pages = [Page(id: track.ref, track: track, slot: 0)]
+        var pages = [Page(id: track.ref, track: track, slot: 0, occurrence: currentOccurrence)]
         for (direction, action) in [(SwipeDirection.left, left), (.right, right)] {
-            if let neighbor = engine.neighbor(for: action) {
+            if let neighbor = engine.neighbor(for: action), let occurrence = neighborOccurrence(for: action) {
                 let slot = CoverCarousel.slot(direction)
                 let id = CoverCarousel.pageID(neighbor.ref, slot: slot, taken: pages.map(\.id))
-                pages.append(Page(id: id, track: neighbor, slot: slot))
+                pages.append(Page(id: id, track: neighbor, slot: slot, occurrence: occurrence))
             }
         }
-        return Snapshot(position: engine.pos, readout: MiniReadout(track, engine), pages: pages, left: left, right: right)
+        return Snapshot(position: engine.pos, queue: engine.roomQueueGeneration, selection: engine.timelineGeneration,
+                        readout: MiniReadout(track, engine), pages: pages, left: left, right: right)
     }
 
-    private func pan(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .updating($touching) { _, state, _ in state = true }
-            .onChanged { value in
-                let dx = value.translation.width
-                intent.begin(x: value.startLocation.x, dx: dx, dy: value.translation.height,
-                             horizontal: true, vertical: false)
-                guard intent == .carousel, !ignoreUntilLift, width > 0, let current = engine.current else { return }
-                if settling { reset() } // новый жест не ждет окончания предыдущей анимации
-                let frame: Snapshot
-                if let captured = frozen { frame = captured } else {
-                    frame = snapshot(current)
-                    generation &+= 1
-                    frozen = frame
-                }
-                guard !reduceMotion else { return }
-                let free = frame.neighbor(dx < 0 ? .left : .right) != nil
-                shift = MiniPageMotion.offset(dx: dx, width: width, free: free)
+    /// Индекс в tracks — именно вхождение в очереди; ref у повторяющихся записей один.
+    private var currentOccurrence: Int? {
+        engine.order.indices.contains(engine.pos) ? engine.order[engine.pos] : nil
+    }
+
+    private func neighborOccurrence(for action: GestureAction) -> Int? {
+        let mode = RoomRules.loop(engine.repeatMode, inRoom: engine.inRoom)
+        guard let pos = CoverCarousel.neighborPos(action, pos: engine.pos, length: engine.order.count, repeat: mode),
+              engine.order.indices.contains(pos) else { return nil }
+        return engine.order[pos]
+    }
+
+    private struct PrefetchInputs: Hashable {
+        let sources: [URL]
+        let pixels: [Int]
+    }
+
+    private func prefetchInputs(track: Track, width: CGFloat) -> PrefetchInputs {
+        guard !occluded, motionEnabled else { return .init(sources: [], pixels: []) }
+        let style = MiniStyle.current(settings)
+        guard style.cover != .hidden || style.background == .cover else { return .init(sources: [], pixels: []) }
+        let gestures = [Gestures.action(settings, .mini, .left), Gestures.action(settings, .mini, .right)]
+        var sources: [URL] = []
+        for action in gestures {
+            if let next = engine.neighbor(for: action), next.ref != track.ref,
+               let source = CoverImage.source(next.coverURL), !sources.contains(source) {
+                sources.append(source)
             }
-            .onEnded { value in
-                defer { intent = .undecided; ignoreUntilLift = false }
-                guard intent == .carousel, !ignoreUntilLift, !settling, let frame = frozen else { return }
-                let dx = value.translation.width
-                guard frame.position == engine.pos, frame.pages[0].track.ref == engine.current?.ref,
-                      abs(dx) > abs(value.translation.height),
-                      let direction = CoverSwipe.direction(dx: dx, predicted: value.predictedEndTranslation.width, width: width)
-                else { finish(at: 0); return }
-                let action = direction == .left ? frame.left : frame.right
-                if let neighbor = frame.neighbor(direction), engine.neighbor(for: action)?.ref == neighbor.track.ref {
-                    settling = true
-                    Haptics.trackStep(at: engine.pos) { engine.swipe(to: action) } // звук переключается один раз, не после анимации
-                    finish(at: -CGFloat(neighbor.slot) * CoverCarousel.step(width: width))
-                } else {
-                    if action == .like { GestureRunner.perform(action, track: frame.pages[0].track) }
-                    finish(at: 0)
-                }
+        }
+        var pixels: [Int] = []
+        if style.cover != .hidden {
+            // CoverRing задаёт 40 pt, при кольце сама картинка изнутри — 31 pt.
+            let side: CGFloat = style.progress.contains(.ring) ? 31 : 40
+            pixels.append(CoverSize.neededPx(side, scale: displayScale))
+        }
+        if style.background == .cover, width > 0 {
+            let px = CoverSize.neededPx(width, scale: displayScale)
+            if !pixels.contains(px) { pixels.append(px) }
+        }
+        return .init(sources: sources, pixels: pixels)
+    }
+
+    private func beginPan(dx: CGFloat, width: CGFloat) {
+        guard !occluded, width > 0 else { return }
+        transit?.cancel()
+        if settling { reset() }
+        touching = true
+        movePan(dx: dx, width: width)
+    }
+
+    private func movePan(dx: CGFloat, width: CGFloat) {
+        guard touching, !ignoreUntilLift, !settling, width > 0, let current = engine.current else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        // Положение пальца не должно попадать в анимацию темы, скролла или кнопки.
+        withTransaction(transaction) {
+            let frame: Snapshot
+            if let captured = frozen { frame = captured } else {
+                frame = snapshot(current)
+                generation &+= 1
+                frozen = frame
             }
+            guard motionEnabled else { return }
+            let free = frame.neighbor(dx < 0 ? .left : .right) != nil
+            let offset = MiniPageMotion.offset(dx: dx, width: width, free: free)
+            if shift != offset { shift = offset }
+        }
+    }
+
+    private func endPan(dx: CGFloat, dy: CGFloat, velocity: CGFloat, width: CGFloat) {
+        defer { touching = false; ignoreUntilLift = false }
+        guard touching, !ignoreUntilLift, !settling, let frame = frozen else { return }
+        guard matchesCurrent(frame),
+              let direction = MiniPageMotion.release(dx: dx, dy: dy, velocity: velocity, width: width)
+        else { finish(at: 0); return }
+        let action = direction == .left ? frame.left : frame.right
+        if let neighbor = frame.neighbor(direction),
+           engine.neighbor(for: action)?.ref == neighbor.track.ref,
+           neighborOccurrence(for: action) == neighbor.occurrence {
+            settling = true
+            Haptics.trackStep(at: engine.pos) { engine.swipe(to: action) } // звук переключается один раз, не после анимации
+            // В комнате, при изменившихся правах или очереди команда может не быть принята локально.
+            let arrived = engine.pos != frame.position && engine.current?.ref == neighbor.track.ref &&
+                currentOccurrence == neighbor.occurrence
+            finish(at: arrived ? -CGFloat(neighbor.slot) * CoverCarousel.step(width: width) : 0)
+        } else {
+            if action == .like { GestureRunner.perform(action, track: frame.pages[0].track) }
+            finish(at: 0)
+        }
+    }
+
+    private func cancelPan() {
+        guard touching else { return }
+        defer { touching = false; ignoreUntilLift = false }
+        if !settling, frozen != nil { finish(at: 0) }
     }
 
     private func queueChanged() {
         // Во время отпускания страницы уже заморожены. Завершение всегда открывает реальный текущий трек.
-        guard let frame = frozen, !settling,
-              engine.pos != frame.position || engine.current?.ref != frame.pages[0].track.ref else { return }
+        guard let frame = frozen, !settling, !matchesCurrent(frame) else { return }
         interrupt()
+    }
+
+    private func matchesCurrent(_ frame: Snapshot) -> Bool {
+        engine.pos == frame.position && engine.roomQueueGeneration == frame.queue &&
+            engine.timelineGeneration == frame.selection && currentOccurrence == frame.pages[0].occurrence &&
+            engine.current?.ref == frame.pages[0].track.ref
     }
 
     private func interrupt() {
@@ -156,7 +241,7 @@ struct MiniPlayer: View {
     }
 
     private func finish(at target: CGFloat) {
-        guard !reduceMotion, shift != target else { reset(); return }
+        guard motionEnabled, shift != target else { reset(); return }
         settling = true
         let token = generation
         withAnimation(.easeOut(duration: 0.20), completionCriteria: .removed) {
@@ -176,6 +261,64 @@ struct MiniPlayer: View {
             shift = 0
             settling = false
             ignoreUntilLift = false
+        }
+    }
+}
+
+/// Смещение наблюдает только модификатор ленты, а не тело мини-плеера с карточками и изображениями.
+@MainActor @Observable private final class MiniPageTranslation {
+    var shift: CGFloat = 0
+}
+
+private struct MiniDragOffset: ViewModifier {
+    let translation: MiniPageTranslation
+    let motionEnabled: Bool
+
+    func body(content: Content) -> some View {
+        content.offset(x: motionEnabled ? translation.shift : 0)
+    }
+}
+
+/// Стабильный распознаватель на неподвижной рамке капсулы; палец и координаты не зависят
+/// от смещения страниц. Как у свайпа строки трека, вертикаль и левый край отданы родителю.
+private struct MiniHorizontalPan: UIGestureRecognizerRepresentable {
+    let began: @MainActor (CGFloat) -> Void
+    let changed: @MainActor (CGFloat) -> Void
+    let ended: @MainActor (CGFloat, CGFloat, CGFloat) -> Void
+    let cancelled: @MainActor () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.delegate = context.coordinator
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = true
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let translation = recognizer.translation(in: recognizer.view?.window)
+        switch recognizer.state {
+        case .began: began(translation.x)
+        case .changed: changed(translation.x)
+        case .ended: ended(translation.x, translation.y, recognizer.velocity(in: recognizer.view?.window).x)
+        case .cancelled, .failed: cancelled()
+        default: break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let window = recognizer.view?.window else { return false }
+            return touch.location(in: window).x >= SwipeIntent.edgeWidth
+        }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let delta = pan.translation(in: pan.view?.window)
+            let vector = delta == .zero ? pan.velocity(in: pan.view?.window) : delta
+            return MiniPageMotion.beginsHorizontally(dx: vector.x, dy: vector.y)
         }
     }
 }
@@ -211,6 +354,7 @@ private struct MiniTrackCard: View {
     let compact: Bool
     let live: Bool
     let captured: MiniReadout?
+    let snapshotPlaying: Bool?
     let occluded: Bool
     let open: @MainActor () -> Void
     @Binding var showSpeed: Bool
@@ -225,10 +369,7 @@ private struct MiniTrackCard: View {
     private var indicators: Set<ProgressIndicator> { style.progress }
 
 
-    private var progress: Double {
-        if let captured { return captured.fraction }
-        return live && engine.duration > 0 ? min(1, max(0, engine.position / engine.duration)) : 0
-    }
+    private var playing: Bool { snapshotPlaying ?? engine.transportPlaying }
 
     var body: some View {
         // Значки 22 pt, область нажатия 44 pt. Сокращаем промежутки вместо сжатия названия.
@@ -252,14 +393,14 @@ private struct MiniTrackCard: View {
             Button {
                 engine.toggle()
             } label: {
-                SonarIcon((captured?.playing ?? engine.transportPlaying) ? .pause : .play, filled: true, size: 22)
+                SonarIcon(playing ? .pause : .play, filled: true, size: 22)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.82))
-            .accessibilityLabel(engine.transportPlaying ? t("Пауза") : t("Играть"))
+            .accessibilityLabel(playing ? t("Пауза") : t("Играть"))
         }
         .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
         .padding(.trailing, compact ? Sp.s1 : 6)
@@ -267,11 +408,13 @@ private struct MiniTrackCard: View {
         .background(alignment: .leading) {
             // «Заливка фона»: пройденная часть капсулы светлее
             if indicators.contains(.fill) {
-                GeometryReader { proxy in
-                    Rectangle()
-                        .fill(Theme.text.opacity(0.12))
-                        .frame(width: proxy.size.width * progress)
-                        .animation(.linear(duration: 0.25), value: progress)
+                MiniProgressReadout(live: live, frozen: captured?.fraction) { progress in
+                    GeometryReader { proxy in
+                        Rectangle()
+                            .fill(Theme.text.opacity(0.12))
+                            .frame(width: proxy.size.width * progress)
+                            .animation(.linear(duration: 0.25), value: progress)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
                 .transition(.opacity)
@@ -282,13 +425,15 @@ private struct MiniTrackCard: View {
             // нижней рамке (FIXES Э5б §3.3); концы скруглены, под ней — тихая дорожка
             if indicators.contains(.line) {
                 let radius = style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight)
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.text.opacity(0.12))
-                        Capsule()
-                            .fill(Theme.accent)
-                            .frame(width: max(Self.lineHeight, proxy.size.width * progress))
-                            .animation(.linear(duration: 0.25), value: progress)
+                MiniProgressReadout(live: live, frozen: captured?.fraction) { progress in
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.text.opacity(0.12))
+                            Capsule()
+                                .fill(Theme.accent)
+                                .frame(width: max(Self.lineHeight, proxy.size.width * progress))
+                                .animation(.linear(duration: 0.25), value: progress)
+                        }
                     }
                 }
                 .frame(height: Self.lineHeight)
@@ -311,7 +456,7 @@ private struct MiniTrackCard: View {
     private func artistLine(_ track: Track) -> String {
         if let captured { return captured.artist }
         let artist = ReuploadStore.shared.artistLine(for: track)
-        guard let from = engine.playsFrom(for: track) else { return artist }
+        guard live, let from = engine.playsFrom(for: track) else { return artist }
         return "\(artist) · \(from)"
     }
 
@@ -325,11 +470,13 @@ private struct MiniTrackCard: View {
     func strip(_ track: Track, current: Bool) -> some View {
         HStack(spacing: compact ? Sp.s2 : 10) {
             if style.cover != .hidden {
-                CoverRing(url: track.coverURL, progress: current ? progress : 0, side: 40,
-                          ring: indicators.contains(.ring), round: style.cover == .circle,
-                          loading: captured?.loading ?? (live && engine.isLoading))
-                    .coverDestination(.mini, ref: live ? track.ref : nil, radius: style.cover == .circle ? 20 : 8,
-                                      inset: indicators.contains(.ring) ? 4.5 : 0)
+                MiniProgressReadout(live: live, frozen: captured?.fraction) { progress in
+                    CoverRing(url: track.coverURL, progress: current ? progress : 0, side: 40,
+                              ring: indicators.contains(.ring), round: style.cover == .circle,
+                              loading: captured?.loading ?? (live && engine.isLoading))
+                        .coverDestination(.mini, ref: live ? track.ref : nil, radius: style.cover == .circle ? 20 : 8,
+                                          inset: indicators.contains(.ring) ? 4.5 : 0)
+                }
             } else {
                 Color.clear.frame(width: 6, height: 1)
             }
@@ -364,6 +511,21 @@ private struct MiniTrackCard: View {
         }
     }
 
+}
+
+/// Тики позиции (4 Гц) инвалидируют только выбранный индикатор, без пересборки карточки и текста.
+private struct MiniProgressReadout<Content: View>: View {
+    let live: Bool
+    let frozen: Double?
+    @ViewBuilder let content: (Double) -> Content
+    @Environment(PlaybackEngine.self) private var engine
+
+    var body: some View {
+        let fraction: Double = if let frozen { frozen }
+            else if live, engine.duration > 0 { min(1, max(0, engine.position / engine.duration)) }
+            else { 0 }
+        content(fraction)
+    }
 }
 
 /// Обложка кружком, вокруг — кольцо прогресса цветом темы по тусклой дорожке; грузится — крутилка.

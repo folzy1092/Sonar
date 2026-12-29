@@ -113,7 +113,7 @@ fun ServicePlaylistScreen(
             titleInHeader = true,
             removable = false,
             placeholder = placeholderFor(state, model::retry),
-            headerMenu = { showUndo ->
+            headerMenu = { showUndo, _ ->
                 if (loaded != null && source.serviceOwner == serviceOwner(serviceStatus)) {
                     ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo, setList = source,
                         valid = { model.ownerGeneration == SonarApp.account.ownerGeneration.value &&

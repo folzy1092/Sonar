@@ -1,8 +1,87 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import Sonar
 
 final class PlaylistMenuLayerTests: XCTestCase {
+    @MainActor
+    func testMenuHeightFitsShortContentAndLimitsLongContent() {
+        typealias Panel = PlaylistMenuPanel<Color>
+        XCTAssertEqual(Panel.height(available: 740, preferred: 470, content: 240, expanded: false), 284)
+        XCTAssertEqual(Panel.height(available: 740, preferred: 470, content: 240, expanded: true), 284)
+        XCTAssertEqual(Panel.height(available: 610, preferred: 760, content: 1_000, expanded: false), 610)
+        XCTAssertEqual(Panel.height(available: 980, preferred: 760, content: 1_000, expanded: false), 760)
+        XCTAssertEqual(Panel.height(available: 980, preferred: 760, content: 1_000, expanded: true), 980)
+        XCTAssertEqual(Panel.height(available: 170, preferred: 470, content: 240, expanded: true), 170)
+        XCTAssertEqual(Panel.height(available: 740, preferred: 470, content: 0, expanded: false), 470)
+    }
+
+    @MainActor
+    func testMenuScrollBoundsAreLocalAndRestored() {
+        let underlay = UIScrollView()
+        let menu = UIScrollView()
+        let sibling = UIScrollView()
+        underlay.bounces = true
+        menu.bounces = true
+        sibling.bounces = false
+        underlay.addSubview(menu)
+        underlay.addSubview(sibling)
+        let marker = PlaylistMenuScrollBounds.Marker(frame: .zero)
+        menu.addSubview(marker)
+        XCTAssertFalse(menu.bounces)
+        XCTAssertTrue(underlay.bounces, "Список за меню не изменяется")
+        XCTAssertTrue(menu.isScrollEnabled)
+        // SwiftUI может обновить настройку прокрутки при новой раскладке.
+        menu.bounces = true
+        marker.refresh()
+        XCTAssertFalse(menu.bounces)
+        sibling.addSubview(marker)
+        XCTAssertTrue(menu.bounces, "При смене контейнера возвращается его исходное поведение")
+        XCTAssertFalse(sibling.bounces)
+        marker.detach()
+        XCTAssertFalse(sibling.bounces)
+        XCTAssertTrue(underlay.bounces)
+    }
+
+    @MainActor
+    func testActualPlaylistMenuScrollsWithoutRubberBand() throws {
+        for width: CGFloat in [320, 393] {
+            let presenter = PlaylistMenuPresenter()
+            let rows = (0..<24).map { index in
+                PlaylistSheet.Row(icon: .queue, title: "Трек \(index)", subtitle: "В очередь") {}
+            }
+            let page = PlaylistMenuPanel(preferredHeight: PlaylistSheet.height(rows: rows.count + 2), close: {}) {
+                PlaylistSheet(title: "Любимые", count: 283, canEdit: true, canDownload: true,
+                              play: {}, shuffle: {}, download: {}, edit: {}, convert: {},
+                              rows: rows, menuID: UUID())
+            }
+            .environment(presenter)
+            .environment(SettingsStore.shared)
+            let host = UIHostingController(rootView: page)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 720))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+
+            func findMarker(_ view: UIView) -> PlaylistMenuScrollBounds.Marker? {
+                if let marker = view as? PlaylistMenuScrollBounds.Marker { return marker }
+                return view.subviews.lazy.compactMap(findMarker).first
+            }
+            let marker = try XCTUnwrap(findMarker(host.view))
+            var ancestor = marker.superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            let scroll = try XCTUnwrap(ancestor as? UIScrollView)
+            XCTAssertFalse(scroll.bounces, "Длинное меню не тянет заголовок вниз")
+            XCTAssertTrue(scroll.isScrollEnabled)
+            XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+            let start = scroll.contentOffset.y
+            scroll.setContentOffset(CGPoint(x: 0, y: start + 140), animated: false)
+            XCTAssertEqual(scroll.contentOffset.y, start + 140, accuracy: 1)
+        }
+    }
+
     @MainActor
     func testOpeningMenuChangesOnlyItsOwnPixels() throws {
         func render(open: Bool) throws -> CGImage {

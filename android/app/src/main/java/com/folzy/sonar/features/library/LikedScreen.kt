@@ -71,8 +71,8 @@ fun LikedScreen(
         // в офлайне список не правим: индексы отфильтрованного списка не совпадают с настоящими
         removable = !offline,
         actions = { DownloadAllButton(tracks) },
-        headerMenu = { showUndo ->
-            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo, setTracks = allTracks, setList = SetList("liked"))
+        headerMenu = { showUndo, repair ->
+            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo, setTracks = allTracks, setList = SetList("liked"), repair = repair)
         },
     )
 }

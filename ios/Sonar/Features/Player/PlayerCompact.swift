@@ -36,6 +36,18 @@ enum CoverSwipe {
 
 /// Мини-плеер показывает не более одного соседа за жест, даже при длинном свайпе в компактной панели.
 enum MiniPageMotion {
+    /// Как у UIKit-свайпа строки: строго горизонтальное начало, направление потом не переопределяется.
+    static func beginsHorizontally(dx: Double, dy: Double) -> Bool {
+        abs(dx) > abs(dy) * 1.4
+    }
+
+    /// Прогноз нативного UIPan: около четверти секунды инерции; обратный бросок не засчитывается
+    /// только по прогнозу, и вертикальный уход не превращается в выбор трека.
+    static func release(dx: Double, dy: Double, velocity: Double, width: Double) -> SwipeDirection? {
+        guard abs(dx) > abs(dy) else { return nil }
+        return CoverSwipe.direction(dx: dx, predicted: dx + velocity * 0.25, width: width)
+    }
+
     static func offset(dx: Double, width: Double, free: Bool) -> Double {
         guard width > 0 else { return 0 }
         let limit = CoverCarousel.step(width: width)

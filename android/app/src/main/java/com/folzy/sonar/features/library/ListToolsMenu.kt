@@ -177,11 +177,12 @@ fun ListToolsMenu(
     valid: (() -> Boolean)? = null,
     remove: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
     setList: SetList? = null,
+    repair: MenuItem? = null,
 ) {
     val state = rememberListToolsState()
-    var open by remember { mutableStateOf(false) }
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
-    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks, playable, valid ?: { true }, setList)
+    var open by remember(owner) { mutableStateOf(false) }
+    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks, playable, valid ?: { true }, setList) + listOfNotNull(repair)
     if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building && !state.choosingDensity) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)

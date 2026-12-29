@@ -1288,6 +1288,7 @@ extension I18n {
         "Медиатека": "Biblioteka",
         "Меньше": "Mniej",
         "Меньше такого": "Mniej takich",
+        "Меню плейлиста": "Menu playlisty",
         "Меню трека": "Menu utworu",
         "Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.": "Menu utworu — Shift + F10, odtwórz jako następny — Ctrl + Enter.",
         "Меняет значок окна, панели задач и трея. Ярлыки и закреплённая кнопка на панели задач остаются прежними: их значок берёт Windows из самого exe": "Zmienia ikonę okna, paska zadań i zasobnika. Skróty i przypięty przycisk na pasku zadań zachowują starą: Windows bierze ich ikonę z samego pliku exe",

@@ -159,13 +159,13 @@ fun PlaylistScreen(
         titleInHeader = true,
         removeInMenu = !offline,
         actions = { DownloadAllButton(playable, valid = valid) },
-        headerMenu = { showUndo ->
+        headerMenu = { showUndo, repair ->
             when {
                 current == null -> Unit
                 // свой плейлист: «⋯» с правками и инструментами списка
-                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo, playable, valid, remove, setList)
+                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo, playable, valid, remove, setList, repair)
                 // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
-                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = playable, playable = playable, valid = valid, remove = remove, setList = setList)
+                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = playable, playable = playable, valid = valid, remove = remove, setList = setList, repair = repair)
             }
         },
     )
@@ -176,14 +176,15 @@ fun PlaylistScreen(
 private fun PlaylistMenu(
     store: PlaylistStore, playlist: SonarPlaylist, showUndo: (ListUndo) -> Unit,
     playable: List<Track>, valid: () -> Boolean, remove: (List<PlaylistSpot>) -> List<PlaylistSpot>, setList: SetList,
+    repair: MenuItem?,
 ) {
     val context = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    var menu by remember(owner, playlist.id) { mutableStateOf(false) }
     var renaming by remember(valid) { mutableStateOf(false) }
     var deleting by remember(valid) { mutableStateOf(false) }
     var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
-    val owner = SonarApp.account.ownerGeneration.collectAsState().value
     var publicCard by remember(owner, playlist.id) { mutableStateOf(false) }
     val dupes = DupesSource.Playlist(playlist.id)
     // скрыт ли от других в публичном профиле: id в `privacy.hidden_playlists`, уходит на сервер синком
@@ -229,7 +230,7 @@ private fun PlaylistMenu(
                         }
                     },
                 ),
-            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner, playable, playable, valid, setList) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner, playable, playable, valid, setList) + listOfNotNull(repair) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove, setList)

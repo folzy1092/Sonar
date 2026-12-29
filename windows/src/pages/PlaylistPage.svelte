@@ -10,6 +10,7 @@
   //   local — файлы из «Папок с музыкой» (Система → Хранилище), обновляется сам после скана.
   import LibraryBatch from './LibraryBatch.svelte'
   import { removedTracks } from '../lib/removed-tracks.svelte'
+  import { playlistMenu, type PlaylistPageActions } from '../lib/playlist-menu.svelte'
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -268,6 +269,28 @@
     ? items.filter(row => row.ref.startsWith('sc:') && removedTracks.refs.has(row.ref)) : [])
   const repairable = $derived(access?.queue(broken) ?? broken)
   const brokenCount = $derived(new Set(broken.map(row=>row.ref)).size)
+  let pageActions = $state.raw<PlaylistPageActions | null>(null)
+  onDestroy(() => {
+    if (pageActions && playlistMenu.pageActions === pageActions) playlistMenu.close()
+    pageActions = null
+  })
+  function openMenu(anchor: HTMLElement) {
+    if (playlistMenu.pageActions?.anchor === anchor) return playlistMenu.close()
+    if (!sourceReady || (kind !== 'favorites' && !ownHeader)) return
+    const scope = captureLibraryScope(), routeKey = router.key
+    const current = () => scope() && router.key === routeKey && anchor.isConnected && !selecting
+    const repairState = () => ({
+      count: current() ? brokenCount : 0,
+      disabledReason: !repairable.length ? t('За лимитом этого плейлиста') : offline.on ? t('Недоступно в офлайне') : '',
+    })
+    pageActions = { anchor, repairState, repair: () => {
+      const state = repairState()
+      if (state.count && !state.disabledReason) repairing = true
+    } }
+    const r = anchor.getBoundingClientRect()
+    if (kind === 'favorites') playlistMenu.openFav(r.right - 260, r.bottom + 4, pageActions)
+    else if (ownHeader) playlistMenu.openOwn(ownHeader, r.right - 260, r.bottom + 4, pageActions)
+  }
   const limited = $derived(access && access.playableCount < items.length)
   const onlyLocked = $derived(sourceReady && limited && visible.length > 0 && !playable.length)
   const limitNote = $derived(limited ? t('В этом плейлисте можно слушать первые {n} треков', { n: FREE_ROWS }) : '')
@@ -522,13 +545,6 @@
     {:else if kind === 'offline'}{owner ? `${owner} · ` : ''}{group?.kind === 'artist' ? t('Исполнитель · офлайн') : t('Альбом · офлайн')}
     {:else if kind === 'own'}{t('Плейлист Sonar')}{#if isCollab(members)} · <span class="collab" title={[members.owner, ...members.collaborators].map((m) => m?.display_name || m?.username).filter(Boolean).join(', ')}>{t('Совместный')}</span>{/if}{#if hidden} · {t('скрыт')}{/if}
     {:else}{owner ? `${owner} · ` : ''}{t(byId(serviceOf(id))?.name ?? 'Яндекс Музыка')}{/if}
-    {#if brokenCount && !selecting}
-      · <button class="playlist-btn small press" onclick={() => repairing = true} disabled={!repairable.length || offline.on}>
-        <Icon name="link" size={16} /> {t('Недоступные ссылки: {n}',{n:brokenCount})}
-      </button>
-      {#if !repairable.length}<small>{t('За лимитом этого плейлиста')}</small>
-      {:else if offline.on}<small>{t('Недоступно в офлайне')}</small>{/if}
-    {/if}
   {/snippet}
   {#snippet actions()}
     {#if kind === 'service' || kind === 'own'}
@@ -574,6 +590,12 @@
       </button>
       <button class="tool plain" class:danger={confirmDelete} title={t('Удалить плейлист')} disabled={deleting || !ownHeader} onclick={remove} onblur={() => (confirmDelete = null)}>
         <Icon name="trash" size={16} />{#if confirmDelete} {t('Удалить?')}{/if}
+      </button>
+    {/if}
+    {#if sourceReady && (kind === 'favorites' || (kind === 'own' && ownHeader))}
+      <button class="tool plain" aria-label={t('Меню плейлиста')} title={t('Меню плейлиста')} aria-haspopup="menu"
+        aria-expanded={!!pageActions && playlistMenu.pageActions === pageActions} onclick={(e) => openMenu(e.currentTarget)}>
+        <Icon name="dots" size={18} />
       </button>
     {/if}
     <button class="tool plain" aria-label={t('Выбрать треки')} title={t('Выбрать треки')} disabled={!items.length} onclick={() => (selecting = true)}>

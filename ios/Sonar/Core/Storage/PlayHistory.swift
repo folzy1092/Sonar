@@ -257,10 +257,24 @@ final class PlayHistory {
     }
 
     private func append(_ signal: PlaySignal, to value: Snapshot) {
+        // record меняет также Недавнее и требует полного снимка. На смене трека
+        // сохраняется только исход; проверяем, что отсечение действительно было префиксом.
+        let previous = signal.kind == .play ? nil : value.signals
         value.signals.append(signal)
         let cutoff = now().addingTimeInterval(-Taste.windowDays * 86_400)
         if let first = value.signals.first, first.at < cutoff { value.signals.removeAll { $0.at < cutoff } }
         if value.signals.count > Self.signalLimit { value.signals.removeFirst(value.signals.count - Self.signalLimit) }
+        if let previous, value.signals.last == signal {
+            let drop = previous.count + 1 - value.signals.count
+            if drop >= 0, drop <= previous.count,
+               previous.dropFirst(drop).elementsEqual(value.signals.dropLast()) {
+                archive.appendElement(value, array: "signals", count: previous.count, drop: drop,
+                                      element: signal, encoder: JSONEncoder())
+                revision &+= 1
+                onChange?()
+                return
+            }
+        }
         save(value)
     }
 

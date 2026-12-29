@@ -8,6 +8,13 @@ import { importScopeEpoch, onImportScopeChange } from './import-scope'
 import { t } from './i18n.svelte'
 import { toast } from './toast.svelte'
 
+/** Repair belongs to the currently opened list, not to an arbitrary tile or another account. */
+export interface PlaylistPageActions {
+  anchor: HTMLElement
+  repairState: () => { count: number; disabledReason: string }
+  repair: () => void
+}
+
 class PlaylistMenu {
   target = $state<ServicePlaylist | null>(null)
   /** Любимые (тогда `target` и `own` пусты). */
@@ -16,8 +23,10 @@ class PlaylistMenu {
   own = $state<Playlist | null>(null)
   x = $state(0)
   y = $state(0)
+  pageActions = $state.raw<PlaylistPageActions | null>(null)
 
   open(p: ServicePlaylist, x: number, y: number) {
+    this.pageActions = null
     this.fav = false
     this.own = null
     this.target = p
@@ -25,7 +34,8 @@ class PlaylistMenu {
     this.y = y
   }
 
-  openOwn(p: Playlist, x: number, y: number) {
+  openOwn(p: Playlist, x: number, y: number, pageActions: PlaylistPageActions | null = null) {
+    this.pageActions = pageActions
     this.fav = false
     this.target = null
     this.own = p
@@ -33,7 +43,8 @@ class PlaylistMenu {
     this.y = y
   }
 
-  openFav(x: number, y: number) {
+  openFav(x: number, y: number, pageActions: PlaylistPageActions | null = null) {
+    this.pageActions = pageActions
     this.target = null
     this.own = null
     this.fav = true
@@ -51,6 +62,7 @@ class PlaylistMenu {
   }
 
   close() {
+    this.pageActions = null
     this.fav = false
     this.target = null
     this.own = null

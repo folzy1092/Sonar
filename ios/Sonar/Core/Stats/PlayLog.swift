@@ -159,7 +159,9 @@ final class PlayLog {
               now.timeIntervalSince(value.rows[i].at) < 6 * 3600, listenedMs > value.rows[i].ms else { return }
         value.rows[i].ms = listenedMs
         if let spans { value.rows[i].spans = spans }
-        changed(value)
+        archive.replaceElement(value, array: "rows", count: value.rows.count, index: i,
+                               element: value.rows[i], fields: spans == nil ? ["m"] : ["m", "s"], encoder: Self.encoder)
+        edits &+= 1
     }
 
     /// Перенос старой истории (`PlayHistory`: сигналы `play` / `finish` и «Недавнее») — один раз, когда

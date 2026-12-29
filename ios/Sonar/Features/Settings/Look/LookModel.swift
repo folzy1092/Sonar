@@ -71,6 +71,10 @@ enum BackdropMode: String, CaseIterable, Identifiable, Sendable {
 
     /// У фона-картинки есть затемнение и размытие.
     var isPicture: Bool { self == .cover || self == .custom }
+
+    /// A track URL is relevant only when the image itself is the background.
+    /// The autoclosure prevents Observation from registering playback reads in other modes.
+    func coverSource(_ source: @autoclosure () -> String?) -> String? { self == .cover ? source() : nil }
 }
 
 /// Тип стекла панелей (`appearance.glass_type`).
