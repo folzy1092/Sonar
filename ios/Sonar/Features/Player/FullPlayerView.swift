@@ -6,7 +6,7 @@ import UIKit
 /// транспорт без капсулы (повтор · назад · пауза · вперёд · перемешать), под ним одна капсула значков
 /// ♥ ＋ Т эквалайзер «1×» (PLAYER_D4 §2.1). Свайп вниз закрывает.
 ///
-/// Вид — Профиль → Вид плеера (`player.*`): стиль (большая обложка / квадрат / пластинка), фон, выравнивание
+/// Вид — Профиль → Вид плеера (`player.*`): стиль (квадрат / пластинка), фон, выравнивание
 /// названия, ползунок, кнопка «играть», аватарки артистов. Свайп вбок и двойной / тройной тап по обложке —
 /// Профиль → Жесты (`gestures.player.*`, `gestures.cover.*`).
 struct FullPlayerView: View {
@@ -418,8 +418,7 @@ struct FullPlayerView: View {
         return CoverColumn.inset(area: area, style: style, minimum: Self.belowCoverInset,
                                  narrowest: PlayerControlsLayout.columnMinimumWidth)
     }
-    /// Фон — картинка («Большой» или открытый текст): цвета макета (#f5f5f5, белый с прозрачностью). В «Обычном» и
-    /// «Пластинке» на обложке фон — тема, там прежние `Theme.text` / `Theme.textSecondary`.
+    /// При открытом тексте используем светлую палитру поверх картинки.
     private var onArt: Bool { showLyrics }
     private var primaryColor: Color { onArt ? Color(PlayerMetrics.text) : Theme.text }
     private var secondaryColor: Color { onArt ? Color(PlayerMetrics.inactive) : Theme.textSecondary }
@@ -427,8 +426,7 @@ struct FullPlayerView: View {
     private var capsuleIconColor: Color { Color(PlayerMetrics.inactive) }
     private var capsuleAccent: Color { Color(PlayerSurfacePalette.artAccent(ThemeStore.shared.tokens)) }
 
-    /// Поля названия, исполнителя и строки текста под ними (PLAYER_D4 §2.3): «Большой» — ровно 24; «Обычный» и «Пластинка» —
-    /// по краю обложки (как раньше), но не меньше 24. Решение не из спеки: спека задаёт только вид «Большой».
+    /// Название и исполнитель выровнены по обложке с минимальным отступом.
     private var titleSideInset: CGFloat {
         let minimum = PlayerMetrics.Title.sideInset
         return max(minimum, Self.playerEdge + belowInset)
@@ -491,8 +489,7 @@ struct FullPlayerView: View {
         if direction != nil, action == .like { GestureRunner.perform(action, track: engine.current) }
     }
 
-    /// Между шапкой и названием: у «Большого» — прозрачная область поверх обложки-фона, у «Обычного» —
-    /// квадрат, у «Пластинки» — круглая вращающаяся обложка. Тапы — из настроек жестов.
+    /// Квадратная обложка либо вращающаяся пластинка.
     private var coverArea: some View {
         styledCover
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
@@ -965,7 +962,6 @@ struct FullPlayerView: View {
             }
     }
 
-    /// Обложка на весь экран, к низу — в чёрный.
     /// Шапка обложки (PLAYER_D4 §2.2): ⌄ у левого края, ⋮ у правого, капсула контекста ровно по центру экрана (не между
     /// кнопками) и не шире экрана минус 56 с каждой стороны. Верх шапки на 11 pt ниже верхней безопасной зоны.
     private var topBar: some View {

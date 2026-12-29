@@ -357,10 +357,10 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 
 | Ключ | Значения | По умолч. | sync |
 |---|---|---|---|
-| `player.style` | `standard` / `vinyl` (винил крутится, игла) / `large` (обложка на всю колонку; на iPhone — на весь фон, `player.jpg`) | `standard` (PC), `large` (iOS) | да |
+| `player.style` | `standard` / `vinyl` | `standard` | да |
 | `player.visualizer` (PC) | `off` / `bar` / `cover` (на обложке) / `slider` (на ползунке) | `bar` | да |
 | `player.queue_view` | `normal` / `extended` | `extended` | да |
-| `player.background` | `none` / `cover_blur` / `cover_color` (iPhone: для `standard` и `vinyl`; у `large` фон — сама обложка) | `none` (PC), `cover_blur` (iOS) | да |
+| `player.background` | `none` / `cover_blur` / `cover_color` | `none` (PC), `cover_blur` (iOS) | да |
 | `player.title_align` | `left` / `center` / `right` | `center` (PC), `left` (iOS, вид «Д4», 2026-12-15) | да |
 | `player.slider` | `normal` / `thin` / `smooth` / `wave_bars` / `wavy` (на ПК подпись «Переливы» — бегущая волна) | `normal` | да |
 | `player.play_button` | `circle` / `square` / `clean` | `circle` | да |

@@ -14,9 +14,11 @@ export function shouldPaint(s: FrameState): boolean {
   return s.synced && s.lineCount > 0 && !s.hidden
 }
 
+export const USER_SCROLL_PAUSE = 2500
+
 export interface ScrollState {
   synced: boolean
-  /** Ручное чтение до явного возврата к текущей строке. */
+  /** Пауза при ручной прокрутке или работе с текстом. */
   reading: boolean
   /** Строка с развёрнутой аннотацией или null. */
   noteOpen: number | null

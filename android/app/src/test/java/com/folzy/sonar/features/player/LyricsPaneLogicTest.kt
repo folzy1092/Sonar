@@ -206,7 +206,7 @@ class LyricsPaneLogicTest {
     }
 
     @Test
-    fun manualReadingNeedsAnExplicitReturnWithoutATimeout() {
+    fun manualReadingSuspendsFollowingUntilIdle() {
         val reading = LyricsReading(manual = true)
         assertFalse(reading.following)
         assertFalse(reading.copy(query = "").following)

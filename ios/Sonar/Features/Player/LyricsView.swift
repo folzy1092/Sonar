@@ -62,6 +62,7 @@ struct LyricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = SmoothClock()
     @State private var manual = false
+    @State private var scrolling = false
     @State private var reading = LyricsReading()
     @State private var selecting = false
     @State private var query = ""
@@ -150,7 +151,7 @@ struct LyricsView: View {
                     }
                     if !query.isEmpty && reading.matches.isEmpty { Text(t("Не найдено")).font(.caption) }
                     HStack {
-                        Button(lyrics.synced ? t("К текущей строке") : t("Вернуться к чтению")) { tools = false }
+                        Button(t("Вернуться к чтению")) { tools = false }
                         if lyrics.synced, engine.canLoopLyrics || engine.lyricLoop != nil {
                             Spacer()
                             Button(engine.lyricLoop != nil ? t("Остановить повтор") : t("Повтор фрагмента")) {
@@ -170,11 +171,8 @@ struct LyricsView: View {
             .tint(.white)
             .padding(.horizontal, 14).padding(.vertical, 6)
             .background { PlayerSurfaceFill(shape: RoundedRectangle(cornerRadius: 22), role: .lyrics) }
-        } else if (manual && lyrics.synced) || engine.lyricLoop != nil {
+        } else if engine.lyricLoop != nil {
             HStack {
-                if manual && lyrics.synced {
-                    Button(t("К текущей строке"), action: follow)
-                }
                 if engine.lyricLoop != nil {
                     Button(t("Остановить повтор")) { engine.stopLyricLoop() }
                 }
@@ -221,10 +219,17 @@ struct LyricsView: View {
                     if !lyrics.synced && !tools { scrollY = y }
                 }
                 .onScrollPhaseChange { _, phase in
+                    scrolling = phase != .idle
                     if phase == .interacting && !LyricPick.shared.on {
                         if lyrics.synced { manual = true }
                         onTouch()
                     }
+                }
+                .task(id: manual && !scrolling && !tools && !LyricPick.shared.on) {
+                    guard manual, !scrolling, !tools, !LyricPick.shared.on else { return }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard !Task.isCancelled, !scrolling, !tools, !LyricPick.shared.on else { return }
+                    follow()
                 }
                 .overlay(alignment: .top) {
                     if !LyricPick.shared.on {
@@ -264,6 +269,7 @@ struct LyricsView: View {
             clock.sync(position: latest.position, playing: latest.playing, rate: latest.rate)
         }
         .onChange(of: lyrics) {
+            manual = false
             reading = LyricsReading()
             if tools && !selecting { find() }
         }
@@ -295,7 +301,7 @@ struct LyricsView: View {
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(t("Проигрыш"))
-                } else if isCurrent, look.words, !browsing {
+                } else if isCurrent, look.words, !tools {
                     karaoke(line, t: time)
                 } else {
                     Text(line.text)

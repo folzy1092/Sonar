@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { USER_SCROLL_PAUSE } from "../lyrics/core/follow"
   // Слова в режиме клипа: предыдущая / текущая / следующая, если есть место. Колесо и стрелки листают строки
   // без перемотки записи. «Продолжить» возвращает привязку к времени. В виде «весь текст» — отдельная колонка.
   // Время — от активного источника: видео (с учётом начала песни в ролике, lib/clips/clip-time.ts) или музыка Sonar,
@@ -31,16 +32,17 @@
     ? (browsing && preview ? Math.min(preview.index, lines.length - 1) : active)
     : (preview ? Math.min(preview.index, first) : 0))
   let reading = $state(false)
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(resumeTimer))
   function read() {
+    clearTimeout(resumeTimer)
+    resumeTimer = setTimeout(() => { reading = false }, USER_SCROLL_PAUSE)
     if (reading || !synced || !list) return
     reading = true
     // Оборвать уже начатую плавную прокрутку при первом ручном движении.
     list.scrollTo({ top: list.scrollTop, behavior: 'instant' })
   }
-  function returnToLine() {
-    reading = false
-    list?.focus({ preventScroll: true })
-  }
+
 
   // музыка Sonar: её кадры, пока видео не ведёт (загрузка, видео уступило, окно не дало запустить)
   let sonarMs = player.positionMs
@@ -203,13 +205,9 @@
       {/if}
     {/each}
   </div>
-  {#if synced && reading && !lyricPick.on}
-    <button class="follow return press" type="button" data-local-menu="clip-follow" onclick={returnToLine}>{t('К текущей строке')}</button>
-  {/if}
 {/if}
 
 <style>
-  .return { position: absolute; inset: 0 0 auto auto; }
   .line-group { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; width: 100%; height: 100%; }
   .line-group.browsing { grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); }
   .follow { padding: 5px 10px; border-radius: var(--radius-m); background: var(--plate); font-weight: 650; }

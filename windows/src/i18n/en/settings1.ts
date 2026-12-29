@@ -299,7 +299,6 @@ export default {
   'Выберите визуальный стиль плеера': 'Choose the player’s visual style',
   'Обычный': 'Standard',
   'Пластинка': 'Vinyl',
-  'Большой': 'Large',
   'Выравнивание заголовка': 'Title alignment',
   'Выберите выравнивание названия трека': 'Choose how the track title is aligned',
   'Слева': 'Left',

@@ -158,7 +158,7 @@ def check():
         d=json.loads((APK/'assets/i18n'/f'{lang}.json').read_text())
         for label in set(re.findall(r'"([^"\n]*[А-Яа-яёЁ][^"\n]*)"',index.split('companion object')[0])):
             if not d.get(label): errors.append(lang+' '+label)
-    for key,consumer in [('player.style','FullPlayerScreen'),('queue.preview','FullPlayerScreen'),('audio.sc_via_yandex','SonarApp'),('general.add_position','AddToPlaylistSheet')]:
+    for key,consumer in [('player.style','PlayerAppearance'),('queue.preview','FullPlayerScreen'),('audio.sc_via_yandex','SonarApp'),('general.add_position','AddToPlaylistSheet')]:
         files_for_key=[s for path,s in files.items() if path.endswith('/'+consumer+'.kt') or path==consumer+'.kt']
         marker={'player.style':'PLAYER_STYLE','queue.preview':'ChromeOption.Preview'}.get(key,key)
         if not any(marker in s for s in files_for_key): errors.append('Нет применения '+key)

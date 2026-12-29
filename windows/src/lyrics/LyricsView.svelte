@@ -11,7 +11,7 @@
   import { Clock } from './core/clock'
   import { findLine, firstVoice } from './core/find'
   import { progress } from './core/progress'
-  import { scrollsSmoothly, shouldAutoScroll, shouldPaint } from './core/follow'
+  import { USER_SCROLL_PAUSE, scrollsSmoothly, shouldAutoScroll, shouldPaint } from './core/follow'
   import { holdLook, lineLook, synthWords, wordLook, type TextAnim, type TextStyle } from './core/motion'
   import { reducedMotion } from '../lib/motion'
   import { lyrics, sizeRem } from './lyrics.svelte'
@@ -71,7 +71,11 @@
   const range = $derived(lineRange(lines, selection, lyrics.offset, player.durationMs))
   const canSelect = $derived(synced && lyrics.ref === player.current?.ref && player.canLoopLyrics)
 
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(resumeTimer))
   function read() {
+    clearTimeout(resumeTimer)
+    resumeTimer = setTimeout(() => { if (!tool) reading = false }, USER_SCROLL_PAUSE)
     if (reading || !synced || !scroller) return
     reading = true
     jump(scroller.scrollTop)
@@ -417,13 +421,13 @@
   class:paused={!player.playing}
   class:words={wordsOn}
   class:picking={lyricPick.on || tool === 'select'}
-  class:reading={reading && !lyricPick.on}
+  class:reading={!!tool && !lyricPick.on}
   style:--lyrics-size="{sizeRem[lyrics.size]}rem"
   role="region"
   aria-label={t('Текст песни')}
   oncontextmenu={onContext}
 >
-  {#if !lyricPick.on && lines.length && (reading || tool || player.lyricLoop)}
+  {#if !lyricPick.on && lines.length && (tool || player.lyricLoop)}
     <div class="reading-tools" bind:this={toolbar}>
       {#if tool === 'search'}
         <input bind:this={search} type="search" aria-label={t('Найти в тексте')} placeholder={t('Найти в тексте')}
@@ -433,7 +437,7 @@
           <IconButton icon="chevronLeft" label={t('Предыдущее совпадение')} onclick={() => moveHit(-1)} />
           <IconButton icon="chevronRight" label={t('Следующее совпадение')} onclick={() => moveHit(1)} />
         {/if}
-        <IconButton icon="x" label={synced ? t('К текущей строке') : t('Вернуться к чтению')} onclick={followMusic} />
+        <IconButton icon="x" label={t('Вернуться к чтению')} onclick={followMusic} />
       {:else if tool === 'select'}
         <span role="status">
           {#if !canSelect || (selection && !range)}{t('Фрагмент недоступен')}
@@ -447,9 +451,6 @@
       {:else}
         {#if player.lyricLoop}
           <button class="text-action" onclick={() => player.stopLyricLoop()}>{t('Остановить повтор')}</button>
-        {/if}
-        {#if reading}
-          <button class="text-action" onclick={followMusic}>{t('К текущей строке')}</button>
         {/if}
       {/if}
     </div>

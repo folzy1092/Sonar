@@ -19,7 +19,7 @@ describe('кадр синхронного текста', () => {
     expect(shouldPaint({ synced: true, lineCount: 12, hidden: true })).toBe(false)
   })
 
-  it('при ручном чтении автопрокрутка ждёт явного возврата', () => {
+  it('ручная прокрутка временно останавливает автопрокрутку', () => {
     expect(shouldAutoScroll({ synced: true, reading: true, noteOpen: null })).toBe(false)
     expect(shouldAutoScroll({ synced: true, reading: false, noteOpen: null })).toBe(true)
   })

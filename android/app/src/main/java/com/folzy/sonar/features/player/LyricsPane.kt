@@ -264,9 +264,16 @@ internal fun LyricsList(
     val userScroll = remember(track.ref) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && !reading.manual) reading = reading.copy(manual = true)
+                if (lyrics.synced && source == NestedScrollSource.UserInput && !reading.manual) reading = reading.copy(manual = true)
                 return Offset.Zero
             }
+        }
+    }
+
+    LaunchedEffect(reading.manual, listState.isScrollInProgress, reading.query, reading.selecting) {
+        if (reading.manual && !listState.isScrollInProgress && reading.query == null && !reading.selecting) {
+            kotlinx.coroutines.delay(3000)
+            reading = reading.copy(manual = false)
         }
     }
 
@@ -324,7 +331,7 @@ internal fun LyricsList(
                         lyrics = lyrics,
                         delta = if (active?.let { LyricsPaneLogic.samePartTime(line, lyrics.lines[it]) } == true) 0
                             else LyricsPaneLogic.delta(line.id, active, lyrics.synced),
-                        reading = !reading.following,
+                        reading = reading.query != null || reading.selecting,
                         highlighted = hit == line.id || reading.selection?.range?.contains(line.id) == true,
                         time = { time.doubleValue + offset },
                         onTap = {
@@ -551,7 +558,7 @@ private fun ReadingTools(
     reading: LyricsReading, count: Int, synced: Boolean, playback: PlaybackState, candidate: LyricsLoop?,
     update: (LyricsReading) -> Unit, resume: () -> Unit, loop: (LyricsLoop, Boolean) -> Unit,
 ) {
-    val back = if (synced) t("К текущей строке") else t("Вернуться к чтению")
+    val back = t("Вернуться к чтению")
     val query = reading.query
     val current = playback.lyricsLoop
     if (query != null) {
@@ -590,9 +597,6 @@ private fun ReadingTools(
                 PlayerIconButton(R.drawable.ic_close, back, resume)
             }
             else -> {
-                if (synced && reading.manual) {
-                    Box(Modifier.weight(1f)) { ReadingAction(back, resume) }
-                }
                 if (current != null) {
                     PlayerIconButton(R.drawable.ic_repeat_one_fill, t("Остановить повтор"), { loop(current, false) }, active = true)
                 } else if (synced && playback.lyricsTarget != null) {

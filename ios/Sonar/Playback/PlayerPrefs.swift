@@ -111,7 +111,7 @@ enum PlayerStyle: String, PlayerChoice {
     }
 }
 
-/// Фон плеера `player.background` (для «Обычного» и «Пластинки»; у «Большого» фон — сама обложка).
+/// Фон плеера `player.background`.
 enum PlayerBackground: String, PlayerChoice {
     case none, cover_blur, cover_color
 
