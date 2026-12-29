@@ -108,7 +108,7 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
             site = client.get("/api/builds/site").json()[platform][0]
             assert feed["notes"] == history["notes"] == notes[lang] == site["notes"][lang]
             assert feed["sections"] == history["sections"] == site["sections"][lang]
-            section_keys = {"added", "changed", "fixed", "removed"} if platform == "windows" else {"added", "changed"}
+            section_keys = {"added", "changed", "fixed", "removed"} if platform in {"windows", "ios"} else {"added", "changed", "removed"}
             assert set(feed["sections"]) == section_keys
     for platform, b in builds_by_platform.items():
         assert builds.get(con, b.id).notes == mixed

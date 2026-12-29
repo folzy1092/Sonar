@@ -147,6 +147,7 @@ internal object AccountUserSerializer : KSerializer<AccountUser> {
 enum class DevicePlatform(val raw: String) {
     Ios("ios"),
     Windows("windows"),
+    MacOS("macos"),
     Android("android"),
 
     /** Веб-сессия сайта (`GET /me/devices`, имя вида «Safari · iPhone»). */

@@ -10,26 +10,34 @@
     "common": {
       "ru": {
         "added": [
-          "Сохрани очередь под своим названием. На этом устройстве она откроется на том же треке и месте, на паузе.",
-          "Сравни два плейлиста: видно общие и отличающиеся записи. У своего плейлиста можно сохранить версию и позже ее восстановить.",
-          "Ставь закладки в треке, ищи строчки в тексте песни и повторяй фрагмент, если у текста есть таймкоды и трек поддерживает перемотку.",
-          "Сравни два пресета эквалайзера и сохрани свой промежуточный вариант.",
-          "Выбери день в календаре истории, чтобы увидеть свои прослушивания на этом устройстве."
+          "Сохрани очередь под своим названием и вернись к тому же треку и месту на этом устройстве.",
+          "Папки плейлистов, закладки, поиск по строкам песни и повтор фрагмента с таймкодами.",
+          "Календарь прослушиваний и сравнение периодов.",
+          "Сравнение двух пресетов EQ, сохранение смеси и перенос поддерживаемых настроек с предпросмотром."
         ],
         "changed": [
-          "Перед дорогой можно проверить, какие треки сета есть на устройстве. Проверка не скачивает музыку сама."
+          "Сеты на 20, 45 или 90 минут с закреплением треков и проверкой офлайн.",
+          "Отмена импорта плейлиста после просмотра изменений; недоступные ссылки в меню с тремя точками.",
+          "Быстрый выбор режима или характера автоматического сведения в плеере."
+        ],
+        "removed": [
+          "Ручной выбор кривой энергии сета заменен автоматическим подбором порядка треков."
         ]
       },
       "en": {
         "added": [
-          "Save a queue with a name. Reopen it on this device at the same track and position, paused.",
-          "Compare two playlists to see which tracks they share. Save a version of your own playlist to restore later.",
-          "Bookmark a moment in a track, search the lyrics, and loop a passage when timed lyrics and seeking are available.",
-          "Compare two EQ presets and save a blend of the two.",
-          "Pick a day on the listening calendar to see the plays saved on this device."
+          "Save a queue with a name and reopen it at the same track and position on this device.",
+          "Playlist folders, bookmarks, searching within lyrics, and looping timed passages.",
+          "Listening calendar and period comparisons.",
+          "Compare two EQ presets, save a blend and transfer supported settings with a preview."
         ],
         "changed": [
-          "Before going offline, check which tracks in a set are already on this device. The check does not download anything."
+          "Build 20, 45 or 90-minute sets, pin tracks and check offline readiness.",
+          "Undo imports after review; unavailable playlist links are in the three-dot menu.",
+          "Quickly choose your transition mode or automatic blend style in the player."
+        ],
+        "removed": [
+          "Manual set energy curve selection is replaced by automatic track ordering."
         ]
       }
     },
@@ -39,13 +47,16 @@
           "В Sonar Mix появились список ближайших треков и «Быстрый выбор» по обложкам."
         ],
         "changed": [
-          "Силу подкраски под обложку теперь можно менять внутри выбранной темы."
+          "Силу подкраски под обложку теперь можно менять внутри выбранной темы.",
+          "Меню подбора Sonar Mix и дополнительные настройки темы стали компактнее.",
+          "Выделяй записи очереди, даже уже сыгранные и текущую, чтобы сохранить нужные треки отдельным плейлистом."
         ],
         "fixed": [
           "Повторное нажатие «В мои плейлисты» больше не создает копии подборки. Чтобы убрать ее, нажми «Убрать из моих плейлистов»."
         ],
         "removed": [
-          "Убраны выбор значка приложения, круглые вкладки и «Обложка в обложке». Положение основной обложки по-прежнему можно менять."
+          "Убраны выбор значка приложения, круглые вкладки и «Обложка в обложке». Положение основной обложки по-прежнему можно менять.",
+          "Убран ручной выбор качества звука: Sonar выбирает доступный формат автоматически."
         ]
       },
       "en": {
@@ -53,13 +64,16 @@
           "Sonar Mix now shows upcoming tracks and offers Quick Pick by artwork when there are enough choices."
         ],
         "changed": [
-          "Cover color intensity is now adjusted within the selected theme."
+          "Cover color intensity is now adjusted within the selected theme.",
+          "Sonar Mix preferences and extra theme settings are more compact.",
+          "Select queue entries, including the current and previously played tracks, to save them in a separate playlist."
         ],
         "fixed": [
           "Saving a recommendation again no longer creates a duplicate. Select Remove from my playlists to undo the save."
         ],
         "removed": [
-          "Removed the app icon picker, round tabs and cover-within-cover option. You can still change the main cover position."
+          "Removed the app icon picker, round tabs and cover-within-cover option. You can still change the main cover position.",
+          "Removed the manual audio quality picker; Sonar chooses an available format automatically."
         ]
       }
     },
@@ -70,7 +84,14 @@
         ],
         "changed": [
           "Для автообновления Sonar определяет идентификатор приложения по профилю подписи.",
-          "У сохраненной подборки видно, что она уже в твоих плейлистах. Ее можно убрать, не затрагивая одноименные списки."
+          "У сохраненной подборки видно, что она уже в твоих плейлистах. Ее можно убрать, не затрагивая одноименные списки.",
+          "Свайп мини-плеера показывает соседний трек по ходу движения пальца."
+        ],
+        "fixed": [
+          "Повторное нажатие «В мои плейлисты» для той же подборки не создает лишнюю копию; уже существующие списки не удаляются автоматически."
+        ],
+        "removed": [
+          "Убран ручной выбор качества звука: Sonar выбирает доступный формат автоматически."
         ]
       },
       "en": {
@@ -79,7 +100,14 @@
         ],
         "changed": [
           "For self-updates Sonar determines the app identifier from your signing profile.",
-          "Saved recommendations show their saved state; removing one leaves other playlists with the same name alone."
+          "Saved recommendations show their saved state; removing one leaves other playlists with the same name alone.",
+          "Mini-player swipes follow your finger and show the adjacent track."
+        ],
+        "fixed": [
+          "Saving the same recommendation again does not create another copy; existing playlists are not automatically deleted."
+        ],
+        "removed": [
+          "Removed the manual audio quality picker; Sonar chooses an available format automatically."
         ]
       }
     },
@@ -87,18 +115,28 @@
       "ru": {
         "added": [
           "В поиске можно оставить только скачанные треки или задать длительность найденных записей."
+        ],
+        "changed": [
+          "Настройки теперь организованы по знакомым разделам iPhone; эквалайзер и переходы находятся в разделе «Плеер → Аудио».",
+          "Выбери матовое оформление или стекло с регулируемой прозрачностью, настрой фон, вкладки и мини-плеер.",
+          "Свайп мини-плеера показывает соседний трек по ходу движения пальца."
         ]
       },
       "en": {
         "added": [
           "Filter search results by duration or show only downloaded tracks."
+        ],
+        "changed": [
+          "Settings follow the familiar iPhone sections; the equalizer and transitions are under Player → Audio.",
+          "Choose a matte or adjustable glass look and customize the background, tabs and mini-player.",
+          "Mini-player swipes follow your finger and show the adjacent track."
         ]
       }
     }
   },
   "public_from": {
-    "windows": "windows-v1.1.1+430",
-    "ios": "ios-build-1533",
-    "android": "android-build-1574"
+    "windows": "windows-v1.1.1+424",
+    "ios": "ios-build-1492",
+    "android": "android-build-1492"
   }
 }

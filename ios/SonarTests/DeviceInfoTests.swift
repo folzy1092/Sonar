@@ -59,8 +59,26 @@ final class DeviceInfoTests: XCTestCase {
         XCTAssertEqual(json["app_version"].string, "0.1.0")
         XCTAssertEqual(json["platform"].string, "ios")
         XCTAssertEqual(json["build"].int, 239)
-        let unknown = try JSONDecoder().decode(DevicePlatform.self, from: Data(#""macos""#.utf8))
+        let unknown = try JSONDecoder().decode(DevicePlatform.self, from: Data(#""future-os""#.utf8))
         XCTAssertEqual(unknown, .other)
+    }
+
+    func testPlaybackTargetsIncludeMacAndExcludeCurrentAndInvalidSessions() throws {
+        let json = #"{"id":"m1","name":"Mac mini","platform":"macos","current":false}"#
+        var device = try JSONDecoder().decode(AccountDevice.self, from: Data(json.utf8))
+        XCTAssertEqual(device.platform, .macos)
+        XCTAssertEqual(device.platform.icon, .computer)
+        XCTAssertTrue(device.canReceivePlayback)
+        device.current = true
+        XCTAssertFalse(device.canReceivePlayback)
+        device.current = false
+        device.id = " "
+        XCTAssertFalse(device.canReceivePlayback)
+        device.id = "d1"
+        for platform in DevicePlatform.allCases {
+            device.platform = platform
+            XCTAssertEqual(device.canReceivePlayback, [.ios, .android, .windows, .macos].contains(platform))
+        }
     }
 
     /// Веб-сессия сайта и незнакомая платформа не роняют разбор списка устройств.

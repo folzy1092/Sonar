@@ -215,6 +215,7 @@ enum HomeServerMath {
     static func deviceName(_ d: Elsewhere.Device) -> String {
         switch d.platform {
         case "windows"?: d.name ?? t("ПК")
+        case "macos"?: d.name ?? "Mac"
         case "android"?: "Android"
         case "ios"?: "iPhone"
         default: d.name ?? t("другого устройства")

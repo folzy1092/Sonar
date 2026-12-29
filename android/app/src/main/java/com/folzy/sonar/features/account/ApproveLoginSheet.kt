@@ -236,7 +236,7 @@ private fun RequesterBlock(view: ApproveView, info: AuthLinkInfo, username: Stri
 @DrawableRes
 private fun requesterIcon(requester: AuthLinkInfo.Requester): Int = when {
     requester.kind == AuthLinkInfo.Requester.Kind.Telegram -> R.drawable.ic_telegram_fill
-    requester.platform == DevicePlatform.Windows -> R.drawable.ic_computer_fill
+    requester.platform == DevicePlatform.Windows || requester.platform == DevicePlatform.MacOS -> R.drawable.ic_computer_fill
     requester.platform == DevicePlatform.Browser -> R.drawable.ic_globe_fill
     else -> R.drawable.ic_cellphone_fill
 }

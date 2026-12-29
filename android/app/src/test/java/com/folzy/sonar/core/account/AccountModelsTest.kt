@@ -123,9 +123,9 @@ class AccountModelsTest {
         assertEquals(DevicePlatform.Other, d.platform)
         val list = SonarJson.decodeFromString(
             kotlinx.serialization.builtins.ListSerializer(AccountDevice.serializer()),
-            """[$deviceJson, {"id": "w", "name": "Safari · iPhone", "platform": "browser"}, {"id": "x", "name": "?", "platform": "vr"}]""",
+            """[$deviceJson, {"id":"m1","name":"Mac mini","platform":"macos"}, {"id": "w", "name": "Safari · iPhone", "platform": "browser"}, {"id": "x", "name": "?", "platform": "vr"}]""",
         )
-        assertEquals(listOf(DevicePlatform.Ios, DevicePlatform.Browser, DevicePlatform.Other), list.map { it.platform })
+        assertEquals(listOf(DevicePlatform.Ios, DevicePlatform.MacOS, DevicePlatform.Browser, DevicePlatform.Other), list.map { it.platform })
     }
 
     @Test
@@ -135,7 +135,7 @@ class AccountModelsTest {
             assertEquals("\"${platform.raw}\"", text)
             assertEquals(platform, SonarJson.decodeFromString(DevicePlatform.serializer(), text))
         }
-        assertEquals(setOf("ios", "windows", "android", "browser", "other"), DevicePlatform.entries.map { it.raw }.toSet())
+        assertEquals(setOf("ios", "windows", "macos", "android", "browser", "other"), DevicePlatform.entries.map { it.raw }.toSet())
     }
 
     @Test

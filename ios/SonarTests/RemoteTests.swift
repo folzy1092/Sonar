@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 @testable import Sonar
 
@@ -286,6 +287,77 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(RemotePC.fromService(name: "Sonar", txt: ["id": "pc-1"])?.name, "Sonar")
         XCTAssertNil(RemotePC.fromService(name: "Sonar", txt: [:]))
         XCTAssertNil(RemotePC.fromService(name: "Sonar", txt: ["id": "pc-1", "v": "2"]))
+    }
+
+    func testEndpointKeepsBonjourAndUsesWebSocketForQRCode() throws {
+        let service = RemotePC.Endpoint.service(name: "Тест + Mac", type: "_sonar._tcp", domain: "local.")
+        XCTAssertEqual(RemoteConnection.endpoint(service),
+                       .service(name: "Тест + Mac", type: "_sonar._tcp", domain: "local.", interface: nil))
+        for (host, expected) in [("192.168.1.5", "192.168.1.5"), ("pc.local", "pc.local"),
+                                 ("::1", "[::1]"), ("[::1]", "[::1]")] {
+            let endpoint = try XCTUnwrap(RemoteConnection.endpoint(.host(host, port: 53231)))
+            guard case .url(let url) = endpoint else { return XCTFail("Нет URL WebSocket") }
+            XCTAssertEqual(url.absoluteString, "ws://\(expected):53231/")
+        }
+        for host in ["", "user@host", "host/path", "host?query", "host:12", "[broken]", "not a host"] {
+            XCTAssertNil(RemoteConnection.endpoint(.host(host, port: 53120)), host)
+        }
+        XCTAssertNil(RemoteConnection.endpoint(.host("localhost", port: 0)))
+    }
+
+    @MainActor
+    func testInvalidHostClosesOnceInsteadOfWaiting() {
+        let pc = RemotePC(id: "test", name: "PC", endpoint: .host("host/path", port: 53120))
+        var events: [RemoteConnection.Event] = []
+        let client = RemoteConnection(to: pc) { events.append($0) }
+        client.start()
+        client.start()
+        client.cancel()
+        XCTAssertEqual(events, [.closed("invalid_host")])
+    }
+
+    /// Регрессия QR на числовом IP. Проверяем передачу первого сообщения, а не только открытие TCP.
+    @MainActor
+    func testQRConnectsOverWebSocket() async throws {
+        func waitFor(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !condition(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let listener = try NWListener(using: parameters)
+        var peer: NWConnection?
+        var received: Data?
+        listener.newConnectionHandler = { connection in
+            MainActor.assumeIsolated { peer = connection }
+            connection.start(queue: .main)
+            connection.receiveMessage { data, _, _, _ in
+                MainActor.assumeIsolated { received = data }
+            }
+        }
+        listener.start(queue: .main)
+        defer {
+            peer?.cancel()
+            listener.cancel()
+        }
+        try await waitFor { (listener.port?.rawValue ?? 0) > 0 }
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        XCTAssertNotEqual(port, 0)
+        let url = try XCTUnwrap(URL(string: "sonar://remote/pair?pc=test&host=127.0.0.1&port=\(port)&code=123456"))
+        let link = try XCTUnwrap(RemotePairLink(url))
+        let message = RemoteOutgoing.pair(RemoteDevice(id: "qa", name: "iPhone"), code: link.code).encoded(id: "i1")
+        var ready = false
+        let client = RemoteConnection(to: link.pc) { if $0 == .ready { ready = true } }
+        defer { client.cancel() }
+        client.start()
+        try await waitFor { ready }
+        guard ready else { return XCTFail("Не удалось открыть WebSocket") }
+        client.send(message)
+        try await waitFor { received != nil }
+        XCTAssertEqual(received, Data(message.utf8))
     }
 
     func testPairLink() throws {

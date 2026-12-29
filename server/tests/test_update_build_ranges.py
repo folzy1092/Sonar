@@ -32,14 +32,40 @@ def test_one_step_skip_hole_rollback_and_cross_platform(monkeypatch, platform):
 
 
 @pytest.mark.parametrize("platform,baseline,prev,target", [
-    ("windows", "windows-v1.1.1+430", "windows-v1.2.0+612", "windows-v1.2.0+615"),
-    ("android", "android-build-1574", "android-build-3050", "android-build-3059"),
-    ("ios", "ios-build-1533", "ios-build-3050", "ios-build-3059"),
+    ("windows", "windows-v1.1.1+424", "windows-v1.2.0+612", "windows-v1.2.0+615"),
+    ("android", "android-build-1492", "android-build-3050", "android-build-3059"),
+    ("ios", "ios-build-1492", "ios-build-3050", "ios-build-3059"),
 ])
 def test_public_summary_distinct_from_candidate(platform, baseline, prev, target):
     assert "Сохрани очередь" in notes.build_range(platform, baseline, target, "1.2.0", public=True)["ru"]
     assert notes.build_range(platform, baseline, target, "1.2.0") == {}
     assert "Сохрани очередь" not in notes.build_range(platform, prev, target, "1.2.0", public=True)["ru"]
+    # Последний GitHub-тег 1.1.1 не обязательно опубликован в публичном канале.
+    nonpublic = {"windows": "windows-v1.1.1+430", "ios": "ios-build-1533", "android": "android-build-1574"}[platform]
+    assert notes.build_range(platform, nonpublic, target, "1.2.0", public=True) == {}
+    rendered = notes.build_range(platform, baseline, target, "1.2.0", public=True)
+    for forbidden in ("Сравни два плейлиста", "Compare two playlists", "сохранить версию", "Save a version", "редактор энергии", "manual energy editor"):
+        assert all(forbidden not in copy for copy in rendered.values())
+
+
+@pytest.mark.parametrize("platform,installed,target", [
+    ("windows", "1.1.1+424", "windows-v1.2.0+615"),
+    ("ios", "1492", "ios-build-3059"),
+    ("android", "1492", "android-build-3059"),
+])
+def test_public_111_installed_feed_shows_reviewed_120_summary(client, con, tmp_path, gh, platform, installed, target):
+    gh.by_tag[target] = (win_release(target) if platform == "windows" else
+                         (ios_release if platform == "ios" else android_release)(target, "1.2.0"))
+    pub(con, tmp_path, gh, target)
+    headers = {"X-Sonar-Installed": installed} if platform == "windows" else {}
+    params = {"lang": "ru"} if platform == "windows" else {"installed": installed, "lang": "ru"}
+    response = client.get(f"/api/updates/{platform}/release.json", headers=headers, params=params)
+    assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
+    body = response.json()
+    assert body["notes_scope"] == "installed_range"
+    assert body["notes"] == notes.curated_notes(platform, "1.2.0", target)["ru"]
+    assert "Сохрани очередь" in body["notes"] and "Сравни два плейлиста" not in body["notes"]
+    assert "removed" in body["sections"]
 
 
 @pytest.mark.parametrize("platform", ["windows", "ios", "android"])
