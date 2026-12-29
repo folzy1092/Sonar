@@ -631,6 +631,7 @@ struct ArtistTracksScreen: View {
                                 engine.play(list, at: index, context: name, tapped: true)
                             }
                             .coverPrefetch(list, from: index)
+                            .modifier(LibraryRowAnchor(id: track.ref))
                         }
                     }
                     .scrollTargetLayout()
@@ -704,6 +705,7 @@ struct AlbumScreen: View {
                                             album: .album(page.album.ref, count: page.tracks.count))
                             }
                             .coverPrefetch(page.tracks, from: index)
+                            .modifier(LibraryRowAnchor(id: index))
                         }
                     }
                     .scrollTargetLayout()

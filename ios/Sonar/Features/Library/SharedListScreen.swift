@@ -86,6 +86,7 @@ struct SharedListScreen: View {
                                 engine.play(list, at: index, context: snap.name, tapped: true)
                             }
                             .coverPrefetch(list, from: index)
+                            .modifier(LibraryRowAnchor(id: index))
                         }
                     }
                     .scrollTargetLayout()

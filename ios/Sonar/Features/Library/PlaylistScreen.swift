@@ -867,6 +867,7 @@ struct PlaylistScreen: View {
                                     playlist: current.provenance(limited: SonarDeep.myQuotasOn))
                     }
                     .coverPrefetch(list, from: index)
+                    .modifier(LibraryRowAnchor(id: spot.anchor))
                 }
             }
             .scrollTargetLayout()

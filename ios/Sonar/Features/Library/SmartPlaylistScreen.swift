@@ -246,6 +246,7 @@ struct SmartPlaylistScreen: View {
                         engine.play(list, at: index, context: title, tapped: true)
                     }
                     .coverPrefetch(list, from: index)
+                    .modifier(LibraryRowAnchor(id: track.ref))
                 }
             }
             .scrollTargetLayout()

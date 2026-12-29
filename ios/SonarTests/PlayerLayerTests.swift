@@ -197,6 +197,7 @@ private struct Tracks: View {
                         .frame(maxWidth: .infinity, minHeight: density.minHeight)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { log.rows[spot] = $0 }
                         .onDisappear { log.rows.removeValue(forKey: spot) }
+                        .modifier(LibraryRowAnchor(id: spot))
                 }
             }
             .scrollTargetLayout()
@@ -206,11 +207,17 @@ private struct Tracks: View {
 
 private struct Screen: View {
     let log: Observations
+    let toolbar: Bool
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView { Tracks(log: log) }
+            let list = ScrollView { Tracks(log: log) }
                 .modifier(LibraryList<Spot>())
                 .onAppear { log.scroll = proxy }
+            if toolbar {
+                list.playlistToolbar { Color.clear.frame(height: 48) }
+            } else {
+                list
+            }
         }
     }
 }
@@ -218,11 +225,22 @@ private struct Screen: View {
 extension PlayerLayerTests {
     @MainActor
     func testLibraryDensityPreservesScrolledOccurrence() async throws {
+        try await checkScrolledOccurrence(toolbar: false)
+    }
+
+    @MainActor
+    func testLibraryDensityBelowPlaylistToolbar() async throws {
+        // Панель высотой 48 и штатные поля 8 + 4.
+        try await checkScrolledOccurrence(toolbar: true)
+    }
+
+    @MainActor
+    private func checkScrolledOccurrence(toolbar: Bool) async throws {
         let log = Observations()
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let host = UIHostingController(rootView: Screen(log: log).defaultAppStorage(defaults))
+        let host = UIHostingController(rootView: Screen(log: log, toolbar: toolbar).defaultAppStorage(defaults))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 320)

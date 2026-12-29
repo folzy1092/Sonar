@@ -33,15 +33,53 @@ extension EnvironmentValues {
     @Entry var libraryDensity = LibraryDensity.regular
 }
 
+#if os(iOS)
+/// Список видимых целей SwiftUI может отставать от фактической прокрутки на кадр.
+/// Храним точное вхождение только на верхней границе, без обновления на каждый пиксель.
+@MainActor @Observable
+private final class LibraryAlignment<ID: Hashable & Sendable> {
+    var top: ID?
+    var requested: ID?
+}
+#endif
+
+struct LibraryRowAnchor<ID: Hashable & Sendable>: ViewModifier {
+    let id: ID
+    #if os(iOS)
+    @Environment(LibraryAlignment<ID>.self) private var alignment: LibraryAlignment<ID>?
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .onGeometryChange(for: CGFloat?.self) { proxy in
+                abs(proxy.frame(in: .scrollView).minY) < 1 ? proxy.size.height : nil
+            } action: { height in
+                if height != nil {
+                    alignment?.top = id
+                    alignment?.requested = nil
+                } else if alignment?.top == id {
+                    alignment?.top = nil
+                }
+            }
+            .onDisappear {
+                if alignment?.top == id { alignment?.top = nil }
+            }
+        #else
+        content
+        #endif
+    }
+}
+
 /// Якорь живёт у прокрутки, не у всего экрана. На плейлисте это PlaylistSpot,
 /// а не ref, поэтому вторая копия песни не переезжает к первой.
 struct LibraryList<ID: Hashable & Sendable>: ViewModifier {
     @State private var firstVisible: ID?
     #if os(iOS)
+    @State private var alignment = LibraryAlignment<ID>()
     @State private var position = ScrollPosition(idType: ID.self)
     @State private var belowStart = false
     @State private var pending: ID?
-    @State private var restoring: ID?
     @State private var displayed: LibraryDensity?
     #endif
     @AppStorage(LookKey.libraryDensity) private var density = LibraryDensity.regular
@@ -53,34 +91,31 @@ struct LibraryList<ID: Hashable & Sendable>: ViewModifier {
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, scrolled in
                 belowStart = scrolled
             }
-            // При росте высоты временно виден нижний край предыдущего трека.
-            // Он не должен перехватить якорь, если пользователь сразу меняет плотность снова.
+            // Между строками сохраняем прежнее правило видимости наполовину.
             .onScrollTargetVisibilityChange(idType: ID.self, threshold: 0.5) { ids in
                 firstVisible = ids.first
-                // Как только цель стала верхней строкой, привязка отработала.
-                // Следующая прокрутка через ScrollViewReader может быть всего на одну строку.
-                if let row = restoring, ids.first == row || !ids.contains(row) {
-                    restoring = nil
-                }
             }
             .onScrollPhaseChange { _, phase in
                 if phase == .tracking || phase == .interacting {
                     pending = nil
-                    restoring = nil
+                    alignment.requested = nil
                 }
             }
             .onChange(of: density, initial: true) {
-                pending = belowStart ? (restoring ?? firstVisible) : nil
+                pending = belowStart ? (alignment.top ?? alignment.requested ?? firstVisible) : nil
                 displayed = density
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                 // Дожидаемся новой геометрии. До пересчёта высоты SwiftUI привязывает старую строку.
                 if let row = pending {
                     pending = nil
-                    restoring = row
+                    // Между уходом старой строки и первым кадром новой SwiftUI
+                    // ещё может сообщать индекс из предыдущей раскладки.
+                    alignment.requested = row
                     position.scrollTo(id: row, anchor: .top)
                 }
             }
+            .environment(alignment)
             .environment(\.libraryDensity, displayed ?? density)
         #else
         // На macOS привязку при изменении высоты выполняет сама прокрутка.
