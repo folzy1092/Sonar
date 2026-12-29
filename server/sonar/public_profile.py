@@ -6,7 +6,7 @@
 только то, что устройства уже прислали синком, `POST /plays` и `PUT /player/state`.
 
 Аватар, баннер, фон и стиль ника — `profile_look` (настройки `profile.*`, их синкают ПК и iPhone): сайту отдаём
-адреса картинок `/api/public/users/<ник>/<вид>?v=<отпечаток>` и `look` — шапку профиля как у хозяина.
+непрозрачный адрес аватара и адреса баннера/фона `/api/public/users/<ник>/<вид>?v=<отпечаток>` и `look` — шапку профиля как у хозяина.
 """
 from __future__ import annotations
 
@@ -96,8 +96,8 @@ def avatar(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | No
     return profile_look.image(con, user_id, "avatar")
 
 
-def avatar_url(username: str | None, found: tuple[bytes, str, str] | None) -> str | None:
-    return profile_look.image_url(username, "avatar", found)
+def avatar_url(con: sqlite3.Connection, user_id: str, found: tuple[bytes, str, str] | None) -> str | None:
+    return profile_look.avatar_url(con, user_id, found)
 
 
 def player(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None, dict | None]:
@@ -502,7 +502,7 @@ def _project(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: st
     playing, last = player(con, uid, now) if "now_playing" not in private else (None, None)
     return {
         "username": user["username"], "display_name": user["display_name"], "number": user["number"],
-        "avatar_url": avatar_url(user["username"], avatar(con, uid)), "created_at": user["created_at"],
+        "avatar_url": avatar_url(con, uid, avatar(con, uid)), "created_at": user["created_at"],
         "now": now, "now_playing": playing, "last_played": last,
         "stats": stat, "top_artists": top,
         # ритм и топ недели — только при открытой статистике (COMMUNITY Э5)

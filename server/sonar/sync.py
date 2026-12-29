@@ -122,11 +122,22 @@ def current_rev(con: sqlite3.Connection) -> int:
 
 def put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value, client_ts: int) -> int:
     """Записать строку с новым rev (без проверки op_id) — для серверных записей."""
+    if kind == "setting" and key == "profile.avatar":
+        # Внешние вызовы put не всегда уже в транзакции. Аватар и его адрес — единая запись.
+        with tx(con):
+            return _put(con, user_id, kind, key, value, client_ts)
+    return _put(con, user_id, kind, key, value, client_ts)
+
+
+def _put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value, client_ts: int) -> int:
     rev = next_rev(con)
+    raw = None if value is None else json.dumps(value, ensure_ascii=False)
     con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?,?,?,?,?,?)"
                 " ON CONFLICT(user_id, type, key) DO UPDATE SET value_json = excluded.value_json, rev = excluded.rev,"
-                " client_ts = excluded.client_ts",
-                (user_id, kind, key, None if value is None else json.dumps(value, ensure_ascii=False), rev, client_ts))
+                " client_ts = excluded.client_ts", (user_id, kind, key, raw, rev, client_ts))
+    if kind == "setting" and key == "profile.avatar":
+        from .profile_look import update_avatar_link
+        update_avatar_link(con, user_id, rev, raw)
     return rev
 
 
@@ -193,8 +204,12 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
                 if row is not None and ((o.type == "setting" and client_ts < row["client_ts"] <= now)
                                         or (o.type == "playlist_item" and o.move_only and row["value_json"] is None)):
                     # проигравший мог уже забрать победителя раньше — поднимаем rev, чтобы пришёл заново
+                    rev = next_rev(con)
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = ? AND key = ?",
-                                (next_rev(con), user_id, o.type, o.key))
+                                (rev, user_id, o.type, o.key))
+                    if o.type == "setting" and o.key == "profile.avatar":
+                        from .profile_look import update_avatar_link
+                        update_avatar_link(con, user_id, rev, row["value_json"])
                 elif o.key in blocked_keys and _is_like_delete(o, row):
                     # массовое удаление: лайк остаётся, rev растёт — клиент получит его обратно следующим pull
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = 'like' AND key = ?",

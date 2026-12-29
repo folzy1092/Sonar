@@ -20,7 +20,7 @@ const BOT_LINK_RE = /^https:\/\/t\.me\/SonarMusicApp(?=$|[/?#])/
 // ---- cookie `sonar_who` ----
 
 /** Ник из строки `document.cookie`. Нет cookie, битое кодирование или не ник — `null` (значению не доверяем:
- *  оно идёт в адрес картинки и в подпись). */
+ *  оно идёт только в подпись). */
 export function readWho(cookieHeader: string): string | null {
   for (const part of cookieHeader.split(';')) {
     const eq = part.indexOf('=')
@@ -37,8 +37,8 @@ export function readWho(cookieHeader: string): string | null {
 }
 
 /** Адрес аватара — свой `/api`, CSP пускает его как `'self'`. */
-export function avatarSrc(nick: string): string {
-  return `/api/public/users/${encodeURIComponent(nick)}/avatar`
+export function avatarSrc(): string {
+  return '/api/web/avatar'
 }
 
 /** Буква в кружке, когда картинки нет: первая буква ника. */

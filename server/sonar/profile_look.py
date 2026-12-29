@@ -1,7 +1,8 @@
 """Вид профиля глазами других (SETTINGS_NEXT «Профиль», API.md §1 `look`): картинки профиля и стиль ника.
 
 Всё это — настройки `profile.*`, которые синкают ПК и iPhone. Картинки (аватар 256×256, баннер 900×300, фон
-960×540) — data URL; наружу отдаём адрес `/api/public/users/<ник>/<вид>?v=<отпечаток>`, саму картинку — `image()`.
+960×540) — data URL. Аватар получает случайный адрес `/api/public/avatars/<token>`; баннер/фон сохраняют адрес
+по нику. Саму картинку отдаёт `image()`.
 Стиль ника, цвет, раскладка и ссылки проверяются по тем же спискам, что `windows/src/lib/profile-look.ts`
 (**списки менять в обоих местах**): чужое значение — как будто настройки нет.
 """
@@ -12,6 +13,7 @@ import binascii
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 from urllib.parse import urlsplit
 
@@ -90,29 +92,33 @@ def avatar_urls(con: sqlite3.Connection, names: dict[str, str]) -> dict[str, str
         part = ids[start:start + 250]
         marks = ",".join("?" * len(part))
         missing = []
-        for uid, rev, length, tail in con.execute(
-            f"SELECT user_id, rev, length(value_json), substr(value_json, -64) FROM sync_rows"
-            f" WHERE type = 'setting' AND key = ? AND user_id IN ({marks}) AND value_json IS NOT NULL",
+        for uid, rev, length, tail, token, link_rev, link_mark in con.execute(
+            f"SELECT s.user_id, s.rev, length(s.value_json), substr(s.value_json, -64), a.token, a.rev, a.mark"
+            f" FROM sync_rows s LEFT JOIN public_avatar_links a ON a.user_id = s.user_id"
+            f" WHERE s.type = 'setting' AND s.key = ? AND s.user_id IN ({marks}) AND s.value_json IS NOT NULL",
             (key, *part),
         ):
+            link = {"token": token, "rev": link_rev, "mark": link_mark} if token else None
             mark = (uid, "avatar", rev, length, tail)
             cached = _cache.get(mark, ...)
             if cached is not ...:
-                out[uid] = image_url(names[uid], "avatar", cached)
+                out[uid] = _avatar_link(con, uid, cached, rev, link)
             else:
                 missing.append(uid)
         if not missing:
             continue
         marks = ",".join("?" * len(missing))
         # Читаем по одной картинке. Метку берём из той же версии строки, что и сами данные.
-        for uid, rev, raw in con.execute(
-            f"SELECT user_id, rev, value_json FROM sync_rows"
-            f" WHERE type = 'setting' AND key = ? AND user_id IN ({marks}) AND value_json IS NOT NULL",
+        for uid, rev, raw, token, link_rev, link_mark in con.execute(
+            f"SELECT s.user_id, s.rev, s.value_json, a.token, a.rev, a.mark"
+            f" FROM sync_rows s LEFT JOIN public_avatar_links a ON a.user_id = s.user_id"
+            f" WHERE s.type = 'setting' AND s.key = ? AND s.user_id IN ({marks}) AND s.value_json IS NOT NULL",
             (key, *missing),
         ):
             found = _parse(raw, IMAGE_MAX["avatar"])
             _remember((uid, "avatar", rev, len(raw), raw[-64:]), found)
-            out[uid] = image_url(names[uid], "avatar", found)
+            link = {"token": token, "rev": link_rev, "mark": link_mark} if token else None
+            out[uid] = _avatar_link(con, uid, found, rev, link)
     return out
 
 
@@ -133,8 +139,96 @@ def _parse(raw: str, limit: int) -> tuple[bytes, str, str] | None:
     return data, f"image/{m.group(1)}", hashlib.sha256(data).hexdigest()[:12]
 
 
+def update_avatar_link(con: sqlite3.Connection, user_id: str, rev: int, raw: str | None) -> None:
+    """Выпускаем токен вместе с редкой записью `profile.avatar`, не на горячем чтении списков."""
+    found = _parse(raw, IMAGE_MAX["avatar"]) if raw is not None else None
+    if found is None:
+        con.execute("DELETE FROM public_avatar_links WHERE user_id = ?", (user_id,))
+        return
+    con.execute("INSERT INTO public_avatar_links (user_id, token, rev, mark) VALUES (?,?,?,?)"
+                " ON CONFLICT(user_id) DO UPDATE SET token = excluded.token, rev = excluded.rev, mark = excluded.mark"
+                " WHERE public_avatar_links.rev != excluded.rev OR public_avatar_links.mark != excluded.mark",
+                (user_id, secrets.token_urlsafe(24), rev, found[2]))
+
+
+def backfill_avatar_links(con: sqlite3.Connection) -> None:
+    """Существующие БД мигрируют без нового ENV; читаем только ещё не обработанные ревизии."""
+    pending = con.execute("SELECT s.user_id, s.rev FROM sync_rows s LEFT JOIN public_avatar_links a"
+                          " ON a.user_id = s.user_id WHERE s.type = 'setting' AND s.key = ?"
+                          " AND s.value_json IS NOT NULL AND (a.rev IS NULL OR a.rev != s.rev)",
+                          (IMAGE_KEYS["avatar"],)).fetchall()
+    # Не держим все base64-картинки в памяти и не меняем таблицу под открытым курсором JOIN.
+    for row in pending:
+        raw = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = ?",
+                          (row["user_id"], IMAGE_KEYS["avatar"])).fetchone()
+        if raw is not None:
+            update_avatar_link(con, row["user_id"], row["rev"], raw["value_json"])
+
+
+
+def avatar_url(con: sqlite3.Connection, user_id: str, found: tuple[bytes, str, str] | None,
+               *, rev: int | None = None) -> str | None:
+    """Стабильный случайный 192-битный токен на ревизию, а не хэш ника/ID/байтов картинки.
+
+    URL создаётся только для существующего аватара. Повторные запросы ничего не пишут;
+    смена содержимого или ревизии обновляет токен. Ревизия блокирует старую ссылку
+    даже до первого обращения к новому аватару.
+    """
+    if found is None:
+        return None
+    state = con.execute("SELECT s.rev AS current_rev, length(s.value_json) AS n, substr(s.value_json, -64) AS tail,"
+                        " a.token, a.rev, a.mark FROM sync_rows s"
+                        " LEFT JOIN public_avatar_links a ON a.user_id = s.user_id"
+                        " WHERE s.user_id = ? AND s.type = 'setting' AND s.key = ? AND s.value_json IS NOT NULL",
+                        (user_id, IMAGE_KEYS["avatar"])).fetchone()
+    if state is None:
+        return None
+    if rev is None:
+        rev = state["current_rev"]
+        # `found` получен перед этим SELECT. Не связываем байты прежней ревизии с токеном новой.
+        # При обычном чтении запись этого rev уже в кэше, повторный запрос не нужен.
+        current = _cache.get((user_id, "avatar", rev, state["n"], state["tail"]), ...)
+        found = image(con, user_id, "avatar") if current is ... else current
+    row = state if state["token"] is not None else None
+    return _avatar_link(con, user_id, found, rev, row)
+
+
+
+def _avatar_link(con: sqlite3.Connection, user_id: str, found: tuple[bytes, str, str] | None,
+                 rev: int, row: sqlite3.Row | dict | None) -> str | None:
+    if found is None:
+        return None
+    if row is None or (row["rev"], row["mark"]) != (rev, found[2]):
+        # GET не пишет повторно при попадании в кэш. При параллельной смене ревизии старый запрос
+        # не может перезаписать ссылку новой версии: перед UPSERT проверяем саму строку синка.
+        con.execute("INSERT INTO public_avatar_links (user_id, token, rev, mark) SELECT ?,?,?,?"
+                    " WHERE EXISTS(SELECT 1 FROM sync_rows WHERE user_id = ? AND type = 'setting'"
+                    " AND key = ? AND rev = ? AND value_json IS NOT NULL)"
+                    " ON CONFLICT(user_id) DO UPDATE SET token = excluded.token, rev = excluded.rev, mark = excluded.mark"
+                    " WHERE public_avatar_links.rev != excluded.rev OR public_avatar_links.mark != excluded.mark",
+                    (user_id, secrets.token_urlsafe(24), rev, found[2], user_id, IMAGE_KEYS["avatar"], rev))
+        row = con.execute("SELECT token, rev, mark FROM public_avatar_links WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None or (row["rev"], row["mark"]) != (rev, found[2]):
+        return None
+    return f"{SITE}/api/public/avatars/{row['token']}"
+
+
+def avatar_by_token(con: sqlite3.Connection, token: str) -> tuple[bytes, str, str] | None:
+    """Нет списка, поиска или обратного отображения токена в идентификатор пользователя."""
+    if re.fullmatch(r"[A-Za-z0-9_-]{32}", token) is None:
+        return None
+    row = con.execute("SELECT a.user_id, a.mark FROM public_avatar_links a JOIN users u ON u.id = a.user_id"
+                      " JOIN sync_rows s ON s.user_id = u.id AND s.type = 'setting' AND s.key = ?"
+                      " WHERE a.token = ? AND u.banned = 0 AND s.rev = a.rev AND s.value_json IS NOT NULL",
+                      (IMAGE_KEYS["avatar"], token)).fetchone()
+    if row is None:
+        return None
+    found = image(con, row["user_id"], "avatar")
+    return found if found is not None and found[2] == row["mark"] else None
+
+
 def image_url(username: str | None, kind: str, found: tuple[bytes, str, str] | None) -> str | None:
-    return f"{SITE}/api/public/users/{username}/{kind}?v={found[2]}" if found and username else None
+    return f"{SITE}/api/public/users/{username}/{kind}?v={found[2]}" if kind in ("banner", "background") and found and username else None
 
 
 def read_settings(con: sqlite3.Connection, user_ids: list[str], keys: tuple[str, ...]) -> dict[str, dict]:

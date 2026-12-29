@@ -59,6 +59,7 @@ describe('вкладки', () => {
 describe('картинки профиля', () => {
   it('свой адрес превращается в путь', () => {
     expect(localImage('https://try-sonar.ru/api/public/users/folzy/avatar?v=ab12')).toBe('/api/public/users/folzy/avatar?v=ab12')
+    expect(localImage('https://try-sonar.ru/api/public/avatars/abcDEF0123456789abcDEF0123456789')).toBe('/api/public/avatars/abcDEF0123456789abcDEF0123456789')
     expect(localImage('https://www.try-sonar.ru/api/public/users/folzy/banner')).toBe('/api/public/users/folzy/banner')
     expect(localImage('/api/public/users/folzy/avatar')).toBe('/api/public/users/folzy/avatar')
   })

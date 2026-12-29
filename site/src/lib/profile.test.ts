@@ -59,7 +59,7 @@ describe('readProfile', () => {
       200,
       {
         username: 'nika',
-        avatar_url: 'https://try-sonar.ru/api/public/users/nika/avatar?v=ab12',
+        avatar_url: 'https://try-sonar.ru/api/public/avatars/abcDEF0123456789abcDEF0123456789',
         now: 1_000_500,
         now_playing: { ref: 'sc:2', title: 'новый', artist: 'одиссея', cover_url: null, duration_ms: 93000, position_ms: 1000, updated_at: 1_000_000 },
         stats: { plays: 5, total_ms: 300_000, tracks: 3, artists: 2, streak_days: 3 },
@@ -77,7 +77,7 @@ describe('readProfile', () => {
     expect(p.nowPlaying).toEqual({
       ref: 'sc:2', title: 'новый', artist: 'одиссея', coverUrl: null, durationMs: 93000, positionMs: 1000, updatedAt: 1_000_000,
     })
-    expect(p.avatarUrl).toBe('https://try-sonar.ru/api/public/users/nika/avatar?v=ab12')
+    expect(p.avatarUrl).toBe('https://try-sonar.ru/api/public/avatars/abcDEF0123456789abcDEF0123456789')
     expect(p.now).toBe(1_000_500)
     expect(p.stats?.streakDays).toBe(3)
     expect(p.topArtists).toEqual([{ name: 'одиссея', plays: 3, coverUrl: 'https://c/0', ref: null }])

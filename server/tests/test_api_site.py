@@ -3,6 +3,7 @@ import base64
 import io
 import itertools
 import json
+import re
 import time
 
 import pytest
@@ -213,7 +214,7 @@ def test_status_exposes_only_aggregate_user_data(client, con):
 
 def test_home_counter_is_a_single_number(client, con):
     put_row(con, user_id(con, "listener"), "setting", "profile.avatar", data_url("png", PNG))
-    response = client.get("/api/status/users")
+    response = client.get("/api/status/users?avatars=1&limit=1000")
     assert response.status_code == 200
     assert response.json() == {"users": client.get("/api/status").json()["users"]}
     assert type(response.json()["users"]) is int and response.json()["users"] > 0
@@ -222,22 +223,164 @@ def test_home_counter_is_a_single_number(client, con):
     assert client.get("/api/status/users").json() == response.json()
 
 
+def test_no_anonymous_directory_or_avatar_list(client, con):
+    put_row(con, user_id(con, "anonymous-listener"), "setting", "profile.avatar", data_url("png", PNG))
+    for path in ("/api/public/users", "/api/public/users/", "/api/public/avatars", "/api/public/avatars/"):
+        response = client.get(path)
+        assert response.status_code == 404
+        assert "anonymous-listener" not in response.text
+    for path in ("/api/users/search?q=anonymous", "/api/friends", "/api/community/listeners"):
+        response = client.get(path)
+        assert response.status_code == 401
+        assert "anonymous-listener" not in response.text
+
+
 def test_public_avatar_from_profile_setting(client, con):
     uid = user_id(con, "pic")
     assert client.get("/api/public/users/pic").json()["avatar_url"] is None
     assert client.get("/api/public/users/pic/avatar").status_code == 404
     put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
     url = client.get("/api/public/users/pic").json()["avatar_url"]
-    assert url.startswith("https://try-sonar.ru/api/public/users/pic/avatar?v=")
+    assert re.fullmatch(r"https://try-sonar\.ru/api/public/avatars/[A-Za-z0-9_-]{32}", url)
     r = client.get(url.removeprefix("https://try-sonar.ru"))
     assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
-    assert "immutable" in r.headers["cache-control"] and r.headers["x-content-type-options"] == "nosniff"
-    # без отпечатка (или со старым) — короткий кэш: сменил аватар — старый адрес не залипает на год
-    assert "immutable" not in client.get("/api/public/users/pic/avatar?v=old").headers["cache-control"]
+    assert r.headers["cache-control"] == "public, max-age=300" and r.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/public/users/pic").json()["avatar_url"] == url
+    # Старый URL не раздаёт картинку без перенаправления, и перенаправление не кэшируется.
+    legacy = client.get("/api/public/users/pic/avatar?v=old", follow_redirects=False)
+    assert legacy.status_code == 307 and legacy.headers["cache-control"] == "no-store"
+    assert legacy.headers["location"] == url.removeprefix("https://try-sonar.ru")
     webp = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 16
     put_row(con, uid, "setting", "profile.avatar", data_url("webp", webp))
+    con.execute("UPDATE sync_rows SET rev=2 WHERE user_id=? AND type='setting' AND key='profile.avatar'", (uid,))
+    assert client.get(url.removeprefix("https://try-sonar.ru")).status_code == 404
     new = client.get("/api/public/users/pic").json()["avatar_url"]
     assert new != url and client.get("/api/public/users/@pic/avatar").headers["content-type"] == "image/webp"
+    # A → B → A: вновь загруженная A не оживляет старую ссылку.
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    con.execute("UPDATE sync_rows SET rev=3 WHERE user_id=? AND type='setting' AND key='profile.avatar'", (uid,))
+    assert client.get(url.removeprefix("https://try-sonar.ru")).status_code == 404
+    assert client.get("/api/public/users/pic").json()["avatar_url"] not in (url, new)
+
+
+def test_opaque_avatar_token_distinct_and_revocable(client, con):
+    from sonar import friends, profile_look
+    a, b = user_id(con, "alice"), user_id(con, "bob")
+    for uid in (a, b):
+        put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    urls = profile_look.avatar_urls(con, {a: "alice", b: "bob"})
+    assert urls[a] != urls[b]  # совпадающее изображение не раскрывает общее значение / владельца
+    for uid, nick in ((a, "alice"), (b, "bob")):
+        row = con.execute("SELECT id, username, display_name FROM users WHERE id=?", (uid,)).fetchone()
+        assert friends.member(con, row)["avatar_url"] == urls[uid]
+        assert client.get(f"/api/public/users/{nick}").json()["avatar_url"] == urls[uid]
+        assert client.get(urls[uid].removeprefix("https://try-sonar.ru")).content == PNG
+    assert client.get("/api/public/avatars/" + "0" * 32).status_code == 404
+    con.execute("UPDATE users SET banned=1 WHERE id=?", (a,))
+    assert client.get(urls[a].removeprefix("https://try-sonar.ru")).status_code == 404
+    put_row(con, b, "setting", "profile.avatar", None)
+    assert client.get(urls[b].removeprefix("https://try-sonar.ru")).status_code == 404
+    assert client.get("/api/public/users/bob").json()["avatar_url"] is None
+    con.execute("DELETE FROM users WHERE id=?", (b,))
+    assert con.execute("SELECT 1 FROM public_avatar_links WHERE user_id=?", (b,)).fetchone() is None
+
+
+def test_opaque_avatar_stale_read_and_warm_bulk_lookup(con):
+    from sonar import profile_look
+    members = {user_id(con, nick): nick for nick in ("pic-a", "pic-b", "pic-c", "pic-d")}
+    for uid in members:
+        put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    urls = profile_look.avatar_urls(con, members)
+    queries = []
+    con.set_trace_callback(queries.append)
+    try:
+        assert profile_look.avatar_urls(con, members) == urls
+    finally:
+        con.set_trace_callback(None)
+    # Метаданные токенов в том же SELECT, что и метаданные sync_rows; нет отдельного запроса на каждого.
+    assert sum(q.lstrip().upper().startswith("SELECT") for q in queries) == 1
+    assert sum("public_avatar_links" in q for q in queries) == 1
+    assert not any(q.lstrip().upper().startswith("INSERT") for q in queries)
+    uid = next(iter(members))
+    old = profile_look.image(con, uid, "avatar")
+    con.execute("UPDATE sync_rows SET rev=2 WHERE user_id=? AND type='setting' AND key='profile.avatar'", (uid,))
+    new = profile_look.avatar_url(con, uid, profile_look.image(con, uid, "avatar"))
+    assert new != urls[uid]
+    # Запоздавший запрос с ревизией 1 не перезаписывает уже подготовленный адрес ревизии 2.
+    assert profile_look.avatar_url(con, uid, old, rev=1) is None
+    assert profile_look.avatar_url(con, uid, profile_look.image(con, uid, "avatar")) == new
+    assert profile_look.avatar_by_token(con, urls[uid].rsplit("/", 1)[-1]) is None
+
+
+def test_single_avatar_read_with_old_decoded_bytes_does_not_replace_current_link(con):
+    from sonar import profile_look, sync
+    uid = user_id(con, "racing-pic")
+    sync.put(con, uid, "setting", "profile.avatar", data_url("png", PNG), 1)
+    old = profile_look.image(con, uid, "avatar")
+    old_url = profile_look.avatar_url(con, uid, old)
+    changed = PNG + b"new"
+    sync.put(con, uid, "setting", "profile.avatar", data_url("png", changed), 2)
+    row = con.execute("SELECT token FROM public_avatar_links WHERE user_id=?", (uid,)).fetchone()
+    new_url = f"https://try-sonar.ru/api/public/avatars/{row['token']}"
+    assert new_url != old_url and profile_look.avatar_url(con, uid, old) == new_url
+    assert profile_look.avatar_by_token(con, row["token"])[0] == changed
+    assert profile_look.avatar_by_token(con, old_url.rsplit("/", 1)[-1]) is None
+
+
+def test_avatar_sync_write_updates_token_before_reads(con):
+    from sonar import profile_look, sync
+    uid = user_id(con, "sync-pic")
+    now = now_ms()
+    sync.put(con, uid, "setting", "profile.avatar", data_url("png", PNG), now - 1)
+    row = con.execute("SELECT token, rev FROM public_avatar_links WHERE user_id=?", (uid,)).fetchone()
+    assert row is not None and profile_look.avatar_by_token(con, row["token"])[0] == PNG
+    # Проигравшая запись поднимает rev победителя: старая ссылка не оживает, новый адрес готов до первого GET.
+    sync.push(con, uid, [sync.Op("stale-avatar", "setting", "profile.avatar", None, now - 1000)])
+    latest = con.execute("SELECT token, rev FROM public_avatar_links WHERE user_id=?", (uid,)).fetchone()
+    assert latest["rev"] > row["rev"] and latest["token"] != row["token"]
+    assert profile_look.avatar_by_token(con, row["token"]) is None
+    assert profile_look.avatar_by_token(con, latest["token"])[0] == PNG
+    sync.put(con, uid, "setting", "profile.avatar", None, now)
+    assert con.execute("SELECT token FROM public_avatar_links WHERE user_id=?", (uid,)).fetchone() is None
+    assert profile_look.avatar_by_token(con, latest["token"]) is None
+
+
+def test_old_database_migrates_avatar_link_table(tmp_path):
+    from sonar import profile_look
+    from sonar.db import connect
+    db = tmp_path / "legacy-avatar.sqlite3"
+    con = connect(db)
+    uid = user_id(con, "legacy-pic")
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    # Состояние старой версии: таблица ссылок ещё не существует, картинка уже сохранена в sync_rows.
+    con.execute("DROP TABLE public_avatar_links")
+    con.close()
+    con = connect(db)
+    try:
+        found = profile_look.image(con, uid, "avatar")
+        assert found[0] == PNG
+        url = profile_look.avatar_url(con, uid, found)
+        assert profile_look.avatar_by_token(con, url.rsplit("/", 1)[-1])[0] == PNG
+        assert con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()[0] == "legacy-pic"
+    finally:
+        con.close()
+
+
+def test_opaque_avatar_token_persists_after_reopen(tmp_path):
+    from sonar import profile_look
+    from sonar.db import connect
+    db = tmp_path / "avatar.sqlite3"
+    con = connect(db)
+    uid = user_id(con, "publicpic")
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    url = profile_look.avatar_url(con, uid, profile_look.image(con, uid, "avatar"))
+    con.close()
+    con = connect(db)
+    try:
+        assert profile_look.avatar_url(con, uid, profile_look.image(con, uid, "avatar")) == url
+        assert profile_look.avatar_by_token(con, url.rsplit("/", 1)[-1])[0] == PNG
+    finally:
+        con.close()
 
 
 @pytest.mark.parametrize("value", [

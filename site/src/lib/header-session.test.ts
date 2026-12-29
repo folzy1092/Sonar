@@ -45,7 +45,7 @@ describe('cookie sonar_who', () => {
   })
 
   it('аватар — свой /api, буква — первая заглавная, подпись из шаблона', () => {
-    expect(avatarSrc('mira')).toBe('/api/public/users/mira/avatar')
+    expect(avatarSrc()).toBe('/api/web/avatar')
     expect(nickLetter('mira')).toBe('M')
     expect(nickLetter('_x')).toBe('_')
     expect(nickLetter('')).toBe('')

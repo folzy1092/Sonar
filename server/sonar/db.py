@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS users (
   referred_by   TEXT REFERENCES users(id),
   created_at    INTEGER NOT NULL
 );
+-- Opaque адрес публичного аватара: отдельный случайный токен на текущую версию картинки.
+-- Нет нового ENV и нет связи с открытым ником в URL; старый адрес не возвращает новую картинку.
+CREATE TABLE IF NOT EXISTS public_avatar_links (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token   TEXT UNIQUE NOT NULL,
+  rev     INTEGER NOT NULL,
+  mark    TEXT NOT NULL
+);
 -- Free opt-in draws. No balance, subscription or checkout triggers.
 CREATE TABLE IF NOT EXISTS giveaways (
   id INTEGER PRIMARY KEY,
@@ -924,6 +932,10 @@ def connect(path: Path | str) -> sqlite3.Connection:
             con.execute("PRAGMA journal_mode = WAL")
         con.executescript(SCHEMA)
         _migrate(con)
+        # Миграция старых аватаров не расходует запросы каждого чтения друзей/комнат.
+        from .profile_look import backfill_avatar_links
+        with tx(con):
+            backfill_avatar_links(con)
         return con
     except BaseException:
         con.close()

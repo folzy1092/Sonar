@@ -1,6 +1,7 @@
 """Кабинет сайта, вкладка «Профиль» (WEB_ACCOUNT Э2, API.md «Сайт: веб-сессии»): профиль и ключ API по cookie `sonar_web`."""
 import base64
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -66,8 +67,21 @@ def test_profile_shows_real_avatar_and_banner_urls(client, con, cookie):
     put_setting(con, "profile.banner", png_url())
     data = client.get("/api/web/profile", headers=cookie).json()
     username = data["user"]["username"]
-    assert data["user"]["avatar_url"].startswith(f"https://try-sonar.ru/api/public/users/{username}/avatar?v=")
+    assert re.fullmatch(r"https://try-sonar\.ru/api/public/avatars/[A-Za-z0-9_-]{32}", data["user"]["avatar_url"])
     assert data["banner_url"].startswith(f"https://try-sonar.ru/api/public/users/{username}/banner?v=")
+
+
+def test_header_avatar_uses_only_authenticated_web_session(client, con, cookie):
+    put_setting(con, "profile.avatar", png_url())
+    assert client.get("/api/web/avatar", headers={"Cookie": "sonar_who=mira"}).status_code == 401
+    # Нет доверия к cookie с ником или query: сессия выбирает только собственную картинку.
+    headers = {"Cookie": cookie["Cookie"] + "; sonar_who=other"}
+    response = client.get("/api/web/avatar?username=other", headers=headers)
+    assert response.status_code == 200 and response.content == PNG
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Cookie" in response.headers["Vary"].split(", ")
+    put_setting(con, "profile.avatar", None)
+    assert client.get("/api/web/avatar", headers=cookie).status_code == 404
 
 
 def _mira_id(con):

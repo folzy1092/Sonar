@@ -316,7 +316,7 @@ def relation(con: sqlite3.Connection, viewer_id: str, username: str) -> dict:
 def member(con: sqlite3.Connection, row: sqlite3.Row) -> dict:
     """`Member` = {username, display_name, avatar_url} — как у совместных плейлистов."""
     from .public_profile import avatar, avatar_url
-    return _member_card(row, avatar_url(row["username"], avatar(con, row["id"])))
+    return _member_card(row, avatar_url(con, row["id"], avatar(con, row["id"])))
 
 
 def _member_card(row: sqlite3.Row, url: str | None) -> dict:

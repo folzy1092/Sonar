@@ -2,6 +2,8 @@
 // загрузке страницы и кабинет при входе и выходе, чтобы шапка не расходилась с кабинетом. Без тяжёлых импортов.
 import { accountLabel, avatarSrc, nickLetter } from '../lib/header-session'
 
+let avatarRequest = 0
+
 /** Cookie `sonar_who` сервер не прячет от скриптов; на выходе стираем её и со своей стороны, пока ответ не пришёл или не дошёл. */
 export function clearWhoCookie(): void {
   document.cookie = 'sonar_who=; Max-Age=0; Path=/; Secure; SameSite=Lax'
@@ -33,6 +35,7 @@ export function applyWho(nick: string | null): void {
     img.hidden = true
     img.onload = () => (img.hidden = false)
     img.onerror = () => (img.hidden = true)
-    img.src = avatarSrc(nick)
+    img.removeAttribute('src')
+    img.src = `${avatarSrc()}?v=${++avatarRequest}`
   }
 }

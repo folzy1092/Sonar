@@ -179,13 +179,24 @@ def _seats(con, user_id: str) -> dict | None:
     return {"used": len(subs.valid_seats(con, user_id)), "total": total} if total > 0 else None
 
 
+@router.get("/avatar")
+async def own_avatar(request: Request, s: sessions.Session = Depends(web_session)):
+    """Картинка вошедшего для шапки сайта. Ник из cookie/UI не служит авторизацией."""
+    found = profile_look.image(request.app.state.con, s.user_id, "avatar")
+    if found is None:
+        raise ApiError(404, "not_found", "Картинки нет", headers={"Cache-Control": "private, no-store"})
+    data, mime, _ = found
+    return Response(data, media_type=mime,
+                    headers={"Cache-Control": "private, no-store", "Vary": "Cookie", "X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/profile")
 async def profile(request: Request, s: sessions.Session = Depends(web_session)):
     """Данные вкладки «Профиль»: пользователь с настоящим адресом аватара, баннер, ключ API и места подписки."""
     st = request.app.state
     user = _account(request, s)
     user_json = sessions.user_json(st.con, user)
-    user_json["avatar_url"] = public_profile.avatar_url(user.username, public_profile.avatar(st.con, user.id))
+    user_json["avatar_url"] = public_profile.avatar_url(st.con, user.id, public_profile.avatar(st.con, user.id))
     banner = profile_look.image_url(user.username, "banner", profile_look.image(st.con, user.id, "banner"))
     return {"user": user_json, "banner_url": banner, "api_key": _api_key(request, user),
             "seats": _seats(st.con, user.id)}

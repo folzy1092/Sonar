@@ -1,5 +1,5 @@
 """`GET /api/public/users/{username}` — шапка профиля для страницы сайта `/@username` (API.md §1);
-`…/avatar` · `…/banner` · `…/background` — картинки профиля, `…/og.png` — превью для ссылок; `GET /api/public/lyrics` — текст для страницы трека `/t/` (PACK_3 §4).
+`/public/avatars/{token}` — аватар по непрозрачному адресу, `…/avatar` — старый адрес; `…/banner` · `…/background` — картинки профиля, `…/og.png` — превью для ссылок; `GET /api/public/lyrics` — текст для страницы трека `/t/` (PACK_3 §4).
 
 Разделы и приватность — `sonar/public_profile.py`. Забаненных не показываем.
 """
@@ -10,6 +10,7 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import RedirectResponse
 
 from .. import charts, friends, lyrics, profile_look, profile_og, public_lyrics, public_profile, sessions
 from ..db import now_ms
@@ -87,13 +88,33 @@ async def public_playlist(username: str, playlist_id: str, request: Request, res
     return data
 
 
+@router.get("/public/avatars/{token}")
+async def opaque_avatar(token: str, request: Request):
+    """Публичный аватар уже известного профиля; адрес сам по себе не раскрывает владельца."""
+    found = profile_look.avatar_by_token(request.app.state.con, token)
+    if found is None:
+        raise ApiError(404, "not_found", "Картинки нет", headers={"Cache-Control": "no-store"})
+    data, mime, _ = found
+    # Не бессрочный immutable: удаление/бан проверяются на сервере. Публичный кэш ограничен пятью минутами.
+    return Response(data, media_type=mime,
+                    headers={"Cache-Control": f"public, max-age={AVATAR_CACHE_S}", "X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/public/users/{username}/{kind}")
 async def public_image(username: str, kind: Literal["avatar", "banner", "background"], request: Request, v: str = ""):
-    """Аватар, баннер или фон профиля. С `?v=<отпечаток>` из `*_url` картинка кэшируется надолго: сменили картинку —
-    сменился адрес."""
-    found = profile_look.image(request.app.state.con, _user(request, username)["id"], kind)
+    """Совместимый адрес аватара; баннер/фон сохраняют прежний versioned cache."""
+    con = request.app.state.con
+    uid = _user(request, username)["id"]
+    found = profile_look.image(con, uid, kind)
     if found is None:
         raise ApiError(404, "not_found", "Картинки нет")
+    if kind == "avatar":
+        target = profile_look.avatar_url(con, uid, found)
+        if target is None:
+            raise ApiError(404, "not_found", "Картинки нет")
+        # Старые клиенты/кэшированные ссылки продолжают работать, но новые адреса не содержат ника.
+        return RedirectResponse(target.removeprefix(profile_look.SITE), status_code=307,
+                                headers={"Cache-Control": "no-store"})
     data, mime, mark = found
     cache = "public, max-age=31536000, immutable" if v == mark else f"public, max-age={AVATAR_CACHE_S}"
     return Response(data, media_type=mime, headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})
