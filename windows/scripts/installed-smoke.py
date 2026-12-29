@@ -1,5 +1,5 @@
 """Запускается только на чистом Windows runner после сборки preview, без учётной записи.
-Устанавливает текущий NSIS, вызывает гостевой поиск в настоящем Tauri и проверяет плеер
+Устанавливает текущий NSIS, проверяет окно, ограничения поиска в офлайне и плеер
 на двух локальных WAV-файлах с синтетическими обложками. Вход и доступ к сборке не меняет.
 """
 import base64
@@ -223,17 +223,29 @@ def invoke(page, cmd, **params):
     return page.evaluate("([cmd,args]) => window.__TAURI_INTERNALS__.invoke(cmd, args)", [cmd, params])
 
 
-def clips(page):
-    # Две формы запроса, используемые автоматическим и ручным поиском. Встраивание проверяется отдельно.
-    for key, title, artists in [("current", "BOO!", ["OBLADAET"]), ("manual", "OBLADAET BOO!", [])]:
-        try:
-            items = invoke(page, "clip_search", title=title, artists=artists, durationMs=170000 if artists else None)["items"]
-            ids = [i["id"] for i in items if i.get("source") == "youtube-music"]
-            report["checks"][key] = {"count": len(items), "guest_video_ids": ids}
-            if "sFG_1BkjmTw" not in ids:
-                issue(f"{key}: BOO! reference video missing from guest results")
-        except Error as e:
-            issue(f"{key}: guest clip_search failed ({str(e).splitlines()[0][:100]})")
+def offline_checks(page):
+    invoke(page, "set_setting", key="general.offline", value=True)
+    if invoke(page, "offline_state") is not True:
+        raise RuntimeError("Expected offline mode before checking local playback")
+    # Rust проверяет доступность клипов в сборке раньше офлайна. У перевода
+    # сначала идёт offline::guard, а пустые строки не требуют запроса даже онлайн.
+    released = json.loads((Path(__file__).parents[1] / "src/lib/clips/release-enabled.json").read_text())
+    offline = "Нет доступа к сети: включён офлайн-режим"
+    clips = offline if released else "clip_search_disabled"
+    for key, cmd, params, reason in [
+        ("offline", "lyrics_translate", dict(lines=[], to="en"), offline),
+        ("current", "clip_search", dict(title="Test", artists=["Fixture"], durationMs=170000), clips),
+        ("manual", "clip_search", dict(title="Fixture Test", artists=[], durationMs=None), clips),
+    ]:
+        with check(page, key):
+            try:
+                invoke(page, cmd, **params)
+            except Error as exc:
+                if reason not in str(exc):
+                    raise
+                report["checks"][key] = reason
+            else:
+                raise AssertionError(f"{cmd} accepted a request offline")
 
 
 def fixture(page, folder, title, color):
@@ -386,16 +398,6 @@ def late_clock(page, rows, index, scenario):
 
 
 def local_player(page, folder):
-    invoke(page, "set_setting", key="general.offline", value=True)
-    assert invoke(page, "offline_state")
-    with check(page, "offline"):
-        try:
-            invoke(page, "clip_search", title="BOO!", artists=["OBLADAET"], durationMs=170000)
-            issue("clip_search accepted a request offline")
-        except Error as e:
-            if "офлайн" not in str(e):
-                raise
-            report["checks"]["offline"] = "blocked"
     dev = os.getenv("GITHUB_REF") == "refs/heads/dev"
     if dev and invoke(page, "liked_refs"):
         raise RuntimeError("Expected a clean guest before checking local hearts")
@@ -463,7 +465,7 @@ def inspect_track(page, title):
 
 def inspect_window(page, root):
     try:
-        clips(page)
+        offline_checks(page)
         local_player(page, root / "Music")
     except Exception:
         page.screenshot(path=OUT / "stopped.png")
@@ -861,6 +863,38 @@ def native_startup(exe, root):
         return native_times(output)
 
 
+def require_preview_guest():
+    if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("GITHUB_JOB") != "preview"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("RUNNER_OS") != "Windows"
+            or os.getenv("GITHUB_REF") == "refs/heads/dev"):
+        raise RuntimeError("Requires a hosted Windows preview job")
+    profile = Path(os.environ["APPDATA"]) / "com.folzy.sonar"
+    if not profile.is_absolute() or any(profile.glob("sonar.db*")):
+        raise RuntimeError("Preview requires an empty guest profile")
+
+
+def preview_window(pw, profile, app, exe, root):
+    # Один экземпляр после NSIS. Результат UIA не заменяет ни подключение,
+    # ни проверки страницы. Процессом по-прежнему управляет run().
+    try:
+        browser = attach(pw, profile, app)
+    finally:
+        try:
+            if app.poll() is not None:
+                raise RuntimeError("Preview process exited")
+            script = Path(__file__).with_name("startup-uia.ps1")
+            output = subprocess.check_output(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(script), "-PreviewPid", str(app.pid)],
+                timeout=95, text=True, env=dict(os.environ, SONAR_CHECK_EXE=str(exe)))
+            steps = output.splitlines()
+            if steps != ["offline", "library", "playlists", "offline-confirmed", "player", "empty-player"]:
+                raise ValueError("Incomplete preview navigation")
+            report["checks"]["preview-uia"] = steps
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            issue(f"Preview UI Automation: {type(exc).__name__}")
+    inspect_window(connect(browser), root)
+
+
 def run():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Requires a fresh GitHub-hosted Windows runner")
@@ -910,11 +944,12 @@ def run():
             finally:
                 report["temporary_files_created"] = profile.is_dir() and any(profile.iterdir())
             return
+        require_preview_guest()
         env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
                    WEBVIEW2_USER_DATA_FOLDER=str(profile))
         app = subprocess.Popen([exe], env=env)
         try:
-            inspect_window(connect(attach(pw, profile, app)), root)
+            preview_window(pw, profile, app, exe, root)
         finally:
             report["profile_created"] = (root / "WebView2").is_dir()
             if app.poll() is None:

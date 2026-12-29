@@ -12,6 +12,106 @@ smoke = module_from_spec(spec)
 spec.loader.exec_module(smoke)
 
 
+class PreviewWindow(TestCase):
+    steps = ["offline", "library", "playlists", "offline-confirmed", "player", "empty-player"]
+
+    def setUp(self):
+        self.app = Mock(pid=1729)
+        self.app.poll.return_value = None
+        self.exe = Path("Sonar/sonar.exe")
+        self.report = {"checks": {}, "issues": []}
+        report = patch.object(smoke, "report", self.report)
+        report.start()
+        self.addCleanup(report.stop)
+
+    def test_requires_empty_hosted_preview_without_dev_permissions(self):
+        with TemporaryDirectory() as tmp, patch.object(smoke, "os") as system:
+            system.name = "nt"
+            system.environ = {"APPDATA": tmp, "GITHUB_ACTIONS": "true", "GITHUB_JOB": "preview",
+                              "GITHUB_REF": "refs/heads/qa", "RUNNER_ENVIRONMENT": "github-hosted",
+                              "RUNNER_OS": "Windows"}
+            system.getenv = system.environ.get
+            smoke.require_preview_guest()
+            with self.assertRaises(RuntimeError):
+                smoke.fresh_guest_database()
+            with self.assertRaises(RuntimeError):
+                with smoke.driven_webview(None, None, None):
+                    self.fail()
+            for key in ["GITHUB_ACTIONS", "GITHUB_JOB", "RUNNER_ENVIRONMENT", "RUNNER_OS", "GITHUB_REF"]:
+                with self.subTest(key=key), patch.dict(system.environ, {key: "refs/heads/dev"}):
+                    with self.assertRaises(RuntimeError):
+                        smoke.require_preview_guest()
+            profile = Path(tmp) / "com.folzy.sonar"
+            profile.mkdir()
+            for file in ["sonar.db", "sonar.db-wal"]:
+                (profile / file).touch()
+                with self.assertRaises(RuntimeError):
+                    smoke.require_preview_guest()
+                (profile / file).unlink()
+
+    def test_native_result_does_not_hide_missing_webview(self):
+        with patch.object(smoke, "attach", side_effect=RuntimeError("DevToolsActivePort missing")), \
+                patch.object(smoke.subprocess, "check_output", return_value="\n".join(self.steps)) as native:
+            with self.assertRaisesRegex(RuntimeError, "DevToolsActivePort missing"):
+                smoke.preview_window(None, None, self.app, self.exe, None)
+        self.assertEqual(self.report["checks"], {"preview-uia": self.steps})
+        self.assertEqual(native.call_args.args[0][-2:], ["-PreviewPid", str(self.app.pid)])
+        self.assertEqual(native.call_args.kwargs["env"]["SONAR_CHECK_EXE"], str(self.exe))
+        self.app.terminate.assert_not_called()
+
+    def test_incomplete_navigation_still_runs_webview_checks(self):
+        with patch.object(smoke, "attach") as attach, patch.object(smoke, "connect") as connect, \
+                patch.object(smoke, "inspect_window") as inspect, patch.object(smoke, "issue") as issue, \
+                patch.object(smoke.subprocess, "check_output", return_value="\n".join(self.steps[:-1])):
+            smoke.preview_window(None, None, self.app, self.exe, Path("."))
+            issue.assert_called_once()
+            self.assertNotIn("preview-uia", self.report["checks"])
+            connect.assert_called_once_with(attach.return_value)
+            inspect.assert_called_once_with(connect.return_value, Path("."))
+
+    def test_native_timeout_preserves_original_connection_error(self):
+        with patch.object(smoke, "attach", side_effect=RuntimeError("DevToolsActivePort missing")), \
+                patch.object(smoke.subprocess, "check_output", side_effect=smoke.subprocess.TimeoutExpired("UIA", 95)), \
+                patch.object(smoke, "issue") as issue:
+            with self.assertRaisesRegex(RuntimeError, "DevToolsActivePort missing"):
+                smoke.preview_window(None, None, self.app, self.exe, None)
+            issue.assert_called_once()
+            self.assertFalse(self.report["checks"])
+
+    def test_no_automation_on_exited_process(self):
+        self.app.poll.return_value = 2
+        with patch.object(smoke, "attach", side_effect=RuntimeError("exit=2")), \
+                patch.object(smoke.subprocess, "check_output") as native, patch.object(smoke, "issue") as issue:
+            with self.assertRaisesRegex(RuntimeError, "exit=2"):
+                smoke.preview_window(None, None, self.app, self.exe, None)
+            native.assert_not_called()
+            issue.assert_called_once()
+
+    def test_policy_is_not_an_offline_result(self):
+        offline = "Нет доступа к сети: включён офлайн-режим"
+        disabled = "clip_search_disabled"
+        for released, clips in [("false", disabled), ("true", offline)]:
+            replies = [None, True, smoke.Error(offline), smoke.Error(clips), smoke.Error(clips)]
+            with patch.object(smoke, "invoke", side_effect=replies) as invoke, \
+                    patch.object(Path, "read_text", return_value=released):
+                smoke.offline_checks(None)
+            self.assertEqual([c.args[1] for c in invoke.call_args_list],
+                             ["set_setting", "offline_state", "lyrics_translate", "clip_search", "clip_search"])
+            self.assertEqual(self.report["checks"], {"offline": offline, "current": clips, "manual": clips})
+        with patch.object(smoke, "invoke", side_effect=[None, False]) as invoke:
+            with self.assertRaises(RuntimeError):
+                smoke.offline_checks(None)
+            self.assertEqual(invoke.call_count, 2)
+
+    def test_incorrect_reasons_and_accepted_requests_fail_individually(self):
+        replies = [None, True, smoke.Error("clip_search_disabled"), smoke.Error("офлайн"), {"items": []}]
+        with patch.object(smoke, "invoke", side_effect=replies), patch.object(Path, "read_text", return_value="false"), \
+                patch.object(smoke, "issue") as issue:
+            smoke.offline_checks(Mock())
+            self.assertEqual(issue.call_count, 3)
+            self.assertFalse(self.report["checks"])
+
+
 class StartupProfile(TestCase):
     def test_webview_requires_runner_port_and_local_browser(self):
         path = '/devtools/browser/ca4cdd87-ae6a-417f-8fa5-f29ac9b37e15'

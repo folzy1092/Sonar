@@ -1,4 +1,5 @@
-# T08. A single instance on a disposable Windows runner.
+# T08 starts its own process. Preview checks the instance already launched after NSIS.
+param([int]$PreviewPid = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $auto = [System.Windows.Automation.AutomationElement]
@@ -23,7 +24,7 @@ function Test-SonarWindowVisible($process, [IntPtr]$handle) {
     return [SonarWindowState]::IsWindowVisible($handle)
 }
 
-function Wait-SonarControl($process, $name, $kind) {
+function Wait-SonarControl($process, $name, $kind, $enabled = $true) {
     $end = [DateTime]::UtcNow.AddSeconds(25)
     $condition = [System.Windows.Automation.PropertyCondition]::new($auto::NameProperty, $name)
     do {
@@ -34,7 +35,7 @@ function Wait-SonarControl($process, $name, $kind) {
                 $window = $auto::FromHandle($process.MainWindowHandle)
                 foreach ($node in $window.FindAll($scope, $condition)) {
                     $info = $node.Current
-                    if ($info.ControlType -eq $kind -and $info.IsEnabled -and !$info.IsOffscreen) {
+                    if ($info.ControlType -eq $kind -and $info.IsEnabled -eq $enabled -and !$info.IsOffscreen) {
                         return $node
                     }
                 }
@@ -70,6 +71,36 @@ function Wait-SonarControl($process, $name, $kind) {
 $exe = $env:SONAR_CHECK_EXE
 $button = [System.Windows.Automation.ControlType]::Button
 $tab = [System.Windows.Automation.ControlType]::TabItem
+if ($PreviewPid) {
+    if ($env:GITHUB_JOB -ne 'preview' -or $env:GITHUB_ACTIONS -ne 'true' -or
+        $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
+        $env:GITHUB_REF -eq 'refs/heads/dev') { throw 'Requires a hosted Windows preview job' }
+    $app = Get-Process -Id $PreviewPid
+    if ($app.ProcessName -ne 'sonar' -or $app.Path -ne $exe) { throw 'Unexpected preview process' }
+    $offline = Wait-SonarControl $app 'Listen offline without signing in' $button
+    $initialWindow = $app.MainWindowHandle
+    if (!(Test-SonarWindowVisible $app $initialWindow)) { throw 'No visible preview window' }
+    $offline.GetCurrentPattern($invoke).Invoke()
+    'offline'
+    $library = Wait-SonarControl $app 'Library' $button
+    $library.GetCurrentPattern($invoke).Invoke()
+    'library'
+    $null = Wait-SonarControl $app 'Playlists' $tab
+    'playlists'
+    $null = Wait-SonarControl $app "Offline: only what's on this computer" ([System.Windows.Automation.ControlType]::Text)
+    'offline-confirmed'
+    $player = Wait-SonarControl $app 'Player' $button
+    $player.GetCurrentPattern($invoke).Invoke()
+    'player'
+    # The Player page has a disabled track menu until a track is selected.
+    $null = Wait-SonarControl $app 'Track menu' $button $false
+    if ($app.MainWindowHandle -ne $initialWindow -or !(Test-SonarWindowVisible $app $initialWindow)) {
+        throw 'Lost the initial preview window'
+    }
+    'empty-player'
+    return
+}
+
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process -FilePath $exe -PassThru
 try {
