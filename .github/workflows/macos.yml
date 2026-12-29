@@ -50,6 +50,7 @@ jobs:
             windows/Sonar.app.tar.gz
           if-no-files-found: error
   candidate:
+    environment: default
     needs: universal
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     permissions:
