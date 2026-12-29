@@ -101,7 +101,9 @@ async def serve_web(con, settings, status, ctx) -> None:
     memory = asyncio.create_task(rss_loop())
     digest = asyncio.create_task(alarm_digest_loop(box, logs)) if box is not None else None
     try:
-        await _serve(app, host, settings, updater)
+        from .companion import companion
+        async with companion(app) as http_app:
+            await _serve(http_app, host, settings, updater)
     finally:
         reconcile.cancel()
         memory.cancel()
