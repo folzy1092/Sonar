@@ -2,7 +2,6 @@
 export default {
   'Поверх других окон': 'Siempre visible',
   'Не удалось изменить закрепление окна': 'No se pudo cambiar la fijación de la ventana',
-  'Далее · {track}': 'Sigue · {track}',
   'В очереди ≈ {time}': 'En cola ≈ {time}',
   'Длительность очереди неизвестна': 'Duración de la cola desconocida',
   'Без ограничения по времени': 'Sin límite de tiempo',

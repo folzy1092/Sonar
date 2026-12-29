@@ -234,8 +234,6 @@ export const DEFAULTS = {
   'library.map_banner_done': false,
   'player.cover_position': 'left' as 'left' | 'right',
   'queue.show': true,
-  /** Предпросмотр следующего трека: карточка «Дальше» за 10 с до конца трека. */
-  'queue.preview': true,
   /** Где очередь на странице плеера: снизу / слева / справа колонкой. */
   'queue.position': 'bottom' as 'bottom' | 'left' | 'right',
   /** Вид строк очереди: развёрнутый (с обложками) / обычный (компактно, без обложек). */

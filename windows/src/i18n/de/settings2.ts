@@ -20,8 +20,6 @@ export default {
   'Очередь': 'Warteschlange',
   'Показывать очередь': 'Warteschlange anzeigen',
   'Отображать панель очереди': 'Warteschlangen-Leiste anzeigen',
-  'Предпросмотр следующего трека': 'Vorschau des nächsten Titels',
-  'За 10 секунд до конца: карточка «Дальше» с названием следующего': '10 Sekunden vor Ende: eine „Als Nächstes“-Karte mit dem Titel des nächsten Titels',
   'Положение очереди': 'Position der Warteschlange',
   'Выберите где отображать очередь воспроизведения': 'Wähle, wo die Wiedergabe-Warteschlange angezeigt wird',
   'Снизу': 'Unten',

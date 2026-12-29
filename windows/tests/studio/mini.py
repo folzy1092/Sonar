@@ -19,7 +19,7 @@ with sync_playwright() as pw:
     button = lambda label: page.get_by_role('button',name=label,exact=True)
     pin = button('Поверх других окон')
     expect(pin).to_have_attribute('aria-pressed','true')
-    expect(page.locator('.following')).to_contain_text('Дом у воды')
+    expect(page.locator('.following')).to_have_count(0)
     page.screenshot(path=out/'compact.png')
     pin.click()
     expect(pin).to_have_attribute('aria-pressed','false')

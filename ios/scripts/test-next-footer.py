@@ -38,10 +38,11 @@ class NextFooterTests(unittest.TestCase):
         self.assertIn("maxStackedWidth: CGFloat = 280", source)
         self.assertIn("queueWidth: min(maxStackedWidth, max(0, width))", source)
 
-    def test_mini_preview_unchanged(self):
+    def test_preview_only_in_full_player(self):
         mini = read("Features/Player/MiniPlayer.swift")
-        self.assertEqual(mini.count('settings.bool("queue.preview")'), 2)
-        self.assertEqual(mini.count("engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds"), 2)
+        self.assertNotIn("nextTitle", mini)
+        self.assertNotIn("queue.preview", mini)
+        self.assertIn('settings.bool("queue.preview") ? engine.nextTrackPreview : nil', read("Features/Player/FullPlayerView.swift"))
 
 if __name__ == "__main__":
     unittest.main()

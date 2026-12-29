@@ -138,7 +138,7 @@ struct FullPlayerView: View {
         guard voiceOver, !LyricPick.shared.on else { return }
         switch origin {
         case .devices: break
-        case .footer where engine.nextTrackPreview == nil: entryFocus = showLyrics ? .lyrics : .queue
+        case .footer where footerTrack == nil: entryFocus = showLyrics ? .lyrics : .queue
         case .chip where engine.ownSoundParts == nil: entryFocus = .speed
         default: entryFocus = origin
         }
@@ -778,7 +778,7 @@ struct FullPlayerView: View {
             chromeHidden: chromeHidden, waveSlider: SliderStyle.current(settings) == .wave_bars, safeBottom: safeBottom)
         return chromeHidden ? base : base + PlayerFooterGeometry.bottomGrowth(
             height: timeRowHeight, baseHeight: PlayerMetrics.Bottom.timeRowHeight,
-            baseGap: PlayerMetrics.Bottom.timeToBar, hasNext: engine.nextTrackPreview != nil)
+            baseGap: PlayerMetrics.Bottom.timeToBar, hasNext: footerTrack != nil)
     }
 
     /// Высота затухания текста под шапкой (шапка — 52 pt).
@@ -1203,6 +1203,10 @@ struct FullPlayerView: View {
         return Self.time(time)
     }
 
+    private var footerTrack: Track? {
+        settings.bool("queue.preview") ? engine.nextTrackPreview : nil
+    }
+
     private func timeRow(next: Track?) -> some View {
         let position = scrubbing ?? engine.position
         return PlayerTimeRowLayout {
@@ -1223,7 +1227,7 @@ struct FullPlayerView: View {
     /// На обложке полоса толще, а до транспорта больше воздуха; в полном тексте геометрия прежняя.
     private var bottomBlock: some View {
         let m = PlayerMetrics.Bottom.self
-        let next = engine.nextTrackPreview
+        let next = footerTrack
         return VStack(spacing: 0) {
             slider
                 .padding(.horizontal, m.edgeInset)

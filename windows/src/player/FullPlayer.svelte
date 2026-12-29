@@ -34,7 +34,6 @@
   import { pop, reducedMotion } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
   import { player } from './player.svelte'
-  import { sleep } from './sleep.svelte'
   import { library } from '../lib/library.svelte'
   import { hasSelection } from '../lib/selection'
   import { openRef } from '../app/router.svelte'
@@ -292,7 +291,6 @@
   let keyboardFocus = $state(false)
   let otherPopover = $state(false)
   let scrubbing = $state(false)
-  const upcoming = $derived(!sleep.endOfTrack && !driving ? player.nextTrackPreview : null)
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
   let timelineNode = $state<HTMLDivElement>()
@@ -428,14 +426,6 @@
   }
 </script>
 
-{#snippet upcomingLine()}
-  {#if upcoming && !scrubbing}
-    <div class="upcoming" title={upcoming.title + ' · ' + upcoming.artist}>
-      <span>{t('Далее')}</span>
-      <span class="song">{upcoming.title} · {upcoming.artist}</span>
-    </div>
-  {/if}
-{/snippet}
 
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
@@ -554,7 +544,6 @@
         <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady} bind:offsetHeight={seekH}>
           {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
           {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
-          {@render upcomingLine()}
         </div>
       </section>
       {#if track && clipSide}
@@ -586,7 +575,7 @@
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
 
-      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} />{@render upcomingLine()}</div>
+      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
@@ -1263,23 +1252,6 @@
     color: #fff;
     text-decoration: underline;
     text-underline-offset: 2px;
-  }
-  .upcoming {
-    display: flex;
-    align-items: baseline;
-    justify-content: center;
-    gap: 0.55em;
-    min-width: 0;
-    color: rgb(255 255 255 / 82%);
-    font-size: calc(12px * var(--fs, 1));
-    line-height: 1.35;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .upcoming .song {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: white;
   }
   .seek {
     width: 100%;

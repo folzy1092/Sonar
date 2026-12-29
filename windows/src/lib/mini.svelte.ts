@@ -17,7 +17,6 @@ export interface MiniState {
   playing: boolean
   liked: boolean
   has: boolean
-  next: string | null
 }
 
 export type MiniCmd = 'toggle' | 'prev' | 'next' | 'like'
@@ -85,9 +84,7 @@ class Mini {
 
   private state(): MiniState {
     const t = player.current
-    const next = player.nextTrackPreview
     return {
-      next: next ? [next.title, next.artist].filter(Boolean).join(' · ') : null,
       title: t?.title ?? null,
       artist: t?.artist ?? null,
       cover_url: t?.cover_url ?? null,

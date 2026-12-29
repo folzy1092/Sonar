@@ -58,7 +58,6 @@ import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomPlan
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.features.player.RoomControls
-import com.folzy.sonar.features.settings.ChromeOption
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.folzy.sonar.features.player.miniCoverWash
@@ -92,7 +91,6 @@ data class MiniPlayerState(
     val canToggle: Boolean = true,
     val roomReturn: MiniRoomReturn? = null,
     val trackRef: String? = null,
-    val nextTitle: String? = null,
     val showPauseNote: Boolean = false,
     val queuePosition: Int = -1,
     val queueEpoch: Long = -1,
@@ -172,9 +170,6 @@ fun miniPlayerState(
         queuePosition = playback.pos,
         queueEpoch = playback.queueLayoutEpoch,
         timelineEpoch = playback.timelineEpoch,
-        nextTitle = if (!playback.isRecap && !RoomContext.isRoom(playback.context) &&
-            com.folzy.sonar.features.settings.MobilePlaybackRules.preview(playback.positionMs, playback.durationMs))
-            playback.nextTrackPreview?.title else null,
     )
 }
 
@@ -282,9 +277,6 @@ fun MiniPlayer(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    } else if (!state.showPauseNote && state.nextTitle != null && ChromeOption.Preview.observe()) {
-                        Text(t("Далее") + ": " + state.nextTitle, style = ArtistStyle, color = PlayerMatteSecondary,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     } else {
                         Text(state.artist, style = ArtistStyle, color = PlayerMatteSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }

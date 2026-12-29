@@ -19,7 +19,6 @@
   import IconButton from '../components/IconButton.svelte'
   import Cover from '../components/Cover.svelte'
   import LoadFx from '../components/LoadFx.svelte'
-  import NextUp from '../components/NextUp.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import { autoplay } from '../player/autoplay.svelte'
   import SeekBar from '../player/SeekBar.svelte'
@@ -150,7 +149,6 @@
       {/if}
       <WhyLine {track} />
       <FixedTempoBadge />
-      <NextUp line />
     </div>
 
     <div class="seek">

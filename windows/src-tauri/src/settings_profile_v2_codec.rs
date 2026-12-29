@@ -179,7 +179,6 @@ catalog!(
   ("player.pip_cover","player","Обложка в углу",Bool,"false"),
   ("player.sleep_button","player","Таймер сна",Bool,"false"),
   ("queue.show","player","Показывать очередь",Bool,"true"),
-  ("queue.preview","player","Предпросмотр очереди",Bool,"true"),
   ("queue.position","player","Положение очереди",Enum("bottom|left|right"),r#""bottom""#),
   ("queue.view","player","Вид очереди",Enum("normal|extended"),r#""extended""#),
   ("queue.add_following","player","Добавлять следующие",Bool,"true"),

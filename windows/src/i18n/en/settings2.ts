@@ -20,8 +20,6 @@ export default {
   'Очередь': 'Queue',
   'Показывать очередь': 'Show queue',
   'Отображать панель очереди': 'Display the queue panel',
-  'Предпросмотр следующего трека': 'Next track preview',
-  'За 10 секунд до конца: карточка «Дальше» с названием следующего': '10 seconds before the end: an “Up next” card with the next track’s title',
   'Положение очереди': 'Queue position',
   'Выберите где отображать очередь воспроизведения': 'Choose where to show the playback queue',
   'Снизу': 'Bottom',

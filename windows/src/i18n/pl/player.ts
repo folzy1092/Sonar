@@ -2,7 +2,6 @@
 export default {
   'Поверх других окон': 'Zawsze na wierzchu',
   'Не удалось изменить закрепление окна': 'Nie udało się zmienić przypięcia okna',
-  'Далее · {track}': 'Następnie · {track}',
   'В очереди ≈ {time}': 'W kolejce ≈ {time}',
   'Длительность очереди неизвестна': 'Czas kolejki nieznany',
   'Без ограничения по времени': 'Bez limitu czasu',

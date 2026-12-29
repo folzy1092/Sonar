@@ -7,7 +7,6 @@
   import Icon from '../components/Icon.svelte'
   import IconButton from '../components/IconButton.svelte'
   import LoadFx from '../components/LoadFx.svelte'
-  import NextUp from '../components/NextUp.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import BlendButton from '../player/BlendButton.svelte'
@@ -249,11 +248,6 @@
     </div>
   </div>
 
-  <!-- «Дальше» — от самой подложки плеера, не от правой колонки: вровень с капсулой кнопок
-       при любой раскладке (components/NextUp.svelte) -->
-  {#if !preview}
-    <NextUp float />
-  {/if}
 </footer>
 
 <style>
@@ -268,7 +262,6 @@
     gap: 16px;
     container: mini / inline-size;
     height: var(--player-h);
-    /* правый отступ капсулы кнопок (карточка «Дальше» — свой отступ, NextUp.svelte --next-inset) */
     --mini-pad-r: 12px;
     padding: 0 var(--mini-pad-r) 0 8px;
     /* концы капсулы: --cap-k (0 — прямые углы, 1 — полукруг), середина — прямая */

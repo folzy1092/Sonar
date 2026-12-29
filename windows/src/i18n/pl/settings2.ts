@@ -20,8 +20,6 @@ export default {
   'Очередь': 'Kolejka',
   'Показывать очередь': 'Pokaż kolejkę',
   'Отображать панель очереди': 'Wyświetlaj panel kolejki',
-  'Предпросмотр следующего трека': 'Podgląd następnego utworu',
-  'За 10 секунд до конца: карточка «Дальше» с названием следующего': '10 sekund przed końcem: karta „Dalej” z tytułem następnego utworu',
   'Положение очереди': 'Położenie kolejki',
   'Выберите где отображать очередь воспроизведения': 'Wybierz, gdzie wyświetlać kolejkę odtwarzania',
   'Снизу': 'Na dole',

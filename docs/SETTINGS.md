@@ -413,15 +413,14 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | Ключ | Значения | По умолч. | sync |
 |---|---|---|---|
 | `queue.show` (PC) | bool | `true` | да |
-| `queue.preview` | bool — карточка «Дальше» за 10 с до конца (iPhone — мини-плеер; полный плеер показывает реальный следующий трек без отсчета) | `true` | да |
+| `queue.preview` | bool — название и исполнитель следующего трека только внизу полноэкранного плеера iPhone и Android | true | да, мобильные |
 | `queue.view` | `normal` (компактно, без обложек) / `extended` | `extended` | да |
 | `queue.position` (PC) | `bottom` / `left` / `right` | `bottom` | да |
 | `queue.add_following` | bool — тап по треку ставит и следующие за ним (iPhone: `engine.play(…, tapped: true)` у строк треков; «Слушать» / «Перемешать» — всегда весь список) | `true` | да |
 
 **iPhone** (Профиль → Очередь, `QueueSettingsView`): «Продолжить с прошлого раза» (`general.restore`: очередь —
 `Application Support/Sonar/player-state.json`, до 50 прошлых и 300 следующих, на паузе с той же секунды),
-`queue.view` (лист очереди без обложек / с обложками), `queue.preview` (мини-плеер: «Дальше · …» вместо
-исполнителя; капсула «Далее» полного плеера показывает название и исполнителя без отсчета независимо от этой настройки), «Авто похожие» и `queue.add_following`. `queue.show` и
+`queue.view` (лист очереди без обложек / с обложками), `queue.preview` (внизу полноэкранного плеера), «Авто похожие» и `queue.add_following`. `queue.show` и
 `queue.position` — только ПК.
 
 ### Моя волна (iPhone: Профиль → Очередь → «Моя волна»)

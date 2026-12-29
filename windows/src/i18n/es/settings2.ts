@@ -20,8 +20,6 @@ export default {
   'Очередь': 'Cola',
   'Показывать очередь': 'Mostrar la cola',
   'Отображать панель очереди': 'Mostrar el panel de la cola',
-  'Предпросмотр следующего трека': 'Vista previa de la siguiente canción',
-  'За 10 секунд до конца: карточка «Дальше» с названием следующего': '10 segundos antes del final: tarjeta «Siguiente» con el título de la próxima',
   'Положение очереди': 'Posición de la cola',
   'Выберите где отображать очередь воспроизведения': 'Elige dónde mostrar la cola de reproducción',
   'Снизу': 'Abajo',

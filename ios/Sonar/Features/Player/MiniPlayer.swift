@@ -99,7 +99,7 @@ struct MiniPlayer: View {
                 pages.append(Page(id: id, track: neighbor, slot: slot))
             }
         }
-        return Snapshot(position: engine.pos, readout: MiniReadout(track, engine, settings), pages: pages, left: left, right: right)
+        return Snapshot(position: engine.pos, readout: MiniReadout(track, engine), pages: pages, left: left, right: right)
     }
 
     private func pan(width: CGFloat) -> some Gesture {
@@ -184,32 +184,21 @@ struct MiniPlayer: View {
 private struct MiniReadout {
     let fraction: Double
     let artist: String
-    let nextTitle: String?
     let sound: [String]?
     let loading: Bool
     let playing: Bool
     let instant: Date
 
-    @MainActor init(_ track: Track, _ engine: PlaybackEngine, _ settings: SettingsStore) {
+    @MainActor init(_ track: Track, _ engine: PlaybackEngine) {
         instant = Date()
         fraction = engine.duration > 0 ? min(1, max(0, engine.position / engine.duration)) : 0
         let name = ReuploadStore.shared.artistLine(for: track)
         artist = engine.playsFrom(for: track).map { "\(name) · \($0)" } ?? name
-        nextTitle = settings.bool("queue.preview") && engine.duration > 0 && engine.position > 0
-            && engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds ? Self.nextInQueue(engine)?.title : nil
         sound = engine.ownSoundParts
         loading = engine.isLoading
         playing = engine.transportPlaying
     }
 
-    /// Очередь может содержать тысячи песен. Для подписи нужен только один индекс, не массив upNext.
-    @MainActor static func nextInQueue(_ engine: PlaybackEngine) -> Track? {
-        let next = engine.pos + 1
-        guard engine.order.indices.contains(next) else { return nil }
-        let index = engine.order[next]
-        guard engine.tracks.indices.contains(index) else { return nil }
-        return engine.tracks[index]
-    }
 }
 
 private struct MiniTrackCard: View {
@@ -233,13 +222,6 @@ private struct MiniTrackCard: View {
     private var style: MiniStyle { MiniStyle.current(settings) }
     private var indicators: Set<ProgressIndicator> { style.progress }
 
-    /// «Дальше»: последние 10 секунд трека, если в очереди есть следующий.
-    private var nextTitle: String? {
-        if let captured { return captured.nextTitle }
-        guard live, settings.bool("queue.preview"), engine.duration > 0, engine.position > 0,
-              engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds else { return nil }
-        return MiniReadout.nextInQueue(engine)?.title
-    }
 
     private var progress: Double {
         if let captured { return captured.fraction }
@@ -366,10 +348,7 @@ private struct MiniTrackCard: View {
                     }
                 }
                 Group {
-                    if current, let next = nextTitle {
-                        MarqueeText(text: "\(t("Дальше")) · \(next)", font: .system(size: 13, weight: .medium), color: Theme.accent, pausedAt: captured?.instant)
-                            .id("next-\(next)")
-                    } else if current {
+                    if current {
                         MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary, pausedAt: captured?.instant)
                             .id("artist")
                     } else {

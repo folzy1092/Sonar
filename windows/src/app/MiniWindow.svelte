@@ -23,7 +23,7 @@
   /** Мини-окно — всегда карточка, непрозрачность как раньше. */
   const MINI_LOOK: OverlayLook = { mode: 'card', shape: 'rounded', opacity: 94, scale: 100 }
 
-  let s = $state<MiniState>({ title: null, artist: null, cover_url: null, playing: false, liked: false, has: false, next: null })
+  let s = $state<MiniState>({ title: null, artist: null, cover_url: null, playing: false, liked: false, has: false })
   // mini.rs создаёт каждое новое окно закреплённым. Меняем индикатор только после ответа ОС.
   let pinned = $state(true)
   let pinPending = $state(false)
@@ -164,8 +164,8 @@
         <b data-tauri-drag-region title={s.title ?? undefined}>{s.title ?? t('Ничего не играет')}</b>
         {#if !island || overlayTall}<small title={s.artist ?? undefined} data-tauri-drag-region>{s.artist ?? 'Sonar'}</small>{/if}
       {/key}
-      {#if fit && (s.next || pinFailed)}
-        {@const line = pinFailed ? t('Не удалось изменить закрепление окна') : t('Далее · {track}', { track: s.next ?? '' })}
+      {#if fit && pinFailed}
+        {@const line = t('Не удалось изменить закрепление окна')}
         <small class="following" class:failed={pinFailed} title={line} data-tauri-drag-region>{line}</small>
       {/if}
     </div>

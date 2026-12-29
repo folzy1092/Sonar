@@ -2,7 +2,6 @@
 export default {
   'Поверх других окон': 'Always on top',
   'Не удалось изменить закрепление окна': 'Couldn’t change window pinning',
-  'Далее · {track}': 'Next · {track}',
   'В очереди ≈ {time}': 'Queued ≈ {time}',
   'Длительность очереди неизвестна': 'Queue duration unknown',
   'Без ограничения по времени': 'No time limit',

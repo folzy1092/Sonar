@@ -4,13 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MobilePlaybackRulesTest {
-    @Test fun crossesThresholdOnlyOnARealTimeline() {
-        for ((pos, duration) in listOf(0L to 0L, 0L to 8_000L, -1L to 1L, 81_000L to 80_000L, 69_999L to 80_000L))
-            assertFalse(MobilePlaybackRules.preview(pos, duration))
-        assertTrue(MobilePlaybackRules.preview(70_000L, 80_000L))
-        assertTrue(MobilePlaybackRules.preview(1L, 4_000L))
-        assertTrue(MobilePlaybackRules.preview(80_000L, 80_000L))
-    }
     @Test fun singleKeepsTheExactTappedOccurrence() {
         val items = listOf("x" to 3, "r" to 8, "r" to 11)
         var calls = 0
