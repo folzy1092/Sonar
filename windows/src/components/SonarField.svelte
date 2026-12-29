@@ -36,6 +36,7 @@
   import { reducedMotion } from '../lib/motion'
   import { onboarding } from '../lib/onboarding.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { watchVisualActivity } from '../lib/visual-activity'
   import { readSpectrum } from '../player/analyser'
   import { player } from '../player/player.svelte'
 
@@ -54,6 +55,8 @@
   const [VX, VY, VW, VH] = (/viewBox="([^"]+)"/.exec(raw)?.[1] ?? '0 0 24 24').split(/\s+/).map(Number)
 
   let canvas: HTMLCanvasElement | undefined = $state()
+  let setVisualEnabled: ((on: boolean) => void) | undefined = $state()
+  $effect(() => setVisualEnabled?.(!onboarding.tipsOn))
 
   /** Маска знака на сетку: 4 пробы на клетку, мягкий край размытием 3×3. */
   function logoMask(g: Grid, w: number, h: number): Float32Array {
@@ -102,7 +105,6 @@
     if (!el) return
     const ctx = el.getContext('2d')
     if (!ctx) return
-    const root = document.documentElement
     let grid = makeGrid(0, 0, step)
     let logo: Float32Array | null = null
     let w = 0
@@ -115,7 +117,8 @@
     // свои часы поля, с: идут только в нарисованных кадрах. Окно в фоне, свёрнуто, поле вне экрана —
     // время стоит, и после возврата фигура продолжает с того же места, а не перескакивает вперёд
     let clock = 0
-    let visible = true
+    let active = false
+    let resizePending = true
     // игра: клики, курсор, музыка (lib/sonar-field.ts — чистые функции, здесь только состояние кадров)
     let pokes: Poke[] = []
     let pokeCount = 0
@@ -136,6 +139,13 @@
     const saving = () => settings.get('system.power_saving') !== 'off' && !document.hasFocus()
 
     const resize = () => {
+      // Preserve the last visible frame behind an overlay; defer mask construction
+      // and the canvas reset until the field actually becomes visible again.
+      if (!active) {
+        resizePending = true
+        return
+      }
+      resizePending = false
       const dpr = window.devicePixelRatio || 1
       w = el.clientWidth
       h = el.clientHeight
@@ -248,11 +258,6 @@
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      // вне экрана, свёрнуто, в фоне при экономии ресурсов или идут подсказки первого запуска — ни одного кадра
-      if (!visible || document.hidden || root.classList.contains('idle') || onboarding.tipsOn) {
-        lastT = Number.NaN
-        return
-      }
       const calm = reducedMotion()
       if (calm && still) {
         // После смены темы обновляем только цвет. Для статичного поля
@@ -292,16 +297,25 @@
 
     const ro = new ResizeObserver(resize)
     ro.observe(el)
-    const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting))
-    io.observe(el)
+    const activity = watchVisualActivity(el, running => {
+      active = running
+      if (!running) {
+        cancelAnimationFrame(raf)
+        raf = 0
+        lastT = Number.NaN
+        hovering = false
+      } else {
+        if (resizePending) resize()
+        raf = requestAnimationFrame(loop)
+      }
+    }, !onboarding.tipsOn)
+    setVisualEnabled = activity.setEnabled
     el.addEventListener('pointermove', onMove)
     el.addEventListener('pointerleave', onLeave)
     el.addEventListener('pointerdown', onDown)
-    raf = requestAnimationFrame(loop)
     return () => {
-      cancelAnimationFrame(raf)
+      activity.stop()
       ro.disconnect()
-      io.disconnect()
       el.removeEventListener('pointermove', onMove)
       el.removeEventListener('pointerleave', onLeave)
       el.removeEventListener('pointerdown', onDown)

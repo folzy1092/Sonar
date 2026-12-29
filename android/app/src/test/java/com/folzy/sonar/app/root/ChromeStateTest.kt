@@ -11,6 +11,24 @@ class ChromeStateTest {
         offsets.fold(ChromeState()) { state, offset -> state.scrolled(offset) }
 
     @Test
+    fun onlyVisibleChangesInvalidateChromeDuringLongScroll() {
+        var state = ChromeState()
+        var logicalUpdates = 0
+        var visibleUpdates = 0
+        val offsets = (1..1000).toList() + (999 downTo 0).toList()
+        for (offset in offsets) {
+            val next = state.scrolled(offset.toFloat())
+            if (next != state) logicalUpdates++
+            if (next.presentation() != state.presentation()) visibleUpdates++
+            state = next
+        }
+        assertEquals(1952, logicalUpdates)
+        assertEquals(2, visibleUpdates)
+        assertFalse(state.collapsed)
+        assertEquals(0f, state.anchor)
+    }
+
+    @Test
     fun tabsGoInSpecOrderWithRussianTitles() {
         assertEquals(listOf(Tab.home, Tab.library, Tab.search, Tab.profile), Tab.entries)
         assertEquals(listOf("Главная", "Медиатека", "Поиск", "Профиль"), Tab.entries.map { it.title })

@@ -53,6 +53,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -454,17 +455,21 @@ fun rememberPlayer(): PlayerController {
         onDispose { controller.release(rotating = owner != null && activity.isChangingConfigurations) }
     }
     LaunchedEffect(controller) { controller.restoreAtLaunch() }
-    val playback by controller.state.collectAsState()
-    val error = playback.error
     // последняя показанная ошибка переживает пересоздание окна (поворот): тот же текст второй раз не показываем;
     // ошибка сброшена (новый `play`) — забываем, чтобы такой же сбой показался снова
     var shownError by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(error) {
-        errorToShow(error, shownError)?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-        shownError = error
+    // Ошибка нужна только эффекту: позиция/буфер плеера не должны будить всё окно каждые 500 мс.
+    LaunchedEffect(controller, context) {
+        controller.state.playbackErrors().collect { error ->
+            errorToShow(error, shownError)?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+            shownError = error
+        }
     }
     return controller
 }
+
+/** Только изменения текста ошибки; сброс null остаётся событием для повторной ошибки. */
+internal fun Flow<PlaybackState>.playbackErrors(): Flow<String?> = map { it.error }.distinctUntilChanged()
 
 /** Какую ошибку показать: новую, а не ту, что уже показали ([lastShown]); нет ошибки — ничего. */
 internal fun errorToShow(error: String?, lastShown: String?): String? = error?.takeIf { it != lastShown }

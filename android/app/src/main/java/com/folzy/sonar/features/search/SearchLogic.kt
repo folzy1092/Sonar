@@ -6,6 +6,9 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.features.settings.connectedServices
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 // Чистая логика экрана поиска (без Android и Compose — проверяется на JVM). Порт правил `SearchView.swift` iPhone
 // (`ios/Sonar/Features/Search/SearchView.swift`): какой сервис ищет, что показать под полем, история запросов.
@@ -85,6 +88,10 @@ data class SearchState(
             else -> SearchBody.Results
         }
 }
+
+/** Корню нужны лишь поля восстановления, не промежуточные выдачи, ошибки и анимации загрузки. */
+internal fun Flow<SearchState>.restoreFields(): Flow<Pair<String, Boolean>> =
+    map { it.query to it.offline }.distinctUntilChanged()
 
 /** История запросов: новые первыми, без повторов и пустых, не больше [LIMIT]; ссылки не запоминаем. */
 object SearchHistory {

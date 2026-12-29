@@ -3,6 +3,7 @@ import SwiftUI
 /// Вся капсула — одна страница: обложка, подписи, кнопки и ее собственный фон.
 struct MiniPlayer: View {
     var compact = false
+    var occluded = false
     let open: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
@@ -37,7 +38,7 @@ struct MiniPlayer: View {
 
     var body: some View {
         if RemoteControl.shared.isActive {
-            RemoteMiniPlayer(compact: compact, open: open)
+            RemoteMiniPlayer(compact: compact, occluded: occluded, open: open)
                 .background(MiniPlayerSurface(height: compact ? BottomChrome.circle : BottomChrome.miniHeight))
                 .transition(.opacity)
         } else if let track = engine.current {
@@ -50,7 +51,7 @@ struct MiniPlayer: View {
                     ForEach(pages) { page in
                         MiniTrackCard(track: page.track, compact: compact, live: frozen == nil,
                                       captured: page.slot == 0 ? frozen?.readout : nil,
-                                      open: open, showSpeed: $showSpeed)
+                                      occluded: occluded, open: open, showSpeed: $showSpeed)
                             .frame(width: width, height: height)
                             .allowsHitTesting(frozen == nil && page.slot == 0)
                             .accessibilityHidden(page.slot != 0)
@@ -210,6 +211,7 @@ private struct MiniTrackCard: View {
     let compact: Bool
     let live: Bool
     let captured: MiniReadout?
+    let occluded: Bool
     let open: @MainActor () -> Void
     @Binding var showSpeed: Bool
     @Environment(PlaybackEngine.self) private var engine
@@ -334,7 +336,7 @@ private struct MiniTrackCard: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     if current {
-                        MarqueeText(text: ReuploadStore.shared.title(for: track), font: Self.titleFont, color: Theme.text, pausedAt: captured?.instant)
+                        MarqueeText(text: ReuploadStore.shared.title(for: track), font: Self.titleFont, color: Theme.text, pausedAt: captured?.instant, suspended: occluded)
                     } else {
                         // сосед за краем: бегущая строка ему не нужна — без своего покадрового таймера
                         Text(ReuploadStore.shared.title(for: track))
@@ -349,7 +351,7 @@ private struct MiniTrackCard: View {
                 }
                 Group {
                     if current {
-                        MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary, pausedAt: captured?.instant)
+                        MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary, pausedAt: captured?.instant, suspended: occluded)
                             .id("artist")
                     } else {
                         Text(artistLine(track))

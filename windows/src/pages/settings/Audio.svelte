@@ -10,6 +10,7 @@
   import More from '../../components/settings/More.svelte'
   import FallbackOrder from '../../components/settings/FallbackOrder.svelte'
   import TransitionSettings from './TransitionSettings.svelte'
+  import { latestDeviceRefresh } from './latest-device-refresh'
   import StereoCheck from './StereoCheck.svelte'
   import Headphones from './Headphones.svelte'
   import { settings } from '../../lib/settings.svelte'
@@ -47,9 +48,13 @@
     return outs.map((d, i) => ({ id: d.deviceId, label: d.label, n: i + 1, sub: 'Устройство вывода' }))
   }
 
+  const deviceRefresh = latestDeviceRefresh(outputDevices, outs => {
+    if (settingsPanel.open) devices = [devices[0], ...outs]
+  })
+
   onMount(() => {
     // устройства подключили или отключили — список обновляется сам
-    const onChange = () => settingsPanel.open && void outputDevices().then((outs) => (devices = [devices[0], ...outs])).catch(() => {})
+    const onChange = () => settingsPanel.open && void deviceRefresh.refresh()
     if (nativeMacAudio) {
       const stop = listen('mac:audio', onChange)
       return () => void stop.then(fn => fn()).catch(() => {})
@@ -61,9 +66,8 @@
   // список устройств — только когда настройки открыты (а не при запуске Sonar)
   $effect(() => {
     if (!settingsPanel.open) return
-    void outputDevices()
-      .then((outs) => (devices = [devices[0], ...outs]))
-      .catch(() => {})
+    void deviceRefresh.refresh()
+    return () => deviceRefresh.invalidate()
   })
 
   function setVia(on: boolean) {

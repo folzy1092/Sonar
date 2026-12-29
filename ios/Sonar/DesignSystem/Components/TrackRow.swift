@@ -233,7 +233,7 @@ struct TrackRow: View {
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
                 .accessibilityLabel(t("Свой звук трека"))
         }
-        DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
+        DurationPill(ms: track.durationMs, playing: playing, isPlaying: playing && engine.isPlaying)
     }
 
     private func open() {

@@ -3,7 +3,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock, mpsc::{self, SyncSender, TrySendError}};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, WebviewWindow, ipc::{InvokeBody, Request}};
+use tauri::{AppHandle, Emitter, WebviewWindow, async_runtime, ipc::{InvokeBody, Request}};
 
 unsafe extern "C" {
   fn sonar_outputs() -> *mut c_char;
@@ -22,8 +22,9 @@ pub fn input_busy() -> bool {
 }
 
 #[tauri::command]
-pub fn mac_call_active() -> bool {
-  input_busy()
+pub async fn mac_call_active() -> Result<bool, String> {
+  // HAL может ожидать системный аудиодрайвер. Не блокируем AppKit и WebKit на старте.
+  async_runtime::spawn_blocking(input_busy).await.map_err(|e| e.to_string())
 }
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -48,7 +49,12 @@ pub struct Device {
 }
 
 #[tauri::command]
-pub fn mac_outputs() -> Result<Vec<Device>, String> {
+pub async fn mac_outputs() -> Result<Vec<Device>, String> {
+  // Перечисление устройств и запросы их свойств у HAL не должны задерживать UI.
+  async_runtime::spawn_blocking(read_outputs).await.map_err(|e| e.to_string())?
+}
+
+fn read_outputs() -> Result<Vec<Device>, String> {
   // Audio.m отдаёт копию JSON из strndup. Разбираем до освобождения.
   unsafe {
     let bytes = sonar_outputs();
@@ -142,9 +148,9 @@ pub fn mac_output_pcm(window: WebviewWindow, request: Request<'_>) -> Result<(),
 mod tests {
   use super::*;
 
-  #[test]
-  fn routes_are_local_and_bad_ids_or_rates_never_open_an_output() {
-    for device in mac_outputs().unwrap() { assert!(validate(&device.id, 48000.0)); }
+  #[tokio::test]
+  async fn routes_are_local_and_bad_ids_or_rates_never_open_an_output() {
+    for device in mac_outputs().await.unwrap() { assert!(validate(&device.id, 48000.0)); }
     assert!(!validate("default", 44100.0));
     assert!(!validate(&format!("mac:{}", "a".repeat(64)), f64::NAN));
     assert!(!validate("mac:bad", 44100.0));

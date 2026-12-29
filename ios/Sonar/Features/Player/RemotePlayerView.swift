@@ -380,6 +380,7 @@ struct RemotePlayerView: View {
 struct RemoteMiniPlayer: View {
     @Environment(\.scenePhase) private var scenePhase
     var compact = false
+    var occluded = false
     let open: @MainActor () -> Void
 
     private var remote: RemoteControl { RemoteControl.shared }
@@ -389,7 +390,7 @@ struct RemoteMiniPlayer: View {
         let playing = state?.playing ?? false
         // размеры — как у локального мини-плеера (IOS_COMPACT Э4): обложка 40, 15/13, ⏯ 40
         HStack(spacing: compact ? Sp.s2 : 10) {
-            TimelineView(ScreenTicks(active: scenePhase == .active && playing, interval: 1)) { context in
+            TimelineView(ScreenTicks(active: scenePhase == .active && playing && !occluded, interval: 1)) { context in
                 CoverRing(url: state?.track?.coverURL, progress: fraction(state, now: context.date),
                           side: 40, loading: !remote.isConnected)
             }
@@ -397,7 +398,7 @@ struct RemoteMiniPlayer: View {
             .transition(.scale(scale: 0.7).combined(with: .opacity))
             VStack(alignment: .leading, spacing: 1) {
                 MarqueeText(text: state?.track?.title ?? t("На ПК ничего не играет"),
-                            font: .system(size: 15, weight: .semibold), color: Theme.text)
+                            font: .system(size: 15, weight: .semibold), color: Theme.text, suspended: occluded)
                 HStack(spacing: 5) {
                     SonarIcon(.computer, size: 12)
                     Text(t("Играет на {name}", ["name": remote.pcName]))

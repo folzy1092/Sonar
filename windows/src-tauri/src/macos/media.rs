@@ -1,6 +1,6 @@
 //! Медиаклавиши и Пункт управления через публичные команды MediaPlayer.
 use crate::{local, media::{Media, MediaInfo}, offline, services::Core, stream, track_cache};
-use std::{sync::{Arc, OnceLock}, time::Duration};
+use std::{future::Future, path::PathBuf, sync::{Arc, OnceLock}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::{self, JoinHandle}};
 
 unsafe extern "C" {
@@ -52,18 +52,34 @@ fn metadata(info: &MediaInfo) -> serde_json::Value {
 
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 
-async fn read_art(url: &str) -> Option<Vec<u8>> {
-  let source = local::cover_name_from_url(url);
-  if source.is_none() && !stream::cover_host_allowed(url) { return None; }
-  let file = source.map(str::to_owned).unwrap_or_else(|| stream::cover_key(url));
-  // Дадим основному окну положить обложку в кэш. Локальный файл не требует ожидания.
-  if source.is_none() && !offline::is_on() { tokio::time::sleep(Duration::from_millis(180)).await; }
-  for dir in [stream::cover_dir().cloned(), track_cache::pinned_covers_dir()].into_iter().flatten() {
-    let path = dir.join(&file);
+async fn read_cached_art(dirs: &[PathBuf], file: &str) -> Option<Vec<u8>> {
+  for dir in dirs {
+    let path = dir.join(file);
     if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() <= MAX_IMAGE as u64) {
       if let Ok(bytes) = tokio::fs::read(path).await { return Some(bytes); }
     }
   }
+  None
+}
+
+async fn cached_art(dirs: &[PathBuf], file: &str, retry: impl Future<Output = bool>) -> Option<Vec<u8>> {
+  let first = read_cached_art(dirs, file).await;
+  if first.is_some() || !retry.await { return first; }
+  read_cached_art(dirs, file).await
+}
+
+async fn read_art(url: &str) -> Option<Vec<u8>> {
+  let source = local::cover_name_from_url(url);
+  if source.is_none() && !stream::cover_host_allowed(url) { return None; }
+  let file = source.map(str::to_owned).unwrap_or_else(|| stream::cover_key(url));
+  let dirs: Vec<_> = [stream::cover_dir().cloned(), track_cache::pinned_covers_dir()].into_iter().flatten().collect();
+  // Готовая обложка нужна сразу. Только при промахе даём окну 180 мс заполнить кэш
+  // перед собственным сетевым запросом; локальные файлы и офлайн не ждут сеть.
+  if let Some(bytes) = cached_art(&dirs, &file, async {
+    if source.is_some() || offline::is_on() { return false; }
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    true
+  }).await { return Some(bytes); }
   if source.is_some() || offline::is_on() { return None; }
   let core = APP.get()?.try_state::<Arc<Core>>()?;
   let mut res = core.http().get(url).timeout(Duration::from_secs(6))
@@ -126,6 +142,22 @@ mod tests {
     assert_eq!(action(6, 3240).as_deref(), Some("seek:3240"));
     assert_eq!(action(3, 0).as_deref(), Some("previous"));
     assert!(action(7, 0).is_none());
+  }
+
+  #[tokio::test]
+  async fn warm_artwork_does_not_wait_and_cold_artwork_checks_cache_again() {
+    let dir = crate::local::fixtures::temp_dir("mac-art-cache");
+    let dirs = [dir.clone()];
+    std::fs::write(dir.join("cached"), b"warm").unwrap();
+    let warm = cached_art(&dirs, "cached", async { panic!("a cache hit must not wait") }).await;
+    assert_eq!(warm.as_deref(), Some(&b"warm"[..]));
+    let cold = cached_art(&dirs, "new", async {
+      std::fs::write(dir.join("new"), b"ready").unwrap();
+      true
+    }).await;
+    assert_eq!(cold.as_deref(), Some(&b"ready"[..]));
+    assert!(cached_art(&dirs, "missing", async { false }).await.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[tokio::test]

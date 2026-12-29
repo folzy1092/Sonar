@@ -59,6 +59,7 @@ export class MacOutput extends EventTarget {
   private subscriptions: Promise<() => void>[]
   private packets: ArrayBuffer[] = []
   private sending = false
+  private scan = 0
 
   constructor(private ctx: AudioContext, private signal: (kind: Signal) => void) {
     super()
@@ -75,9 +76,12 @@ export class MacOutput extends EventTarget {
   }
 
   async enumerateDevices() {
-    const id = this.sinkId
+    const ticket = ++this.scan, id = this.sinkId, serial = this.serial
     const devices = macDeviceList(await macOutputs())
-    if (id && id === this.sinkId && !devices.some(d => d.deviceId === id)) this.failed(this.serial)
+    // HAL-запросы теперь идут в фоне и могут завершиться не по порядку. Старый
+    // снимок не должен остановить ту же гарнитуру после переподключения или нового выбора.
+    if (ticket === this.scan && serial === this.serial && id && id === this.sinkId
+      && !devices.some(d => d.deviceId === id)) this.failed(serial)
     return devices
   }
 

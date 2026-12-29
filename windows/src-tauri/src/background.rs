@@ -78,9 +78,17 @@ pub fn painted<R: Runtime>(w: Option<&WebviewWindow<R>>) {
 }
 
 /// Применить состояние окна сейчас: после `hide()`, сворачивания, смены настройки.
+#[cfg(not(target_os = "macos"))]
 pub fn sync<R: Runtime>(w: &WebviewWindow<R>) {
   let shown = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
   send(w, plan(ENABLED.load(Ordering::Relaxed), shown, PAINTED.load(Ordering::Relaxed)));
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync<R: Runtime>(w: &WebviewWindow<R>) {
+  // WebKit оценивает перекрытие сам; политика зависит только от экономии и воспроизведения.
+  // Не запрашиваем состояние NSWindow при каждом событии размера/фокуса.
+  send(w, Plan::AWAKE);
 }
 
 /// Перед `show()`: сначала вернуть странице видимость и обычную память, потом показывать окно — иначе оно

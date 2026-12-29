@@ -35,6 +35,7 @@ pub fn set_cover_dir(dir: PathBuf) {
   // при запуске — в фоне: папка может быть большой, окно ждать не должно
   std::thread::spawn(|| {
     if let Some(d) = cover_dir() {
+      prune_cover_parts(d);
       prune_covers(d, COVER_CACHE_LIMIT);
     }
   });
@@ -50,6 +51,22 @@ static COVER_WRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 /// без сканирования папок их не вернуть.
 pub(crate) fn is_remote_cover(name: &str) -> bool {
   name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Если процесс прервали во время публикации обложки, временный файл больше не нужен.
+/// При старте трогаем только свои старые .part (не активные записи и не локальные обложки).
+fn prune_cover_parts(dir: &std::path::Path) {
+  let Ok(entries) = std::fs::read_dir(dir) else { return };
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let Some((key, suffix)) = name.to_str().and_then(|n| n.split_once(".part-")) else { continue };
+    if is_remote_cover(key) && suffix.split_once('-').is_some_and(|(pid, seq)| {
+      pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()
+    }) && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
+      .is_some_and(|age| age.as_secs() > 86400) {
+      let _ = std::fs::remove_file(entry.path());
+    }
+  }
 }
 
 /// Убрать давно не открывавшиеся обложки с CDN, пока кэш больше `limit`. Вернёт, сколько удалено.
@@ -96,6 +113,33 @@ pub fn cover_key(url: &str) -> String {
   format!("{:x}", md5::compute(url.as_bytes()))
 }
 
+/// Публикуем только целый файл: параллельный WebView, локальный сервер или Пункт управления Mac
+/// не должны увидеть частично записанную обложку. Кэш восстанавливается с CDN, fsync не нужен.
+fn write_cover_atomic(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+  use std::sync::atomic::{AtomicU64, Ordering};
+  static NEXT: AtomicU64 = AtomicU64::new(0);
+  let (tmp, mut file) = loop {
+    let tmp = path.with_extension(format!("part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+      Ok(file) => break (tmp, file),
+      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+      Err(e) => return Err(e),
+    }
+  };
+  let result = write(&mut file);
+  drop(file);
+  result.and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+    let _ = std::fs::remove_file(&tmp);
+  })
+}
+
+async fn store_cover(path: PathBuf, bytes: impl AsRef<[u8]> + Send + 'static) -> std::io::Result<()> {
+  // Одна операция на фоне. Если HTTP-запрос отменён, работа либо завершится, либо уберёт temp.
+  use std::io::Write;
+  tokio::task::spawn_blocking(move || write_cover_atomic(&path, |file| file.write_all(bytes.as_ref())))
+    .await.map_err(std::io::Error::other)?
+}
+
 /// Обложку скачанного трека — в `pinned/covers`: из общего кэша обложек, если там есть, иначе с CDN
 /// (только разрешённые хосты, как у `/cover`). Не вышло — трек всё равно скачан, обложка не обязательна.
 pub async fn pin_cover(core: &Core, url: &str) -> anyhow::Result<()> {
@@ -104,14 +148,16 @@ pub async fn pin_cover(core: &Core, url: &str) -> anyhow::Result<()> {
   if to.exists() || crate::local::cover_name_from_url(url).is_some() {
     return Ok(());
   }
-  if let Some(bytes) = cover_dir().and_then(|d| std::fs::read(d.join(cover_key(url))).ok()) {
-    std::fs::write(&to, bytes)?;
-    return Ok(());
+  if let Some(dir) = cover_dir() {
+    if let Ok(bytes) = tokio::fs::read(dir.join(cover_key(url))).await {
+      store_cover(to, bytes).await?;
+      return Ok(());
+    }
   }
   anyhow::ensure!(cover_host_allowed(url), "чужой адрес");
   let r = core.http().get(url).header("User-Agent", UA).send().await?;
   anyhow::ensure!(r.status().is_success(), "HTTP {}", r.status().as_u16());
-  std::fs::write(&to, r.bytes().await?)?;
+  store_cover(to, r.bytes().await?).await?;
   Ok(())
 }
 
@@ -891,7 +937,7 @@ async fn cover(State(core): State<Arc<Core>>, Query(q): Query<CoverQuery>, heade
   match res.bytes().await {
     Ok(b) => {
       if let Some(p) = &path {
-        if tokio::fs::write(p, &b).await.is_ok()
+        if store_cover(p.clone(), b.clone()).await.is_ok()
           && COVER_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % COVER_PRUNE_EVERY == COVER_PRUNE_EVERY - 1
         {
           if let Some(d) = cover_dir() {
@@ -942,6 +988,58 @@ pub fn rewrite_m3u8(text: &str, base: &url::Url) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn cover_file_is_published_whole_and_failed_stage_keeps_previous_cache() {
+    use std::io::Write;
+    let dir = crate::local::fixtures::temp_dir("atomic-cover");
+    let path = dir.join(cover_key("https://example.invalid/synthetic"));
+    write_cover_atomic(&path, |file| {
+      file.write_all(b"first")?;
+      assert!(!path.exists());
+      file.write_all(b" complete")
+    }).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"first complete");
+    write_cover_atomic(&path, |file| {
+      file.write_all(b"second")?;
+      assert_eq!(std::fs::read(&path).unwrap(), b"first complete");
+      file.write_all(b" complete")
+    }).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second complete");
+    assert!(write_cover_atomic(&path, |file| {
+      file.write_all(b"partial")?;
+      Err(std::io::Error::other("synthetic write failure"))
+    }).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"second complete");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // Ошибка переименования также не оставляет .part и не заменяет чужой каталог.
+    let directory = dir.join("destination");
+    std::fs::create_dir(&directory).unwrap();
+    assert!(write_cover_atomic(&directory, |file| file.write_all(b"complete")).is_err());
+    assert!(directory.is_dir());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn cover_part_cleanup_only_removes_abandoned_remote_stages() {
+    let dir = crate::local::fixtures::temp_dir("abandoned-cover");
+    let key = cover_key("synthetic");
+    let abandoned = dir.join(format!("{key}.part-1-2"));
+    let active = dir.join(format!("{key}.part-1-3"));
+    let unrelated = dir.join("local-cover.part-1-2");
+    let final_cover = dir.join(key);
+    for path in [&active, &abandoned, &unrelated, &final_cover] {
+      std::fs::write(path, b"fixture").unwrap();
+    }
+    for path in [&abandoned, &unrelated, &final_cover] {
+      std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    prune_cover_parts(&dir);
+    assert!(!abandoned.exists());
+    for path in [&active, &unrelated, &final_cover] { assert!(path.exists()); }
+    std::fs::remove_dir_all(dir).unwrap();
+  }
 
   #[test]
   fn flac_cdn_headers_keep_ranges_and_other_formats() {

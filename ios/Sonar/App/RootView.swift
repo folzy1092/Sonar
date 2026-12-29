@@ -186,7 +186,7 @@ struct RootView: View {
             }
 
             // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
-            BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0) { router.openPlayerFromMini() }
+            BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0, miniOccluded: barGone || router.playerOpen) { router.openPlayerFromMini() }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: barGone ? 190 : 0)
                 .opacity(barGone ? 0 : 1)
@@ -534,6 +534,7 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 struct BottomChrome: View {
     var bottomInset: CGFloat = 0
     var sidebar = false
+    var miniOccluded = false
     let openPlayer: @MainActor () -> Void
     @Environment(ChromeState.self) private var chrome
     @Environment(PlaybackEngine.self) private var engine
@@ -664,7 +665,7 @@ struct BottomChrome: View {
                 .accessibilityHidden(nested)
 
                 if hasMini {
-                    MiniPlayer(compact: collapsed, open: openPlayer)
+                    MiniPlayer(compact: collapsed, occluded: miniOccluded, open: openPlayer)
                         .frame(width: max(0, miniRight - miniLeft), height: miniHeight)
                         .contentShape(MiniPlayerHitArea(inset: nested ? max(0, SwipeIntent.edgeWidth - miniLeft) : 0))
                         .onboardingTip("player")

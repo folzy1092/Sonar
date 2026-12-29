@@ -12,11 +12,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
@@ -103,13 +105,13 @@ internal object PlayerSurfacePreferences {
 private data class ArtworkLayer(val accent: Rgb?, val image: ImageBitmap?, val thumbnail: ImageBitmap, val field: Rgb?)
 private data class SurfaceScope(
     val spec: PlayerSurfaceSpec,
-    val palette: PlayerCoverPalette,
+    val palette: State<PlayerCoverPalette>,
     val light: Boolean,
     val image: ImageBitmap? = null,
-    val imageAlpha: Float = 1f,
+    val imageAlpha: State<Float> = mutableStateOf(1f),
     val thumbnail: ImageBitmap? = null,
 ) {
-    fun tint(role: PlayerSurfaceRole) = Color(palette[role].argb)
+    fun tint(role: PlayerSurfaceRole) = Color(palette.value[role].argb)
 }
 
 private val LocalPlayerBackdrop = compositionLocalOf { PlayerBackdropKind.Unknown }
@@ -120,19 +122,19 @@ internal fun ProvidePlayerBackdrop(backdrop: PlayerBackdropKind, content: @Compo
 }
 
 private val LocalPlayerSurface = compositionLocalOf {
-    SurfaceScope(PlayerSurfaceSpec.read(null, null), PlayerCoverPalette.from(null, false), false)
+    SurfaceScope(PlayerSurfaceSpec.read(null, null), mutableStateOf(PlayerCoverPalette.from(null, false)), false)
 }
 
 @Composable
-private fun playerPalette(accent: Rgb?, light: Boolean, animateColors: Boolean): PlayerCoverPalette {
+private fun playerPalette(accent: Rgb?, light: Boolean, animateColors: Boolean): State<PlayerCoverPalette> {
     val target = remember(accent, light) { PlayerCoverPalette.from(accent, light) }
-    if (!animateColors) return target
-    var displayed by remember(light) { mutableStateOf(target) }
+    if (!animateColors) return rememberUpdatedState(target)
+    val displayed = remember(light) { mutableStateOf(target) }
     LaunchedEffect(target) {
         // При следующем переключении продолжим с видимого кадра, без очереди анимаций.
-        val start = displayed
+        val start = displayed.value
         if (start != target) animate(0f, 1f, animationSpec = tween(PlayerBackdropSpec.FADE_MS)) { progress, _ ->
-            displayed = start.towards(target, progress)
+            displayed.value = start.towards(target, progress)
         }
     }
     return displayed
@@ -184,8 +186,8 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
     val alpha = if (motion && spec.showsOpacity && layer?.image != null) {
         val fade = remember(request) { Animatable(0f) }
         LaunchedEffect(fade) { fade.animateTo(1f, tween(PlayerBackdropSpec.FADE_MS)) }
-        fade.value
-    } else 1f
+        fade.asState()
+    } else rememberUpdatedState(1f)
     val look = LocalMobileLook.current
     val followTrack = look.flag(MobileLook.TRACK_COLOR)
     val style = look.text(MobileLook.STYLE)
@@ -221,14 +223,16 @@ internal fun playerSurfaceTint(role: PlayerSurfaceRole): Color = LocalPlayerSurf
 @Composable
 internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape, themeFill: Boolean = false): Modifier {
     val scope = LocalPlayerSurface.current
-    val tint = if (themeFill) Theme.raised else scope.tint(role)
+    // Значения анимации читаются в draw, а не составляют новый Modifier/поддерево на каждом кадре.
+    val fixedTint = if (themeFill) Theme.raised else null
+    val tint = { fixedTint ?: scope.tint(role) }
     val image = scope.image.takeUnless { themeFill }
     val backdrop = if (role == PlayerSurfaceRole.Mini) PlayerBackdropKind.Dynamic else LocalPlayerBackdrop.current
     val renderer = scope.spec.renderer(Build.VERSION.SDK_INT, image != null, backdrop)
     if (renderer == PlayerSurfaceRender.Solid) {
-        return clip(shape).drawWithCache { onDrawBehind { drawRect(tint) } }
+        return clip(shape).drawWithCache { onDrawBehind { drawRect(tint()) } }
     }
-    val overlay = tint.copy(alpha = scope.spec.tintAlpha)
+    val overlay = { tint().copy(alpha = scope.spec.tintAlpha) }
     if (renderer != PlayerSurfaceRender.BlurredArtwork || image == null) {
         val page = Theme.background
         val top = Theme.tint
@@ -242,7 +246,7 @@ internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape, theme
             onDrawBehind {
                 // Both paints are translucent, independent of text: real pixels underneath remain visible.
                 drawRect(guard)
-                drawRect(overlay)
+                drawRect(overlay())
             }
         }
     }
@@ -253,15 +257,15 @@ internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape, theme
         if (p.x.isFinite() && p.y.isFinite()) offset = IntOffset(p.x.roundToInt(), p.y.roundToInt())
     }.drawWithCache {
         onDrawBehind {
-            drawRect(tint)
+            drawRect(tint())
             val position = offset
             val width = maxOf(viewport.width, position.x + size.width.roundToInt(), 1)
             val height = maxOf(viewport.height, position.y + size.height.roundToInt(), 1)
             val side = maxOf(width, height)
             // Center-cropped like PlayerLargeBackdrop; all pills sample the same blurred image coordinates.
             drawImage(image, dstOffset = IntOffset((width - side) / 2 - position.x, (height - side) / 2 - position.y),
-                dstSize = IntSize(side, side), alpha = scope.imageAlpha)
-            drawRect(overlay)
+                dstSize = IntSize(side, side), alpha = scope.imageAlpha.value)
+            drawRect(overlay())
         }
     }
 }

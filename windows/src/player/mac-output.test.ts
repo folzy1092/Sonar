@@ -65,6 +65,35 @@ describe('macOS · выход после Web Audio', () => {
     expect(handlers.size).toBe(0)
   })
 
+  it('не останавливает выбранный выход, если старый HAL-запрос вернулся после более нового', async () => {
+    const { output, graph, pause } = fixture()
+    await output.choose('pods')
+    let resolveOld!: (devices: typeof speakers[]) => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    const old = graph.enumerateDevices()
+    await graph.enumerateDevices()
+    resolveOld([speakers])
+    await old
+    expect(graph.sinkId).toBe('pods')
+    expect(output.current).toBe('pods')
+    expect(pause).not.toHaveBeenCalled()
+    graph.dispose()
+  })
+
+  it('не применяет старый снимок к новому подключению того же выхода', async () => {
+    const { graph } = fixture()
+    await graph.setSinkId('pods')
+    let resolveOld!: (devices: typeof speakers[]) => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    const old = graph.enumerateDevices()
+    await graph.setSinkId('speaker')
+    await graph.setSinkId('pods')
+    resolveOld([speakers])
+    await old
+    expect(graph.sinkId).toBe('pods')
+    graph.dispose()
+  })
+
   it('не передаёт пакеты при системном выводе и не применяет опоздавшую ошибку к другой очереди', async () => {
     const { output, graph, pause, handlers, port, ctx } = fixture()
     await output.choose('pods')

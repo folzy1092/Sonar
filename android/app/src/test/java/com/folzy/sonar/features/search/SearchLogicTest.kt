@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.search
 
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.SearchResults
@@ -14,6 +17,15 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class SearchLogicTest {
+    @Test
+    fun restoreFieldsIgnoresLoadingAndIntermediateResults() = runTest {
+        val loading = SearchState(query = "studio", loading = true)
+        val results = (1..60).map { loading.copy(tracks = List(it) { index -> Track(ref = "sc:$index", title = "Synthetic", artist = "Test") }) }
+        val sequence = listOf(loading) + results + listOf(loading.copy(loading = false, error = "network"), SearchState(query = "studio", offline = true), SearchState())
+        assertEquals(64, sequence.size)
+        assertEquals(listOf("studio" to false, "studio" to true, "" to false), sequence.asFlow().restoreFields().toList())
+    }
+
     @Test
     fun lateSearchFrameCannotEraseNewTyping() {
         val input = "SonarStudioExample0123456789"

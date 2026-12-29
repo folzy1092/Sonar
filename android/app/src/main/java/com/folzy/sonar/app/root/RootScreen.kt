@@ -18,7 +18,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -63,6 +67,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
@@ -127,6 +132,7 @@ import com.folzy.sonar.features.search.MusicSearchBackend
 import com.folzy.sonar.features.search.PrefsSearchStore
 import com.folzy.sonar.features.search.SearchHistory
 import com.folzy.sonar.features.search.SearchController
+import com.folzy.sonar.features.search.restoreFields
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.AppIconScreen
 import com.folzy.sonar.features.settings.ServicesScreen
@@ -181,28 +187,35 @@ private const val ROOM_TOAST_GAP = 10f
 private const val LIST_BOTTOM_RESERVE = 30f
 private val ChromeHeightSpec = spring<Float>(dampingRatio = 0.84f, stiffness = 220f)
 
-/** Состояние панели для Compose: логика — неизменяемый [ChromeState], здесь она лежит в `mutableStateOf`. */
+/** Логика гистерезиса живёт отдельно от наблюдаемой Compose раскладки. */
 @Stable
-class ChromeController(initial: ChromeState = ChromeState()) {
-    var state by mutableStateOf(initial)
+internal class ChromeController(initial: ChromeState = ChromeState()) {
+    private var logical = initial
+    var state by mutableStateOf(initial.presentation())
         private set
+
+    private fun update(next: ChromeState) {
+        logical = next
+        // anchor уезжает почти на каждом кадре скролла; равное видимое состояние не будит корень.
+        state = next.presentation()
+    }
 
     /** Сколько раз просили «к началу» (тап по текущей вкладке); корень вкладки следит за счётчиком. */
     var toTopRequests by mutableIntStateOf(0)
         private set
 
     fun scrolled(offsetDp: Float) {
-        state = state.scrolled(offsetDp)
+        update(logical.scrolled(offsetDp))
     }
 
     /** Корень вкладки показывает вложенный экран: панель перестаёт сворачиваться (`ChromeState.nested`). */
     fun setNested(value: Boolean) {
-        state = state.withNested(value)
+        update(logical.withNested(value))
     }
 
     /** Подсказки стоят на настоящем интерфейсе: Главная, панель развёрнута, список к началу (`chrome.select(.home)` iPhone). */
     fun showHome() {
-        state = state.select(Tab.home)
+        update(logical.select(Tab.home))
         toTopRequests++
     }
 
@@ -211,12 +224,12 @@ class ChromeController(initial: ChromeState = ChromeState()) {
      * переключает; на Android переключаем намеренно: экран комнат открывается на «Главной», и человек должен его увидеть.
      */
     fun select(tab: Tab) {
-        state = state.select(tab)
+        update(logical.select(tab))
     }
 
     fun tapped(tab: Tab, hasMini: Boolean) {
-        val result = state.tapped(tab, hasMini)
-        state = result.state
+        val result = logical.tapped(tab, hasMini)
+        update(result.state)
         if (result.toTop) toTopRequests++
     }
 
@@ -269,7 +282,23 @@ fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
 }
 
 /** Что корень сообщает слою поверх приложения: на сколько выше края стоит нижняя панель и не закрыто ли приложение плеером, клавиатурой, листом меню или всплывашкой обновления. */
-private class RootOverlay(val chromeOffset: Dp, val tipsBlocked: Boolean)
+private class RootOverlay(private val offsetState: State<Dp>, val tipsBlocked: Boolean) {
+    val chromeOffset: Dp get() = offsetState.value
+}
+
+/** Отступ читается в measure списка/панели; кадры пружины не перестраивают корень навигации. */
+private class ChromePadding(
+    private val offset: State<Dp>, private val top: Dp, private val extra: Dp,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+    override fun calculateTopPadding(): Dp = top
+    override fun calculateBottomPadding(): Dp = offset.value + extra
+}
+
+@Composable
+private fun chromePadding(offset: State<Dp>, top: Dp = 0.dp, extra: Dp = 0.dp): PaddingValues =
+    remember(offset, top, extra) { ChromePadding(offset, top, extra) }
 
 @Composable
 private fun RootContent(
@@ -311,10 +340,15 @@ private fun RootContent(
     val collapseAllowed = ChromeOption.Collapse.observe()
     val collapsed = collapseAllowed && state.isCollapsed(hasMini)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val chromeHeight by animateFloatAsState(
-        ChromeLayout.visibleHeight(hasMini, collapsed, state.nested), ChromeHeightSpec, label = "chrome-height",
+    val motionAllowed = com.folzy.sonar.features.player.rememberPlayerMotionAllowed()
+    val chromeHeight = animateFloatAsState(
+        ChromeLayout.visibleHeight(hasMini, collapsed, state.nested),
+        if (motionAllowed) ChromeHeightSpec else snap<Float>(),
+        label = "chrome-height",
     )
-    val chromeOffset = chromeHeight.dp + ChromeLayout.EDGE_PADDING.dp + navBottom
+    val chromeOffset = remember(chromeHeight, navBottom) {
+        derivedStateOf { chromeHeight.value.dp + ChromeLayout.EDGE_PADDING.dp + navBottom }
+    }
 
     LaunchedEffect(tab, nested) { chrome.setNested(nested) }
     // подсказки начались («Показать» на предложении, «Показать подсказки снова», новый аккаунт): на Главную, к её началу
@@ -463,7 +497,6 @@ private fun RootContent(
     val currentRef = remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }
 
     // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
-    val motionAllowed = com.folzy.sonar.features.player.rememberPlayerMotionAllowed()
     val coverMotion = remember(motionAllowed, remoteMini != null) {
         if (motionAllowed && remoteMini == null) CoverMotion() else null
     }
@@ -507,13 +540,18 @@ private fun RootContent(
             ) { entry, topPadding ->
                 val density = LocalDensity.current.density
                 val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
-                val env = PageEnv(
-                    padding = PaddingValues(top = topPadding, bottom = chromeOffset + LIST_BOTTOM_RESERVE.dp),
-                    modifier = Modifier.nestedScroll(connection),
-                    active = entry.id == nav.stacks.top(tab).id,
-                    toTopRequests = chrome.toTopRequests,
-                    onAtTop = connection::reset,
-                )
+                val padding = chromePadding(chromeOffset, top = topPadding, extra = LIST_BOTTOM_RESERVE.dp)
+                val activePage = entry.id == nav.stacks.top(tab).id
+                val toTopRequests = chrome.toTopRequests
+                val env = remember(padding, connection, activePage, toTopRequests) {
+                    PageEnv(
+                        padding = padding,
+                        modifier = Modifier.nestedScroll(connection),
+                        active = activePage,
+                        toTopRequests = toTopRequests,
+                        onAtTop = connection::reset,
+                    )
+                }
                 when (val route = entry.route) {
                     Route.Home -> if (offlineOn) {
                         OfflineHome(
@@ -761,13 +799,17 @@ private fun RootContent(
 
             // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем
             if (!fullScreen) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(chromeOffset + FADE_REACH.dp)
-                        .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = com.folzy.sonar.features.player.chromeFadeAlpha())))),
-                )
+                val fadeTop = Theme.background.copy(alpha = 0f)
+                val fadeBottom = Theme.background.copy(alpha = com.folzy.sonar.features.player.chromeFadeAlpha())
+                Canvas(Modifier.align(Alignment.BottomCenter).fillMaxSize()) {
+                    val height = (chromeOffset.value + FADE_REACH.dp).toPx().coerceIn(0f, size.height)
+                    if (height <= 0f) return@Canvas
+                    val y = size.height - height
+                    drawRect(
+                        Brush.verticalGradient(listOf(fadeTop, fadeBottom), startY = y, endY = size.height),
+                        topLeft = Offset(0f, y), size = Size(size.width, height),
+                    )
+                }
             }
 
             // полоса фона под часами: строки списка не просвечивают сквозь строку состояния (`statusBarBackdrop` iPhone —
@@ -833,7 +875,7 @@ private fun RootContent(
             val freeTestOwner by FreeTestMode.owner.collectAsState()
             AnimatedVisibility(
                 visible = freeTestOwner != null && freeTestOwner == SonarApp.account.user?.id && !fullScreen,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp).then(behindPlayer),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Sp.gutter).padding(chromePadding(chromeOffset, extra = OFFLINE_PILL_GAP.dp)).then(behindPlayer),
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { FreeTestChip() }
@@ -841,7 +883,7 @@ private fun RootContent(
             // офлайн-режим включён — капсула «Офлайн» над нижней панелью, тап выключает (там же, где на iPhone)
             AnimatedVisibility(
                 visible = offlineOn && !(nested && !hasMini) && !fullScreen,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp).then(behindPlayer),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Sp.gutter).padding(chromePadding(chromeOffset, extra = OFFLINE_PILL_GAP.dp)).then(behindPlayer),
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { OfflinePill() }
@@ -853,7 +895,7 @@ private fun RootContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = Sp.gutter)
-                    .padding(bottom = chromeOffset + SUGGESTION_GAP.dp),
+                    .padding(chromePadding(chromeOffset, extra = SUGGESTION_GAP.dp)),
             )
 
             // всплывашка обновления над нижней панелью (условие показа — `updatePopupShown`)
@@ -862,7 +904,7 @@ private fun RootContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = Sp.gutter)
-                    .padding(bottom = chromeOffset + UPDATE_POPUP_GAP.dp).then(behindPlayer),
+                    .padding(chromePadding(chromeOffset, extra = UPDATE_POPUP_GAP.dp)).then(behindPlayer),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
             ) {
@@ -925,7 +967,7 @@ private fun RootContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = Sp.gutter)
-                    .padding(bottom = chromeOffset + ROOM_TOAST_GAP.dp),
+                    .padding(chromePadding(chromeOffset, extra = ROOM_TOAST_GAP.dp)),
             )
 
             overlay(RootOverlay(chromeOffset, tipsBlocked))
@@ -984,10 +1026,12 @@ private fun rememberSearch(owner: Long, profile: String): SearchController {
             if (savedOffline == it.state.value.offline && savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
         }
     }
-    val state = controller.state.collectAsState().value
-    LaunchedEffect(state.query, state.offline) {
-        savedOffline = state.offline
-        savedQuery = state.query
+    // Изменения выдачи/статуса загрузки нужны SearchScreen, а не всему корню при смене вкладки.
+    LaunchedEffect(controller) {
+        controller.state.restoreFields().collect { (query, offline) ->
+            savedOffline = offline
+            savedQuery = query
+        }
     }
     return controller
 }

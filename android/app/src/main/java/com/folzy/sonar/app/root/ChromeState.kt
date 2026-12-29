@@ -7,7 +7,7 @@ import kotlin.math.max
 
 // Правила нижней панели — порт ios/Sonar/App/ChromeState.swift и BottomChrome (RootView.swift): менять в обоих
 // местах (iOS ChromeState.swift). Чистая логика без Compose: состояние неизменяемое, каждое действие возвращает
-// новое (`ChromeController` в RootScreen.kt держит его в `mutableStateOf`). Без `toTopCollapsed` / `holdCollapsed`
+// новое (`ChromeController` в RootScreen.kt публикует только видимые поля). Без `toTopCollapsed` / `holdCollapsed`
 // (IOS_COMPACT Э4 п. 3): тап по левому кругу свёрнутой панели только разворачивает её.
 
 /** Вкладки нижней панели (SPEC §4.5): Главная · Медиатека · Поиск · Профиль. */
@@ -59,6 +59,9 @@ data class ChromeState(
         }
     }
 
+    /** Внутренняя опора прокрутки не является состоянием экрана. */
+    internal fun presentation() = ChromePresentation(tab, collapsed, nested)
+
     /** Видимая форма панели при этом состоянии (см. [ChromeLayout.isCollapsed]). */
     fun isCollapsed(hasMini: Boolean): Boolean = ChromeLayout.isCollapsed(collapsed, hasMini, nested)
 
@@ -83,6 +86,11 @@ data class ChromeState(
         /** Сколько dp пути пальца переключают панель. */
         const val THRESHOLD = 24f
     }
+}
+
+/** Только то, что может изменить интерфейс: смену опоры гистерезиса Compose не наблюдает. */
+internal data class ChromePresentation(val tab: Tab, val collapsed: Boolean, val nested: Boolean) {
+    fun isCollapsed(hasMini: Boolean): Boolean = ChromeLayout.isCollapsed(collapsed, hasMini, nested)
 }
 
 /** Итог тапа по вкладке: новое состояние панели и нужно ли вернуть список к началу. */

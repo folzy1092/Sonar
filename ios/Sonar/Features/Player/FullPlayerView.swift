@@ -46,7 +46,7 @@ struct FullPlayerView: View {
     @State private var spinStart: Date?
 
     private var style: PlayerStyle { .current(settings) }
-    @State private var scrubbing: Double?
+    @State private var scrubbing = PlayerScrubReadout()
     @State private var dialogs = PlayerDialogs()
     @State private var columnsWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -276,8 +276,12 @@ struct FullPlayerView: View {
         .animation(.easeInOut(duration: 0.6), value: chromeHidden)
         .task(id: engine.current?.ref) {
             if let track = engine.current { await lyricsStore.load(for: track) }
-            // следующий в очереди — заранее, чтобы текст открывался сразу
-            if let next = engine.upNext.first { await lyricsStore.preload(next) }
+            // Нужна только первая запись после текущей, не массив всех следующих треков.
+            let pos = engine.pos
+            if !Task.isCancelled, engine.order.indices.contains(pos),
+               let next = engine.order.dropFirst(pos + 1).first, engine.tracks.indices.contains(next) {
+                await lyricsStore.preload(engine.tracks[next])
+            }
         }
         .onChange(of: lyricsStore.translationMessage) { _, message in
             if let message {
@@ -367,16 +371,11 @@ struct FullPlayerView: View {
                     titleBlock(track)
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
-                    // До первой непустой синхронной строки место не занимаем.
-                    let peek = scenePhase == .active ? peekState(track) : nil
-                    if let peek, peek.isVisible {
-                        LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
-                            .padding(.horizontal, titleSideInset)
-                            .padding(.top, Sp.s1)
-                            .id(peek.ref)
-                            .transition(.identity)
-                            .layoutPriority(1)
+                    // Часы позиции наблюдает только строка, а не вся обложка и управление.
+                    PlayerLiveLyricPeek(track: track, lyricsStore: lyricsStore, sideInset: titleSideInset) {
+                        Haptics.tap(); showLyrics = true
                     }
+                    .layoutPriority(1)
                 }
                 Group {
                     if showLyrics, LyricPick.shared.on {
@@ -880,7 +879,7 @@ struct FullPlayerView: View {
 
     private var idleDeadline: Date? {
         guard scenePhase == .active, showLyrics, !readingTools, !chromeHidden, engine.isPlaying,
-              !voiceOver, !dialogs.busy, dragDown == 0, scrubbing == nil, !LyricPick.shared.on else { return nil }
+              !voiceOver, !dialogs.busy, dragDown == 0, !scrubbing.active, !LyricPick.shared.on else { return nil }
         return lastTouch.addingTimeInterval(2.5)
     }
 
@@ -1222,35 +1221,6 @@ struct FullPlayerView: View {
         router.push(.artist(ref: artist.ref, name: artist.name), on: chrome.tab, chrome: chrome)
     }
 
-    private var timelinePlayback: RelativeTimelineScrub.Playback? {
-        guard router.playerOpen, !RemoteControl.shared.isActive, engine.duration > 0,
-              let ref = engine.current?.ref else { return nil }
-        return .init(key: .init(ref: ref, generation: engine.timelineGeneration),
-                     position: engine.position, duration: engine.duration)
-    }
-
-    private var slider: some View {
-        let value = scrubbing ?? engine.position
-        let fraction = engine.duration > 0 ? min(1, max(0, value / engine.duration)) : 0
-        return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
-                            seed: engine.current?.ref ?? "", scrubbing: scrubbing != nil,
-                            extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
-                            showsWaveform: settings.bool("player.waveform"),
-                            touch: .init(playback: { timelinePlayback },
-                                         preview: { scrubbing = $0 },
-                                         seek: { position, key in
-                                             guard timelinePlayback?.key == key else { return }
-                                             engine.userSeek(to: position)
-                                         }))
-            // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
-            // «Волновой» выше линии и держит свою высоту
-            .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight
-                   + (showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra))
-            .animation(Motion.spring, value: SliderStyle.current(settings))
-            .onChange(of: timelinePlayback?.key) { _, _ in scrubbing = nil }
-            .onDisappear { scrubbing = nil }
-    }
-
     private func settlePlayer() {
         guard dragDown != 0 else { return }
         let motion: Animation? = reduceMotion || !settings.bool(LookKey.animations) ? nil : .easeOut(duration: 0.2)
@@ -1268,9 +1238,9 @@ struct FullPlayerView: View {
     }
 
     private func timeRow(next: Track?) -> some View {
-        let position = scrubbing ?? engine.position
-        return PlayerTimeRowLayout {
-            Text(Self.time(position)).fixedSize(horizontal: true, vertical: false)
+        PlayerTimeRowLayout {
+            PlayerTimelinePositionText(scrubbing: scrubbing)
+                .fixedSize(horizontal: true, vertical: false)
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
                 PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL) {
@@ -1289,7 +1259,7 @@ struct FullPlayerView: View {
         let m = PlayerMetrics.Bottom.self
         let next = footerTrack
         return VStack(spacing: 0) {
-            slider
+            PlayerTimelineSlider(scrubbing: scrubbing, showLyrics: showLyrics)
                 .padding(.horizontal, m.edgeInset)
             timeRow(next: next)
                 .padding(.top, next == nil ? m.timeToBar : PlayerFooterGeometry.nextRowTopGap)
@@ -1548,6 +1518,87 @@ struct FullPlayerView: View {
         }
     }
 
+    static func time(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds.isFinite ? seconds : 0))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Частые тики позиции (4 Гц) читают только элементы времени и строки текста.
+private struct PlayerTimelinePositionText: View {
+    @Environment(PlaybackEngine.self) private var engine
+    let scrubbing: PlayerScrubReadout
+
+    var body: some View {
+        Text(FullPlayerView.time(scrubbing.position ?? engine.position))
+    }
+}
+
+private struct PlayerTimelineSlider: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(SettingsStore.self) private var settings
+    @Environment(Router.self) private var router
+    let scrubbing: PlayerScrubReadout
+    let showLyrics: Bool
+
+    private var playbackKey: RelativeTimelineScrub.Key? {
+        guard router.playerOpen, !RemoteControl.shared.isActive, engine.duration > 0,
+              let ref = engine.current?.ref else { return nil }
+        return .init(ref: ref, generation: engine.timelineGeneration)
+    }
+
+    private var timelinePlayback: RelativeTimelineScrub.Playback? {
+        guard let key = playbackKey else { return nil }
+        return .init(key: key, position: engine.position, duration: engine.duration)
+    }
+
+    var body: some View {
+        let value = scrubbing.position ?? engine.position
+        let fraction = engine.duration > 0 ? min(1, max(0, value / engine.duration)) : 0
+        return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
+                            seed: engine.current?.ref ?? "", scrubbing: scrubbing.position != nil,
+                            extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
+                            showsWaveform: settings.bool("player.waveform"),
+                            touch: .init(playback: { timelinePlayback },
+                                         preview: { scrubbing.update($0) },
+                                         seek: { position, key in
+                                             guard playbackKey == key else { return }
+                                             engine.userSeek(to: position)
+                                         }))
+            // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
+            // «Волновой» выше линии и держит свою высоту
+            .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight
+                   + (showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra))
+            .animation(Motion.spring, value: SliderStyle.current(settings))
+            .onChange(of: playbackKey) { _, _ in scrubbing.update(nil) }
+            .onDisappear { scrubbing.update(nil) }
+    }
+
+}
+
+/// Реальная текущая строка под названием. Без непустой синхронной строки места не занимает.
+/// Только этот подвид читает часы, чтобы обложка не перерисовывалась четыре раза в секунду.
+private struct PlayerLiveLyricPeek: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
+    let track: Track
+    let lyricsStore: LyricsStore
+    let sideInset: CGFloat
+    let onTap: @MainActor () -> Void
+
+    var body: some View {
+        if scenePhase == .active, lyricsStore.trackRef == track.ref, lyricsStore.lyrics?.synced == true {
+            let peek = peekState(track)
+            if peek.isVisible {
+                LyricPeekLine(peek: peek, onTap: onTap)
+                    .padding(.horizontal, sideInset)
+                    .padding(.top, Sp.s1)
+                    .id(peek.ref)
+                    .transition(.identity)
+            }
+        }
+    }
+
     /// Что показать под названием: звучащая строка синхронного текста (в проигрыше — ближайшая следующая), иначе пусто.
     /// Привязано к ref трека, который играет сейчас, — поздний ответ для прошлого трека строку не покажет.
     private func peekState(_ track: Track) -> LyricPeek {
@@ -1557,10 +1608,6 @@ struct FullPlayerView: View {
             lyrics: lyricsStore.lyrics, time: engine.position + lyricsStore.offset(for: track.ref))
     }
 
-    static func time(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds.isFinite ? seconds : 0))
-        return String(format: "%d:%02d", total / 60, total % 60)
-    }
 }
 
 /// Скорость (`photo_30`): крупно 1.0×, кнопки 0.75 · 1 · 1.25 · 1.5 · 2, шаги ползунком, «Запомнить» для трека.

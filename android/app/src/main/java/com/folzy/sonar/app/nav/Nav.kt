@@ -346,6 +346,7 @@ class NavController(initial: NavStacks = NavStacks()) {
 }
 
 private const val PUSH_MS = 280
+private const val TAB_FADE_MS = 160
 private const val PARALLAX_DIVIDER = 4
 private val HeaderHeight = 56.dp
 private val HeaderTop = Sp.s2
@@ -361,7 +362,7 @@ private data class Page(val tab: Tab, val entry: NavEntry) {
 
 /**
  * Показывает верхний экран стека [tab]. Новый экран выезжает справа, закрытый уходит вправо, смена вкладки — без
- * анимации. Состояние закрытых из виду экранов (прокрутка) хранит `SaveableStateHolder`; остальное — хозяин экранов.
+ * перемещения страниц, лишь короткое проявление входящей. Состояние закрытых из виду экранов (прокрутка) хранит `SaveableStateHolder`; остальное — хозяин экранов.
  *
  * @param content экран; получает отступ сверху (строка состояния и шапка, если экран вложенный).
  */
@@ -412,7 +413,9 @@ fun NavHost(
     ) { page ->
         holder.SaveableStateProvider(page.key) {
             val nested = page.entry.id != NavStacks.rootEntry(page.tab).id
-            val animating = transition.isRunning
+            // У вкладки только прозрачность: её реальные кнопки доступны сразу.
+            // Во время движущегося push/pop (в том числе predictive back) блокируем касания.
+            val animating = transition.isRunning && pages.segment.initialState.tab == pages.segment.targetState.tab
             val slot = remember { HeaderSlot() }
             CompositionLocalProvider(LocalHeaderSlot provides slot) {
             Box(
@@ -453,7 +456,7 @@ fun NavHost(
     }
 }
 
-/** Пока идёт переход, касания не доходят до экранов: ни до уходящего, ни до въезжающего. */
+/** При перемещении страниц или на уходящем экране касания не доходят до содержимого. */
 private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -556,10 +559,11 @@ private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onB
     }
 }
 
-/** Вглубь — справа налево с лёгким сдвигом нижнего экрана, назад — наоборот; между вкладками анимации нет. */
+/** Вглубь — справа налево, назад — наоборот; вкладки проявляются без перемещения старого экрана. */
 private fun pageTransition(from: Page, to: Page): ContentTransform {
     val transform = when {
-        from.tab != to.tab -> EnterTransition.None togetherWith ExitTransition.None
+        from.tab != to.tab ->
+            fadeIn(tween(TAB_FADE_MS), initialAlpha = 0.88f) togetherWith ExitTransition.None
         to.entry.id > from.entry.id ->
             (slideInHorizontally(tween(PUSH_MS)) { it } togetherWith
                 (slideOutHorizontally(tween(PUSH_MS)) { -it / PARALLAX_DIVIDER } + fadeOut(tween(PUSH_MS))))

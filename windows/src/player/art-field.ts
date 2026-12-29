@@ -3,6 +3,8 @@
 // играет — на паузе картинка стоит. Смена трека — плавное перетекание за ~0,5 с, смена строки текста —
 // лёгкий сдвиг «фокуса» (0,7 с). Яркие места приглушаются, чтобы текст читался. 24 кадра/с.
 
+import { blurArtwork, artworkExposure } from './art-blur'
+
 const VERT = `
 attribute vec2 position;
 varying vec2 uv;
@@ -53,36 +55,6 @@ void main() {
 
 const SIZE = 192
 
-/** Размытие тройным box-blur (≈ гаусс) по RGBA, края — отражением. */
-function blur(data: Uint8ClampedArray, w: number, h: number, radius: number) {
-  let src = Float32Array.from(data)
-  let dst = new Float32Array(data.length)
-  const r = Math.max(1, Math.round(radius))
-  const mirror = (i: number, n: number) => {
-    const m = ((i % (2 * n)) + 2 * n) % (2 * n)
-    return m < n ? m : 2 * n - m - 1
-  }
-  for (let pass = 0; pass < 3; pass++) {
-    for (const horizontal of [true, false]) {
-      const len = horizontal ? w : h
-      const lines = horizontal ? h : w
-      const at = (line: number, i: number) => 4 * (horizontal ? line * w + mirror(i, len) : mirror(i, len) * w + line)
-      for (let line = 0; line < lines; line++) {
-        for (let c = 0; c < 4; c++) {
-          let sum = 0
-          for (let k = -r; k <= r; k++) sum += src[at(line, k) + c]
-          for (let i = 0; i < len; i++) {
-            dst[at(line, i) + c] = sum / (2 * r + 1)
-            sum += src[at(line, i + r + 1) + c] - src[at(line, i - r) + c]
-          }
-        }
-      }
-      ;[src, dst] = [dst, src]
-    }
-  }
-  data.set(src)
-}
-
 /** Обложка → маленькая размытая текстура + «характер»: сид волн и экспозиция (тёмные — светлее). */
 function prepare(img: HTMLImageElement): { canvas: HTMLCanvasElement; seed: number; exposure: number } {
   const canvas = document.createElement('canvas')
@@ -106,16 +78,9 @@ function prepare(img: HTMLImageElement): { canvas: HTMLCanvasElement; seed: numb
   const n = d.length / 4
   const gs = Math.max(0, Math.min(1, (grey / n - 0.3) / 0.45))
   const greyness = gs * gs * (3 - 2 * gs)
-  blur(d, SIZE, SIZE, 16 - 4 * greyness)
+  blurArtwork(d, SIZE, SIZE, 16 - 4 * greyness)
   g.putImageData(px, 0, 0)
-  const lum: number[] = []
-  let max = 0
-  for (let i = 0; i < d.length; i += 4) {
-    lum.push((0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255)
-    max = Math.max(max, d[i], d[i + 1], d[i + 2])
-  }
-  lum.sort((a, b) => a - b)
-  const exposure = !lum.length || lum[Math.floor(lum.length / 2)] >= 0.58 ? 1 : Math.min(1.43, 0.221 / Math.max(0.12, max / 255))
+  const exposure = artworkExposure(d)
   return { canvas, seed: seedSum / Math.max(1, 48 * n), exposure }
 }
 

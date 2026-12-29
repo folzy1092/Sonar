@@ -10,6 +10,7 @@
   import { settings } from '../lib/settings.svelte'
   import { fx } from '../lib/track-fx.svelte'
   import { reducedMotion } from '../lib/motion'
+  import { watchVisualActivity } from '../lib/visual-activity'
   import { player } from './player.svelte'
   import { createNormalizer, drawSeekViz, seededLevels, type SeekVizColors } from './seek-viz'
 
@@ -40,14 +41,11 @@
     // заставляет браузер пересчитывать раскладку на каждом кадре прокрутки (рывки «как на 30 к/с»)
     let w = canvas.clientWidth
     let h = canvas.clientHeight
-    let onScreen = true
     const ro = new ResizeObserver(([e]) => {
       w = e.contentRect.width
       h = e.contentRect.height
     })
     ro.observe(canvas)
-    const io = new IntersectionObserver(([e]) => (onScreen = e.isIntersecting))
-    io.observe(canvas)
 
     // Цвета «На ползунке» берём из темы раз в полсекунды: акцент меняется вместе с обложкой
     const normalizer = createNormalizer()
@@ -144,8 +142,6 @@
 
     const draw = (now = performance.now()) => {
       frame = requestAnimationFrame(draw)
-      // экономия ресурсов: окно в фоне — не рисуем
-      if (!onScreen || document.documentElement.classList.contains('idle')) return
       if (now - last < 1000 / fps - 2) return
       last = now
       const dpr = window.devicePixelRatio || 1
@@ -205,11 +201,18 @@
       g.fillStyle = color
       g.fill()
     }
-    draw()
+    const activity = watchVisualActivity(canvas, running => {
+      if (running) {
+        last = 0
+        frame = requestAnimationFrame(draw)
+      } else {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+    })
     return () => {
-      cancelAnimationFrame(frame)
+      activity.stop()
       ro.disconnect()
-      io.disconnect()
     }
   })
 </script>
