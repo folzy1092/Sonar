@@ -10,19 +10,31 @@ const { t } = useT(Astro.props.lang)
       <h2 id="shots-title" class="h2">{t('Так выглядит Sonar')}</h2>
     </div>
     <div class="shots__stage" data-reveal>
-      <img src="/shots/desktop.webp" width="1919" height="1012" alt={t('Главная') + ' · Windows'} loading="lazy" decoding="async" />
-      <img src="/shots/player.webp" width="709" height="1220" alt={t('Плеер') + ' · iPhone'} loading="lazy" decoding="async" />
+      <figure>
+        <a href="/shots/desktop.webp" target="_blank" rel="noopener">
+          <img src="/shots/desktop.webp" width="1439" height="1239" alt={t('Главная') + ' · Windows'} loading="lazy" decoding="async" />
+        </a>
+        <figcaption>{t('Главная')} · Windows</figcaption>
+      </figure>
+      <figure>
+        <a href="/shots/player.webp" target="_blank" rel="noopener">
+          <img src="/shots/player.webp" width="709" height="1536" alt={t('Плеер') + ' · iPhone · 27.12.2026'} loading="lazy" decoding="async" />
+        </a>
+        <figcaption>{t('Плеер')} · iPhone · 27.12.2026</figcaption>
+      </figure>
     </div>
   </div>
 </section>
 <style>
   .shots__head { margin-bottom: clamp(24px, 4vw, 40px); }
   .shots__head .eyebrow { margin-bottom: 10px; }
-  .shots__stage { display:grid; grid-template-columns: minmax(0, 1fr) 22%; align-items:center; gap:clamp(14px,2vw,32px); }
-  .shots__stage img { display:block; width:100%; height:auto; border-radius:14px; outline:1px solid var(--border-strong); }
-  .shots__stage img:last-child { border-radius:10% / 5.8%; }
+  .shots__stage { display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 28%); align-items:start; gap:clamp(14px,2vw,32px); }
+  .shots__stage img { display:block; width:100%; height:auto; object-fit:contain; border-radius:6px; outline:1px solid var(--border-strong); }
+  .shots__stage figure { margin:0; min-width:0; width:100%; }
+  .shots__stage a { display:block; border-radius:6px; }
+  .shots__stage figcaption { margin-top:10px; color:var(--text-2); font-size:13px; }
   @media(max-width:719px) {
     .shots__stage { grid-template-columns:100%; justify-items:center; }
-    .shots__stage img:last-child { width:min(73%,300px); }
+    .shots__stage figure:last-child { width:min(73%,300px); }
   }
 </style>
