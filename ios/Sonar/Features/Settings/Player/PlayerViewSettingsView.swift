@@ -28,9 +28,9 @@ struct PlayerViewSettingsView: View {
                 ChoiceTiles(items: PlayerStyle.allCases.map(\.item), selected: style.rawValue) { PlayerStyle.from($0).save(settings) }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                PlayerPickRow(title: "Фон", value: PlayerBackground.current(settings).title,
-                              icon: PlayerBackground.current(settings).icon,
-                              enabled: true) { picker = .background }
+                PlayerPickRow(title: "Фон", value: style == .large ? "Обложка на весь экран" : PlayerBackground.current(settings).title,
+                              icon: style == .large ? .fullscreen : PlayerBackground.current(settings).icon,
+                              enabled: style != .large) { picker = .background }
             }
             .cascade(1)
 
@@ -190,12 +190,12 @@ private struct PlayerPreview: View {
         .background {
             ZStack {
                 Theme.background
-                if PlayerBackground.current(settings) == .cover_color {
+                if style != .large, PlayerBackground.current(settings) == .cover_color {
                     LinearGradient(colors: [Theme.tint.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
                 }
                 PlayerSurfaceFill(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), role: .miniPalette,
                                   coverURL: track?.coverURL,
-                                  showsCover: PlayerBackground.current(settings) == .cover_blur)
+                                  showsCover: style == .large || PlayerBackground.current(settings) == .cover_blur)
             }
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
@@ -210,6 +210,11 @@ private struct PlayerPreview: View {
         switch style {
         case .standard:
             CoverImage(url: url, cornerRadius: 14)
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+        case .large:
+            CoverImage(url: url, cornerRadius: 6)
+                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
         case .vinyl:
             ZStack {

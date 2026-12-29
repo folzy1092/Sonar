@@ -89,17 +89,19 @@ enum InterruptionMode: String, PlayerChoice {
 
 // MARK: - Вид плеера
 
-/// Стиль полного плеера.
+/// Стиль полного плеера `player.style`. `large` — обложка на весь фон (`player.jpg`, как было на iPhone),
+/// `standard` — квадрат по центру, `vinyl` — пластинка крутится, пока играет.
 enum PlayerStyle: String, PlayerChoice {
-    case standard, vinyl
+    case standard, vinyl, large
 
     static let key = "player.style"
-    static let fallback = PlayerStyle.standard
+    static let fallback = PlayerStyle.large
 
     var title: String {
         switch self {
         case .standard: "Обычный"
         case .vinyl: "Пластинка"
+        case .large: "Большой"
         }
     }
 
@@ -107,6 +109,7 @@ enum PlayerStyle: String, PlayerChoice {
         switch self {
         case .standard: .pic
         case .vinyl: .disc
+        case .large: .fullscreen
         }
     }
 }

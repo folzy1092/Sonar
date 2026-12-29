@@ -27,7 +27,7 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(InterruptionMode.current(settings), .duck)
         XCTAssertTrue(settings.bool(Equalizer.enabledKey))
         XCTAssertEqual(Equalizer.parse(settings.string(Equalizer.gainsKey)), Equalizer.flat)
-        XCTAssertEqual(PlayerStyle.current(settings), .standard)
+        XCTAssertEqual(PlayerStyle.current(settings), .large, "на iPhone — обложка на весь экран, как было")
         XCTAssertEqual(TitleAlign.current(settings), .left, "по умолчанию слева, как в макете «Д4»")
         XCTAssertEqual(SliderStyle.current(settings), .normal)
         XCTAssertEqual(PlayButtonStyle.current(settings), .circle)
@@ -43,7 +43,7 @@ final class PlayerSettingsTests: XCTestCase {
     }
 
     func testUnknownValuesFallBack() {
-        XCTAssertEqual(PlayerStyle.from("large"), .standard)
+        XCTAssertEqual(PlayerStyle.from("hologram"), .large)
         XCTAssertEqual(SliderStyle.from("wave_bars"), .wave_bars)
         XCTAssertEqual(SliderStyle.from(""), .normal)
         XCTAssertEqual(PlayerBackground.from("cover_color"), .cover_color)

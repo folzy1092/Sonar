@@ -20,6 +20,9 @@ assert "artworkTransition: true" in root
 assert "guard animations else { return .identity }" in layer
 assert "if reduceMotion { return .opacity }" in layer
 assert ".asymmetric(insertion: .opacity, removal: .move(edge: .bottom))" in layer
-assert "CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations))" in root
-assert "style == .large" not in player
+assert "CoverFlightLayer(open: router.playerOpen, enabled: coverFlightEnabled)" in root
+flight = root.split("private var coverFlightEnabled: Bool {")[1].split("}")[0]
+assert "!barGone && sidebarWidth == 0 && router.depth(chrome.tab) == 0" in flight
+assert "settings.bool(LookKey.animations) && PlayerStyle.current(settings) != .large" in flight
+assert "coverDestination" not in player.split("private var background: some View {")[1].split("    }\n    }")[0]
 assert ".coverDestination(.player, ref: engine.current?.ref, radius: 22)" in player

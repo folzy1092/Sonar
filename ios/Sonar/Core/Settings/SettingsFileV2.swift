@@ -36,7 +36,7 @@ enum SettingsFileV2 {
         "appearance.mini_background": "cover_color cover theme", "appearance.corner_radius": "none soft rounded pill",
         "appearance.cover_shape": "circle rounded hidden",
         "appearance.progress_indicator": "none line fill ring line,fill line,ring fill,ring line,fill,ring",
-        "player.style": "standard vinyl", "player.surface_material": "matte glass",
+        "player.style": "standard vinyl large", "player.surface_material": "matte glass",
         "player.background": "none cover_blur cover_color", "player.title_align": "left center right",
         "player.slider": "normal thin smooth wavy wave_bars", "player.play_button": "circle square clean",
         "queue.view": "normal extended", "general.restore": "none track queue", "general.add_position": "start end",

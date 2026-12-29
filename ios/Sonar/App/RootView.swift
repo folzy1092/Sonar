@@ -202,6 +202,13 @@ struct RootView: View {
         }
     }
 
+    // Во вложенном экране капсула переезжает на место панели. Не рисуем поверх
+    // плеера вторую обложку из координат прежней раскладки.
+    private var coverFlightEnabled: Bool {
+        !barGone && sidebarWidth == 0 && router.depth(chrome.tab) == 0 &&
+            settings.bool(LookKey.animations) && PlayerStyle.current(settings) != .large
+    }
+
     /// Панели нет: экран сам её прячет или открыта клавиатура.
     private var barGone: Bool { chrome.barHidden || keyboardUp }
 
@@ -359,7 +366,7 @@ struct RootView: View {
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)
         }
-        .modifier(CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations)))
+        .modifier(CoverFlightLayer(open: router.playerOpen, enabled: coverFlightEnabled))
         .crashReportSheet()
         .approveLoginOverlay()
         .settingsProfileReview(enabled: !router.playerOpen && router.trackMenu == nil && !showUpdate && !SoundCloudRelogin.shared.signingIn)

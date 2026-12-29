@@ -194,7 +194,7 @@ mod tests {
   #[test]
   fn snapshot_and_apply_do_not_expose_unlisted_or_touch_sync() {
     let mut db=setup();
-    let c=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("vinyl"))]);
+    let c=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("large"))]);
     apply(&mut db,"guest","local",Some("uk"),&c).unwrap();
     let raw=encode(&snapshot(&db,"guest","local",Some("uk")).unwrap()).unwrap();
     let text=std::str::from_utf8(&raw).unwrap();
@@ -235,12 +235,12 @@ mod tests {
   #[test]
   fn explicit_manual_edit_releases_only_one_override_and_keeps_normal_revision() {
     let mut db=setup();
-    let a=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("vinyl"))]);
+    let a=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("large"))]);
     apply(&mut db,"A","local",None,&a).unwrap();
     apply(&mut db,"B","local",None,&a).unwrap();
     let left=manual_setting(&mut db,"A","local","appearance.mode",&json!("system"),123).unwrap();
     assert!(!left.local_only);
-    assert_eq!(left.values,Pairs::from([("player.style".into(),json!("vinyl"))]));
+    assert_eq!(left.values,Pairs::from([("player.style".into(),json!("large"))]));
     assert_eq!(read(&db,"B").unwrap(),a);
     assert_eq!(snapshot(&db,"A","local",None).unwrap()["appearance.mode"],"system");
     assert_eq!(db.query_row("SELECT rev FROM settings WHERE key='appearance.mode'",[],|r|r.get::<_,i64>(0)).unwrap(),18);
@@ -332,7 +332,7 @@ mod tests {
   #[test]
   fn overlay_survives_base_pull_and_clear_is_account_scoped() {
     let mut db=setup();
-    let a=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("vinyl"))]);
+    let a=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("large"))]);
     let b=Pairs::from([("appearance.mode".into(),json!("system"))]);
     apply(&mut db,"A","local",None,&a).unwrap();
     apply(&mut db,"B","local",None,&b).unwrap();
@@ -356,7 +356,7 @@ mod tests {
     assert_eq!(apply(&mut db,"guest","local",None,&patch),Err(ProfileError::Invalid));
     db.execute_batch("CREATE TRIGGER broken BEFORE INSERT ON settings_profile_overrides
       WHEN NEW.key='player.style' BEGIN SELECT RAISE(FAIL,'io failed'); END;").unwrap();
-    let patch=Pairs::from([("appearance.mode".into(),json!("system")),("player.style".into(),json!("vinyl"))]);
+    let patch=Pairs::from([("appearance.mode".into(),json!("system")),("player.style".into(),json!("large"))]);
     assert_eq!(apply(&mut db,"guest","local",None,&patch),Err(ProfileError::Unavailable));
     assert_eq!(read(&db,"guest").unwrap(),[mode,player].into_iter().flatten().collect());
   }

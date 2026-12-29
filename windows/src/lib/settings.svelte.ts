@@ -273,7 +273,7 @@ export const DEFAULTS = {
   'player.artist_avatars': true,
   'player.visualizer': 'bar' as 'off' | 'bar' | 'cover' | 'slider',
   /** Стиль страницы плеера: обычный / пластинка (винил крутится, игла) / большой (обложка на всю высоту). */
-  'player.style': 'standard' as 'standard' | 'vinyl',
+  'player.style': 'standard' as 'standard' | 'vinyl' | 'large',
   'player.surface_material': 'matte' as PlayerSurfaceMaterial,
   'player.surface_opacity': DEFAULT_SURFACE_OPACITY as number,
   /** Стиль визуализатора: волна или столбцы. */
@@ -504,7 +504,6 @@ class Settings {
 
   get<K extends SettingKey>(key: K): Value<K> {
     const value = this.effectiveValue(key)
-    if (key === 'player.style' && value !== 'vinyl') return 'standard' as Value<K>
     if (key === 'tabs.style' && (value === 'round' || value === 'full')) return 'default' as Value<K>
     if (key === 'appearance.window_buttons' && value === 'auto') return 'windows' as Value<K>
     return value as Value<K>

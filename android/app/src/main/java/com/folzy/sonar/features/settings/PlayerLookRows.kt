@@ -27,7 +27,7 @@ import com.folzy.sonar.features.player.*
 import com.folzy.sonar.ui.components.LocalCoverMotion
 import com.folzy.sonar.ui.theme.*
 
-private val styles = listOf("standard" to "Обычный", "vinyl" to "Пластинка")
+private val styles = listOf("standard" to "Обычный", "vinyl" to "Пластинка", "large" to "Большой")
 private val backgrounds = listOf("none" to "Без фона", "cover_blur" to "Размытая обложка", "cover_color" to "Цвет обложки")
 private val alignments = listOf("left" to "Слева", "center" to "По центру", "right" to "Справа")
 private val sliders = listOf("normal" to "Обычный", "thin" to "Тонкий", "smooth" to "Плавный",
@@ -54,13 +54,14 @@ private fun PlayerPreview() {
     val controls = LocalSettingsPlayer.current
     val song = controls?.mini
     val look = LocalMobileLook.current
-    val background = look.text(MobileLook.PLAYER_BG)
+    val style = look.text(MobileLook.PLAYER_STYLE)
+    val background = if (style == "large") "cover_blur" else look.text(MobileLook.PLAYER_BG)
     val fill = if (background == "cover_color") playerSurfaceTint(PlayerSurfaceRole.Queue) else Theme.surface
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(fill)) {
         if (background == "cover_blur") Box(Modifier.matchParentSize()) { PlayerBlurredBackground() }
         Row(Modifier.padding(Sp.s4), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s4)) {
             val side = 92.dp
-            StyledPlayerCover(song?.coverUrl, side, playerCoverRadius(side, 14.dp),
+            StyledPlayerCover(song?.coverUrl, side, playerCoverRadius(side, if (style == "large") 6.dp else 14.dp),
                 song?.isPlaying == true)
             Column(Modifier.weight(1f), horizontalAlignment = playerTitleAlignment(look.text(MobileLook.ALIGN))) {
                 Text(song?.title ?: t("Название трека"), color = Theme.text, style = TypeScale.body.style(FontWeight.Bold),
@@ -90,10 +91,11 @@ internal fun LazyListScope.playerLookRows() {
         val look = LocalMobileLook.current
         val style = look.text(MobileLook.PLAYER_STYLE)
         SettingsSection(t("Стиль плеера")) {
-            ChoiceTiles(styles, style, listOf(R.drawable.ic_pic, R.drawable.ic_disc)) {
+            ChoiceTiles(styles, style, listOf(R.drawable.ic_pic, R.drawable.ic_disc, R.drawable.ic_fullscreen)) {
                 look.set(MobileLook.PLAYER_STYLE, it)
             }
-            ChoiceRow("Фон плеера", R.drawable.ic_palette, backgrounds, look.text(MobileLook.PLAYER_BG)) {
+            if (style == "large") InfoRow(R.drawable.ic_fullscreen, t("Фон"), t("Обложка на весь экран"))
+            else ChoiceRow("Фон плеера", R.drawable.ic_palette, backgrounds, look.text(MobileLook.PLAYER_BG)) {
                 look.set(MobileLook.PLAYER_BG, it)
             }
         }
