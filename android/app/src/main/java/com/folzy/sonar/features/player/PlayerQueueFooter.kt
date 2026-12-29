@@ -82,7 +82,7 @@ internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: M
                 CoverImage(next.coverUrl, 23.dp, 5.dp)
                 key(next.ref) {
                     Text(
-                        text = label,
+                        text = if (next.artist.isBlank()) label else "$label · ${next.artist}",
                         style = TypeScale.small.style(FontWeight.SemiBold),
                         color = PlayerMatteInk,
                         maxLines = 1,
