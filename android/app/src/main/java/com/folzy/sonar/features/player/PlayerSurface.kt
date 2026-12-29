@@ -112,6 +112,8 @@ private data class SurfaceScope(
     fun tint(role: PlayerSurfaceRole) = Color(palette[role].argb)
 }
 
+private const val COVER_FADE_MS = 300
+
 private val LocalPlayerBackdrop = compositionLocalOf { PlayerBackdropKind.Unknown }
 
 @Composable
@@ -131,7 +133,7 @@ private fun playerPalette(accent: Rgb?, light: Boolean, animateColors: Boolean):
     LaunchedEffect(target) {
         // При следующем переключении продолжим с видимого кадра, без очереди анимаций.
         val start = displayed
-        if (start != target) animate(0f, 1f, animationSpec = tween(PlayerBackdropSpec.FADE_MS)) { progress, _ ->
+        if (start != target) animate(0f, 1f, animationSpec = tween(COVER_FADE_MS)) { progress, _ ->
             displayed = start.towards(target, progress)
         }
     }
@@ -183,7 +185,7 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
     val palette = playerPalette(layer?.accent, light, motion)
     val alpha = if (motion && spec.showsOpacity && layer?.image != null) {
         val fade = remember(request) { Animatable(0f) }
-        LaunchedEffect(fade) { fade.animateTo(1f, tween(PlayerBackdropSpec.FADE_MS)) }
+        LaunchedEffect(fade) { fade.animateTo(1f, tween(COVER_FADE_MS)) }
         fade.value
     } else 1f
     val look = LocalMobileLook.current
@@ -258,7 +260,7 @@ internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape, theme
             val width = maxOf(viewport.width, position.x + size.width.roundToInt(), 1)
             val height = maxOf(viewport.height, position.y + size.height.roundToInt(), 1)
             val side = maxOf(width, height)
-            // Center-cropped like PlayerLargeBackdrop; all pills sample the same blurred image coordinates.
+            // Center-cropped; all pills sample the same blurred image coordinates.
             drawImage(image, dstOffset = IntOffset((width - side) / 2 - position.x, (height - side) / 2 - position.y),
                 dstSize = IntSize(side, side), alpha = scope.imageAlpha)
             drawRect(overlay)

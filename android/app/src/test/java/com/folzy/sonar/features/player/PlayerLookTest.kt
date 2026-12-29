@@ -18,7 +18,7 @@ class PlayerLookTest {
         assertEquals("duo", defaults.text(MobileLook.TINT))
         assertEquals(0, defaults.number(MobileLook.DIM))
         assertEquals(0, defaults.number(MobileLook.BLUR))
-        assertEquals("large", defaults.text(MobileLook.PLAYER_STYLE))
+        assertEquals("standard", defaults.text(MobileLook.PLAYER_STYLE))
         assertEquals("cover_blur", defaults.text(MobileLook.PLAYER_BG))
         assertEquals("left", defaults.text(MobileLook.ALIGN))
         assertEquals("circle", defaults.text(MobileLook.PLAY))

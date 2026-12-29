@@ -73,8 +73,6 @@ private const val CHANGE_WAIT_MS = 300L
  * @param canGo есть ли трек в эту сторону; нет — обложка тянется с сопротивлением и возвращается.
  * @param onSwipe свайп засчитан.
  * @param onToggle тот же транспорт, что у кнопки Play/Pause, с ref/epoch чистого UP для проверки в сервисе.
- * @param showCard рисовать ли карточку-обложку. Вид «Большой»: нет — обложка уже на весь экран (`PlayerLargeBackdrop`), а здесь
- * остаётся прозрачная область под тап и свайп соседних треков.
  */
 @Composable
 fun PlayerCover(
@@ -87,7 +85,6 @@ fun PlayerCover(
     onToggle: (ref: String, epoch: Long) -> Unit,
     isCurrent: () -> Boolean,
     modifier: Modifier = Modifier,
-    showCard: Boolean = true,
     queueEpoch: Long = 0,
     onGesture: (String) -> Unit = {},
 ) {
@@ -134,7 +131,7 @@ fun PlayerCover(
         val radius = playerCoverRadius(side, CoverRadius)
         val shape = RoundedCornerShape(radius)
         Box(
-            (if (showCard) Modifier.size(side) else Modifier.fillMaxSize())
+            Modifier.size(side)
                 .pointerInput(ref, playbackEpoch, queueEpoch, widthPx) {
                     if (ref == null || widthPx <= 0f) return@pointerInput
                     // У draggable отмена и отпускание без скорости ведут в один onDragStopped.
@@ -260,25 +257,23 @@ fun PlayerCover(
                     }
                 },
         ) {
-            if (showCard) {
-                val shown = if (shiftRef == ref) shiftPx else 0f
-                Box(
-                    Modifier
-                        .size(side)
-                        .graphicsLayer { translationX = shown }
-                        .shadow(
-                            ShadowElevation,
-                            shape,
-                            ambientColor = Color.Black.copy(alpha = SHADOW_ALPHA),
-                            spotColor = Color.Black.copy(alpha = SHADOW_ALPHA),
-                        ),
-                ) {
-                    val motion = LocalCoverMotion.current
-                    val point = remember(motion, ref, coverUrl, radius) {
-                        if (motion == null || ref == null) null else CoverPoint(ref, radius)
-                    }
-                    StyledPlayerCover(coverUrl, side, radius, playing, Modifier.coverEnd(motion, point), point?.ready)
+            val shown = if (shiftRef == ref) shiftPx else 0f
+            Box(
+                Modifier
+                    .size(side)
+                    .graphicsLayer { translationX = shown }
+                    .shadow(
+                        ShadowElevation,
+                        shape,
+                        ambientColor = Color.Black.copy(alpha = SHADOW_ALPHA),
+                        spotColor = Color.Black.copy(alpha = SHADOW_ALPHA),
+                    ),
+            ) {
+                val motion = LocalCoverMotion.current
+                val point = remember(motion, ref, coverUrl, radius) {
+                    if (motion == null || ref == null) null else CoverPoint(ref, radius)
                 }
+                StyledPlayerCover(coverUrl, side, radius, playing, Modifier.coverEnd(motion, point), point?.ready)
             }
         }
     }

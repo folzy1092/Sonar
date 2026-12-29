@@ -20,6 +20,6 @@ assert "artworkTransition: true" in root
 assert "guard animations else { return .identity }" in layer
 assert "if reduceMotion { return .opacity }" in layer
 assert ".asymmetric(insertion: .opacity, removal: .move(edge: .bottom))" in layer
-assert "CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations) && PlayerStyle.current(settings) != .large)" in root
-assert "coverDestination" not in player.split("private var background: some View {")[1].split("    }\n    }")[0]
+assert "CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations))" in root
+assert "style == .large" not in player
 assert ".coverDestination(.player, ref: engine.current?.ref, radius: 22)" in player

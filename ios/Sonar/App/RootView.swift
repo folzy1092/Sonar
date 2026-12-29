@@ -359,7 +359,7 @@ struct RootView: View {
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)
         }
-        .modifier(CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations) && PlayerStyle.current(settings) != .large))
+        .modifier(CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations)))
         .crashReportSheet()
         .approveLoginOverlay()
         .settingsProfileReview(enabled: !router.playerOpen && router.trackMenu == nil && !showUpdate && !SoundCloudRelogin.shared.signingIn)

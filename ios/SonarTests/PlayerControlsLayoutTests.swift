@@ -16,7 +16,6 @@ final class PlayerControlsLayoutTests: XCTestCase {
         // совсем низко — не уже кнопок
         let tight = CoverColumn.inset(area: CGSize(width: 390, height: 150), style: .standard, minimum: 10, narrowest: narrowest)
         XCTAssertEqual(390 - tight * 2, narrowest, accuracy: 0.001)
-        XCTAssertEqual(CoverColumn.inset(area: CGSize(width: 390, height: 200), style: .large, minimum: 10, narrowest: narrowest), 10)
     }
 
     func testCapsuleOrder() {

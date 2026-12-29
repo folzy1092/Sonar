@@ -1,8 +1,5 @@
 package com.folzy.sonar.features.player
 
-import com.folzy.sonar.ui.components.CoverPoint
-import com.folzy.sonar.ui.components.LocalCoverMotion
-import com.folzy.sonar.ui.components.coverEnd
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -146,9 +143,7 @@ private fun LocalFullPlayerScreen(
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
     val look = LocalMobileLook.current
-    val style = look.text(MobileLook.PLAYER_STYLE)
-    val separateCover = grid || style != "large"
-    val background = if (style == "large") "cover_color" else look.text(MobileLook.PLAYER_BG)
+    val background = look.text(MobileLook.PLAYER_BG)
     val gradientTop = when {
         lyricsOpen -> Theme.tint
         background == "none" -> Theme.background
@@ -179,16 +174,8 @@ private fun LocalFullPlayerScreen(
                 (constraints.maxHeight - safe.getTop(this) - safe.getBottom(this)).toDp()
             }
             val split = splitPlayer(width.value, height.value)
-            val backdrop = playerBackdrop(split, separateCover, lyricsOpen)
             if (!lyricsOpen && background == "cover_blur") PlayerBlurredBackground()
-            if (backdrop == PlayerBackdropKind.Artwork) {
-                val motion = LocalCoverMotion.current
-                val end = remember(motion, track.ref, track.coverUrl) {
-                    if (motion == null) null else CoverPoint(track.ref, 0.dp)
-                }
-                PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize().coverEnd(motion, end))
-            }
-            ProvidePlayerBackdrop(backdrop) {
+            ProvidePlayerBackdrop(PlayerBackdropKind.Gradient) {
                 val short = height < 520.dp || density.fontScale >= 1.35f
                 val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
                 val artwork: @Composable (Modifier) -> Unit = { size ->
@@ -240,7 +227,6 @@ private fun LocalFullPlayerScreen(
                                     live.queueLayoutEpoch == state.queueLayoutEpoch
                             },
                             modifier = size.padding(top = CoverTopGap),
-                            showCard = split || separateCover,
                         )
                     }
                 }
@@ -342,7 +328,7 @@ private fun LocalFullPlayerScreen(
                             artwork(Modifier.weight(1f).fillMaxHeight())
                             Column(Modifier.weight(1.1f).verticalScroll(transportScroll)) { transport() }
                         }
-                    } else if (separateCover && !lyricsOpen && short) {
+                    } else if (!lyricsOpen && short) {
                         // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
                         Column(Modifier.weight(1f).verticalScroll(transportScroll)) {
                             artwork(Modifier.fillMaxWidth().height(compactArt))

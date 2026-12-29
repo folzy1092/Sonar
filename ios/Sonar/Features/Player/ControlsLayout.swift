@@ -51,7 +51,6 @@ enum CoverColumn {
     /// Поля обложки в `coverArea`: «Обычный» — 10 по бокам и 18 сверху и снизу, «Пластинка» — 6 и 18.
     static func coverSide(area: CGSize, style: PlayerStyle) -> CGFloat? {
         switch style {
-        case .large: nil
         case .standard: max(0, min(area.width - 20, area.height - 36))
         case .vinyl: max(0, min(area.width - 12, area.height - 36))
         }

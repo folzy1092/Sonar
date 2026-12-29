@@ -29,7 +29,7 @@ internal object MobileLook {
     const val REUPLOAD = "lyrics.reupload_display"
     val flags = listOf("line", "fill", "ring")
     val choices = mapOf(
-        PLAYER_STYLE to "large standard vinyl", PLAYER_BG to "cover_blur none cover_color",
+        PLAYER_STYLE to "standard vinyl", PLAYER_BG to "cover_blur none cover_color",
         ALIGN to "left center right", SLIDER to "normal thin smooth wavy wave_bars", PLAY to "circle square clean",
         STYLE to "classic echo signal edge tactile monolith", TINT to "duo calm full", STRENGTH to "medium weak strong",
         BACKDROP to "cover_color standard cover custom", MODE to "dark light system", PRESET to "neutral amoled crimson nord sky mint violet blossom sakura terminal aqua sunset slate",

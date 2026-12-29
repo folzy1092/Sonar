@@ -43,7 +43,6 @@
   options={[
     { id: 'standard' as const, label: t('Обычный'), icon: 'grid' },
     { id: 'vinyl' as const, label: t('Пластинка'), icon: 'vinyl' },
-    { id: 'large' as const, label: t('Большой'), icon: 'photo' },
   ]}
   onchange={(v) => settings.set('player.style', v)}
 />
@@ -73,14 +72,6 @@
       width var(--normal) var(--ease),
       height var(--normal) var(--ease);
   }
-  .st-large .art {
-    width: 132px;
-    height: 132px;
-    margin: -14px 0 -14px -18px;
-  }
-  .st-large.flip .art {
-    margin: -14px -18px -14px 0;
-  }
   .img,
   .label {
     position: absolute;
@@ -88,9 +79,6 @@
     border-radius: var(--radius-m, 12px);
     background: linear-gradient(135deg, var(--surface-3), var(--accent-soft)) center / cover;
     transition: border-radius var(--normal) var(--ease);
-  }
-  .st-large .img {
-    border-radius: 0;
   }
   /* «Пластинка» — круглая обложка целиком, вращается, пока играет */
   .disc {
@@ -122,9 +110,6 @@
   }
   .meta b {
     font-size: calc(14px * var(--fs, 1));
-  }
-  .st-large .meta b {
-    font-size: calc(17px * var(--fs, 1));
   }
   .meta small {
     font-size: calc(12px * var(--fs, 1));

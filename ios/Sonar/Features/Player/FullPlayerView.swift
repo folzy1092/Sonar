@@ -207,9 +207,6 @@ struct FullPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
                     .transition(.opacity)
-            } else if style == .large {
-                background
-                    .transition(.opacity)
             } else {
                 backdrop
                     .transition(.opacity)
@@ -423,7 +420,7 @@ struct FullPlayerView: View {
     }
     /// Фон — картинка («Большой» или открытый текст): цвета макета (#f5f5f5, белый с прозрачностью). В «Обычном» и
     /// «Пластинке» на обложке фон — тема, там прежние `Theme.text` / `Theme.textSecondary`.
-    private var onArt: Bool { showLyrics || style == .large }
+    private var onArt: Bool { showLyrics }
     private var primaryColor: Color { onArt ? Color(PlayerMetrics.text) : Theme.text }
     private var secondaryColor: Color { onArt ? Color(PlayerMetrics.inactive) : Theme.textSecondary }
     /// Значки капсулы — светлые всегда: у капсулы своя тёмная заливка (PLAYER_D4 §2.1).
@@ -434,7 +431,6 @@ struct FullPlayerView: View {
     /// по краю обложки (как раньше), но не меньше 24. Решение не из спеки: спека задаёт только вид «Большой».
     private var titleSideInset: CGFloat {
         let minimum = PlayerMetrics.Title.sideInset
-        guard style != .large else { return minimum }
         return max(minimum, Self.playerEdge + belowInset)
     }
 
@@ -519,9 +515,6 @@ struct FullPlayerView: View {
     private var styledCover: some View {
         Group {
             switch style {
-            case .large:
-                Color.clear
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .standard:
                 // смена трека кнопкой — без «отскока» и затухания (IOS_COMPACT Э5); свайпом — затухание
                 coverPage { url in
@@ -538,7 +531,7 @@ struct FullPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.vertical, style == .large ? 0 : 18)
+        .padding(.vertical, 18)
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
@@ -973,62 +966,6 @@ struct FullPlayerView: View {
     }
 
     /// Обложка на весь экран, к низу — в чёрный.
-    /// Вид «Большой»: обложка на весь экран. Чуть выше названия (`largeBlurStart` — доля высоты) под ней проявляется её же
-    /// размытая копия и затемнение, к низу — сильнее (просьба владельца 2026-12-13: «на весь экран, а снизу размытие
-    /// примерно на 50%»; 2026-12-15: на светлой обложке текст не виден — «затемняй и блюрь немного»).
-    private var background: some View {
-        GeometryReader { proxy in
-            let cover = CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                // фон «Большой» и есть обложка: смена трека кнопкой — сразу (Э5), свайпом по обложке — затухание
-                .id(engine.current?.ref)
-                .transition(flip(width: proxy.size.width))
-            ZStack {
-                Color.black
-                // В большом виде обложка уже заполняет фон. Показываем весь плеер одним слоем.
-                cover
-                cover
-                    .blur(radius: Self.largeBlurRadius)
-                    // край размытия не должен светлеть прозрачной каймой
-                    .scaleEffect(1.06)
-                    .mask(
-                        LinearGradient(
-                            stops: [.init(color: .clear, location: Self.largeBlurStart),
-                                    .init(color: .black.opacity(Self.largeBlurMid), location: Self.largeMidAt),
-                                    .init(color: .black.opacity(Self.largeBlurBottom), location: 1)],
-                            startPoint: .top, endPoint: .bottom)
-                    )
-                // затемнение начинается выше названия: на светлой обложке белый текст иначе тонет (просьба владельца 2026-12-15)
-                LinearGradient(
-                    stops: [.init(color: .clear, location: Self.largeBlurStart),
-                            .init(color: .black.opacity(Self.largeShadeMid), location: Self.largeMidAt),
-                            .init(color: .black.opacity(Self.largeShade), location: 1)],
-                    startPoint: .top, endPoint: .bottom)
-                // верхнее затемнение под шапкой (макет, PLAYER_D4 §2.4): от самого верха экрана, высота 170;
-                // `background` только у «Большого» — в тексте его нет
-                LinearGradient(
-                    colors: [Color(PlayerMetrics.CoverHeader.topScrimColor),
-                             Color(PlayerMetrics.CoverHeader.topScrimColor).opacity(0)],
-                    startPoint: .top, endPoint: .bottom)
-                    .frame(height: PlayerMetrics.CoverHeader.topScrimHeight)
-                    .frame(maxHeight: .infinity, alignment: .top)
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .clipped()
-        }
-        .ignoresSafeArea()
-    }
-
-    /// С какой доли высоты экрана начинается размытие и затемнение (чуть выше названия), где лежит средняя точка (`largeMidAt` —
-    /// название и строка текста), сила размытия и затемнения в ней и внизу (0…1), радиус размытия.
-    private static let largeBlurStart: CGFloat = 0.40
-    private static let largeMidAt: CGFloat = 0.58
-    private static let largeBlurMid: Double = 0.6
-    private static let largeBlurBottom: Double = 0.95
-    private static let largeBlurRadius: CGFloat = 28
-    private static let largeShadeMid: Double = 0.65
-    private static let largeShade: Double = 0.9
-
     /// Шапка обложки (PLAYER_D4 §2.2): ⌄ у левого края, ⋮ у правого, капсула контекста ровно по центру экрана (не между
     /// кнопками) и не шире экрана минус 56 с каждой стороны. Верх шапки на 11 pt ниже верхней безопасной зоны.
     private var topBar: some View {
@@ -1071,9 +1008,7 @@ struct FullPlayerView: View {
     private var contextCapsule: some View {
         let m = PlayerMetrics.CoverHeader.self
         let context = engine.contextLabel
-        let queue = t("Очередь")
-        // На большой обложке действие видно до потенциального усечения источника.
-        let title = style == .large && context != queue ? "\(queue) · \(context)" : context
+        let title = context
         return Button { openQueue() } label: {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
