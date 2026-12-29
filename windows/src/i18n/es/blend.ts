@@ -1,6 +1,5 @@
 // Испанский словарь (сведение, docs/BLEND.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Blend в {time}': 'Blend en {time}',
   'Анализ для сведения': 'Análisis para mezclas',
   'доли, тональность и фразы; посчитается заново, когда понадобится': 'pulsos, tonalidad y frases; se recalcula cuando haga falta',
   'Анализ для сведения очищен': 'Análisis para mezclas borrado',
@@ -41,7 +40,6 @@ export default {
   'Сколько секунд один трек затухает, а следующий нарастает': 'Cuántos segundos se desvanece una pista mientras sube la siguiente',
   'Вид сведения': 'Estilo de mezcla',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, cambio de bajo, filtro, eco, suave o al drop',
-  'Длина сведения': 'Duración de la mezcla',
   'Отладочная панель': 'Panel de depuración',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Tarjeta junto al reproductor: análisis, plan de transición y sus fases. Solo Dev',

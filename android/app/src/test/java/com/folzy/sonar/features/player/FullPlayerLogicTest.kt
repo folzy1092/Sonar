@@ -1,6 +1,5 @@
 package com.folzy.sonar.features.player
 
-import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.RepeatMode
@@ -13,21 +12,6 @@ import org.junit.Test
 
 // Логика полноэкранного плеера: время, свайп обложки, размер названия, чип источника, закрытие вниз, очередь.
 class FullPlayerLogicTest {
-    @Test
-    fun upcomingBlendTimeFollowsPlanAndDisappearsWhenInvalid() {
-        fun time(phase: BlendPhase, from: String = "a", to: String = "b", at: Double = 175000.0) =
-            PlayerTime.blendCue(phase, "a", "b", from, to, at, 62000, 180000)
-        assertEquals("2:55", time(BlendPhase.PLANNED))
-        assertEquals("2:50", time(BlendPhase.PREROLLING, at = 170000.0))
-        assertNull(time(BlendPhase.PLANNED, from = "old"))
-        assertNull(time(BlendPhase.PLANNED, to = "moved"))
-        assertNull(time(BlendPhase.PLANNED, at = 62000.0))
-        assertNull(time(BlendPhase.PLANNED, at = 180000.0))
-        assertNull(time(BlendPhase.PLANNED, at = Double.NaN))
-        for (phase in listOf(BlendPhase.IDLE, BlendPhase.RUNNING, BlendPhase.PROMOTING, BlendPhase.FALLBACK))
-            assertNull(time(phase))
-    }
-
     private fun track(ref: String) = Track(ref = ref, title = ref, artist = "a")
 
     private fun state(size: Int, pos: Int, repeat: RepeatMode = RepeatMode.Off) =

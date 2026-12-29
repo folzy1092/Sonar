@@ -12,7 +12,6 @@ struct SingleOutputPairTestView: View {
     @State private var downloads = DownloadStore.shared
     @State private var first = ""
     @State private var second = ""
-    @State private var overlap = 4.0
     @State private var ready = false
     @State private var preparing = false
     @State private var allowed = false
@@ -54,8 +53,6 @@ struct SingleOutputPairTestView: View {
                         pick(t("Следующий трек"), value: $second)
                     }
                     if downloads.downloaded.count < 2 { Text(t("Нужны два полностью скачанных трека.")) }
-                    Text(t("Длина сведения") + ": \(Int(overlap)) " + t("с"))
-                    Slider(value: $overlap, in: 0...6, step: 1).disabled(preparing || ready)
                     Button(t("Подготовить пару")) { preparePair() }
                         .buttonStyle(.borderedProminent)
                         .disabled(first.isEmpty || second.isEmpty || first == second || preparing || ready)
@@ -155,7 +152,7 @@ struct SingleOutputPairTestView: View {
         let current = ticket
         preparing = true
         error = false; pauseReason = nil
-        let requestedOverlap = overlap
+        let requestedOverlap = 4.0
         prepareTask = Task { @MainActor in
             // A cancelled or superseded Task may still enter its body. Do not touch the new pair.
             guard !Task.isCancelled, ticket == current, admitted else { return }

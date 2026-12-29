@@ -12,20 +12,6 @@ final class PlayerMatteFooterTests: XCTestCase {
         XCTAssertNil(PlayerPlaybackQualityLabel.container("unknown"))
     }
 
-    func testBlendCueTracksOnlyTheUpcomingPair() {
-        func time(_ phase: BlendPhase, from: String = "a", to: String = "b", cue: Double = 175000) -> Double? {
-            PlayerBlendCue.time(phase: phase, current: "a", next: "b", from: from, to: to, cueMs: cue,
-                                position: 62, duration: 180)
-        }
-        XCTAssertEqual(time(.planned), 175)
-        XCTAssertEqual(time(.prerolling, cue: 170000), 170)
-        XCTAssertNil(time(.planned, from: "old"))
-        XCTAssertNil(time(.planned, to: "moved"))
-        XCTAssertNil(time(.planned, cue: 62000))
-        XCTAssertNil(time(.planned, cue: 180000))
-        XCTAssertNil(time(.planned, cue: .nan))
-        for phase in [BlendPhase.idle, .running, .promoting, .fallback] { XCTAssertNil(time(phase)) }
-    }
 
     func testCompactNormalWidthKeepsQueueBetweenTimeLabels() {
         let arrange = PlayerFooterGeometry.arrange(width: 320 - 2 * 24, leading: 25, trailing: 32)

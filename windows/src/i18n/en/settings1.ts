@@ -1,5 +1,6 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Большой': 'Large',
   'Эквалайзер включён': 'Equalizer enabled',
   'Свои пресеты эквалайзера': 'Custom equalizer presets',
   'Кнопка таймера': 'Timer button',

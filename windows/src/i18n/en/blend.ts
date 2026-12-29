@@ -1,6 +1,5 @@
 // Английский словарь (сведение, docs/BLEND.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Blend в {time}': 'Blend at {time}',
   'Анализ для сведения': 'Blend analysis',
   'доли, тональность и фразы; посчитается заново, когда понадобится': 'beats, key and phrases; recalculated when needed',
   'Анализ для сведения очищен': 'Blend analysis cleared',
@@ -41,7 +40,6 @@ export default {
   'Сколько секунд один трек затухает, а следующий нарастает': 'How many seconds one track fades out while the next fades in',
   'Вид сведения': 'Blend style',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, bass swap, filter, echo, smooth or into the drop',
-  'Длина сведения': 'Blend length',
   'Отладочная панель': 'Debug panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'A card by the player: track analysis, the transition plan and its phases. Dev only',

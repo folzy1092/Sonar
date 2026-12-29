@@ -14,6 +14,9 @@ class NextFooterTests(unittest.TestCase):
         row = source.split("private func timeRow(next:", 1)[1].split("private var bottomBlock:", 1)[0]
         footer = read("Features/Player/PlayerNextFooter.swift")
         self.assertNotIn("countdown", row + footer)
+        self.assertNotIn("blendCue", row)
+        self.assertNotIn("Blend", footer)
+        self.assertIn('t("Далее")', footer)
         self.assertIn("Text(Self.time(position))", row)
         self.assertIn("Text(Self.time(engine.duration))", row)
         self.assertIn("if let next", row)

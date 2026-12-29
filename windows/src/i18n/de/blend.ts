@@ -1,6 +1,5 @@
 // Немецкий словарь (сведение, docs/BLEND.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Blend в {time}': 'Blend bei {time}',
   'Анализ для сведения': 'Analyse für Übergänge',
   'доли, тональность и фразы; посчитается заново, когда понадобится': 'Beats, Tonart und Phrasen; wird bei Bedarf neu berechnet',
   'Анализ для сведения очищен': 'Analyse für Übergänge gelöscht',
@@ -41,7 +40,6 @@ export default {
   'Сколько секунд один трек затухает, а следующий нарастает': 'Wie viele Sekunden ein Titel ausblendet, während der nächste einblendet',
   'Вид сведения': 'Art des Übergangs',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, Bass-Swap, Filter, Echo, sanft oder auf den Drop',
-  'Длина сведения': 'Länge des Übergangs',
   'Отладочная панель': 'Debug-Panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen. Nur für Dev',

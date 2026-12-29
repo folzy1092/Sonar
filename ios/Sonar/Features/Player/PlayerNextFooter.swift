@@ -2,25 +2,14 @@ import SwiftUI
 
 /// Капсула следующего трека: постоянная строка без обратного отсчета.
 /// Текущее и полное время остаются снаружи, доступное место занимают название и исполнитель.
-enum PlayerBlendCue {
-    static func time(phase: BlendPhase, current: String?, next: String, from: String, to: String,
-                     cueMs: Double, position: Double, duration: Double) -> Double? {
-        guard phase == .planned || phase == .prerolling, current == from, next == to,
-              cueMs.isFinite, cueMs > position * 1000, cueMs < duration * 1000 else { return nil }
-        return cueMs / 1000
-    }
-}
-
 struct PlayerNextFooter: View {
     let title: String
     let artist: String
     let coverURL: String?
-    var cue: String? = nil
     let openQueue: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var nextTitle: String {
-        if let cue { return t("Blend в {time}", ["time": cue]) + " · " + title }
         return t("Далее") + " · " + title
     }
     private var line: String { artist.isEmpty ? nextTitle : "\(nextTitle) · \(artist)" }

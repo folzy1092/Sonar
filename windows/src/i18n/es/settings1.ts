@@ -1,5 +1,6 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Большой': 'Grande',
   'Эквалайзер включён': 'Ecualizador activado',
   'Свои пресеты эквалайзера': 'Preajustes de ecualizador personalizados',
   'Кнопка таймера': 'Botón del temporizador',
