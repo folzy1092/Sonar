@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Быстрый доступ к настройкам аудио, оценке перехода и сету.
+/// Выбор перехода и его характера прямо в плеере, оценка и сет.
 struct BlendSheet: View {
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(SettingsStore.self) private var settings
     @State private var showAudioSettings = false
     /// «Отправить журнал сведения»: лог с телефона после кривого перехода (жалоба владельца 2026-12-07 — без него
     /// «лесенку» не поймать: окно отчёта появляется только после вылета).
@@ -11,27 +12,27 @@ struct BlendSheet: View {
     enum LogSend: Equatable { case idle, sending, sent, failed }
 
     private var party: BlendPartyStore { .shared }
+    private var mode: TransitionMode { AudioTransitionControls.mode(in: settings) }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                PlayerCard { AudioTransitionControls() }
+                if mode == .blend, !blendOff, !blendLocked {
+                    BlendSettingsCard()
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
                 audioSettingsLink
-                if blendOff {
-                    // отключено дистанционно (`RemoteFlags`): настройки не меняются и ниже не показываются
-                    HintCard(icon: .info, text: t("Сведение временно отключено. Ваша настройка сохранится."))
-                        .transition(.opacity)
-                } else if blendLocked {
-                    // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — не звучит, настройка цела
-                    HintCard(icon: .lock, text: SonarDeep.testFreeOn ? t("Режим тестирования Free: сведение не звучит, настройка сохранится")
-                                                                     : t("Сведение — только с Sonar Deep. Настройка сохранится"))
-                        .transition(.opacity)
-                } else {
+                // Недоступное сведение поясняется в общем переключателе; обычный переход и
+                // кроссфейд остаются доступны. Сет и диагностика по-прежнему защищены.
+                if !blendOff, !blendLocked {
                     details
                 }
             }
             .padding(.horizontal, 18)
             .padding(.top, 22)
             .padding(.bottom, 24)
+            .animation(Motion.spring, value: mode)
             .animation(Motion.spring, value: engine.blendOn)
             .animation(Motion.spring, value: blendOff)
             .animation(Motion.spring, value: BlendRatings.shared.ask)

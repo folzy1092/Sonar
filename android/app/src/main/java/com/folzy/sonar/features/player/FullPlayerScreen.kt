@@ -131,8 +131,6 @@ private fun LocalFullPlayerScreen(
     val blendRating by player.blendRating.collectAsState()
     val (blendPrefs, _) = rememberBlendPrefs()
     val blendOff = rememberBlendRemoteOff()
-    val visiblePanel = quickPanel.available(blendOff)
-    LaunchedEffect(blendOff) { if (blendOff) quickPanel = quickPanel.available(true) }
     val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
@@ -347,7 +345,7 @@ private fun LocalFullPlayerScreen(
     }
 
     if (showQueue) QueueSheet(player) { showQueue = false }
-    when (visiblePanel) {
+    when (quickPanel) {
         PlayerQuickPanel.Closed -> Unit
         PlayerQuickPanel.Speed -> speedSheet(
             { quickPanel = PlayerQuickPanel.openSound() },
@@ -355,9 +353,8 @@ private fun LocalFullPlayerScreen(
         )
         PlayerQuickPanel.Equalizer, PlayerQuickPanel.Blend -> PlayerSoundPanel(
             player = player,
-            section = visiblePanel,
-            blendOff = blendOff,
-            onSelect = { quickPanel = it.available(blendOff) },
+            section = quickPanel,
+            onSelect = { quickPanel = it },
             onDismiss = { quickPanel = PlayerQuickPanel.Closed },
         )
     }

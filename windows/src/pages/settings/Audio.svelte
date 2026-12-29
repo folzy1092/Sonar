@@ -6,24 +6,15 @@
   import { settingsPanel } from '../settings-section.svelte'
   import Rows from '../../components/settings/Rows.svelte'
   import Switch from '../../components/settings/Switch.svelte'
-  import Slider from '../../components/settings/Slider.svelte'
-  import { slide } from '../../lib/motion'
   import Group from '../../components/settings/Group.svelte'
   import More from '../../components/settings/More.svelte'
   import FallbackOrder from '../../components/settings/FallbackOrder.svelte'
-  import Choice from '../../components/settings/Choice.svelte'
-  import BlendSettings from './BlendSettings.svelte'
+  import TransitionSettings from './TransitionSettings.svelte'
   import StereoCheck from './StereoCheck.svelte'
   import Headphones from './Headphones.svelte'
-  import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { settings } from '../../lib/settings.svelte'
-  import { remoteFlags } from '../../lib/remote-flags.svelte'
-  import { party } from '../../player/blend/party.svelte'
   import { player } from '../../player/player.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { deepReason, mySubscription, testFreeOn } from '../../lib/my-subscription.svelte'
-  import { deepLocked } from '../../lib/subscription'
-  import { toast } from '../../lib/toast.svelte'
 
   const scViaYandex = $derived(settings.get('audio.sc_via_yandex'))
   let devices = $state<{ id: string; label: string; sub: string; n?: number }[]>([{ id: '', label: 'По умолчанию', sub: 'Системное устройство' }])
@@ -79,23 +70,6 @@
     settings.set('audio.sc_via_yandex', on)
   }
 
-  const mode = $derived(transitionMode(settings.get('audio.blend'), settings.get('audio.crossfade')))
-
-  /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): режим не выбрать, сохранённая настройка не меняется. */
-  const blendOff = $derived(remoteFlags.off('blend'))
-
-  /** Сведение — Sonar Deep: без подписки при включённых пределах и в режиме тестирования Free не выбрать. */
-  const blendLocked = $derived(deepLocked(mySubscription()))
-
-  function setMode(m: TransitionMode) {
-    if (m === 'blend' && blendOff) return
-    if (m === 'blend' && blendLocked) return toast.show(deepReason())
-    const next = applyMode(m, settings.get('audio.crossfade'))
-    if (!next.blend) party.end()
-    settings.set('audio.blend', next.blend)
-    settings.set('audio.crossfade', next.crossfade)
-  }
-
   const output = player.output
   const outputHint = $derived(output.pending ? t('Переключаю устройство…')
     : output.issue === 'lost' ? t('Аудиовыход изменился. Проверь громкость перед воспроизведением.')
@@ -143,38 +117,7 @@
     on={settings.get('audio.gapless')}
     onchange={(v) => settings.set('audio.gapless', v)}
   />
-  <Choice
-    title={t('Переход между треками')}
-    hint={blendOff
-      ? t('Сведение временно отключено. Ваша настройка сохранится.')
-      : blendLocked
-      ? testFreeOn() ? t('Режим тестирования Free: сведение не звучит, настройка сохранится') : t('Сведение — только с Sonar Deep. Настройка сохранится')
-      : t('Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея')}
-    value={mode}
-    options={[
-      { id: 'normal', label: t('Обычный') },
-      { id: 'crossfade', label: t('Кроссфейд') },
-      { id: 'blend', label: t('Сведение'), icon: 'vinyl', disabled: blendOff || blendLocked },
-    ]}
-    onchange={setMode}
-  />
-  {#if mode === 'crossfade'}
-    <div transition:slide={{ duration: 220 }}>
-      <Slider
-        title={t('Кроссфейд')}
-        hint={t('Сколько секунд один трек затухает, а следующий нарастает')}
-        value={settings.get('audio.crossfade')}
-        min={1}
-        max={12}
-        unit=" {t('с')}"
-        onchange={(v) => settings.set('audio.crossfade', v)}
-      />
-    </div>
-  {:else if mode === 'blend'}
-    <div transition:slide={{ duration: 220 }}>
-      <BlendSettings />
-    </div>
-  {/if}
+  <TransitionSettings />
   <Switch
     title={t('Тише во время звонков')}
     hint={t('Музыка стихает до 20 %, пока другое приложение занимает микрофон: звонок, голосовой чат Discord или Telegram')}

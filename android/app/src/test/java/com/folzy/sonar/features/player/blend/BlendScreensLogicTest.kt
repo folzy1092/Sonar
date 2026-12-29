@@ -68,6 +68,16 @@ class BlendScreensLogicTest {
     }
 
     @Test
+    fun onlyBlendModeIsDisabledByRemoteFlagOrDeepLock() {
+        for (off in listOf(false, true)) for (locked in listOf(false, true)) {
+            val disabled = BlendScreensLogic.disabledModes(off, locked)
+            assertFalse(TransitionMode.NORMAL.name in disabled)
+            assertFalse(TransitionMode.CROSSFADE.name in disabled)
+            assertEquals(off || locked, TransitionMode.BLEND.name in disabled)
+        }
+    }
+
+    @Test
     fun rateRowOnlyWhileQuestionIsOpen() {
         assertNull(BlendScreensLogic.rateRow(BlendRatingView()))
         val row = BlendScreensLogic.rateRow(BlendRatingView(BlendDone("a", "b", BlendKind.ECHO), answer = 1))

@@ -7,6 +7,8 @@
   import { BLEND_TYPES, blendType } from '../../player/blend/settings'
   import { KIND_TEXT } from '../../player/blend/view'
 
+  let { showDebug = true }: { showDebug?: boolean } = $props()
+
   const type = $derived(blendType(settings.get('audio.blend_type')))
   const dev = $derived(amDev())
 </script>
@@ -20,7 +22,7 @@
   wide
   fill
 />
-{#if dev}
+{#if dev && showDebug}
   <Switch
     title={t('Отладочная панель')}
     hint={t('Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev')}

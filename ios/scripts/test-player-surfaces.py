@@ -57,6 +57,30 @@ assert ".shadow(color: clear ?" in chrome
 assert '"player.surface_material"' in sync_policy and '"player.surface_opacity"' in sync_policy
 assert "glassEffect(" not in fill
 print("Shared iPhone surface/opacity entry-point and compact/expanded/no-blur source checks passed")
+# The player sound panel must expose actual shared transition controls, not just a link.
+quick = read("Features/Player/BlendSheet.swift")
+audio = read("Features/Settings/Player/AudioSettingsView.swift")
+section = read("Features/Player/PlayerSoundPanel.swift")
+kind = read("Features/Settings/Player/BlendSettingsCard.swift")
+assert "struct AudioTransitionControls: View" in audio, "quick panel and Audio must share transition controls"
+page, controls = audio.split("struct AudioTransitionControls: View", 1)
+controls = controls.split("struct PlaybackRouteHint: View", 1)[0]
+quick_body = quick.split("var body: some View {", 1)[1].split("\n    }", 1)[0]
+assert "case .equalizer: EqualizerSheet(" in section and "case .blend: BlendSheet()" in section
+assert "AudioTransitionControls()" in page and "BlendSettingsCard()" in page
+assert "PlayerCard { AudioTransitionControls() }" in quick_body
+assert quick_body.index("AudioTransitionControls()") < quick_body.index("if mode == .blend") < quick_body.index("BlendSettingsCard()") < quick_body.index("audioSettingsLink")
+assert "if mode == .blend, !blendOff, !blendLocked" in quick_body
+assert "if !blendOff, !blendLocked {\n                    details" in quick_body
+assert all("ChoiceItem(id: TransitionMode." + mode + ".rawValue" in controls for mode in ("normal", "crossfade", "blend"))
+assert "disabled: blendOff || blendLocked" in controls
+assert "if mode == .crossfade {" in controls and "crossfadeSlider" in controls
+assert "BlendPrefs.applyMode(picked" in controls and 'settings.set("audio.blend", next.blend)' in controls and 'settings.set("audio.crossfade", .int(Int(next.crossfade)))' in controls
+assert "if !next.blend, BlendPartyStore.shared.isActive { BlendPartyStore.shared.end() }" in controls
+assert 'settings.set("audio.blend_type", .string($0))' in kind
+assert "@State" not in controls and "AudioTransitionControls.mode(in: settings)" in quick and "AudioTransitionControls.mode(in: settings)" in page
+assert all(token in quick for token in ("partyButton", "logButton", "PlaybackRouteHint()", "BlendRateRow()", "SettingsDestination(pane: .audio)"))
+print("Quick blend mode, character, lock and shared settings wiring checks passed")
 if "--source-only" in sys.argv:
     sys.exit(0)
 swift = """

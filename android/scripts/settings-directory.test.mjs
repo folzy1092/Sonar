@@ -28,7 +28,25 @@ test('settings directory never eagerly initializes audio, credentials or integra
   const blend = file(mobile+'features/player/blend/BlendSheet.kt');
   assert.match(blend,/SettingsList\(.*\{ audioRows\(\) \}/);
   assert.doesNotMatch(blend,/BlendToggle\(|OptionsCard\(|setType\(/);
+  assert.match(blend,/TransitionSection\(quickPanel = true\)/);
   assert.match(settings,/SettingsEntry\.Queue -> \{[\s\S]*?QueueOfflineWaveSection\(\)/);
+});
+test('quick Sound sheet reuses the actual settings transition mode and character picker', () => {
+  const panel = file(mobile+'features/player/PlayerSoundPanel.kt');
+  const player = file(mobile+'features/player/FullPlayerScreen.kt');
+  const transition = file(mobile+'features/player/blend/BlendTransitionSection.kt');
+  const sheet = file(mobile+'features/player/blend/BlendSheet.kt');
+  assert.match(panel,/PlayerQuickPanel\.Blend -> BlendSheetContent\(player\)/);
+  assert.doesNotMatch(panel,/disabled = if \(blendOff\)/);
+  assert.doesNotMatch(player,/quickPanel\.available\(/);
+  assert.match(transition,/fun TransitionSection\(quickPanel: Boolean = false\)/);
+  assert.match(transition,/if \(!quickPanel\) \{\s*GaplessRow\(\)/);
+  assert.match(transition,/disabled = BlendScreensLogic\.disabledModes\(blendOff, locked\)/);
+  assert.match(transition,/editor\.setMode\(picked\)/);
+  assert.match(transition,/picked != TransitionMode\.BLEND && !RemoteGraph\.controller\.ui\.value\.isActive && SonarApp\.blendParty\.isActive\) \{\s*PlaybackService\.commands\.blendEndParty\(\)/);
+  assert.match(transition,/mode == TransitionMode\.CROSSFADE[\s\S]*?onChange = editor::setCrossfade/);
+  assert.match(transition,/if \(mode == TransitionMode\.BLEND && \(!quickPanel \|\| !blendOff && !locked\)\) BlendSettingsCard\(\)/);
+  assert.match(sheet,/TransitionSection\(quickPanel = true\)[\s\S]*?LinkRow\(R.drawable.ic_sliders, t\("Аудио"\)[\s\S]*?if \(!blendOff && !locked\)[\s\S]*?PartyButton\(/);
 });
 test('native Android screens stay reachable separately and global services link is preserved',()=>{
   const shell=file(mobile+'app/root/RootScreen.kt'), routes=file(mobile+'features/settings/SettingsRoutes.kt');

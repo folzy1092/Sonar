@@ -8,16 +8,4 @@ class PlayerQuickPanelTest {
         assertEquals(PlayerQuickPanel.Equalizer, PlayerQuickPanel.openSound())
     }
 
-    @Test fun disablingBlendDropsAnOpenBlendWithoutResurrectingItOnUnlock() {
-        val visible = PlayerQuickPanel.Blend.available(blendOff = true)
-        assertEquals(PlayerQuickPanel.Equalizer, visible)
-        assertEquals(PlayerQuickPanel.Equalizer, visible.available(blendOff = false))
-    }
-
-    @Test fun remoteGateDoesNotBlockSoundSpeedOrTheDismissAction() {
-        for (independent in listOf(PlayerQuickPanel.Equalizer, PlayerQuickPanel.Speed, PlayerQuickPanel.Closed)) {
-            assertEquals(independent, independent.available(blendOff = true))
-        }
-        assertEquals(PlayerQuickPanel.Blend, PlayerQuickPanel.Blend.available(blendOff = false))
-    }
 }

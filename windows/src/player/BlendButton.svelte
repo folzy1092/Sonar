@@ -3,6 +3,7 @@
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
+  import TransitionSettings from '../pages/settings/TransitionSettings.svelte'
   import { pairNotes } from './blend/pair-notes.svelte'
   import { confirm } from '../lib/confirm.svelte'
   import { t } from '../lib/i18n.svelte'
@@ -33,14 +34,11 @@
   let root: HTMLDivElement | undefined = $state()
   let trigger = $state<HTMLButtonElement>()
 
-  /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
+  /** Сведение отключено дистанционно: само сведение недоступно, но обычный переход и кроссфейд можно выбрать. */
   const blendOff = $derived(remoteFlags.off('blend'))
   const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
   $effect(() => {
-    if (blendOff) open = false
-  })
-  $effect(() => {
-    if (open) void pairNotes.open()
+    if (open && !blendOff) void pairNotes.open()
   })
   const on = $derived(player.blendOn)
   const type = $derived(blendType(settings.get('audio.blend_type')))
@@ -56,7 +54,6 @@
   })
 
   function toggle() {
-    if (blendOff) return
     if (!open) place()
     open = !open
   }
@@ -94,10 +91,9 @@
     class="blend"
     class:active={on}
     class:open
-    disabled={blendOff}
     title={blendOff ? offNote : on ? t('Сведение: {kind}', { kind: t(KIND_TEXT[type].name) }) : t('Сведение')}
-    aria-label={blendOff ? offNote : t('Сведение')}
-    aria-haspopup="dialog" aria-expanded={open && !blendOff}
+    aria-label={t('Сведение')}
+    aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
     {#key label}
@@ -106,22 +102,23 @@
       </span>
     {/key}
   </button>
-  {#if blendRatings.ask && blendRatings.answer === null && !open}
+  {#if !blendOff && blendRatings.ask && blendRatings.answer === null && !open}
     <i class="ask" aria-hidden="true" transition:scale={{ duration: 200, start: 0.4 }}></i>
   {/if}
 
-  {#if open && !blendOff}
+  {#if open}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
+      <TransitionSettings compact />
       <button class="act press" onclick={openAudio}>
         <Icon name="adjustments" size={16} />{t('Настройки → Аудио')}
       </button>
-      <BlendRate />
-      {#if !isRoomContext(player.context) && party.active}
+      {#if !blendOff}<BlendRate />{/if}
+      {#if !blendOff && !isRoomContext(player.context) && party.active}
         <button class="act press" onclick={() => party.end()}>
           <Icon name="waveform" size={16} />{t('Закончить сет')}
         </button>
       {/if}
-      {#if pairNotes.count}
+      {#if !blendOff && pairNotes.count}
         <button class="act press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>
       {/if}
     </div>
@@ -157,11 +154,7 @@
       background var(--normal) var(--ease),
       box-shadow var(--normal) var(--ease);
   }
-  .blend:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .blend:hover:not(:disabled),
+  .blend:hover,
   .blend.open {
     color: var(--text);
   }
@@ -189,6 +182,7 @@
     bottom: calc(100% + var(--menu-gap));
     z-index: 20;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
     padding: var(--sp-3);
     border-radius: var(--radius-xl);

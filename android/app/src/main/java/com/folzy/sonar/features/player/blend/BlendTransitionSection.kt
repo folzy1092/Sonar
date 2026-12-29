@@ -8,12 +8,15 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.settings.RowDivider
 import com.folzy.sonar.features.settings.ChoiceTiles
 import com.folzy.sonar.features.settings.GaplessRow
 import com.folzy.sonar.features.settings.SettingsSection
+import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -24,7 +27,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 // (`BlendSettingsCard`). **Менять во всех местах.** Что пишется при выборе — `BlendScreensLogic.pick`.
 
 @Composable
-fun TransitionSection() {
+fun TransitionSection(quickPanel: Boolean = false) {
     val (prefs, editor) = rememberBlendPrefs()
     val mode = prefs.mode
     val blendOff = rememberBlendRemoteOff()
@@ -33,19 +36,31 @@ fun TransitionSection() {
     val locked = BlendDeepLock.locked(deepUser)
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
         SettingsSection(
-            title = t("Громкость и переходы"),
-            footer = t("Сведение слушает доли и тональность треков."),
+            title = if (quickPanel) null else t("Громкость и переходы"),
+            footer = if (quickPanel) null else t("Сведение слушает доли и тональность треков."),
         ) {
-            GaplessRow()
-            RowDivider()
+            if (!quickPanel) {
+                GaplessRow()
+                RowDivider()
+            }
             Text(t("Переход между треками"), style = TypeScale.body.style(), color = Theme.text,
                 modifier = Modifier.padding(horizontal = Sp.s4, vertical = Sp.s2))
             ChoiceTiles(
                 options = TransitionMode.entries.map { it.name to BlendScreensLogic.modeTitle(it) },
                 selected = mode.name,
                 icons = listOf(R.drawable.ic_music, R.drawable.ic_crossfade, R.drawable.ic_disc),
-                disabled = if (blendOff || locked) setOf(TransitionMode.BLEND.name) else emptySet(),
-            ) { editor.setMode(TransitionMode.valueOf(it)) }
+                disabled = BlendScreensLogic.disabledModes(blendOff, locked),
+            ) { raw ->
+                val picked = TransitionMode.valueOf(raw)
+                if (picked.name !in BlendScreensLogic.disabledModes(blendOff, locked)) {
+                    editor.setMode(picked)
+                    // Как на iPhone: явный выбор режима без сведения завершает сет;
+                    // изменение удалённого флага или подписки само по себе этого не делает.
+                    if (picked != TransitionMode.BLEND && !RemoteGraph.controller.ui.value.isActive && SonarApp.blendParty.isActive) {
+                        PlaybackService.commands.blendEndParty()
+                    }
+                }
+            }
             Text(when {
                 blendOff -> BlendScreensLogic.remoteOffNote()
                 locked -> BlendDeepLock.hint(deepUser)
@@ -67,6 +82,6 @@ fun TransitionSection() {
                 }
             }
         }
-        if (mode == TransitionMode.BLEND) BlendSettingsCard()
+        if (mode == TransitionMode.BLEND && (!quickPanel || !blendOff && !locked)) BlendSettingsCard()
     }
 }

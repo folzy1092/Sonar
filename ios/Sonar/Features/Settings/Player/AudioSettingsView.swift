@@ -22,17 +22,7 @@ struct AudioSettingsView: View {
         Binding(get: { settings.bool(key) }, set: { settings.set(key, $0) })
     }
 
-    private var crossfade: Int { PlayerPrefs.crossfade(settings) }
-
-    /// «Переход между треками» поверх `audio.blend` и `audio.crossfade` (как на ПК).
-    private var mode: TransitionMode {
-        BlendPrefs.transitionMode(blend: settings.bool("audio.blend"), crossfadeSec: Double(crossfade))
-    }
-
-    /// Сведение отключено дистанционно (`RemoteFlags`): плитка неактивна, сохранённая настройка не меняется.
-    private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
-    /// Сведение — Sonar Deep (`SonarDeep.mine`, с режимом тестирования Free): выбрать нельзя, сохранённое не трогаем.
-    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) }
+    private var mode: TransitionMode { AudioTransitionControls.mode(in: settings) }
 
     private var equalizerSummary: String {
         guard settings.bool(Equalizer.enabledKey) else { return "Выключен" }
@@ -62,11 +52,7 @@ struct AudioSettingsView: View {
                                 subtitle: "Следующий трек подгружается заранее и начинается без паузы",
                                 isOn: flag("audio.gapless"))
                 PlayerRowDivider()
-                transitionPicker
-                if mode == .crossfade {
-                    crossfadeSlider
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                AudioTransitionControls()
             }
             .animation(Motion.spring, value: mode)
             .cascade(2)
@@ -130,6 +116,35 @@ struct AudioSettingsView: View {
 
     private var transitionsFooter: String {
         t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
+    }
+
+}
+
+/// Одни и те же элементы в «Аудио» и быстрой шторке «Сведение». Без своего состояния настроек:
+/// выбор из любого экрана записывает общий профиль и применяется плеером сразу.
+struct AudioTransitionControls: View {
+    @Environment(SettingsStore.self) private var settings
+
+    @MainActor static func mode(in settings: SettingsStore) -> TransitionMode {
+        BlendPrefs.transitionMode(blend: settings.bool("audio.blend"), crossfadeSec: Double(PlayerPrefs.crossfade(settings)))
+    }
+
+    private var crossfade: Int { PlayerPrefs.crossfade(settings) }
+    private var mode: TransitionMode { Self.mode(in: settings) }
+
+    /// Выбор сведения временно недоступен, но сохранённый режим сам не меняется.
+    private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            transitionPicker
+            if mode == .crossfade {
+                crossfadeSlider
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(Motion.spring, value: mode)
     }
 
     private var transitionPicker: some View {

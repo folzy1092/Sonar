@@ -47,7 +47,7 @@ import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Сведение в плеере: ссылка на «Аудио», оценка перехода и сет.
+// Сведение в плеере: режим, вид перехода, ссылка на «Аудио», оценка и сет.
 
 private const val RATE_BUTTON_DP = 40
 private const val RATE_ICON_DP = 18
@@ -80,13 +80,11 @@ internal fun BlendSheetContent(player: PlayerController) {
         Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = Sp.s4, end = Sp.s4, bottom = Sp.s5),
         verticalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
+        TransitionSection(quickPanel = true)
         BlendCard {
             LinkRow(R.drawable.ic_sliders, t("Аудио"), null, { showAudio = true })
         }
-        if (blendOff || locked) {
-            Text(if (blendOff) BlendScreensLogic.remoteOffNote() else BlendDeepLock.hint(deepUser),
-                style = TypeScale.small.style(), color = Theme.textSecondary)
-        } else {
+        if (!blendOff && !locked) {
             if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
             if (rating.ask != null) RateRow(rating, player, remote)
             PartyButton(player, partyActive, remote)

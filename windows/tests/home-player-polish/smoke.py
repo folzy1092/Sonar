@@ -161,9 +161,16 @@ def run_case(pw, mode, preset, zoom):
     blend_trigger.press('Enter')
     blend = mini.locator('[data-local-menu=blend]')
     expect(blend).to_be_visible()
-    # Existing visual reference: neutral tiles and an inverse foreground on the moving choice.
-    art(blend.locator('.kinds button.on'), selected=True, min_height=30, radius=None,
-        indicator='[data-local-menu=blend] .kinds')
+    # The quick panel uses the same neutral settings choice as the Audio page.
+    modes = blend.get_by_role('group', name='Переход между треками')
+    choice = modes.get_by_role('button', name='Сведение', exact=True)
+    choice.press('Space')
+    expect(choice).to_have_attribute('aria-pressed', 'true')
+    kinds = blend.get_by_role('group', name='Вид сведения')
+    selected_kind = kinds.locator('button[aria-pressed=true]')
+    expect(selected_kind).to_have_count(1)
+    art(selected_kind, min_height=30, radius=None,
+        indicator='[data-local-menu=blend] [role=group][aria-label="Вид сведения"]')
     blend_trigger.click()
     expect(blend).to_have_count(0)
 

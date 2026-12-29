@@ -133,6 +133,10 @@ object BlendScreensLogic {
     /** Что записать после выбора режима: сведение длину кроссфейда не трогает, «Кроссфейд» без длины берёт 6 с. */
     fun pick(mode: TransitionMode, crossfadeSec: Double): ModeValues = BlendPrefs.applyMode(mode, crossfadeSec)
 
+    /** Ограничение относится к режиму, а не ко вкладке: обычный переход и кроссфейд всегда доступны. */
+    fun disabledModes(blendOff: Boolean, locked: Boolean): Set<String> =
+        if (blendOff || locked) setOf(TransitionMode.BLEND.name) else emptySet()
+
     fun modeTitle(mode: TransitionMode): String =
         when (mode) {
             TransitionMode.NORMAL -> t("Обычный")
