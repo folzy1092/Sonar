@@ -16,7 +16,7 @@ def cases():
     section = AUDIT.read_text().split('## Приложение · 89')[1]
     for name, items in re.findall(r'^- \*\*(.+?)\*\*\. «(.+?)»\.$', section, re.M):
         rows.extend((name, title) for title in items.split('», «'))
-    assert len(rows) == 89, len(rows)
+    assert len(rows) == len(set(rows)) == 89, len(rows)
     return rows
 
 def seed(p):
@@ -24,7 +24,7 @@ def seed(p):
     p.goto(BASE+'/tests/full-player-polish/smoke.html', wait_until='commit')
     p.wait_for_function('!!window.fixture', timeout=120000)
     p.evaluate("""async()=>{
-      const {api,settings}=fixture
+      const {api,settings,offline}=fixture
       window.registry=false
       api.autostartEnabled=async()=>window.registry
       api.setAutostart=async on=>{window.registry=on}
@@ -32,16 +32,16 @@ def seed(p):
       api.servicesStatus=async()=>Object.fromEntries(['soundcloud','yandex','youtube','spotify'].map(k=>[k,{connected:true,name:'Тестовый пользователь с длинным именем',premium:false,avatar_url:null}]))
       // A regular browser has no Tauri 'offline-changed' event; acknowledge
       // the actual preference request at that boundary, not on a UI click.
-      const {offline}=await import('/src/lib/offline.svelte.ts')
       const persist=api.setSetting
       api.setSetting=async (key,value,...rest)=>{
         await persist(key,value,...rest)
         if(key==='general.offline') offline.apply(value)
       }
-      const {wave}=await import('/src/player/my-wave.svelte.ts')
+      // Старый стенд для сравнения в boundaries.py не экспортировал эти объекты.
+      const wave=fixture.wave ?? (await import('/src/player/my-wave.svelte.ts')).wave
       wave.prefetch=async()=>{}
-      const {settingsPanel}=await import('/src/pages/settings-section.svelte.ts');window.sp=settingsPanel
-      const {theme}=await import('/src/theme/theme.svelte.ts');window.theme=theme
+      window.sp=fixture.settingsPanel ?? (await import('/src/pages/settings-section.svelte.ts')).settingsPanel
+      window.theme=fixture.theme ?? (await import('/src/theme/theme.svelte.ts')).theme
       await settings.load();fixture.setup('dark');settings.set('general.language','ru');settings.set('tabs.style','titlebar');settings.set('tabs.position','left')
       settings.set('audio.blend',false);settings.set('audio.crossfade',0)
       settings.set('integrations.discord.enabled',true);settings.set('system.autostart',false)
@@ -101,11 +101,18 @@ if __name__=='__main__':
             b.click()
             assert b.evaluate("e=>e.classList.contains('on')"), b.get_attribute('title')
         print('nav 23/23',flush=True)
+        is_mac=p.evaluate("navigator.platform.startsWith('Mac')")
         passed=0;failures=[];last=None
         for sub,title in cases():
             try:
                 if last!=sub:
                     page_button(p,sub).click(); last=sub
+                if (sub,title)==('Общее','Сворачивать в трей') and is_mac:
+                    title='Скрывать окно при закрытии'
+                if (sub,title)==('Плеер','Предпросмотр следующего трека'):
+                    # SONAR_120_SIMPLIFY.md. На обоих десктопах настройка удалена.
+                    expect(p.locator('.panel.open .scroll').get_by_text(title,exact=True)).to_have_count(0)
+                    title='Вид очереди'
                 if title=='SoundCloud в качестве Яндекса':
                     more=p.locator('.panel.open [data-more] .head[aria-expanded=false]')
                     if more.count():more.click()
@@ -115,5 +122,5 @@ if __name__=='__main__':
                 failures.append((sub,title,str(e).splitlines()[0][:200]))
                 print('FAIL',failures[-1],flush=True)
         browser.close()
-        print(f'{passed}/89 reversible control changes; failures: {failures}')
+        print(f'{passed}/89 reversible control changes and desktop preview absence check; failures: {failures}')
         assert not failures

@@ -243,7 +243,8 @@ extension PlayerLayerTests {
         try await check(0, .regular, top: 180)
         try await Task.sleep(for: .milliseconds(250))
         let proxy = try XCTUnwrap(log.scroll)
-        for index in [102, 11, 262] {
+        // После 102 перемещаемся на соседнюю строку, пока 102 ещё в кадре.
+        for index in [102, 101, 11, 262] {
             proxy.scrollTo(Spot(index: index), anchor: .top)
             try await check(index, .regular)
             for density in [LibraryDensity.compact, .spacious, .regular] {
@@ -252,5 +253,14 @@ extension PlayerLayerTests {
                 try await check(index, density)
             }
         }
+        // Программная прокрутка может опередить последнее уведомление о видимости.
+        defaults.set(LibraryDensity.compact.rawValue, forKey: LookKey.libraryDensity)
+        try await check(262, .compact)
+        defaults.set(LibraryDensity.spacious.rawValue, forKey: LookKey.libraryDensity)
+        try await check(262, .spacious)
+        proxy.scrollTo(Spot(index: 261), anchor: .top)
+        try await check(261, .spacious)
+        defaults.set(LibraryDensity.regular.rawValue, forKey: LookKey.libraryDensity)
+        try await check(261, .regular)
     }
 }

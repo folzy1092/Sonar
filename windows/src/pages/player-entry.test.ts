@@ -2,6 +2,9 @@ import { render } from 'svelte/server'
 import { afterEach, expect, it } from 'vitest'
 import PlayerView from './settings/PlayerView.svelte'
 import Home from './Home.svelte'
+import HomeServer from '../components/HomeServer.svelte'
+import { homeServer, type Elsewhere } from '../lib/home-server.svelte'
+import { LANGS, t } from '../lib/i18n.svelte'
 import PlaylistPage from './PlaylistPage.svelte'
 import { DEFAULTS, settings } from '../lib/settings.svelte'
 import { offline } from '../lib/offline.svelte'
@@ -73,5 +76,31 @@ it.each(['dark', 'light'] as const)('реальные настройки и пу
     }
   } finally {
     for (const key of keys) settings.mirror(key, DEFAULTS[key])
+  }
+})
+
+it.each(LANGS)('«Продолжить» показывает имя компьютера или его платформу (%s)', (lang) => {
+  const title = (platform: Elsewhere['device']['platform'], name: string | null) => {
+    homeServer.elsewhere = {
+      state: { ref: 'sc:1', track: { title: 'Трек' } }, updated_at: Date.now(), device: { platform, name },
+    }
+    return render(HomeServer).body
+  }
+  const label = (device: string) => t('Продолжить с {device}', { device })
+  const pc = lang === 'ru' || lang === 'uk' ? 'ПК' : 'PC'
+  try {
+    settings.mirror('general.language', lang)
+    for (const platform of ['macos', 'windows'] as const) {
+      for (const name of [null, '', '  \t\n', '\u00a0']) {
+        expect(title(platform, name)).toContain(label(platform === 'macos' ? 'Mac' : pc))
+      }
+      expect(title(platform, '  Студия А & Б  ')).toContain(label('  Студия А &amp; Б  '))
+    }
+    expect(title('ios', null)).toContain(label('iPhone'))
+    expect(title('android', null)).toContain(label('Android'))
+    expect(title(null, null)).toContain(label(t('другого устройства')))
+  } finally {
+    homeServer.elsewhere = null
+    settings.mirror('general.language', DEFAULTS['general.language'])
   }
 })

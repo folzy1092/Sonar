@@ -25,20 +25,25 @@ final class RemoteConnection {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = false
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
-        connection = NWConnection(to: Self.endpoint(pc.endpoint), using: parameters)
+        guard let endpoint = Self.endpoint(pc.endpoint) else { return }
+        connection = NWConnection(to: endpoint, using: parameters)
     }
 
-    static func endpoint(_ endpoint: RemotePC.Endpoint) -> NWEndpoint {
+    nonisolated static func endpoint(_ endpoint: RemotePC.Endpoint) -> NWEndpoint? {
         switch endpoint {
         case let .service(name, type, domain):
             return .service(name: name, type: type, domain: domain, interface: nil)
         case let .host(host, port):
-            return .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 53120)
+            // Для IP из QR WebSocket нужен URL с путём. С hostPort соединение
+            // обрывалось до первого сообщения.
+            guard let address = RemoteProtocol.webSocketURL(host: host, port: port) else { return nil }
+            return .url(address)
         }
     }
 
     func start() {
-        guard let connection else { return }
+        guard !closed else { return }
+        guard let connection else { return finish("invalid_host") }
         connection.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated { self?.changed(state) }
         }

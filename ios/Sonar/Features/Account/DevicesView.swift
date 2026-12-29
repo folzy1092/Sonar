@@ -55,7 +55,7 @@ struct DevicesView: View {
         .pullRefresh(topInset: 8 + 52 + Sp.s2) { await load() }
         .confirmationDialog(selected?.name ?? "", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                             titleVisibility: .visible, presenting: selected) { device in
-            if canTarget(device), !transfer.busy, PlaybackEngine.Transfer().offer != nil {
+            if device.canReceivePlayback, !transfer.busy, PlaybackEngine.Transfer().offer != nil {
                 Button(t("Передать воспроизведение")) { transfer.begin(target: device.id) }
             }
             Button(t("Переименовать")) {
@@ -68,7 +68,7 @@ struct DevicesView: View {
             .disabled(!device.current && !account.canRevokeOthers())
             Button(t("Отмена"), role: .cancel) {}
         } message: { device in
-            if canTarget(device), !transfer.busy, PlaybackEngine.Transfer().offer == nil {
+            if device.canReceivePlayback, !transfer.busy, PlaybackEngine.Transfer().offer == nil {
                 Text(t("Этот трек сейчас нельзя передать"))
             }
             if !device.current && !account.canRevokeOthers() { Text(t(Self.tooNew)) }
@@ -85,10 +85,6 @@ struct DevicesView: View {
         } message: { device in
             Text(device.current ? t("Придётся войти заново.") : t("На этом устройстве придётся войти заново."))
         }
-    }
-
-    private func canTarget(_ device: AccountDevice) -> Bool {
-        !device.current && [.ios, .android, .windows].contains(device.platform)
     }
 
     private var transferPanel: some View {

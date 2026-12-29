@@ -1,5 +1,7 @@
 import '../../src/app.css'
-import { mount } from 'svelte'
+import { mount, unmount } from 'svelte'
+import LocalVideoControls from '../../src/components/LocalVideoControls.svelte'
+import YouTubeLink from '../../src/components/YouTubeLink.svelte'
 import { deviceVideo } from '../../src/lib/local-video/device.svelte'
 import { clips } from '../../src/lib/clips/session.svelte'
 import { remoteFlags } from '../../src/lib/remote-flags.svelte'
@@ -12,7 +14,24 @@ const fixtures = ['sc:42', 'sc:44'].map(ref => ({ref, title:ref, artist:'Fixture
 player.tracks = fixtures; player.order = [0,1]; player.pos = 0
 const opened: string[] = []
 api.openUrl = async u => { opened.push(u) }
-Object.assign(window, {fixture: {player, opened, lyrics, api, clips, deviceVideo, remoteFlags}})
+// W4. У этих компонентов больше нет входа в меню. Для проверки используем то же
+// состояние плеера, но монтируем их отдельно, только по запросу теста.
+function showVideoComponents() {
+  const target = document.createElement('dialog')
+  target.setAttribute('aria-label', 'Проверка компонентов')
+  document.body.append(target)
+  const props = { trackRef: player.current!.ref }
+  const link = mount(YouTubeLink, { target, props })
+  const local = mount(LocalVideoControls, { target, props })
+  target.addEventListener('close', () => {
+    void unmount(link)
+    void unmount(local)
+    target.remove()
+  }, { once: true })
+  target.showModal()
+}
+
+Object.assign(window, {fixture: {player, opened, lyrics, api, clips, deviceVideo, remoteFlags, showVideoComponents}})
 mount(FullPlayer, {target: document.querySelector('#fixture')!})
 mount(TrackMenu, {target: document.body})
 

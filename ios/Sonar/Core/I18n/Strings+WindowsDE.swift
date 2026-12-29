@@ -1905,6 +1905,7 @@ extension I18n {
         "Очистка кеша": "Cache leeren",
         "Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты": "Zertifikatsfehler. Prüfe VPN oder Antivirus: sie können Zertifikate austauschen",
         "Ошибка: {what}": "Fehler: {what}",
+        "ПК": "PC",
         "ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)": "Rechtsklick auf Sonar → „An Taskleiste anheften“ (unter Windows 11: „Weitere Optionen anzeigen“)",
         "Панель берёт цвет подкраски страницы": "Die Leiste übernimmt die Tönungsfarbe der Seite",
         "Папки": "Ordner",

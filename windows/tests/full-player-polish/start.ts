@@ -6,14 +6,17 @@ import { api, type Track } from '../../src/lib/api'
 import { clips } from '../../src/lib/clips/session.svelte'
 import { homeServer } from '../../src/lib/home-server.svelte'
 import { library } from '../../src/lib/library.svelte'
+import { offline } from '../../src/lib/offline.svelte'
 import { settings } from '../../src/lib/settings.svelte'
 import { lyrics } from '../../src/lyrics/lyrics.svelte'
 import type { Lyrics } from '../../src/lyrics/core/types'
 import { home } from '../../src/pages/home-data.svelte'
 import { mixes } from '../../src/pages/mixes.svelte'
+import { settingsPanel } from '../../src/pages/settings-section.svelte'
 import { wave } from '../../src/player/my-wave.svelte'
 import { player } from '../../src/player/player.svelte'
 import { tempo } from '../../src/player/tempo.svelte'
+import { theme } from '../../src/theme/theme.svelte'
 
 const tracks = ['Синхронный трек', 'Трек без текста'].map((title, i) => ({
   ref: 'sc:' + (i + 1), title, artist: 'Пример длинного имени исполнителя', artists: [],
@@ -31,7 +34,8 @@ api.setSetting = async (key) => { writes.push(key) }
 api.lyrics = async (track) => ({lyrics: track.ref === tracks[0].ref ? text : null, revision: 1})
 api.lyricsOffset = async () => 0
 api.lyricsAnnotations = async () => []
-api.clipSearch = async () => ({items: []})
+let clipSearches = 0
+api.clipSearch = async () => { clipSearches++; return {items: []} }
 api.likedRefs = async () => []
 api.playlists = async () => []
 api.setLike = async (ref, on) => { likes.push([ref, on]) }
@@ -46,6 +50,8 @@ player.seek = (ms) => { music.push(ms); player.positionMs = ms }
 const ID = 'abcdefghijk'
 Object.assign(window, {fixture: {
   api, lyrics, settings, clips, player, library, music, likes, writes,
+  // После обновления Vite импорт из браузера без ?t может вернуть второй экземпляр состояния.
+  offline, settingsPanel, theme, wave,
   setup(mode: 'dark' | 'light') {
     settings.set('appearance.mode', mode)
     settings.set('appearance.preset', 'neutral')
@@ -63,6 +69,7 @@ Object.assign(window, {fixture: {
     tempo.reverbOn = true
     sidePane.toggle('queue')
   },
+  get clipSearches() { return clipSearches },
   clip() { return clips.ctl.playManual(player.current!.ref, ID) },
   visibility(hidden: boolean) {
     if (hidden) Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'})

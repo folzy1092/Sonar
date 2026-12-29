@@ -33,9 +33,15 @@
       ? homeServer.elsewhere
       : null,
   )
-  const deviceName = $derived(
-    offer?.device.platform === 'ios' ? 'iPhone' : offer?.device.platform === 'android' ? 'Android' : (offer?.device.name ?? t('другого устройства')),
-  )
+  const deviceName = $derived.by(() => {
+    const device = offer?.device
+    if (device?.platform === 'ios') return 'iPhone'
+    if (device?.platform === 'android') return 'Android'
+    if (device?.name?.trim()) return device.name
+    if (device?.platform === 'macos') return 'Mac'
+    if (device?.platform === 'windows') return t('ПК')
+    return t('другого устройства')
+  })
 
   /** Сколько треков в окне очереди там — подпись плашки; выпавшие при сборке не вычитаем, их ещё не знаем. */
   const queueLen = $derived(offer ? handoffPlan(offer.state).refs.length : 0)

@@ -10,6 +10,7 @@ export default {
   'Перенесена часть очереди: ещё {n} {word} на {device}': 'Warteschlange teilweise übernommen: {n} weitere {word} auf {device}',
   '{n} {word} в очереди': '{n} {word} in der Warteschlange',
   'Продолжить с {device}': 'Von {device} fortsetzen',
+  'ПК': 'PC',
   'другого устройства': 'einem anderen Gerät',
   'Продолжить': 'Fortsetzen',
   'Топ недели': 'Top der Woche',

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 // Пульт (docs/API.md «Пульт»): iPhone управляет Sonar на ПК по Wi-Fi. Здесь — чистая часть без сети:
 // конверт `{v, type, id, re?, body}`, что телефон шлёт (hello / pair / ping / команды), что приходит от ПК
@@ -18,6 +19,25 @@ enum RemoteProtocol {
     /// Сервер ПК рвёт связь после 60 с тишины — пингуем чаще.
     static let pingInterval: TimeInterval = 20
     static let maxDeviceName = 64
+
+    /// Одинаковая проверка адреса при разборе QR и при создании соединения.
+    static func webSocketURL(host: String, port: UInt16) -> URL? {
+        guard port > 0, !host.isEmpty else { return nil }
+        var url = URLComponents()
+        url.scheme = "ws"
+        url.port = Int(port)
+        url.path = "/"
+        if host.contains(":") {
+            let ip = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+            guard IPv6Address(ip) != nil else { return nil }
+            url.host = "[\(ip)]"
+        } else {
+            guard !host.contains(where: { $0.isWhitespace || "[]%/@?#\\".contains($0) }) else { return nil }
+            url.host = host
+        }
+        guard let address = url.url, address.host()?.isEmpty == false else { return nil }
+        return address
+    }
 
     /// 6 цифр с экрана ПК.
     static func isCode(_ s: String) -> Bool {
@@ -359,8 +379,8 @@ struct RemotePairLink: Equatable, Sendable {
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         let query = Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }) { first, _ in first }
         guard let id = query["pc"], !id.isEmpty,
-              let host = query["host"], !host.isEmpty,
-              let port = query["port"].flatMap(UInt16.init), port > 0,
+              let host = query["host"], let port = query["port"].flatMap(UInt16.init),
+              RemoteProtocol.webSocketURL(host: host, port: port) != nil,
               let code = query["code"], RemoteProtocol.isCode(code) else { return nil }
         let name = query["name"].map(RemoteProtocol.cleanName) ?? host
         pc = RemotePC(id: id, name: name, endpoint: .host(host, port: port))

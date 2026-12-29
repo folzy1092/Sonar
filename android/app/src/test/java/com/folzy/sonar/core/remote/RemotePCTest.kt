@@ -51,6 +51,17 @@ class RemotePCTest {
     }
 
     @Test
+    fun pairLinkAcceptsHostnamesAndIPv6WithoutMixingThePortOrPathIntoTheHost() {
+        fun link(host: String) = RemotePairLink.parse("sonar://remote/pair?pc=test&host=$host&port=53120&code=123456")
+        assertEquals("pc.local", link("pc.local")?.pc?.host)
+        assertEquals("::1", link("%3A%3A1")?.pc?.host)
+        assertEquals("[::1]", link("%5B%3A%3A1%5D")?.pc?.host)
+        for (host in listOf("pc.local%2Fextra", "pc.local%3A80", "not%20a%20host", "%5Bbroken%5D")) {
+            assertNull(link(host), host)
+        }
+    }
+
+    @Test
     fun pairLinkRejectsBadLinks() {
         val bad = listOf(
             "sonar://remote/pair?pc=pc-1&host=h&port=53120&code=12345",

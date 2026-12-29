@@ -25,8 +25,8 @@
     }
   },
   "public_tags": {
-    "windows": "windows-v1.1.1+430",
-    "ios": "ios-build-1533",
-    "android": "android-build-1574"
+    "windows": "windows-v1.1.1+424",
+    "ios": "ios-build-1492",
+    "android": "android-build-1492"
   }
 }

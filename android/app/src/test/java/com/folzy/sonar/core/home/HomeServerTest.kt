@@ -2,6 +2,7 @@ package com.folzy.sonar.core.home
 
 import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.account.SessionVault
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
@@ -104,9 +105,21 @@ class HomeServerTest {
     @Test
     fun `device name by platform`() {
         assertEquals("Мой ПК", HomeServerMath.deviceName(Elsewhere.Device("Мой ПК", "windows")))
+        assertEquals("Mac mini", HomeServerMath.deviceName(Elsewhere.Device("Mac mini", "macos")))
         assertEquals("Android", HomeServerMath.deviceName(Elsewhere.Device("Pixel", "android")))
         assertEquals("iPhone", HomeServerMath.deviceName(Elsewhere.Device("Phone", "ios")))
         assertEquals("Планшет", HomeServerMath.deviceName(Elsewhere.Device("Планшет", "other")))
+    }
+
+    @Test
+    fun `desktop fallback applies only to blank names`() {
+        for ((platform, fallback) in listOf("macos" to "Mac", "windows" to t("ПК"))) {
+            for (name in listOf(null, "", "  \t\n", "\u00a0")) {
+                assertEquals(fallback, HomeServerMath.deviceName(Elsewhere.Device(name, platform)))
+            }
+            val name = "  Гостиная  "
+            assertEquals(name, HomeServerMath.deviceName(Elsewhere.Device(name, platform)))
+        }
     }
 
     // --- чарты

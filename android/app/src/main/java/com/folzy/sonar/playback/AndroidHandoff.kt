@@ -22,8 +22,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 
 internal fun AccountDevice.canReceive() = !current && id.isNotBlank() && when (platform) {
-    DevicePlatform.Ios, DevicePlatform.Windows, DevicePlatform.Android -> true
-    else -> false
+    DevicePlatform.Ios, DevicePlatform.Windows, DevicePlatform.MacOS, DevicePlatform.Android -> true
+    DevicePlatform.Browser, DevicePlatform.Other -> false
 }
 
 internal data class HandoffAnchor(

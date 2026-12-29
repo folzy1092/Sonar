@@ -88,34 +88,39 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     more.click()
     menu = p.get_by_role('menu', name='Меню трека')
     assert menu.locator('.scroll').evaluate("e => getComputedStyle(e).scrollbarWidth") == 'none'
-    menu.get_by_role('menuitem', name='Ссылка на YouTube', exact=True).click()
-    field = menu.get_by_role('textbox', name='Ссылка на YouTube')
+    # WINDOWS_UI_REVIEW.md, W4. Проверяем открытое меню до монтирования отдельных компонентов.
+    expect(menu.get_by_role('menuitem', name='Следующим', exact=True)).to_be_visible()
+    for title in ('Ссылка на YouTube', 'Локальный видеофон'):
+        expect(menu.get_by_text(title, exact=True)).to_have_count(0)
+    p.keyboard.press('Escape')
+    expect(menu).to_have_count(0)
+    p.evaluate('fixture.showVideoComponents()')
+    controls = p.get_by_role('dialog', name='Проверка компонентов')
+    field = controls.get_by_role('textbox', name='Ссылка на YouTube')
     assert 'sFG_1BkjmTw' in field.input_value()  # Existing link is still available.
-    external = menu.get_by_role('button', name='Открыть на YouTube')
+    external = controls.get_by_role('button', name='Открыть на YouTube')
     field.fill('https://youtube.com.evil.invalid/watch?v=sFG_1BkjmTw')
     expect(external).to_be_disabled()
     field.fill('https://youtu.be/sFG_1BkjmTw?utm_source=fixture')
     external.click()
     assert p.evaluate('fixture.opened') == ['https://www.youtube.com/watch?v=sFG_1BkjmTw']
-    expect(menu.get_by_role('button', name='Включить в плеере')).to_have_count(0)
+    expect(controls.get_by_role('button', name='Включить в плеере')).to_have_count(0)
     expect(p.locator('iframe')).to_have_count(0)
-    p.keyboard.press('Escape')
 
-    menu.get_by_role('menuitem', name='Локальный видеофон', exact=True).click()
     def pick(file):
         with p.expect_file_chooser() as picker:
-            menu.get_by_role('button', name='Выбрать видеофайл').click()
+            controls.get_by_role('button', name='Выбрать видеофайл').click()
         p.evaluate("dispatchEvent(new Event('blur'))")  # Native dialogs can blur the player window.
         picker.value.set_files(file)
     pick(invalid)
-    expect(menu.get_by_text('Не удалось открыть видеофайл', exact=True)).to_be_visible()
+    expect(controls.get_by_text('Не удалось открыть видеофайл', exact=True)).to_be_visible()
     pick(path)
     p.wait_for_function("""() => {
       const v = document.querySelector('.local-video.showing video')
       return v?.muted && v.videoWidth === 96 && v.readyState >= 2 && !v.played.length
     }""")
-    p.keyboard.press('Escape')
-    p.keyboard.press('Escape')
+    controls.evaluate('dialog => dialog.close()')
+    expect(controls).to_have_count(0)
 
     p.get_by_role('button', name='Играть', exact=True).click()
     p.wait_for_function("fixture.player.playing && !fixture.player.media.paused && fixture.player.media.currentTime > .1")
@@ -134,4 +139,4 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert not failures, failures
     assert not requests, requests
     b.close()
-    print('PASS: no clip UI, iframe, search or playback routing; local muted video and ordinary audio work; remote flag still applies')
+    print('PASS: no video entries, iframe, clip search or playback routing; standalone link and muted background, ordinary audio and remote flag')

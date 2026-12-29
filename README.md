@@ -18,13 +18,15 @@
 ## Версии и платформы
 
 **Последний публичный релиз — 1.1.1 (18 декабря 2026). Версия в исходниках — 1.2.0, готовится к выпуску.**
-Состояние кандидатов на 26 декабря 2026; они не означают, что обновление уже доступно всем.
+Сборки публичного канала сверены 29 декабря по [статусу сервера](https://try-sonar.ru/api/version).
+Все три сборки 1.1.1 соответствуют [fc9ab0ab0](https://github.com/folzy1092/Sonar/commit/fc9ab0ab0b49de7949085e219ff411de0f77c5d4).
 
-| Платформа | Стек | Публичная 1.1.1 | Кандидат 1.2.0 |
+| Платформа | Стек | Публичная 1.1.1 | Подготовка 1.2.0 |
 |---|---|---|---|
-| **Windows** | Tauri 2, Rust, Svelte 5, TypeScript, WebView2 | 430 | [569](https://github.com/folzy1092/Sonar/releases/tag/windows-v1.2.0%2B569) |
-| **iPhone** | SwiftUI, Swift 6, iOS 18+, XcodeGen | 1533 | [2572](https://github.com/folzy1092/Sonar/releases/tag/ios-build-2572) |
-| **Android** | Kotlin, Jetpack Compose, Media3, Android 8+ (API 26) | 1574 | [2572](https://github.com/folzy1092/Sonar/releases/tag/android-build-2572) |
+| **Windows** | Tauri 2, Rust, Svelte 5, TypeScript, WebView2 | 424 | Общая сборка |
+| **iPhone** | SwiftUI, Swift 6, iOS 18+, XcodeGen | 1492 | Общая сборка |
+| **Android** | Kotlin, Jetpack Compose, Media3, Android 8+ (API 26) | 1492 | Общая сборка |
+| **macOS** | Tauri 2, WKWebView, CoreAudio, macOS 14+ | — | Отдельный запуск для Apple Silicon и Intel |
 | **Сервер** | Python 3.13, FastAPI, aiogram, SQLite | — | API, бот, админка, синхронизация и обновления |
 | **Сайт** | Astro | — | `try-sonar.ru`, сайт раздаёт сервер |
 
@@ -45,13 +47,13 @@
 
 Это обзор возможностей исходного кода, не обещание, что все функции доступны в публичной 1.1.1.
 [Различия платформ](docs/PLATFORMS.md) · [Android](docs/ANDROID_MATRIX.md) ·
-[Черновик изменений 1.2.0](docs/SONAR_120_CHANGES_2026-12-25.md).
+[Черновик изменений 1.2.0](docs/SONAR_1_2_0_CHANNEL_DRAFT_2026-12-27.md).
 
 ## Репозиторий
 
 | Путь | Назначение |
 |---|---|
-| [windows/](windows/) | [Windows-клиент](windows/README.md) |
+| [windows/](windows/) | [Клиент Windows и macOS](windows/README.md) |
 | [ios/](ios/) | [iPhone-клиент](ios/README.md) |
 | [android/](android/) | [Android-клиент](android/README.md) |
 | [server/](server/) | API, бот, админка, платежи, резервные копии, раздача сборок |

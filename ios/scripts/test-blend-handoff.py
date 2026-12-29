@@ -7,7 +7,8 @@ import tempfile, subprocess, os, sys
 root = Path(__file__).resolve().parents[2]
 # --compare читает только файлы Playback из Git, не меняет ветки и не запускает старые сборки.
 if sys.argv[1:] == ["--compare"]:
-    for label, commit in (("1533", "e5bbf310c7c15fc6f9818ffa60bed62024cd7590"),
+    for label, commit in (("1492", "fc9ab0ab0b49de7949085e219ff411de0f77c5d4"),
+                          ("1533", "e5bbf310c7c15fc6f9818ffa60bed62024cd7590"),
                           ("2118", "7a46444183faa7a0af089c2ed13d1d3c848af704")):
         print(f"=== {label} {commit} ===", flush=True)
         with tempfile.TemporaryDirectory() as d:
@@ -38,7 +39,7 @@ if baseline:
                    + install + load.split("deck.baseGain = Loudness.gain",1)[1].split("\n",1)[1]
                    .split("Journal.shared.trace",1)[0].split("done(deck)",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
     if not staged:
-        # В 1533 нет обратного вызова принятия. Определяем его по смене текущего item.
+        # В 1492 и 1533 нет обратного вызова принятия. Определяем его по смене текущего item.
         methods.append("""func promote(_ d:any BlendDeckControl,listenedMs:Double,accepted:()->Void) {
             let before=currentItem
             promote(d,listenedMs:listenedMs)
@@ -161,7 +162,6 @@ struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let
  }
 """
 if baseline:
-    swift=swift.replace('var row=Preload(', 'let row=Preload(')
     methods.append('func failedBlendPeer(_ id:ObjectIdentifier?)->Bool{false}')
 else: swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
 swift+='\n'.join(methods)+'\n}\n'
@@ -239,10 +239,10 @@ swift+=r"""
      }
      ok(second.player.removes==1 && second.stops==1,"one teardown")
      if !baseline || staged {e.release(first);e.release(second)}
-     // Сравнить реакцию на отложенный release уже принятой деки. 1533 сбрасывал её DSP.
+     // Сравнить реакцию на отложенный release уже принятой деки. В 1492 и 1533 сбрасывался её DSP.
      e.release(third)
      if baseline && !staged {
-       ok(third.stops==1 && third.player.writes==["stop"],"1533 release resets the live DSP")
+       ok(third.stops==1 && third.player.writes==["stop"],"1492/1533 release resets the live DSP")
      } else {
      ok(e.player.currentItem===third.item && third.player.rate==1 && third.player.volume==1 && third.player.writes.isEmpty,
         "stale and duplicate releases leave B alone")

@@ -1905,6 +1905,7 @@ extension I18n {
         "Очистка кеша": "Czyszczenie bufora",
         "Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты": "Błąd certyfikatu. Sprawdź VPN lub antywirus: mogą podmieniać certyfikaty",
         "Ошибка: {what}": "Błąd: {what}",
+        "ПК": "PC",
         "ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)": "PPM na Sonar → „Przypnij do paska zadań” (w Windows 11 przez „Pokaż więcej opcji”)",
         "Панель берёт цвет подкраски страницы": "Pasek przyjmuje kolor odcienia strony",
         "Папки": "Foldery",

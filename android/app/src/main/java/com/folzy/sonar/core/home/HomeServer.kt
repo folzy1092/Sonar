@@ -233,7 +233,8 @@ object HomeServerMath {
 
     /** Как называть устройство в подписи «Продолжить с …». */
     fun deviceName(device: Elsewhere.Device): String = when (device.platform) {
-        "windows" -> device.name ?: t("ПК")
+        "windows" -> device.name?.takeIf { it.isNotBlank() } ?: t("ПК")
+        "macos" -> device.name?.takeIf { it.isNotBlank() } ?: "Mac"
         "android" -> "Android"
         "ios" -> "iPhone"
         else -> device.name ?: t("другого устройства")

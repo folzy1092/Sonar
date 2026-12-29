@@ -153,7 +153,13 @@ with sync_playwright() as pw:
         dialog.get_by_role('button',name='Открытия',exact=False).click()
         dialog.get_by_role('button',name='Английский',exact=True).click()
         dialog.get_by_role('button',name='Рэп и хип-хоп',exact=True).click()
-        dialog.get_by_role('button',name='SoundCloud',exact=True).click()
+        source=dialog.get_by_role('button',name='Источник',exact=False)
+        source.click()
+        services=dialog.get_by_role('listbox',name='Источник',exact=True)
+        services.get_by_role('option',name='SoundCloud',exact=True).click()
+        expect(services).to_have_count(0)
+        expect(source).to_contain_text('SoundCloud')
+        assert p.evaluate('testUI.wave.source')=='sc'
         dialog.locator('h3').first.locator('..').locator('.chips').first.get_by_role('button').nth(1).click()
         assert p.evaluate('testUI.plays.length')==0
         dialog.get_by_role('button',name='Сбросить фильтры').click()

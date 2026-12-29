@@ -214,10 +214,12 @@ enum HomeServerMath {
     @MainActor
     static func deviceName(_ d: Elsewhere.Device) -> String {
         switch d.platform {
-        case "windows"?: d.name ?? t("ПК")
-        case "android"?: "Android"
-        case "ios"?: "iPhone"
-        default: d.name ?? t("другого устройства")
+        case "windows"?, "macos"?:
+            if let name = d.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
+            return d.platform == "macos" ? "Mac" : t("ПК")
+        case "android"?: return "Android"
+        case "ios"?: return "iPhone"
+        default: return d.name ?? t("другого устройства")
         }
     }
 }

@@ -41,6 +41,7 @@ struct LibraryList<ID: Hashable & Sendable>: ViewModifier {
     @State private var position = ScrollPosition(idType: ID.self)
     @State private var belowStart = false
     @State private var pending: ID?
+    @State private var restoring: ID?
     @State private var displayed: LibraryDensity?
     #endif
     @AppStorage(LookKey.libraryDensity) private var density = LibraryDensity.regular
@@ -56,15 +57,27 @@ struct LibraryList<ID: Hashable & Sendable>: ViewModifier {
             // Он не должен перехватить якорь, если пользователь сразу меняет плотность снова.
             .onScrollTargetVisibilityChange(idType: ID.self, threshold: 0.5) { ids in
                 firstVisible = ids.first
+                // Как только цель стала верхней строкой, привязка отработала.
+                // Следующая прокрутка через ScrollViewReader может быть всего на одну строку.
+                if let row = restoring, ids.first == row || !ids.contains(row) {
+                    restoring = nil
+                }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting {
+                    pending = nil
+                    restoring = nil
+                }
             }
             .onChange(of: density, initial: true) {
-                pending = belowStart ? firstVisible : nil
+                pending = belowStart ? (restoring ?? firstVisible) : nil
                 displayed = density
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                 // Дожидаемся новой геометрии. До пересчёта высоты SwiftUI привязывает старую строку.
                 if let row = pending {
                     pending = nil
+                    restoring = row
                     position.scrollTo(id: row, anchor: .top)
                 }
             }

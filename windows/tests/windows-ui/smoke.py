@@ -60,12 +60,19 @@ with sync_playwright() as pw:
     assert page.evaluate('fixture.search.query')=='Bro ++'
     page.set_viewport_size({'width':1280,'height':768})
     page.evaluate('fixture.queue()')
-    rows=page.locator('[data-queue-entry]')
-    expect(rows).to_have_count(36)
     scroll=page.locator('[data-queue-scroll]')
+    rows=scroll.locator('[data-queue-entry]')
+    # «Сейчас играет» и «Далее» используют один компонент. Окно растёт только у «Далее».
+    def check_queue(upcoming):
+        expect(rows).to_have_count(1+upcoming)
+        expect(scroll.locator('[aria-current=true]')).to_have_count(1)
+        expect(rows.first.locator('[aria-current=true]')).to_contain_text('Ряд 0')
+        ids=rows.evaluate_all('rows => rows.map(row => Number(row.dataset.queueEntry))')
+        assert ids==list(range(1,upcoming+2)),ids
+    check_queue(36)
     for count in (56,76,96):
         scroll.evaluate('el=>el.scrollTop=el.scrollHeight')
-        expect(rows).to_have_count(count)
+        check_queue(count)
     expect(scroll.locator('.queue-label')).to_have_count(0)
     assert rows.last.get_attribute('data-queue-entry')=='97'
     assert not errors,errors

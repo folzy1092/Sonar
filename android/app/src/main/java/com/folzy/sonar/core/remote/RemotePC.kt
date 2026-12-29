@@ -2,6 +2,7 @@ package com.folzy.sonar.core.remote
 
 import java.net.URI
 import java.net.URLDecoder
+import okhttp3.HttpUrl
 
 // ПК в списке «Где играть», ссылка из QR и тексты ошибок пульта. Порт нижней части
 // `ios/Sonar/Core/Remote/RemoteProtocol.swift`. **Менять в обоих местах: iOS, Android** (ссылку собирает ПК — `mod.rs` `pair_link`).
@@ -47,7 +48,13 @@ data class RemotePairLink(val pc: RemotePC, val code: String) {
             if (uri.path.orEmpty().trim('/').substringBefore('/').lowercase() != "pair") return null
             val query = query(uri.rawQuery ?: return null)
             val id = query["pc"]?.takeIf { it.isNotEmpty() } ?: return null
-            val host = query["host"]?.takeIf { it.isNotEmpty() } ?: return null
+            val host = query["host"]?.takeIf { it.isNotEmpty() && '%' !in it } ?: return null
+            // Проверяем только поле host, без DNS и подключения. Битый QR не должен отключать текущий пульт.
+            try {
+                HttpUrl.Builder().host(host)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
             val port = query["port"]?.toIntOrNull()?.takeIf { it in 1..RemotePC.MAX_PORT } ?: return null
             val code = query["code"]?.takeIf(RemoteProtocol::isCode) ?: return null
             val name = query["name"]?.let { RemoteProtocol.cleanName(it, fallback = host) } ?: host

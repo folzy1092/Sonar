@@ -236,5 +236,15 @@ class HandoffExchangeTest {
         assertTrue(device.canReceive())
         assertFalse(device.copy(current = true).canReceive())
         assertFalse(device.copy(platform = DevicePlatform.Browser).canReceive())
+        assertFalse(device.copy(platform = DevicePlatform.Other).canReceive())
+        assertTrue(device.copy(platform = DevicePlatform.Windows).canReceive())
+        assertTrue(device.copy(platform = DevicePlatform.Ios).canReceive())
+        val mac = Json.decodeFromString(
+            AccountDevice.serializer(),
+            """{"id":"m1","name":"Mac mini","platform":"macos","current":false}""",
+        )
+        assertTrue(mac.canReceive())
+        assertFalse(mac.copy(current = true).canReceive())
+        assertFalse(mac.copy(id = " ").canReceive())
     }
 }

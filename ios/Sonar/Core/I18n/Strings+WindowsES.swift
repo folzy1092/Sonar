@@ -1905,6 +1905,7 @@ extension I18n {
         "Очистка кеша": "Vaciar caché",
         "Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты": "Error de certificado: revisa tu VPN o antivirus, pueden sustituir los certificados",
         "Ошибка: {what}": "Error: {what}",
+        "ПК": "PC",
         "ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)": "Clic derecho en Sonar → «Anclar a la barra de tareas» (en Windows 11: «Mostrar más opciones»)",
         "Панель берёт цвет подкраски страницы": "La barra toma el color de tinte de la página",
         "Папки": "Carpetas",

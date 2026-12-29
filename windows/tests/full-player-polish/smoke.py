@@ -1,10 +1,13 @@
-"""Cloud Chromium on the real App. YouTube responses/commands stay inside an intercepted test iframe."""
+"""Real App with its shipped clip policy. Embedded video, when available, uses a local mock."""
+import json
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5199').rstrip('/')
 SHOTS = os.environ.get('SONAR_SHOTS')
+RELEASED = json.loads((Path(__file__).resolve().parents[2] / 'src/lib/clips/release-enabled.json').read_text())
 HOST_FRAME = """
 <!doctype html><meta charset="utf-8"><body style="background:#211313;color:#fff">Тестовый кадр
 <script>
@@ -121,6 +124,12 @@ def run(pw, mode, reduced):
                             reduced_motion='reduce' if reduced else 'no-preference')
     errors = []
     page.on('pageerror',lambda e: errors.append(str(e)))
+    video_requests = []
+    def check_request(request):
+        host = urlparse(request.url).hostname or ''
+        if 'youtube' in host or 'ytimg.com' in host:
+            video_requests.append(request.url)
+    page.on('request',check_request)
     page.route('https://**',lambda route:route.abort())
     page.route('https://www.youtube-nocookie.com/embed/**',lambda route:
                route.fulfill(status=200,content_type='text/html',body=HOST_FRAME))
@@ -149,6 +158,61 @@ def run(pw, mode, reduced):
     assert isinstance(page.evaluate('fixture.music.at(-1)'),int)
     page.evaluate('fixture.player.positionMs=6000; fixture.player.playing=true; document.activeElement?.blur()')
 
+    assert page.evaluate('fixture.clips.released') is RELEASED
+    if RELEASED:
+        check_embedded_clip(page,full,speed,mode,reduced)
+    else:
+        check_player_without_clips(page,full,speed)
+
+    page.set_viewport_size({'width':1058,'height':609})
+    expect(full.locator('.clip-lines' if RELEASED else '.lyrics-col')).to_be_visible()
+    page.evaluate("fixture.player.pos=1")
+    page.wait_for_function("fixture.lyrics.status==='none' && fixture.lyrics.ref==='sc:2'")
+    page.evaluate("fixture.stale()")
+    expect(full.locator('.lyrics-col,.clip-lines,.clip-poster')).to_have_count(0)
+    if RELEASED:
+        assert not full.locator('.bg canvas').count()
+    full.get_by_role('button',name='Вид и текст',exact=True).click()
+    panel=full.get_by_role('dialog',name='Вид и текст',exact=True)
+    expect(panel).to_be_visible()
+    expect(panel.locator('.sample-line')).to_have_count(0)
+    page.evaluate("fixture.absent()")
+    expect(panel.get_by_text('Текст не найден',exact=True)).to_be_visible()
+    assert page.evaluate("fixture.lyrics.view==='both' && !fixture.writes.includes('lyrics.view')")
+    if not RELEASED:
+        expect(full.locator('iframe')).to_have_count(0)
+        assert page.evaluate("fixture.clipSearches===0 && fixture.clips.view.kind==='off' && !fixture.clips.driving")
+        assert not video_requests,video_requests
+    assert not errors, errors
+    browser.close()
+    print(f'{mode}: actual App, clip policy={RELEASED}, timeline, heart, transport, no stale text',flush=True)
+
+
+def check_player_without_clips(page,full,speed):
+    # WINDOWS_CLIP_LYRICS_UI.md. Отказ не должен перехватывать управление треком.
+    expect(full.get_by_role('button',name='Клипы')).to_have_count(0)
+    commands=page.evaluate('fixture.music.slice()')
+    assert page.evaluate('fixture.clip()') is False
+    expect(full.locator('iframe,.clip-body,.clip-poster')).to_have_count(0)
+    assert page.evaluate("fixture.player.playing && fixture.player.current.ref==='sc:1' && !fixture.clips.driving")
+    assert page.evaluate('fixture.music.slice()')==commands
+    assert not speed.evaluate("e=>!!e.closest('[inert]')")
+    inspect_heart(page,full)
+    full.get_by_role('button',name='Пауза',exact=True).click()
+    expect(full.get_by_role('button',name='Играть',exact=True)).to_be_visible()
+    assert page.evaluate('fixture.music.slice()')==commands+['pause']
+    full.get_by_role('button',name='Вид и текст',exact=True).click()
+    panel=full.get_by_role('dialog',name='Вид и текст',exact=True)
+    expect(panel.locator('.sample-line')).to_have_text('Строка 0')
+    expect(panel.locator('[aria-controls=lyrics-video]')).to_have_count(0)
+    expect(panel.get_by_role('textbox',name='Ссылка на YouTube')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    page.evaluate('fixture.visibility(true); fixture.visibility(false)')
+    assert page.evaluate('fixture.music.slice()')==commands+['pause']
+
+
+def check_embedded_clip(page,full,speed,mode,reduced):
     assert page.evaluate('fixture.clip()')
     expect(full.locator('iframe')).to_have_count(1)
     page.wait_for_function("fixture.clips.driving && fixture.clips.videoDurationMs===80000")
@@ -219,22 +283,6 @@ def run(pw, mode, reduced):
     backdrop = full.locator('.clip-poster.loaded')
     expect(backdrop).to_have_attribute('src', cover)
     assert backdrop.evaluate("e=>getComputedStyle(e).filter.includes('blur') && !e.getAnimations().length")
-    page.set_viewport_size({'width':1058,'height':609})
-    expect(full.locator('.clip-lines')).to_be_visible()
-    page.evaluate("fixture.player.pos=1")
-    page.wait_for_function("fixture.lyrics.status==='none' && fixture.lyrics.ref==='sc:2'")
-    page.evaluate("fixture.stale()")
-    expect(full.locator('.clip-lines')).to_have_count(0)
-    expect(full.locator('.clip-poster')).to_have_count(0)
-    assert not full.locator('.bg canvas').count()
-    trigger.click()
-    expect(panel.locator('.sample-line')).to_have_text('Здесь появится строка песни')
-    page.evaluate("fixture.absent()")
-    expect(panel.get_by_text('Текст не найден',exact=True)).to_be_visible()
-    assert page.evaluate("fixture.lyrics.view==='both' && !fixture.writes.includes('lyrics.view')")
-    assert not errors, errors
-    browser.close()
-    print(f'{mode}: actual App, ordinary/clip stable geometry, delayed/fallback timeline, selected and outline heart, video clock, no stale text',flush=True)
 
 
 with sync_playwright() as pw:

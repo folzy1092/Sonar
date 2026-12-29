@@ -8,6 +8,17 @@ final class HomeServerTests: XCTestCase {
         return try JSONDecoder().decode(Elsewhere.self, from: Data(json.utf8))
     }
 
+    @MainActor
+    func testDesktopDeviceNameFallsBackOnlyWhenBlank() {
+        for (platform, fallback) in [("macos", "Mac"), ("windows", t("ПК"))] {
+            for name: String? in [nil, "", "  \t\n"] {
+                XCTAssertEqual(HomeServerMath.deviceName(.init(name: name, platform: platform)), fallback)
+            }
+            let name = "  Студия у окна  "
+            XCTAssertEqual(HomeServerMath.deviceName(.init(name: name, platform: platform)), name)
+        }
+    }
+
     func testShouldOffer() throws {
         XCTAssertTrue(HomeServerMath.shouldOffer(try e(), currentRef: nil, now: 2000))
         XCTAssertFalse(HomeServerMath.shouldOffer(try e(), currentRef: "sc:1", now: 2000))
