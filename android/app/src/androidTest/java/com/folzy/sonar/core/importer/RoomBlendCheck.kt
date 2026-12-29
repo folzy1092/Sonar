@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.importer
 
+import android.os.Handler
 import android.util.Log
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -19,6 +20,7 @@ import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
 import com.folzy.sonar.playback.blend.ServiceDecks
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -93,14 +95,48 @@ internal suspend fun checkRoomBlend(): String = withContext(Dispatchers.Main) {
             blend = plan.copy(stage = "armed", ready = listOf("host", "guest"), start = anchor.serverTs + 3_000))
         live.onState(armed)
         waitFor("overlap") { first.isPlaying && second.isPlaying && second.volume in 0.15f..0.6f && first.volume > 0.65f }
+        val cutA = first.currentPosition
         val cut = second.currentPosition
-        Log.i("SonarR6", "overlap A=${first.currentPosition}/${first.volume} B=$cut/${second.volume}")
-        live.transport(armed.id, RoomCommand.Toggle, RoomControl.Room)
-        waitFor("hold") { live.localPaused.value && !first.playWhenReady && !second.playWhenReady }
-        delay(650)
-        check(live.room.value?.playing == true && abs(second.currentPosition - cut) < 200)
+        Log.i("SonarR6", "overlap A=$cutA/${first.volume} B=$cut/${second.volume}")
+        val targetA = RoomCore.anchorPosition(armed, live.now())
+        val targetB = plan.bIn + targetA - plan.aOut
+        withTimeout(1_000) {
+            live.transport(armed.id, RoomCommand.Toggle, RoomControl.Room)
+            waitFor("hold") { live.localPaused.value && !first.playWhenReady && !second.playWhenReady }
+            // playWhenReady меняется сразу. Дожидаемся обработки pause обеими деками
+            // и доставки их последних позиций на главный поток до начала замера.
+            listOf(first, second).map { deck ->
+                val paused = CompletableDeferred<Unit>()
+                val main = Handler(deck.applicationLooper)
+                check(Handler(deck.playbackLooper).post { main.post { paused.complete(Unit) } })
+                paused
+            }.forEach { it.await() }
+        }
+        val heldA = first.currentPosition
+        val heldB = second.currentPosition
+        // Отчёт при паузе может догнать часы комнаты. На каждом шаге проверяем
+        // и исходный диапазон, и позицию после подтверждения, чтобы не сложить два допуска.
+        fun checkHold(positionA: Long, positionB: Long) {
+            check(live.room.value?.playing == true && live.localPaused.value &&
+                !first.playWhenReady && !second.playWhenReady && !first.isPlaying && !second.isPlaying &&
+                first.playbackState == Player.STATE_READY && second.playbackState == Player.STATE_READY &&
+                first.currentMediaItem?.mediaId == a.ref && second.currentMediaItem?.mediaId == b.ref &&
+                positionA > cutA - 200 && positionA < maxOf(cutA, targetA) + 200 &&
+                positionB > 0 && positionB > cut - 200 && positionB < maxOf(cut, targetB) + 200 &&
+                abs(positionA - heldA) < 200 && abs(positionB - heldB) < 200) {
+                "hold cut=$cutA/$cut target=$targetA/$targetB A=$heldA/$positionA B=$heldB/$positionB"
+            }
+        }
+        Log.i("SonarR6", "paused cut=$cutA/$cut target=$targetA/$targetB A=$heldA B=$heldB")
+        checkHold(heldA, heldB)
+        repeat(13) {
+            delay(50)
+            checkHold(first.currentPosition, second.currentPosition)
+        }
+        Log.i("SonarR6", "held cut=$cut A=${first.currentPosition} B=${second.currentPosition}")
         live.resyncNow()
-        waitFor("resume") { first.isPlaying && second.isPlaying && second.volume > 0.25f && second.currentPosition > cut + 450 }
+        waitFor("resume") { first.isPlaying && second.isPlaying && second.volume > 0.25f &&
+            second.currentPosition > maxOf(cut, heldB) + 450 }
         val drift = abs(second.currentPosition - (RoomCore.anchorPosition(armed, live.now()) - plan.aOut))
         check(drift < 350)
         waitFor("finish") { messages.any { it["type"].toString() == "\"blend.finish\"" } }
@@ -116,7 +152,7 @@ internal suspend fun checkRoomBlend(): String = withContext(Dispatchers.Main) {
         live.leave()
         waitFor("personal") { state.value.queue == before.queue && state.value.pos == before.pos &&
             !state.value.isPlaying && !service.inRoom }
-        "R6 local A+B, pause B=$cut ms, drift=$drift ms, transfer=$transfer ms, personal restored"
+        "R6 local A+B, cut=$cut ms, pause A=$heldA B=$heldB ms, drift=$drift ms, transfer=$transfer ms, personal restored"
     } finally {
         live.leave()
         field.set(live, real)
