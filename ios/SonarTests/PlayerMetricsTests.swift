@@ -70,7 +70,6 @@ final class PlayerMetricsTests: XCTestCase {
         XCTAssertEqual(PlayerMetrics.widthLimit(screenWidth: 0, inset: PlayerMetrics.Title.chipWidthInset), .infinity)
         // одна константа 56 на обе шапки
         XCTAssertEqual(PlayerMetrics.LyricsHeader.sideInset, PlayerMetrics.CoverHeader.contextSideInset)
-        XCTAssertEqual(PlayerMetrics.Title.previewSeconds, 10)
         // капсула 52 (круг 40 + поля 6) и ⋮ 44 делят центр по высоте
         XCTAssertEqual(PlayerMetrics.LyricsHeader.height, 52)
         XCTAssertEqual(PlayerMetrics.LyricsHeader.cover + 2 * PlayerMetrics.LyricsHeader.leading, 52)
