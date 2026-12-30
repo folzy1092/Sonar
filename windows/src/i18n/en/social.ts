@@ -23,6 +23,8 @@ export default {
   'Не больше четырёх вложений': 'No more than four attachments',
   'Ответить': 'Reply',
   'Отдать пульт': 'Hand over control',
+  'Забрать пульт': 'Take back control',
+  'Вернуть пульт хосту': 'Return control to the host',
   'Отправить': 'Send',
   'Очередь комнаты': 'Room queue',
   'Правка сообщения': 'Editing message',

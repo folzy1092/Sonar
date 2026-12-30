@@ -100,8 +100,8 @@ def can_manage_roles(room: Room, username: str) -> bool:
     return _is_member(room, username) and room["host"] == username
 
 
-def can(room: Room, username: str, op: str) -> bool:
-    """Разрешена ли операция (без проверки аргументов — их проверяет `apply_op`)."""
+def can(room: Room, username: str, op: str, *, target: str | None = None) -> bool:
+    """Права операции; target сужает единственное исключение для возврата пульта."""
     if op == "join":
         return not room["closed"]
     if not _is_member(room, username):
@@ -120,7 +120,11 @@ def can(room: Room, username: str, op: str) -> bool:
         return can_control(room, username)
     if op in ("queue.add", "queue.remove", "queue.move"):
         return can_edit_queue(room, username)
-    if op in ("leader.set", "dj.set", "queue.editor.set"):
+    if op == "leader.set":
+        return can_manage_roles(room, username) or (
+            username == room["leader"] and username != room["host"]
+            and target == room["host"] and _is_member(room, room["host"]))
+    if op in ("dj.set", "queue.editor.set"):
         return can_manage_roles(room, username)
     return op in ("close", "queue.clear") and room["host"] == username
 
@@ -299,6 +303,8 @@ def _op_participation(room: Room, by: str, op: dict, now: int) -> Result:
 
 
 def _op_leader_set(room: Room, by: str, op: dict, now: int) -> Result:
+    if not can(room, by, "leader.set", target=op["username"]):
+        return _fail("forbidden")
     if not _is_member(room, op["username"]):
         return _fail("no_user")
     if room["leader"] == op["username"]:
@@ -360,7 +366,7 @@ def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = 
         return _ok(room, members=[*room["members"], _fresh_member(member)])
     if not _is_member(room, by):
         return _fail("not_member")
-    if not can(room, by, op["type"]):
+    if not can(room, by, op["type"], target=op.get("username") if op["type"] == "leader.set" else None):
         return _fail("forbidden")
     if op["type"] in room_blend.OPS:
         if room_blend.parse(op, MAX_POSITION_MS) is None:
@@ -557,9 +563,10 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
             return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
         # Версия и право сверяются с тем же состоянием, в которое пишем. Старые пульты присылают 0.
         kind = op["type"]
-        if not room["closed"] and can(room, me["username"], kind):
+        target = op.get("username") if kind == "leader.set" else None
+        if not room["closed"] and can(room, me["username"], kind, target=target):
             required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set", *PARTICIPATION_OPS,
-                                *room_blend.OPS)
+                                *room_blend.OPS) or (kind == "leader.set" and me["username"] != room["host"])
             legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
             # Роли, закрытие и правки очереди тоже относятся к показанному снимку.
             # Старый пульт без версии по-прежнему может управлять комнатой.
@@ -756,6 +763,8 @@ def prune(con: sqlite3.Connection, now: int | None = None) -> int:
     now = now or now_ms()
     cutoff = now - CLOSED_KEEP_MS
     with tx(con):
+        from . import room_queue_batches
+        room_queue_batches.prune(con, now)
         con.execute("DELETE FROM room_seeds WHERE room_id IS NULL AND created_at <= ?", (now - SEED_TTL_MS,))
         con.execute("DELETE FROM room_invites WHERE created_at <= ?", (now - INVITE_TTL_MS,))
         return con.execute("DELETE FROM rooms WHERE closed_at IS NOT NULL AND closed_at < ?", (cutoff,)).rowcount
@@ -937,7 +946,7 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
     room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev,
                       speed_supported=compatible, blend_peers=blend_peers)
     # После пропуска смены ведущего или отзыва прав вернём старому пульту новый состав.
-    role_ops = ("queue.add", "queue.remove", "queue.move", "seek", "next", "prev", "jump", "speed.set")
+    role_ops = ("queue.add", "queue.remove", "queue.move", "seek", "next", "prev", "jump", "speed.set", "leader.set")
     check_rights = err == "forbidden" and op["type"] in role_ops and type(client_rev) is int and client_rev > 0
     if err in ("stale", "incompatible") or check_rights:
         await conn.send(_error(room_id, err))

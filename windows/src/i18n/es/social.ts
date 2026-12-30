@@ -23,6 +23,8 @@ export default {
   'Не больше четырёх вложений': 'Cuatro adjuntos como máximo',
   'Ответить': 'Responder',
   'Отдать пульт': 'Ceder el control',
+  'Забрать пульт': 'Recuperar el control',
+  'Вернуть пульт хосту': 'Devolver el control al anfitrión',
   'Отправить': 'Enviar',
   'Очередь комнаты': 'Cola de la sala',
   'Правка сообщения': 'Editando mensaje',

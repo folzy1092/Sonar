@@ -23,6 +23,8 @@ export default {
   'Не больше четырёх вложений': 'Höchstens vier Anhänge',
   'Ответить': 'Antworten',
   'Отдать пульт': 'Steuerung übergeben',
+  'Забрать пульт': 'Steuerung zurücknehmen',
+  'Вернуть пульт хосту': 'Steuerung an den Host zurückgeben',
   'Отправить': 'Senden',
   'Очередь комнаты': 'Warteschlange des Raums',
   'Правка сообщения': 'Nachricht bearbeiten',
