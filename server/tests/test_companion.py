@@ -41,6 +41,8 @@ def test_unix_proxy_filters_cookies(tmp_path):
         async def handler(request):
             assert not request.cookies
             assert request.headers["Authorization"] == "Bearer fixture"
+            assert request.headers["Mcp-Method"] == "tools/call"
+            assert request.headers["Mcp-Name"] == "slavahq_overview"
             assert await request.read() == b"fixture"
             return web.Response(text="ok", headers={"Set-Cookie": "bad=1"})
 
@@ -60,6 +62,8 @@ def test_unix_proxy_filters_cookies(tmp_path):
                     "type": "http",
                     "headers": [
                         (b"authorization", b"Bearer fixture"),
+                        (b"mcp-method", b"tools/call"),
+                        (b"mcp-name", b"slavahq_overview"),
                         (b"cookie", b"bad=1"),
                     ],
                     "method": "POST",

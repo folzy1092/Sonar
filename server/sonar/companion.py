@@ -26,12 +26,15 @@ IN_HEADERS = {
     "if-match",
     "if-none-match",
     "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
     "x-github-delivery",
     "x-github-event",
     "x-hub-signature-256",
     "sec-fetch-site",
 }
 OUT_HEADERS = {
+    "mcp-protocol-version",
     "content-type",
     "content-security-policy",
     "location",
@@ -88,6 +91,9 @@ class Companion:
             if len(body) + len(part) > limit:
                 return Response(status_code=413)
             body.extend(part)
+        for field in ("mcp-method", "mcp-name", "mcp-protocol-version"):
+            if len(request.headers.getlist(field)) > 1:
+                return Response(status_code=400)
         headers = {k: v for k, v in request.headers.items() if k.lower() in IN_HEADERS}
         headers["Host"] = "try-sonar.ru"
         async with aiohttp.ClientSession(
