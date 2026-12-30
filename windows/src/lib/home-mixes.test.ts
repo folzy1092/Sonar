@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
+import { dailyCapsule, dailyCapsuleWithReserve } from './daily-capsule'
 import {
   artistsPreview,
+  baselineCapsuleDiscoveries,
+  capsuleDiscoveries,
   cleanSimilar,
   curatedMix,
   dayKey,
@@ -16,6 +19,7 @@ import {
   parseSeed,
   pickFromPools,
   pickWithReasons,
+  preferDifferentPreview,
   cleanPool,
   readCache,
   seedArtists,
@@ -248,6 +252,8 @@ describe('кэш на день', () => {
     expect(c?.new.map((t) => t.ref)).toEqual(['1'])
     expect(c?.like).toEqual([])
     expect(c?.why).toEqual({})
+    expect(c?.capsuleReserve).toEqual([])
+    expect(readCache(JSON.stringify({ day: "2026-11-18", capsuleReserve: [tr("reserve", "R")] }), now)?.capsuleReserve?.map(t => t.ref)).toEqual(["reserve"])
     expect(readCache(raw, new Date(2026, 10, 19, 1))).toBeNull()
     expect(readCache('{oops', now)).toBeNull()
     expect(readCache(null, now)).toBeNull()
@@ -328,5 +334,95 @@ describe('30 real tracks in Windows Home listening collections', () => {
     const preferred = Array.from({ length: 12 }, (_, n) => tr(`sc:${n}`, `Listener artist ${n}`))
     const other = tr('ym:42', 'Other seed')
     expect(mixSeeds([...preferred, other], 'sc', 4).map(t => t.ref)).toEqual(['sc:0', 'ym:42', 'sc:1', 'sc:2'])
+  })
+})
+
+
+describe('Fresh discovery preview diversity', () => {
+  it('moves nearby alternative recordings forward without changing membership or source ref', () => {
+    const previous = Array.from({length: 10}, (_, i) => tr(`sc:${i}`, `A${i}`))
+    const alternatives = Array.from({length: 10}, (_, i) => tr(`sc:${i+10}`, `A${i+10}`))
+    const tracks = previous.flatMap((t, i) => [t, alternatives[i]])
+    const result = preferDifferentPreview(tracks, previous)
+    const overlaps = (rows: Track[]) => rows.slice(0,10).filter(t => previous.some(p => p.ref === t.ref)).length
+    expect(overlaps(tracks)).toBe(5)
+    expect(overlaps(result)).toBe(3)
+    expect(result.map(t => t.ref).sort()).toEqual(tracks.map(t => t.ref).sort())
+    expect(preferDifferentPreview(tracks, previous)).toEqual(result)
+    expect(tracks[0]).toBe(previous[0])
+  })
+  it('uses matching metadata as a soft hint while preserving different versions and sparse lists', () => {
+    const original = tr('sc:1', 'A', {title:'Song', duration_ms:120000})
+    const copy = tr('ym:2','A',{title:'SONG', duration_ms:121000})
+    const live = tr('ym:3','A',{title:'Song live', duration_ms:121000})
+    const other = tr('ym:4','B',{title:'Song', duration_ms:121000})
+    expect(preferDifferentPreview([copy, live, other], [original])).toEqual([live,other,copy])
+    expect(preferDifferentPreview([copy],[original])).toEqual([copy])
+    const unknown = {...copy, duration_ms:0}
+    expect(preferDifferentPreview([unknown,live],[original])).toEqual([unknown,live])
+  })
+})
+
+
+describe('real discovery membership diversity', () => {
+  const eligible = Array.from({length: 50}, (_, i) => tr(`sc:${i}`, `A${i}`, {plays: 2500, duration_ms: 120000}))
+  const weak = tr('weak', 'Weak', {plays: 2500})
+  const forbidden = tr('forbidden', 'Forbidden', {plays: 2500, available: false})
+  const pools = [[...eligible, forbidden], [...eligible, forbidden, weak]]
+  const common = {fill: false, preferSource: 'sc' as const, seedLabels: ['seed A', 'seed B']}
+  it('uses the same reliable pool to choose different actual members, not merely reorder', () => {
+    const first = pickFromPools(pools, common)
+    const before = pickFromPools(pools, common)
+    const after = pickWithReasons(pools, {...common, avoidOverlap: first})
+    const overlap = (rows: Track[]) => rows.filter(t => first.some(p => p.ref === t.ref)).length
+    expect(overlap(before)).toBe(30)
+    expect(overlap(after.map(p => p.track))).toBe(10)
+    expect(after).toHaveLength(30)
+    expect(after.every(p => p.track.available && p.track.ref !== weak.ref && p.why.seeds.length === 2)).toBe(true)
+    expect(pickWithReasons(pools, {...common, avoidOverlap: first})).toEqual(after)
+    const sparse = eligible.slice(0, 3)
+    expect(pickFromPools([sparse,sparse], {...common, avoidOverlap:sparse})).toEqual(sparse)
+  })
+  it('reserves six real unused strong artists for Capsule only when they exist; otherwise keeps the old pool', () => {
+    const first = eligible.slice(0, 20)
+    const fresh = eligible.slice(20, 40)
+    const six = eligible.slice(40, 46)
+    const why = Object.fromEntries(six.map(t => [t.ref, {near:'Favorite', seeds:['seed A','seed B']}]))
+    expect(capsuleDiscoveries(first, [...first,...six], [...first,...fresh], why)).toEqual(six)
+    const stale = Array.from({length: 6}, (_, i) => tr(`stale:${i}`, `Stale ${i}`))
+    const pool = Array.from({length: 3}, (_, i) => tr(`pool:${i}`, `Pool ${i}`))
+    const input = {day:'2026-12-30', stale, near:baselineCapsuleDiscoveries(first, why), pool, never:[]}
+    const capsule = (near: Track[]) => dailyCapsule({...input, near})
+    const before = dailyCapsule(input), after = dailyCapsuleWithReserve(input, capsuleDiscoveries(first, six, [...first,...fresh], why))
+    const countOverlap = (rows: ReturnType<typeof capsule>) => rows.filter(x => first.some(t => t.ref === x.track.ref)).length
+    expect(countOverlap(before)).toBe(6)
+    expect(countOverlap(after)).toBe(0)
+    expect(after.map(x => x.slot)).toEqual(before.map(x => x.slot))
+    expect(after.filter(x => x.slot === 'stale').map(x => x.track.ref).sort()).toEqual(stale.map(t => t.ref).sort())
+    expect(after.filter(x => x.slot === 'random').map(x => x.track.ref).sort()).toEqual(pool.map(t => t.ref).sort())
+    expect(capsule(six)).toEqual(after)
+    const mapped = Object.fromEntries(first.slice(0,6).map(t => [t.ref, {near:'Favorite', seeds:['seed A','seed B']}]))
+    expect(capsuleDiscoveries(first, six, [...first,...fresh], mapped)).toEqual([])
+    expect(baselineCapsuleDiscoveries(first, mapped)).toEqual(first.slice(0,6))
+    expect(capsuleDiscoveries(first, six.slice(0,5), [...first,...fresh], why)).toEqual([])
+    expect(capsuleDiscoveries(first, six.map(t=>({...t, artist:'One', artists:[{ref:'a:one',name:'One',avatar_url:null}]})), [...first,...fresh], why)).toEqual([])
+    const thirty = eligible.slice(0,30)
+    const sparse = {...input, stale:[], pool:[], near:thirty}
+    const sparseBefore = dailyCapsule(sparse)
+    const sparseReserve = capsuleDiscoveries(thirty, six, thirty, why)
+    expect(dailyCapsule({...sparse, near:sparseReserve})).toHaveLength(6) // previous regression
+    const sparseAfter = dailyCapsuleWithReserve(sparse, sparseReserve)
+    expect(sparseBefore).toHaveLength(15)
+    expect(sparseAfter).toHaveLength(15)
+    expect(sparseAfter.filter(x => six.some(t => t.ref === x.track.ref))).toHaveLength(6)
+    expect(sparseAfter.map(x => x.slot)).toEqual(sparseBefore.map(x => x.slot))
+    const allMapped = {...why, ...Object.fromEntries(thirty.map(t => [t.ref, {near:'Favorite', seeds:['seed A','seed B']}]))}
+    const mappedSparse = {...sparse, near:baselineCapsuleDiscoveries(thirty, allMapped)}
+    expect(dailyCapsuleWithReserve(mappedSparse, capsuleDiscoveries(thirty, six, thirty, allMapped))).toEqual(sparseAfter)
+    const partial = {...sparse, stale:stale.slice(0,2), pool:pool.slice(0,1)}
+    const partialBefore = dailyCapsule(partial), partialAfter = dailyCapsuleWithReserve(partial, sparseReserve)
+    expect(partialAfter).toHaveLength(partialBefore.length)
+    expect(partialAfter.filter(x => x.slot === 'stale').length).toBeGreaterThanOrEqual(partialBefore.filter(x => x.slot === 'stale').length)
+    expect(partialAfter.filter(x => x.slot === 'random').length).toBeGreaterThanOrEqual(partialBefore.filter(x => x.slot === 'random').length)
   })
 })

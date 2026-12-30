@@ -5,7 +5,6 @@
   import type { IconName } from './icons'
   import type { Track } from '../lib/api'
   import { artistsPreview } from '../lib/home-mixes'
-  import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
   import { retryFullCover } from '../lib/cover-size'
@@ -13,18 +12,15 @@
   interface Props {
     title: string
     tracks: Track[]
+    covers: string[]
     loading?: boolean
     /** Подпись вместо исполнителей, когда треков нет (например, «Выбери трек»). */
     hint?: string
     icon?: IconName
     onclick: () => void
   }
-  let { title, tracks, loading = false, hint, icon = 'music', onclick }: Props = $props()
+  let { title, tracks, covers, loading = false, hint, icon = 'music', onclick }: Props = $props()
 
-  // одинаковые картинки под разными адресами (SoundCloud) — тоже повтор: сверяем по пикселям
-  const pc = new PixelCollage()
-  $effect(() => pc.set(tracks))
-  const covers = $derived(pc.covers)
   const preview = $derived(artistsPreview(tracks))
   const names = $derived(preview.shown.map((a) => a.name).join(', '))
 </script>

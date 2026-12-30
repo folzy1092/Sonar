@@ -176,7 +176,7 @@ struct Yandex: Sendable {
         let info = try await get("/get-file-info", [("ts", ts), ("trackId", id), ("quality", "lossless"), ("codecs", codecs),
                                                     ("transports", transports), ("sign", sign)])["downloadInfo"]
         let codec = info["codec"].string ?? ""
-        guard codec == "flac-mp4", info["transport"].string != "encraw",
+        guard !Self.isPreview(info), codec == "flac-mp4", info["transport"].string != "encraw",
               let url = (info["url"].string ?? info["urls"][0].string).flatMap(URL.init(string:)) else { return nil }
         return url
     }
@@ -190,6 +190,11 @@ struct Yandex: Sendable {
         guard let info = Self.pickMP3(infos) else {
             throw Unplayable(reason: .unavailable, message: "Яндекс Музыка: нет mp3 для этого трека")
         }
+        // A provider-declared preview is not a playable full track. Reject it
+        // before fetching any media metadata or constructing a signed link.
+        guard !Self.isPreview(info) else {
+            throw Unplayable(reason: .preview, message: "Яндекс Музыка: доступно только превью")
+        }
         guard let xmlURL = info["downloadInfoUrl"].string.flatMap(URL.init(string:)) else {
             throw ServiceError(message: "Яндекс Музыка: нет downloadInfoUrl")
         }
@@ -197,12 +202,7 @@ struct Yandex: Sendable {
         guard let link = Self.signedLink(xml).flatMap(URL.init(string:)) else {
             throw ServiceError(message: "Яндекс Музыка: не разобрал ссылку на файл")
         }
-        let source = StreamSource.file(url: link, quality: "MP3 \(info["bitrateInKbps"].int ?? 0)")
-        // заблюренный / недоступный целиком трек: Яндекс отдаёт только 30-секундное превью
-        if Self.isPreview(info) {
-            throw Unplayable(reason: .preview, message: "Яндекс Музыка: доступно только превью", preview: source)
-        }
-        return source
+        return .file(url: link, quality: "MP3 \(info["bitrateInKbps"].int ?? 0)")
     }
 
     // MARK: - Подписи и разбор
@@ -220,7 +220,7 @@ struct Yandex: Sendable {
     }
 
     /// MP3 с самым высоким битрейтом. Полный трек важнее превью: превью
-    /// берётся, только если ничего другого нет.
+    /// возвращается, только если ничего другого нет, для причины `.preview` без загрузки.
     static func pickMP3(_ infos: JSONValue) -> JSONValue? {
         let all = infos.items.filter { $0["codec"].string == "mp3" }
         let full = all.filter { !isPreview($0) }

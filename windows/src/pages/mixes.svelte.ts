@@ -8,6 +8,8 @@ import { t } from '../lib/i18n.svelte'
 import { byId, isLocalRef } from '../lib/services'
 import { relatedLookup } from '../lib/artist-map/api'
 import {
+  baselineCapsuleDiscoveries,
+  capsuleDiscoveries,
   cleanPool,
   cleanSimilar,
   curatedMix,
@@ -18,6 +20,7 @@ import {
   mixSeeds,
   parseSeed,
   pickWithReasons,
+  preferDifferentPreview,
   readCache,
   toSeed,
   trackArtists,
@@ -28,7 +31,7 @@ import {
 } from '../lib/home-mixes'
 import { DAYPART_TEXT, daypart, home, confirmedHomeOwner } from './home-data.svelte'
 import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
-import { dailyCapsule, CAPSULE_SIZE, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
+import { dailyCapsuleWithReserve, CAPSULE_SIZE, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
 import { wave } from '../player/my-wave.svelte'
 import { artistTaste } from '../lib/artist-prefs.svelte'
 import { prefList } from '../lib/artist-prefs-core'
@@ -103,6 +106,7 @@ async function gatherTaste() {
 class Mixes {
   newTracks = $state<Track[]>([])
   fresh = $state<Track[]>([])
+  private capsuleReserve = $state<Track[]>([])
   like = $state<Track[]>([])
   /** Почему трек в «Новом» и «Свежих» (ref → причина). */
   reasons = $state<Record<string, MixReason>>({})
@@ -131,6 +135,7 @@ class Mixes {
       this.likeFor = null
       this.newTracks = []
       this.fresh = []
+      this.capsuleReserve = []
       this.like = []
       this.capsule = []
       this.reasons = {}
@@ -162,7 +167,8 @@ class Mixes {
       case 'new':
         return this.newTracks
       case 'fresh':
-        return this.fresh
+        // Both discovery shelves are built from the same pools. Fresh contains only the strong tier.
+        return preferDifferentPreview(this.fresh, this.newTracks)
       case 'like':
         return this.likeFor === this.seed?.ref ? this.like : []
     }
@@ -259,6 +265,7 @@ class Mixes {
       this.day = cache.day
       this.newTracks = cache.new
       this.fresh = cache.fresh
+      this.capsuleReserve = cache.capsuleReserve ?? []
       this.reasons = cache.why
       if (cache.seed) {
         this.like = cache.like
@@ -283,12 +290,13 @@ class Mixes {
       if (!current()) return
       // «соседи по карте» — новые треки, чей исполнитель рядом с любимыми; таких нет — просто новое для тебя
       const discoveries = this.newTracks.filter(eligible)
-      const mapped = discoveries.filter((x) => this.reasons[x.ref]?.near)
-      const near = mapped.length >= 6 ? mapped : discoveries
+      const near = baselineCapsuleDiscoveries(discoveries, this.reasons)
+      const reserve = capsuleDiscoveries(discoveries, this.capsuleReserve.filter(eligible),
+        [...this.newTracks, ...this.fresh], this.reasons)
       const pool = [...favs, ...home.recent].filter(eligible)
       const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
-      const byRef = new Map([...stale, ...near, ...pool].map((x) => [x.ref, x]))
-      const items = dailyCapsule({ day, stale: stale.filter(eligible), near, pool, never })
+      const byRef = new Map([...stale, ...near, ...reserve, ...pool].map((x) => [x.ref, x]))
+      const items = dailyCapsuleWithReserve({ day, stale: stale.filter(eligible), near, pool, never }, reserve)
       this.capsule = items.map((x) => byRef.get(x.track.ref)!).filter(Boolean)
       this.capsuleSlots = Object.fromEntries(items.map((x) => [x.track.ref, x.slot]))
       this.capsuleDay = day
@@ -318,10 +326,15 @@ class Mixes {
       const base = { known, taste, related, exclude, seedLabels, preferSource: preferredSource() }
       const picked = pickWithReasons(pools, { ...base, filter: eligibleMix, fillToLimit: true, maxPerArtist: MAX_PER_ARTIST_LOOSE })
       // «Свежие» — только надёжные (советуют ≥ 2 затравки или сосед любимых): мало — значит мало, без добора
-      const fresh = pickWithReasons(pools, { ...base, filter: (x) => eligibleMix(x) && isFresh(x), fill: false })
-      this.newTracks = picked.map((p) => p.track)
-      this.fresh = fresh.map((p) => p.track)
-      this.reasons = Object.fromEntries([...picked, ...fresh].map((p) => [p.track.ref, p.why]))
+      const newTracks = picked.map(p => p.track)
+      const fresh = pickWithReasons(pools, { ...base, filter: (x) => eligibleMix(x) && isFresh(x), fill: false, avoidOverlap: newTracks })
+      const freshTracks = fresh.map(p => p.track)
+      // Same resolved pools, not another provider request. Reserve only strong discovery candidates.
+      const reserve = pickWithReasons(pools, { ...base, filter: eligibleMix, fill: false, avoidOverlap: [...newTracks, ...freshTracks] })
+      this.newTracks = newTracks
+      this.fresh = freshTracks
+      this.capsuleReserve = reserve.map(p => p.track)
+      this.reasons = Object.fromEntries([...picked, ...fresh, ...reserve].map((p) => [p.track.ref, p.why]))
       this.day = dayKey()
       await this.save(owner)
     } catch {
@@ -374,6 +387,7 @@ class Mixes {
       seed: this.likeFor,
       new: $state.snapshot(this.newTracks),
       fresh: $state.snapshot(this.fresh),
+      capsuleReserve: $state.snapshot(this.capsuleReserve),
       like: $state.snapshot(this.like),
       why: $state.snapshot(this.reasons),
     }

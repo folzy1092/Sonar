@@ -8,7 +8,7 @@ import { COLLAGE_SIZE, coverKey, distinctCovers, type CoverSource } from './cove
 /** Сколько бит из 64 могут разниться у «той же» картинки (пережатие, другой размер, рамка). */
 export const SAME_MAX_BITS = 6
 /** Сколько разных по адресу обложек смотрим, чтобы набрать четыре разных по картинке. */
-const LOOKAHEAD = 16
+export const LOOKAHEAD = 16
 const STORE_KEY = 'sonar.cover-hash'
 const STORE_MAX = 1500
 

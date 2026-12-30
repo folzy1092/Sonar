@@ -129,6 +129,7 @@ interface Setup {
   tempoTarget?: FixedTempoTarget
   rateA?: number
   loadDelaySec?: number
+  extentB?: ReturnType<NonNullable<BlendDeck['extent']>>
   bpmA?: number
   bpmB?: number
   /** Громкость B, LUFS (у A −10): разница даёт поправку громкости B. */
@@ -199,6 +200,7 @@ function setup(over: Setup = {}) {
       const deck = makeDeck()
       deck.gain.setValueAtTime(0, now)
       deck.el.currentTime = startSec
+      if (over.extentB) deck.extent = () => over.extentB!
       if (!over.loadDelaySec) return Promise.resolve(deck)
       return new Promise<Deck>((r) => setTimeout(() => r(deck), over.loadDelaySec! * 1000))
     },
@@ -220,7 +222,7 @@ function setup(over: Setup = {}) {
   const deckA = makeDeck()
   deckA.el.paused = false
   if (over.rateA !== undefined) deckA.el.playbackRate = over.rateA
-  const durMs = analyses.get('a')!.durationMs
+  let durMs = analyses.get('a')!.durationMs
   const frozen = new Set<Deck>()
   let enabled = true
   let remotelyOff = false
@@ -295,6 +297,8 @@ function setup(over: Setup = {}) {
     consider,
     clock,
     analysis: (ref: string) => analyses.get(ref)!,
+    setDuration: (ms: number) => { durMs = ms },
+    replaceAnalysis: (a: BlendAnalysis) => analyses.set(a.ref, a),
     /** Время файла дека встало (`waiting` на ровном месте) — для `DECK_STALL`. */
     freeze: (d: Deck, on: boolean) => (on ? frozen.add(d) : frozen.delete(d)),
     setEnabled: (v: boolean) => (enabled = v),
@@ -1332,4 +1336,46 @@ it('не заменяет защищённую паузу выбором CutLimi
   s.setEnabled(false)
   expect(s.consider()).toBe(false)
   expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(false)
+})
+
+
+describe('BLEND-PREVIEW-01: decoded analysis is not the active stream extent', () => {
+  it('does not plan or promote a 30s cached map at 16–30s of a 184.62s deck', async () => {
+    const s = setup({ bpmA: 86.7, bpmB: 82.5, settings: { type: 'echo' } })
+    s.replaceAnalysis({ ...track('a', 86.7, 10), phrases: [{ bar: 0, kind: 'body' }] as Phrase[] })
+    s.setDuration(184_620)
+    s.deckA.el.currentTime = 16.27
+    await s.advance(14)
+    expect(s.ctl.next).toBeNull()
+    expect(s.log.loads).toBe(0)
+    expect(s.log.promoted).toHaveLength(0)
+  })
+
+  it('drops a cached plan if the active duration is revised before B becomes audible', async () => {
+    const s = setup()
+    s.deckA.el.currentTime = 60
+    await s.advance(STEP)
+    expect(s.ctl.next).not.toBeNull()
+    s.setDuration(184_620)
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.next).toBeNull()
+    expect(s.log.loads).toBe(0)
+    expect(s.log.promoted).toHaveLength(0)
+  })
+
+  it.each([
+    { state: 'preview' as const, durationMs: 30_000 },
+    { state: 'unknown' as const, durationMs: 0 },
+    { state: 'full' as const, durationMs: 30_000 },
+  ])('never starts or promotes B with unsafe extent $state', async (extentB) => {
+    const s = setup({ extentB })
+    s.deckA.el.currentTime = 60
+    await s.advance(STEP)
+    await s.until(() => s.log.released.length > 0, 60)
+    expect(s.log.loads).toBe(1)
+    expect(s.bPlaying()).toBe(false)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.ctl.finishNow()).toBe(false)
+  })
+
 })

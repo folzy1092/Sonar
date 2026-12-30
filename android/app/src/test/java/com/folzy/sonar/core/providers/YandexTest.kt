@@ -12,7 +12,6 @@ import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -483,16 +482,29 @@ class YandexTest {
     }
 
     @Test
-    fun previewOnlyTrackThrowsUnplayableWithPreviewSource() {
+    fun previewOnlyTrackThrowsBeforeMediaResolution() {
         result(downloadInfo(""""bitrateInKbps": 128, "preview": true"""))
-        enqueue(xml)
 
         val error = assertFailsWith<Unplayable> { runBlocking { yandex().stream("1", 320) } }
 
         assertEquals(FallbackReason.Preview, error.reason)
         assertEquals("Яндекс Музыка: доступно только превью", error.message)
-        assertIs<StreamSource.File>(error.preview)
-        assertEquals(StreamSource.File(link, "MP3 128"), error.preview)
+        assertNull(error.preview)
+        assertEquals(1, server.requestCount)
+        assertEquals("/tracks/1/download-info", server.takeRequest().url.encodedPath)
+    }
+
+    @Test
+    fun flaggedLosslessAndMp3PreviewCannotWinOverFullMp3() = runBlocking {
+        result("""{"downloadInfo":{"codec":"flac-mp4","transport":"raw","preview":true,"url":"https://cdn.invalid/preview.mp4"}}""")
+        result(downloadInfo(""""bitrateInKbps": 320, "preview": true""", """"bitrateInKbps": 192"""))
+        enqueue(xml)
+        val source = yandex().stream("1", Yandex.LOSSLESS_KBPS)
+        assertEquals(StreamSource.File(link, "MP3 192"), source)
+        assertEquals(3, server.requestCount)
+        assertEquals("/get-file-info", server.takeRequest().url.encodedPath)
+        assertEquals("/tracks/1/download-info", server.takeRequest().url.encodedPath)
+        assertEquals("/dl", server.takeRequest().url.encodedPath)
     }
 
     // endregion

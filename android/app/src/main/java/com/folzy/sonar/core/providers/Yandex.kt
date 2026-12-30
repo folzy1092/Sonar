@@ -178,7 +178,7 @@ class Yandex(
             "/get-file-info",
             listOf("ts" to ts, "trackId" to id, "quality" to "lossless", "codecs" to codecs, "transports" to transports, "sign" to sign),
         )["downloadInfo"]
-        if (info["codec"].string != "flac-mp4" || info["transport"].string == "encraw") return null
+        if (isPreview(info) || info["codec"].string != "flac-mp4" || info["transport"].string == "encraw") return null
         return (info["url"].string ?: info["urls"][0].string)?.takeIf { it.isNotBlank() }
     }
 
@@ -199,13 +199,12 @@ class Yandex(
         }
         val infos = get("/tracks/$id/download-info")
         val info = pickMp3(infos, maxKbps) ?: throw Unplayable(FallbackReason.Unavailable, "Яндекс Музыка: нет mp3 для этого трека")
+        // Do not request any media metadata for a provider-declared preview.
+        if (isPreview(info)) throw Unplayable(FallbackReason.Preview, "Яндекс Музыка: доступно только превью")
         val xmlUrl = info["downloadInfoUrl"].string ?: throw ServiceError("Яндекс Музыка: нет downloadInfoUrl")
         val xml = service { Http.data(Http.get(xmlUrl, headers = headers)) }.decodeToString()
         val link = signedLink(xml) ?: throw ServiceError("Яндекс Музыка: не разобрал ссылку на файл")
-        val source = StreamSource.File(link, "MP3 ${info["bitrateInKbps"].int ?: 0}")
-        // заблюренный / недоступный целиком трек: Яндекс отдаёт только 30-секундное превью
-        if (isPreview(info)) throw Unplayable(FallbackReason.Preview, "Яндекс Музыка: доступно только превью", source)
-        return source
+        return StreamSource.File(link, "MP3 ${info["bitrateInKbps"].int ?: 0}")
     }
 
     // endregion
@@ -261,7 +260,7 @@ class Yandex(
 
         /**
          * Лучший mp3 не выше `maxKbps` (нет такого — самый лёгкий). Полный трек важнее превью: превью берётся, только
-         * если ничего другого нет.
+         * если ничего другого нет, чтобы сообщить Preview без загрузки.
          */
         fun pickMp3(infos: JsonElement, maxKbps: Int): JsonElement? {
             val all = infos.items.filter { it["codec"].string == "mp3" }

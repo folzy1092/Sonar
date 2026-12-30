@@ -60,6 +60,42 @@ enum Covers {
         return out
     }
 
+    /// Коллажи соседних полок Главной: сначала свои обложки, чьи ref, альбом
+    /// и нормализованный адрес еще не показаны. Размер коллажа сохраняем
+    /// (4 или 1); оставшиеся места добираем из той же полки, если нужно.
+    /// Треки, порядок и причины рекомендаций остаются без изменений.
+    static func shelfCollages(_ rows: [[Track]]) -> [[String]] {
+        var used = Set<String>()
+        return rows.map { tracks in
+            var local = Set<String>()
+            var candidates: [(url: String, keys: [String])] = []
+            for track in tracks {
+                guard let url = track.coverURL, !url.isEmpty else { continue }
+                var keys = ["u:\(key(url))"]
+                if let album = track.album?.ref, !album.isEmpty { keys.append("a:\(album)") }
+                guard !keys.contains(where: local.contains) else { continue }
+                local.formUnion(keys)
+                if !track.ref.isEmpty { keys.append("r:\(track.ref)") }
+                candidates.append((url, keys))
+            }
+            guard !candidates.isEmpty else { return [] }
+            let count = candidates.count >= collageSize ? collageSize : 1
+            var seen = used
+            var picked: [Int] = []
+            for i in candidates.indices where picked.count < count {
+                let identity = candidates[i].keys
+                guard !identity.contains(where: seen.contains) else { continue }
+                picked.append(i)
+                seen.formUnion(identity)
+            }
+            // Сохраняем 2x2 при наличии четырех своих разных обложек,
+            // даже если часть уже показана в соседней полке.
+            for i in candidates.indices where picked.count < count && !picked.contains(i) { picked.append(i) }
+            for i in picked { used.formUnion(candidates[i].keys) }
+            return picked.map { candidates[$0].url }
+        }
+    }
+
     /// Что рисовать: 4 разные — сетка, иначе одна первая обложка, или пусто.
     static func collage(_ tracks: [Track]) -> [String] {
         let covers = distinct(tracks)

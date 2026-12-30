@@ -285,6 +285,10 @@ impl Yandex<'_> {
     }
     let infos = self.get(&format!("{API}/tracks/{id}/download-info"), &[]).await?;
     let info = pick_mp3(&infos).ok_or_else(|| super::unplayable::unavailable("Яндекс Музыка: нет mp3 для этого трека"))?;
+    // Never resolve or download the URL of a marked Yandex preview.
+    if is_preview(info) {
+      return Err(Unplayable::new(super::unplayable::Reason::Preview, "Яндекс Музыка: доступно только превью").into());
+    }
     let xml_url = info["downloadInfoUrl"].as_str().ok_or_else(|| anyhow!("Яндекс Музыка: нет downloadInfoUrl"))?;
     let r = self.req(xml_url).send().await?;
     if !r.status().is_success() {
@@ -296,12 +300,7 @@ impl Yandex<'_> {
       Some(kbps) if kbps > 0 => format!("MP3 {kbps}"),
       _ => "MP3".into(),
     };
-    let src = Source::File { url, quality };
-    // заблюренный / недоступный целиком трек: Яндекс отдаёт только 30-секундное превью
-    if is_preview(info) {
-      return Err(Unplayable::preview("Яндекс Музыка: доступно только превью", src).into());
-    }
-    Ok(src)
+    Ok(Source::File { url, quality })
   }
 }
 

@@ -3,6 +3,8 @@
 // Сам плеер — через узкий `HostSide`, чтобы player.svelte.ts не разрастался.
 
 import { nativeMacAudio } from '../mac-output'
+import { playbackDuration, streamExtent } from '../truncated'
+import { isLocalRef } from '../../lib/services'
 import { privateSession } from '../../lib/private-session.svelte'
 import Hls from 'hls.js'
 import { releaseMse } from '../mse/mse-stream'
@@ -21,6 +23,7 @@ import { type DeckSnap, formatEvent, writeTrace } from './trace'
 
 export interface PlayerDeck {
   fullSource?: boolean
+  extent?(): { state: 'preview' | 'unknown' | 'full'; durationMs: number }
   startDelay?: number
   el: HTMLAudioElement
   chain: DeckChain
@@ -184,6 +187,18 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     try {
       const stream = await api.streamUrl(track.ref, track)
       if (stale()) return drop()
+      mine.stream = stream
+      const extent = () => {
+        const durationMs = playbackDuration(el.duration * 1000, nativeMacAudio && isLocalRef(track.ref) ? track.duration_ms : undefined)
+        return { state: streamExtent(track.duration_ms, durationMs, stream.preview === true), durationMs }
+      }
+      // Explicit previews must not even mount at the planned DJ position.
+      // Return the owned, silent lease so the controller chooses straight handoff.
+      if (stream.preview === true) {
+        const deck: PlayerDeck = { el, chain, fullSource: false, extent: () => ({ state: 'preview', durationMs: 0 }) }
+        leases.set(deck, mine)
+        return deck
+      }
       const hls = await side.mount(el, stream, Math.max(0, startSec))
       if (stale()) {
         hls?.destroy()
@@ -197,7 +212,7 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
         if (data.fatal) side.deckError(el)
       })
       const startDelay = stream.kind === 'hls' ? 0 : side.startDelay?.(el)
-      const deck = { el, chain, startDelay, fullSource: !stream.preview && !stream.via && (stream.kind !== 'hls' || !!hls) }
+      const deck = { el, chain, startDelay, extent, fullSource: !stream.preview && !stream.via && (stream.kind !== 'hls' || !!hls) }
       leases.set(deck, mine)
       return deck
     } catch {
@@ -248,6 +263,11 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     targetRate: (deck) => side.targetRate?.(deck.el),
     hold: (on) => side.hold(on),
     event,
+    rejectedExtent(track, deck, analysisMs, durationMs, state) {
+      const via = held.get(deck.el)?.stream?.via?.service ?? side.via?.(deck.el) ?? 'own'
+      const source = held.get(deck.el)?.stream?.signal?.service ?? (via === 'own' ? track.ref.split(':')[0] : via)
+      writeTrace(`BLEND EXTENT_REJECTED ref=${track.ref} source=${source} via=${via} state=${state} expected_ms=${Math.round(track.duration_ms)} analysis_ms=${Math.round(analysisMs)} deck_ms=${Math.round(durationMs)}`)
+    },
     disabledRemotely: () => side.disabledRemotely?.() ?? false,
   }
 }

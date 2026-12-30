@@ -63,7 +63,8 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
-import { isCutShort, playbackDuration, streamExtent } from './truncated'
+import { isCutShort, playbackDuration, rejectYandexPreview, streamExtent } from './truncated'
+import { writeTrace } from './blend/trace'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
@@ -455,6 +456,7 @@ class Player {
   private loadToken = 0
   /** Загрузка, для которой обрезку потока уже лечили (тот же трек из резерва с места обрыва): второй раз — дальше. */
   private truncatedTried = -1
+  private deniedYandexToken = -1
   private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
@@ -835,9 +837,42 @@ class Player {
     return playbackDuration(a.duration * 1000, local ? track.duration_ms : undefined)
   }
 
+  /** A native file duration is meaningful only after metadata. The MSE timeline can
+   * be a growing buffer or a stale Xing/FLAC size declaration, not measured audio.
+   * Do not turn either into a playback denial; real EOF is handled separately. */
+  private measuredPreviewDuration(a: HTMLAudioElement): number {
+    if (a.src?.startsWith('blob:')) return 0
+    return a.readyState >= 1 ? this.deckDuration(a) : 0
+  }
+
+  /** Reject once, keeping the logical queue entry available for manual Next/retry. */
+  private blockYandexPreview(a: HTMLAudioElement): boolean {
+    if (this.deniedYandexToken === this.loadToken) return true
+    const track = this.current
+    const stream = this.streamInfo
+    if (!track || !stream || a !== this.audio || this.speedDeck !== a) return false
+    const measured = this.measuredPreviewDuration(a)
+    if (!rejectYandexPreview(track.ref, { ...stream, via: this.via, source: this.source }, track.duration_ms, measured)) return false
+    this.deniedYandexToken = this.loadToken
+    const service = stream.signal?.service ?? this.via?.service ?? track.ref.split(':')[0]
+    writeTrace(`YandexPreview REJECTED ref=${track.ref} source=${service} preview=${Number(!!stream.preview)} expected_ms=${track.duration_ms} measured_ms=${Math.round(measured)}`)
+    ++this.playEpoch
+    this.stopLyricLoop()
+    this.blend.abort()
+    this.rateSource = null
+    a.pause()
+    this.hls?.destroy()
+    this.hls = null
+    releaseMse(a)
+    a.removeAttribute('src')
+    a.load()
+    this.onError(t('Только отрывок'))
+    return true
+  }
+
   private updateDuration(a: HTMLAudioElement) {
     // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
-    if (this.speedDeck !== a) return
+    if (this.speedDeck !== a || this.blockYandexPreview(a)) return
     const duration = this.deckDuration(a)
     if (duration) this.durationMs = duration
     // Длительность может уточниться уже после подготовки B.
@@ -865,7 +900,7 @@ class Player {
     }
     for (const type of ['playing', 'pause', 'emptied']) a.addEventListener(type, () => this.waitReason.delete(a))
 
-    addEventListener('play', () => this.setPlaying(true))
+    addEventListener('play', () => { if (!this.blockYandexPreview(a)) this.setPlaying(true) })
     addEventListener('pause', () => this.setPlaying(false))
     addEventListener('waiting', () => {
       this.loading = true
@@ -873,6 +908,7 @@ class Player {
       if (this.loadProgress === null) this.stage(-1)
     })
     addEventListener('playing', () => {
+      if (this.blockYandexPreview(a)) return
       if (this.speedDeck === a && !a.paused) this.heardEntry = this.entryIds[this.order[this.pos]] ?? null
       this.loading = false
       if (this.loadProgress !== null) this.stage(1)
@@ -882,6 +918,7 @@ class Player {
       if (this.loadProgress !== null) this.stage(1)
     })
     addEventListener('loadedmetadata', () => {
+      if (this.blockYandexPreview(a)) return
       if (this.loadProgress !== null && this.loadProgress >= 0) this.stage(0.7)
     })
     addEventListener('durationchange', () => this.updateDuration(a))
@@ -1763,6 +1800,7 @@ class Player {
     const a = this.audio
     // После сбоя в деке остаётся мёртвый источник: играть его бесполезно, нужна свежая ссылка с того же места.
     if (!a.src || (user && this.error)) return this.load(true, this.positionMs)
+    if (this.blockYandexPreview(a)) return
     const epoch = ++this.playEpoch, token = this.loadToken
     const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
@@ -2196,6 +2234,7 @@ class Player {
       this.stage(0.35)
       this.announce(s, track.ref)
       await this.attach(s, track.ref, token, intent)
+      if (this.deniedYandexToken === token) return action(`preview ${token}`)
       if (token !== this.loadToken || this.pendingLoad !== intent) return action(`cancel ${token}`)
       action(`${s.kind === 'hls' ? 'hls' : 'file'} ${token}`)
       this.localMisses = 0
@@ -2223,6 +2262,12 @@ class Player {
     const a = this.audio
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
+    if (rejectYandexPreview(ref, s, this.current?.duration_ms ?? 0, 0)) {
+      // Explicit legacy response: no mount, no media request.
+      this.rateSource = { el: a, ref }
+      this.blockYandexPreview(a)
+      return
+    }
     const startMs = intent.startMs
     const hls = await mountStream(a, s, startMs / 1000, settings.get('audio.mse'))
     if (token !== this.loadToken || this.pendingLoad !== intent || !this.permits(this.current)) {
@@ -2238,6 +2283,7 @@ class Player {
     this.applySpeed()
     if (a === this.audio) {
       this.rateSource = { el: a, ref }
+      if (this.blockYandexPreview(a)) return
       // MSE может сообщить длительность ещё внутри mountStream, пока источник не принят.
       if (a.readyState > 0 && Number.isFinite(a.duration) && a.duration > 0) this.updateDuration(a)
       // A new source owns the timeline now. Invalidate the previous source's monotonic floor;
@@ -2251,7 +2297,7 @@ class Player {
     if (intent.autoplay) {
       intent.issued = true
       const epoch = ++this.playEpoch
-      const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent && this.permits(this.current)
+      const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent && this.deniedYandexToken !== token && this.permits(this.current)
       try {
         if (nativeMacAudio) this.resumeContext()
         await playEl(a, owns)
@@ -2298,6 +2344,7 @@ class Player {
   /** Свой поток открылся, но не играет (ошибка <audio> или hls.js) — тот же трек из резервного
    *  сервиса (`stream_fallback`), с того же места. Не нашёлся или резерв выключен — ошибка как раньше. */
   private async onMediaError(message: string, orNext = false) {
+    if (this.deniedYandexToken === this.loadToken) return
     const track = this.current
     this.rateSource = null
     if (track && !offline.allows(track)) return this.finishOffline()
@@ -2401,7 +2448,10 @@ class Player {
     const chain = this.chains.get(a)
     const cur = this.current
     if (cur && chain) {
-      const deckA = { el: a, chain }
+      const deckA = { el: a, chain, extent: () => {
+        const durationMs = this.deckDuration(a, cur)
+        return { state: streamExtent(cur.duration_ms, durationMs, this.explicitPreview), durationMs }
+      } }
       const scope = this.blendPlanScope
       const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn,
         rateA: tempo.rate, linkedA: tempo.linked, manualScope: scope ?? undefined,
@@ -2526,7 +2576,7 @@ class Player {
   private onEnded() {
     // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
     // Очередь продвигает только настоящий конец текущего источника.
-    if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
+    if (this.deniedYandexToken === this.loadToken || !this.audio?.ended || this.mediaPlayingHook?.() != null) return
     if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.pendingLoad && !this.pendingLoad.issued) return
     if (sleep.finishAtEnd(this.current?.ref)) return

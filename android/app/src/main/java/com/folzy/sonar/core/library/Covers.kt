@@ -60,6 +60,48 @@ object Covers {
         return out
     }
 
+    /**
+     * Коллажи соседних полок Главной: сначала свои обложки, чьи ref, альбом
+     * и нормализованный адрес еще не показаны. Размер коллажа сохраняем
+     * (4 или 1); оставшиеся места добираем из той же полки, если нужно.
+     * Треки, порядок и причины рекомендаций остаются без изменений.
+     */
+    fun shelfCollages(rows: List<List<Track>>): List<List<String>> {
+        val used = HashSet<String>()
+        return rows.map { tracks ->
+            val local = HashSet<String>()
+            val candidates = ArrayList<Pair<String, List<String>>>()
+            for (track in tracks) {
+                val url = track.coverUrl?.takeIf { it.isNotEmpty() } ?: continue
+                val keys = mutableListOf("u:${key(url)}")
+                track.album?.ref?.takeIf { it.isNotEmpty() }?.let { keys.add("a:$it") }
+                if (keys.any { it in local }) continue
+                local.addAll(keys)
+                if (track.ref.isNotEmpty()) keys.add("r:${track.ref}")
+                candidates.add(url to keys)
+            }
+            if (candidates.isEmpty()) return@map emptyList()
+            val count = if (candidates.size >= COLLAGE_SIZE) COLLAGE_SIZE else 1
+            val seen = HashSet(used)
+            val picked = ArrayList<Int>()
+            for (i in candidates.indices) {
+                if (picked.size >= count) break
+                val keys = candidates[i].second
+                if (keys.any { it in seen }) continue
+                picked.add(i)
+                seen.addAll(keys)
+            }
+            // Сохраняем 2x2 при наличии четырех своих разных обложек,
+            // даже если часть уже показана в соседней полке.
+            for (i in candidates.indices) {
+                if (picked.size >= count) break
+                if (i !in picked) picked.add(i)
+            }
+            picked.forEach { used.addAll(candidates[it].second) }
+            picked.map { candidates[it].first }
+        }
+    }
+
     /** Что рисовать: 4 разные — сетка, иначе одна первая обложка, или пусто. */
     fun collage(tracks: List<Track>): List<String> {
         val covers = distinct(tracks)

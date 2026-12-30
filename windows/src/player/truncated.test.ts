@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCutShort, isShortStream, playbackDuration } from './truncated'
+import { rejectYandexPreview, analysisMatchesPlaybackDuration, isCutShort, isShortStream, playbackDuration } from './truncated'
 
 describe('isCutShort', () => {
   it('отрывок 30 с у трека на 4 минуты — обрезан', () => {
@@ -65,4 +65,28 @@ it('уточняет оценку WebKit по индексу только пос
   expect(playbackDuration(12000, 0)).toBe(12000)
   expect(playbackDuration(NaN, 24000)).toBe(0)
   expect(playbackDuration(Infinity, 24000)).toBe(0)
+})
+
+
+it('checks timing extent without discarding ordinary container differences', () => {
+  expect(analysisMatchesPlaybackDuration(184_620, 180_000)).toBe(true)
+  expect(analysisMatchesPlaybackDuration(30_000, 184_620)).toBe(false)
+  expect(analysisMatchesPlaybackDuration(184_620, 30_000)).toBe(false)
+  expect(analysisMatchesPlaybackDuration(0, 184_620)).toBe(false)
+  expect(analysisMatchesPlaybackDuration(184_620, Infinity)).toBe(false)
+})
+
+
+it('Yandex admission uses actual service and reliable duration, not elapsed time', () => {
+  const own = { signal: { cached: false, container: null, service: 'ym' as const }, via: null, source: null, preview: false }
+  expect(rejectYandexPreview('sc:1', own, 180_000, 30_000)).toBe(true)
+  expect(rejectYandexPreview('ym:1', own, 30_000, 30_000)).toBe(false)
+  expect(rejectYandexPreview('ym:1', own, 180_000, NaN)).toBe(false)
+  expect(rejectYandexPreview('ym:1', own, 180_000, 0)).toBe(false)
+  expect(rejectYandexPreview('ym:1', own, 60_000, 36_000)).toBe(false)
+  expect(rejectYandexPreview('ym:1', own, 60_000, 35_999)).toBe(true)
+  expect(rejectYandexPreview('ym:1', { ...own, preview: true }, 30_000, 0)).toBe(true)
+  expect(rejectYandexPreview('ym:1', { signal: { ...own.signal, service: 'sc' }, via: null, source: null, preview: true }, 30_000, 0)).toBe(true)
+  expect(rejectYandexPreview('sc:1', { signal: { ...own.signal, service: 'sc' }, via: null, source: 'ym', preview: true }, 30_000, 0)).toBe(true)
+  expect(rejectYandexPreview('sc:1', { signal: { ...own.signal, service: 'sc' }, via: null, source: null, preview: true }, 30_000, 0)).toBe(false)
 })

@@ -108,7 +108,11 @@ extension MusicCore {
                 if let played { return played }
             }
         }
-        if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil, preview: true) }
+        // Preserve the usual SoundCloud snippet behavior, but never start a
+        // preview for a Yandex origin or an explicit Yandex selection.
+        if from != .ym, pin != .ym, let preview = Unplayable.preview(of: failure) {
+            return Playable(source: preview, via: nil, preview: true)
+        }
         throw failure
     }
 

@@ -106,6 +106,31 @@ class DailyCapsuleTest {
     }
 
     @Test
+    fun nearSelectionPrefersNonLeadingDiscoveriesWithoutLosingSlots() {
+        val day = "2026-12-03"
+        fun list(prefix: String, count: Int) = List(count) { track("$prefix:$it", "$prefix$it") }
+        val stale = list("sc", 6)
+        val near = list("ym", 12)
+        val pool = list("yt", 3)
+        val baseline = DailyCapsule.pick(day, stale, near, pool, emptyList())
+        val visible = baseline.filter { it.slot == DailyCapsule.Slot.Near }.take(DailyCapsule.VISIBLE_NEAR_COUNT).map { it.track.ref }.toSet()
+        val ordered = near.filter { it.ref in visible } + near.filter { it.ref !in visible }
+        val avoid = ordered.take(DailyCapsule.VISIBLE_NEAR_COUNT).map { it.ref }.toSet()
+        val before = DailyCapsule.pick(day, stale, ordered, pool, emptyList())
+        assertEquals(baseline, before)
+        val diverse = DailyCapsule.pick(day, stale, ordered, pool, emptyList(), avoidNear = avoid)
+        assertEquals(4, before.count { it.track.ref in avoid })
+        assertTrue(diverse.none { it.track.ref in avoid })
+        assertEquals(before.map { it.slot }, diverse.map { it.slot })
+        assertEquals(15, diverse.size)
+        assertEquals(15, diverse.distinctBy { it.track.ref }.size)
+        assertEquals(diverse, DailyCapsule.pick(day, stale, ordered, pool, emptyList(), avoidNear = avoid))
+        val short = ordered.take(2)
+        assertEquals(DailyCapsule.pick(day, stale, short, pool, emptyList()),
+            DailyCapsule.pick(day, stale, short, pool, emptyList(), avoidNear = short.map { it.ref }.toSet()))
+    }
+
+    @Test
     fun `stale order skips recent and puts never played first`() {
         val day = 86_400_000L
         val now = 100 * day

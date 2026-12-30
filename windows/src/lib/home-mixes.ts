@@ -64,6 +64,28 @@ export function dedupe(tracks: readonly Track[]): Track[] {
   })
 }
 
+/** Only a ranking hint, never a dedupe or playback identity. Preserve explicit version names. */
+function samePreviewRecording(a: Track, b: Track): boolean {
+  if (a.ref === b.ref) return true
+  const title = normName(a.title), artist = mainArtist(a)
+  return !!title && !!artist && title === normName(b.title) && artist === mainArtist(b)
+    && a.duration_ms > 0 && b.duration_ms > 0 && Math.abs(a.duration_ms - b.duration_ms) <= 2000
+}
+
+/** Let another equally eligible discovery lead when a nearby ranked alternative exists.
+ * Membership, source identity and the underlying strong-candidate tier remain unchanged. */
+export function preferDifferentPreview(tracks: readonly Track[], previous: readonly Track[], preview = 10, lookahead = 5): Track[] {
+  const out = [...tracks]
+  const compared = previous.slice(0, preview)
+  const repeats = (track: Track) => compared.some(other => samePreviewRecording(track, other))
+  for (let i = 0; i < Math.min(preview, out.length); i++) {
+    if (!repeats(out[i])) continue
+    const next = out.findIndex((t, j) => j > i && j <= i + lookahead && !repeats(t))
+    if (next >= 0) out.splice(i, 0, out.splice(next, 1)[0])
+  }
+  return out
+}
+
 /** Не больше `max` треков одного исполнителя, порядок сохраняется. */
 export function limitPerArtist(tracks: readonly Track[], max = MAX_PER_ARTIST): Track[] {
   const seen = new Map<string, number>()
@@ -158,6 +180,8 @@ export interface PickOptions {
   /** Real, weaker candidates may fill remaining slots, after the reliable tier. */
   fillToLimit?: boolean
   preferSource?: ServiceId
+  /** Prefer recordings not already in other shelves, within the reliable-only selection. */
+  avoidOverlap?: readonly Track[]
 }
 
 const noRelated = (): string[] => []
@@ -240,9 +264,19 @@ export function pickWithReasons(pools: readonly (readonly Track[])[], opts: Pick
   const withWhy = (list: Track[]) => list.map((track) => ({ track, why: why(track) }))
   const rawStrong = candidates.filter(c => c.strong).map(c => c.track)
   const rawWeak = candidates.filter(c => !c.strong).map(c => c.track)
-  const strong = opts.preferSource || opts.fillToLimit
-    ? curatedMix(rawStrong, opts.preferSource, max, limit)
-    : limitPerArtist(dedupe(rawStrong), max)
+  const selectStrong = (tracks: Track[]) => (opts.preferSource || opts.fillToLimit
+    ? curatedMix(tracks, opts.preferSource, max, limit)
+    : limitPerArtist(dedupe(tracks), max)).slice(0, limit)
+  let strong = selectStrong(rawStrong)
+  if (opts.fill === false && opts.avoidOverlap?.length) {
+    const repeats = (track: Track) => opts.avoidOverlap!.some(other => samePreviewRecording(track, other))
+    const novel = rawStrong.filter(t => !repeats(t))
+    const alternative = selectStrong([...novel, ...rawStrong.filter(repeats)])
+    // Do not shorten a shelf or exchange reliable candidates for weak ones on small catalogues.
+    if (alternative.length === strong.length && alternative.filter(repeats).length < strong.filter(repeats).length) {
+      strong = alternative
+    }
+  }
   if (opts.fill === false || strong.length >= limit || (!opts.fillToLimit && strong.length >= MIN_BEFORE_FILL)) {
     return withWhy(strong.slice(0, limit))
   }
@@ -253,6 +287,26 @@ export function pickWithReasons(pools: readonly (readonly Track[])[], opts: Pick
   // надёжных мало — добираем случайными советами, но после надёжных
   const all = limitPerArtist(dedupe([...strong, ...rawWeak]), max)
   return withWhy(all.slice(0, Math.min(limit, Math.max(strong.length, MIN_BEFORE_FILL))))
+}
+
+/** Existing graph-neighbour preference, retained as the fallback for a sparse capsule. */
+export function baselineCapsuleDiscoveries(discoveries: readonly Track[], why: Readonly<Record<string, MixReason>>): Track[] {
+  const mapped = discoveries.filter(t => why[t.ref]?.near)
+  return mapped.length >= 6 ? mapped : [...discoveries]
+}
+
+/** A capsule normally has six discovery slots but may need more when familiar slots are sparse.
+ * Return a preferred reserve only; dailyCapsuleWithReserve retains the old fallback pool. */
+export function capsuleDiscoveries(discoveries: readonly Track[], reserve: readonly Track[], otherShelves: readonly Track[],
+                                  why: Readonly<Record<string, MixReason>>): Track[] {
+  const novel = reserve.filter(t => !otherShelves.some(other => samePreviewRecording(t, other)))
+  const mappedNovel = novel.filter(t => why[t.ref]?.near)
+  const enough = (tracks: Track[]) => new Set(tracks.map(mainArtist).filter(Boolean)).size >= 6
+  if (enough(mappedNovel)) return mappedNovel
+  const baseline = baselineCapsuleDiscoveries(discoveries, why)
+  // When the previous capsule has enough graph neighbours, do not trade that stronger signal away.
+  if (baseline.filter(t => why[t.ref]?.near).length >= 6) return []
+  return enough(novel) ? novel : []
 }
 
 /** Пул похожего для подборок: без перезаливов и почти не слушанного хвоста (`cleanSimilar` без добора). */
@@ -418,6 +472,8 @@ export interface MixCache {
   seed: string | null
   new: Track[]
   fresh: Track[]
+  /** Optional for older same-day snapshots; no new fetch is needed to read them. */
+  capsuleReserve?: Track[]
   like: Track[]
   /** Почему трек в «Новом» и «Свежих» (ref → причина). */
   why: Record<string, MixReason>
@@ -430,7 +486,7 @@ export function readCache(raw: string | null, now = new Date()): MixCache | null
     const o = JSON.parse(raw) as Partial<MixCache>
     if (o?.day !== dayKey(now)) return null
     const list = (v: unknown) => (Array.isArray(v) ? (v.filter((t) => t && typeof t.ref === 'string') as Track[]) : [])
-    return { day: o.day, seed: typeof o.seed === 'string' ? o.seed : null, new: list(o.new), fresh: list(o.fresh), like: list(o.like), why: reasons(o.why) }
+    return { day: o.day, seed: typeof o.seed === 'string' ? o.seed : null, new: list(o.new), fresh: list(o.fresh), capsuleReserve: list(o.capsuleReserve), like: list(o.like), why: reasons(o.why) }
   } catch {
     return null
   }
