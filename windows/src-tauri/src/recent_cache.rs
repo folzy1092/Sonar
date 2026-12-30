@@ -196,15 +196,22 @@ mod tests {
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"bc");
   }
 
-  /// Целый трек ложится в память по мере проигрывания, отрывок — нет: иначе в следующий раз он сыграл бы
-  /// с диска уже как целый трек.
+  /// Целый трек ложится в память по мере проигрывания. Отрывок Яндекса не запрашиваем вообще;
+  /// разрешённый отрывок другого сервиса не сохраняем как целый трек.
   async fn played_preview_is_not_kept() {
     use crate::providers::Source;
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cdn = format!("http://{}/a.mp3", listener.local_addr().unwrap());
-    let app = axum::Router::new().route("/a.mp3", axum::routing::get(|h: axum::http::HeaderMap| async move {
-      let status = if h.contains_key("range") { axum::http::StatusCode::PARTIAL_CONTENT } else { axum::http::StatusCode::OK };
-      (status, "abcdef")
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let app = axum::Router::new().route("/a.mp3", axum::routing::get(move |h: axum::http::HeaderMap| {
+      let observed = observed.clone();
+      async move {
+        observed.fetch_add(1, Ordering::SeqCst);
+        let status = if h.contains_key("range") { axum::http::StatusCode::PARTIAL_CONTENT } else { axum::http::StatusCode::OK };
+        (status, "abcdef")
+      }
     }));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -214,11 +221,17 @@ mod tests {
     }
     keep(vec!["ym:201".into(), "ym:202".into()], 0, vec![]);
     let port = crate::stream::start(core).await.unwrap();
-    for r in ["ym:201", "ym:202"] {
-      let res = reqwest::Client::new().get(crate::stream::track_url(port, "file", r)).send().await.unwrap();
-      assert_eq!(res.bytes().await.unwrap().as_ref(), b"abcdef", "{r} играет");
-    }
+    let client = reqwest::Client::new();
+    let res = client.get(crate::stream::track_url(port, "file", "ym:201")).send().await.unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"abcdef", "целый трек играет");
     assert!(track_cache::lookup("ym:201").is_some(), "целый трек остался");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let res = client.get(crate::stream::track_url(port, "file", "ym:202")).send().await.unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::BAD_GATEWAY);
+    assert_eq!(res.text().await.unwrap(), "Яндекс Музыка: полный трек недоступен");
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "отрывок Яндекса не дошёл до CDN");
     assert!(track_cache::lookup("ym:202").is_none(), "отрывок не остался");
 
     // поток YouTube Music читается кусками и пишется отдельно — правило то же
