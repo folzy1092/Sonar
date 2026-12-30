@@ -5,6 +5,7 @@ import { OUTPUT_WORKLET } from '../../src/player/mac-output'
 import { eq, EQ_FREQS } from '../../src/player/eq.svelte'
 import { Effects } from '../../src/player/effects'
 import { Leveler } from '../../src/player/leveler'
+import { awaitLevelerConvergence } from './leveler-fixture'
 import { HeadphoneStage } from '../../src/player/headphones'
 import { scheduleBlendTick } from '../../src/player/blend/tick'
 import { DeckChain } from '../../src/player/blend/deck-chain'
@@ -125,9 +126,12 @@ async function run() {
   check(rms() / levels[0] < .35, 'AutoEq')
   phones.apply(null, false)
   normal.setEnabled(true)
-  await wait(1500)
-  log('normalized ' + rms()/levels[0])
-  check(rms() / levels[0] < .7, 'leveler')
+  // A background WKWebView can advance audio time more slowly than wall time.
+  // Check real nonzero convergence, never a single early sample (or silence).
+  log(await awaitLevelerConvergence({
+    wallNow: () => performance.now(), audioNow: () => ctx.currentTime, state: () => ctx.state,
+    ratio: () => rms() / levels[0], gain: () => normal.node.gain.value, wait,
+  }))
   normal.setEnabled(false)
   await a.setUserPitch(1.5)
   await wait(350)
