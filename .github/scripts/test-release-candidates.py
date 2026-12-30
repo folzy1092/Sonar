@@ -475,6 +475,49 @@ class DispatchedRead(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_macos_owner_gate_and_preview_separation(self):
+        w = yaml.load((r.ROOT / ".github/workflows/macos.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(w["on"]["push"], {"branches": ["main"], "paths": [".github/release-requests/macos.txt"]})
+        self.assertEqual(w["on"]["workflow_dispatch"]["inputs"]["expected_sha"]["required"], "true")
+        self.assertEqual(w["permissions"], {"contents": "read"})
+        owner = ("github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main'"
+                 " && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner")
+        gate = w["jobs"]["push-request"]
+        self.assertEqual(gate["if"], "${{ github.event_name == 'push' && " + owner +
+                         " && github.event.sender.id == fromJSON(github.repository_owner_id) }}")
+        self.assertEqual(gate["permissions"], {"contents": "read"})
+        self.assertEqual(gate["steps"], [
+            {"uses": "actions/checkout@v5", "with": {"ref": "${{ github.sha }}", "fetch-depth": "0", "persist-credentials": "false"}},
+            {"id": "gate", "run": "python3 .github/scripts/candidate_push.py --macos"},
+        ])
+        build = w["jobs"]["universal"]
+        self.assertEqual(build["needs"], "push-request")
+        self.assertIn("github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'", build["if"])
+        validated = ("needs.push-request.result == 'success' && needs.push-request.outputs.source == github.sha"
+                     " && needs.push-request.outputs.mode == 'request'")
+        self.assertIn(validated, build["if"])
+        for job in (gate, build):
+            self.assertNotIn("environment", job)
+            self.assertNotIn("secrets.", str(job))
+            self.assertNotIn("gh release", str(job))
+            self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        j = w["jobs"]["candidate"]
+        self.assertEqual(j["needs"], ["push-request", "universal"])
+        self.assertEqual(j["environment"], "default")
+        self.assertEqual(j["permissions"], {"contents": "write"})
+        self.assertEqual(j["if"], "${{ !cancelled() && needs.universal.result == 'success' && " +
+            owner.replace(" && github.actor_id", " && github.actor == github.repository_owner && github.actor_id") +
+            " && ((github.event_name == 'workflow_dispatch' && inputs.expected_sha == github.sha && needs.push-request.result == 'skipped') || "
+            "(github.event_name == 'push' && github.event.sender.id == fromJSON(github.repository_owner_id) && " + validated + ")) }}")
+        self.assertEqual(j["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        publish = j["steps"][-1]["run"]
+        self.assertEqual(publish.count('commits/main'), 2)
+        self.assertIn('tauri signer sign Sonar.app.tar.gz', publish)
+        self.assertIn('sign-artifact.mjs macos', publish)
+        self.assertIn('Sonar.app.tar.gz Sonar.app.tar.gz.sig Sonar.dmg sonar-artifact.jws', publish)
+        self.assertIn('--target "$GITHUB_SHA" --prerelease --latest=false', publish)
+        self.assertNotIn('/api/updates/ci', publish)
+
     def test_entrypoint_and_owner_gate(self):
         def load(name):
             return yaml.load((r.ROOT/f".github/workflows/{name}.yml").read_text(),Loader=yaml.BaseLoader)

@@ -1,4 +1,5 @@
 """Read-only admission for the normal owner push, before obtaining Actions write."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ OWNER_ID = 87141318
 MAIN = "refs/heads/main"
 SHA = re.compile(r"[0-9a-f]{40}")
 REQUEST = ".github/release-requests/all.txt"
+MAC_REQUEST = ".github/release-requests/macos.txt"
 CLIENT_ROOTS = (b"ios/", b"android/", b"windows/")
 SHARED_PROFILE = re.compile(rb"shared/settings-profile[^/]*\.ts")
 BUNDLED_LYRICS = b"updates/lyrics-rules.json"
@@ -29,7 +31,7 @@ def is_application_path(path):
             and not relative.startswith(b"docs/"))
 
 
-def route_for_push(event, context):
+def route_for_push(event, context, *, macos=False):
     """Return mode and checked-out after-SHA, never substitute the marker base."""
     if not isinstance(event, dict):
         return None
@@ -55,21 +57,25 @@ def route_for_push(event, context):
                       capture_output=True, check=False).returncode:
         return None
     paths = git("diff", "--name-only", "--no-renames", "-z", before, sha).split(b"\0")[:-1]
-    if paths == [REQUEST.encode()]:
+    request = MAC_REQUEST if macos else REQUEST
+    if paths == [request.encode()]:
         if (git("rev-list", "--parents", "-n", "1", sha).split() == [sha.encode(), before.encode()]
-                and git("ls-tree", "-z", sha, "--", REQUEST).startswith(b"100644 blob ")
-                and git("cat-file", "-s", f"{sha}:{REQUEST}").strip() == b"41"
-                and git("show", f"{sha}:{REQUEST}") == before.encode() + b"\n"):
+                and git("ls-tree", "-z", sha, "--", request).startswith(b"100644 blob ")
+                and git("cat-file", "-s", f"{sha}:{request}").strip() == b"41"
+                and git("show", f"{sha}:{request}") == before.encode() + b"\n"):
             return "request", sha
         return None
-    if not any(path.startswith(b".github/") for path in paths) and any(map(is_application_path, paths)):
+    if not macos and not any(path.startswith(b".github/") for path in paths) and any(map(is_application_path, paths)):
         return "automatic", sha
     return None
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--macos", action="store_true", help="Only explicit macOS candidate requests")
+    args = parser.parse_args()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    route = route_for_push(event, os.environ)
+    route = route_for_push(event, os.environ, macos=args.macos)
     if route is not None:
         mode, source = route
         if mode == "automatic" and os.environ.get("SONAR_ENFORCE_BUILD_ACCESS") != "1":

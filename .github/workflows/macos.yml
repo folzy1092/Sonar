@@ -6,12 +6,34 @@ on:
         description: SHA main для кандидата
         required: true
         type: string
+  push:
+    branches: [main]
+    paths: ['.github/release-requests/macos.txt']
   pull_request:
     paths: ['windows/**', '.github/workflows/macos.yml']
 permissions:
   contents: read
 jobs:
+  push-request:
+    if: ${{ github.event_name == 'push' && github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner && github.event.sender.id == fromJSON(github.repository_owner_id) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      source: ${{ steps.gate.outputs.source }}
+      mode: ${{ steps.gate.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        run: python3 .github/scripts/candidate_push.py --macos
   universal:
+    needs: push-request
+    if: ${{ !cancelled() && (((github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && needs.push-request.result == 'skipped') || (github.event_name == 'push' && needs.push-request.result == 'success' && needs.push-request.outputs.source == github.sha && needs.push-request.outputs.mode == 'request')) }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     defaults:
@@ -27,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -51,14 +74,15 @@ jobs:
           if-no-files-found: error
   candidate:
     environment: default
-    needs: universal
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    needs: [push-request, universal]
+    if: ${{ !cancelled() && needs.universal.result == 'success' && github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && inputs.expected_sha == github.sha && needs.push-request.result == 'skipped') || (github.event_name == 'push' && github.event.sender.id == fromJSON(github.repository_owner_id) && needs.push-request.result == 'success' && needs.push-request.outputs.source == github.sha && needs.push-request.outputs.mode == 'request')) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -83,4 +107,5 @@ jobs:
           test -n "$TAURI_SIGNING_PRIVATE_KEY"
           node_modules/.bin/tauri signer sign Sonar.app.tar.gz
           node ../updates/sign-artifact.mjs macos "$tag" "$(date +%s)000" Sonar.app.tar.gz > sonar-artifact.jws
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$tag" Sonar.app.tar.gz Sonar.app.tar.gz.sig Sonar.dmg sonar-artifact.jws --target "$GITHUB_SHA" --prerelease --latest=false --title "Sonar $version для macOS (сборка $GITHUB_RUN_NUMBER)" --notes "macOS 14+, Apple Silicon и Intel"

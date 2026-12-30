@@ -121,13 +121,69 @@ class PushTests(unittest.TestCase):
         marker.symlink_to(self.before + "\n")
         self.assertIsNone(self.decide(self.commit(None)))
 
-    def invoke(self, head, access):
+    def test_macos_marker_only_and_not_cross_platform(self):
+        head = self.commit(gate.MAC_REQUEST, self.before + "\n")
+        self.assertEqual(gate.route_for_push(self.event(head), self.context(head), macos=True), ("request", head))
+        self.assertIsNone(self.decide(head))
+        for path in (gate.REQUEST, ".github/release-requests/windows.txt", "windows/src/Player.ts"):
+            with self.subTest(path=path):
+                self.git("reset", "--hard", self.before)
+                head = self.commit(path, self.before + "\n")
+                self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+
+    def test_macos_rejects_bad_owner_event_ref_and_head(self):
+        head = self.commit(gate.MAC_REQUEST, self.before + "\n")
+        for override in ({"GITHUB_ACTOR_ID": "999"}, {"GITHUB_TRIGGERING_ACTOR": "other"},
+                         {"GITHUB_REPOSITORY": "someone/Sonar"}, {"GITHUB_REF": "refs/heads/dev"},
+                         {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_SHA": self.before}):
+            with self.subTest(context=override):
+                self.assertIsNone(gate.route_for_push(self.event(head), self.context(head, **override), macos=True))
+        for override in ({"sender": {"id": 999}}, {"after": self.before}, {"forced": True},
+                         {"created": True}, {"deleted": True}, {"ref": "refs/heads/dev"},
+                         {"repository": {"full_name": gate.REPO, "owner": {"id": 999}}}):
+            with self.subTest(event=override):
+                self.assertIsNone(gate.route_for_push(self.event(head, **override), self.context(head), macos=True))
+        self.git("checkout", "--detach", self.before)
+        self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+
+    def test_macos_rejects_bad_contents_mode_mixed_and_multiple_commits(self):
+        for content in ("", "b" * 40 + "\n", self.before + "\r\n", self.before + "\nmore"):
+            with self.subTest(content=content):
+                head = self.commit(gate.MAC_REQUEST, content)
+                self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+                self.git("reset", "--hard", self.before)
+        old = self.commit("windows/src/Player.ts")
+        head = self.commit(gate.MAC_REQUEST, old + "\n")
+        self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+        self.git("reset", "--hard", self.before)
+        Path("README.md").write_text("changed")
+        head = self.commit(gate.MAC_REQUEST, self.before + "\n")
+        self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+        self.git("reset", "--hard", self.before)
+        marker = Path(gate.MAC_REQUEST)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.symlink_to(self.before + "\n")
+        head = self.commit(None)
+        self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+        self.git("reset", "--hard", self.before)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(self.before + "\n")
+        marker.chmod(0o755)
+        head = self.commit(None)
+        self.assertIsNone(gate.route_for_push(self.event(head), self.context(head), macos=True))
+
+    def test_macos_cli_outputs_only_explicit_owner_request(self):
+        head = self.commit(gate.MAC_REQUEST, self.before + "\n")
+        self.assertEqual(self.invoke(head, "", macos=True), (f"source={head}\nmode=request\n", ""))
+        self.assertEqual(self.invoke(head, "1"), ("", ""))
+
+    def invoke(self, head, access, *, macos=False):
         env = os.environ | self.context(head) | {"SONAR_ENFORCE_BUILD_ACCESS": access,
                 "GITHUB_OUTPUT": "output", "GITHUB_EVENT_PATH": "event", "GITHUB_STEP_SUMMARY": "summary"}
         Path("event").write_text(json.dumps(self.event(head)))
         for name in ("summary", "output"):
             Path(name).unlink(missing_ok=True)
-        subprocess.run(["python3", gate.__file__], env=env, check=True, capture_output=True, text=True)
+        subprocess.run(["python3", gate.__file__] + (["--macos"] if macos else []), env=env, check=True, capture_output=True, text=True)
         return tuple(Path(name).read_text() if Path(name).exists() else "" for name in ("output", "summary"))
 
     def test_actions_output_and_rollout_stopper(self):
