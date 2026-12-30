@@ -2,6 +2,7 @@
 import { COMPARE_ROWS, COMPARE_COLUMNS, PROVIDERS, STATES, CHECKED, type Provider } from '../../data/together'
 import { useT, type Lang } from '../../i18n'
 import Logo from '../Logo.astro'
+import Icon from '../Icon.astro'
 import { SERVICE_NAMES } from '../../lib/services'
 import ServiceIcon from '../ServiceIcon.astro'
 
@@ -33,7 +34,7 @@ const date = new Intl.DateTimeFormat(lang,{dateStyle:'medium',timeZone:'UTC'}).f
           <th scope="col">{t('Возможность')}</th>
           <th scope="col" data-col="sonar"><Logo size={22} />Sonar</th>
           {PROVIDERS.map(id => <th scope="col" data-col={id}>
-            {id !== 'dz' && <ServiceIcon id={id} size={22} />}
+            {id === 'dz' ? <Icon name="si:deezer" size={22} class="deezer-logo" /> : <ServiceIcon id={id} size={22} />}
             {name(id)}
           </th>)}
         </tr>
@@ -93,6 +94,7 @@ const date = new Intl.DateTimeFormat(lang,{dateStyle:'medium',timeZone:'UTC'}).f
   thead th { position:sticky; top:var(--header-h); z-index:1; font-weight:580; padding:14px 4px; vertical-align:bottom; background:var(--bg); }
   thead th:first-child { color:var(--text-2); padding-left:0; }
   thead :global(img), thead :global(svg) { display:block; margin:0 auto 7px; }
+  thead :global(.deezer-logo) { color:#A238FF; }
   [data-col="sonar"] { background:var(--surface-1); }
   th[data-col="sonar"] { border-radius:var(--r-m) var(--r-m) 0 0; }
   .feature td { padding:12px 5px; color:var(--text-2); }

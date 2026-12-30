@@ -31,6 +31,10 @@ with sync_playwright() as pw:
                     continue
                 assert root.is_visible() and p.url.endswith("#compare")
                 assert root.locator("thead th:visible").count()==(8 if width>=1280 else 3)
+                deezer_logo = root.locator('thead th[data-col="dz"] svg.deezer-logo')
+                assert deezer_logo.count() == 1 and deezer_logo.get_attribute('width') == '22'
+                assert deezer_logo.get_attribute('aria-hidden') == 'true'
+                assert p.locator('.hero .deezer-logo').count() == 0
                 def overflow():
                     assert root.evaluate("el=>el.scrollWidth<=innerWidth && el.querySelector('table').clientWidth<=el.clientWidth"),(lang,width)
                     bad=root.evaluate("""el=>[...el.querySelectorAll('td,th,summary,a,label')].filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.innerText.slice(0,45))""")
@@ -42,6 +46,8 @@ with sync_playwright() as pw:
                         if width<500: button.tap()
                         else: button.press("Space")
                         assert button.is_checked() and root.locator(f'thead [data-col="{k}"]').is_visible(),(lang,width,k)
+                        if k == 'dz':
+                            assert deezer_logo.is_visible(),(lang,width,k)
                     p.locator("#compare-sp").press("Space")
                 details=root.locator("summary")
                 for i in range(details.count()):
