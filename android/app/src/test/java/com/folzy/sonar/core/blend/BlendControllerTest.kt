@@ -22,6 +22,63 @@ class BlendControllerTest {
 
     private fun <T> need(v: T?): T = assertNotNull(v)
 
+    @Test
+    fun chosenFutureMomentIsExactAndNoDeckIsTouched() {
+        val rig = Rig(RigSetup(type = BlendType.AUTO))
+        rig.deckA.currentTime = 40.0
+        assertTrue(rig.consider())
+        val first = need(rig.ctl.next)
+        assertTrue(rig.ctl.canChooseMoment(first))
+        val writes = rig.deckA.rateWrites
+        val seeks = rig.deckA.seeks
+        assertTrue(rig.ctl.another(first))
+        val selected = need(rig.ctl.next)
+        assertNotEquals(first, selected)
+        assertFalse(rig.ctl.another(first), "stale card must not change selected plan")
+        assertNull(rig.ctl.previewAtMs(first))
+        assertEquals(0, rig.loads)
+        assertEquals(writes, rig.deckA.rateWrites)
+        assertEquals(seeks, rig.deckA.seeks)
+        assertTrue(rig.released.isEmpty())
+
+        val target = need(rig.ctl.previewAtMs(selected))
+        rig.deckA.currentTime = target / 1000.0
+        rig.ctl.cancelForPreview(selected, target)
+        assertTrue(rig.consider())
+        assertEquals(selected.plan, need(rig.ctl.next).plan)
+        assertEquals(0, rig.loads)
+    }
+
+    @Test
+    fun editorUsesActualStreamDurationForVocalRevision() {
+        val rig = Rig(RigSetup(type = BlendType.AUTO))
+        rig.deckA.currentTime = 40.0
+        val streamDuration = rig.durMs + 37
+        assertTrue(rig.ctl.consider(BlendConsider("a", "b", rig.deckA, 40_000.0, streamDuration,
+            enabled = true, rateA = 1.0, linkedA = false)))
+        val planned = need(rig.ctl.next)
+        rig.vocalQueries.clear()
+        assertTrue(rig.ctl.another(planned))
+        assertEquals("a" to streamDuration, rig.vocalQueries.first())
+    }
+
+    @Test
+    fun planActionsRejectChangedSettingsAndPreroll() {
+        val rig = Rig(RigSetup(type = BlendType.AUTO))
+        rig.deckA.currentTime = 40.0
+        assertTrue(rig.consider())
+        val first = need(rig.ctl.next)
+        rig.editSettings = { it.copy(type = BlendType.SMOOTH) }
+        assertFalse(rig.ctl.another(first))
+        assertNull(rig.ctl.previewAtMs(first))
+        val preroll = Rig(RigSetup(type = BlendType.AUTO))
+        preroll.toPreroll()
+        val plan = need(preroll.ctl.next)
+        assertFalse(preroll.ctl.another(plan))
+        assertNull(preroll.ctl.previewAtMs(plan))
+        assertEquals(1, preroll.loads)
+    }
+
     private fun upgrade(rig: Rig, ref: String) {
         val old = BlendFixtures.track(ref)
         rig.replaceAnalysis(old.copy(version = 2, bars = old.bars.copy(kicks = old.bars.low.map { 0x1111 })))

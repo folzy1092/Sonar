@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,27 +75,36 @@ internal fun EqualizerAudition(prefs: SoundPrefs, sound: SoundState, shown: EqLa
         session = null
     }
     Column(Modifier.padding(horizontal = Sp.gutter), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+        if (shown.compare == null && enabled) {
+            if (active == null) {
+                if (!canListen || noSignal) Text(t("Для сравнения нужен звук"), style = TypeScale.small.style(), color = Theme.textSecondary)
+                Chip(t("Сравнение при равной громкости"), false, canListen, {
+                    session = PlaybackCommands.handoffService()?.startEqComparison(status.first, sound.eqGains)
+                    noSignal = session == null
+                })
+            } else {
+                Text(if (ready) t("Сравнение при равной громкости") else t("Измеряем громкость…"),
+                    style = TypeScale.small.style(), color = Theme.textSecondary)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                    if (ready) {
+                        Chip(t("Без эквалайзера"), original, true, { original = true; active.dry = true })
+                        Chip(t("С эквалайзером"), !original, true, { original = false; active.dry = false })
+                    }
+                    Chip(t("Завершить"), false, true, { active.ended = true; session = null })
+                }
+            }
+        }
         if (sound.normalized) {
             Text(t("Включена нормализация громкости"), style = TypeScale.small.style(), color = Theme.textSecondary)
-        } else Chip(t("Компенсация усиления"), sound.eqHeadroom, sound.eqEnabled && active == null,
-            { prefs.setEqHeadroom(!sound.eqHeadroom) })
-        if (shown.compare != null || !enabled) return@Column
-        if (active == null) {
-            if (!canListen || noSignal) Text(t("Для сравнения нужен звук"), style = TypeScale.small.style(), color = Theme.textSecondary)
-            Chip(t("Сравнение при равной громкости"), false, canListen, {
-                session = PlaybackCommands.handoffService()?.startEqComparison(status.first, sound.eqGains)
-                noSignal = session == null
-            })
-        } else {
-            Text(if (ready) t("Сравнение при равной громкости") else t("Измеряем громкость…"),
-                style = TypeScale.small.style(), color = Theme.textSecondary)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                if (ready) {
-                    Chip(t("Без эквалайзера"), original, true, { original = true; active.dry = true })
-                    Chip(t("С эквалайзером"), !original, true, { original = false; active.dry = false })
-                }
-                Chip(t("Завершить"), false, true, { active.ended = true; session = null })
-            }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Компенсация усиления"), style = TypeScale.small.style(), color = Theme.text, modifier = Modifier.weight(1f))
+            Switch(
+                checked = sound.eqHeadroom,
+                onCheckedChange = { prefs.setEqHeadroom(it) },
+                enabled = sound.eqEnabled && active == null,
+                colors = SwitchDefaults.colors(checkedThumbColor = Theme.accentInk, checkedTrackColor = Theme.accent),
+                modifier = Modifier.semantics { contentDescription = t("Компенсация усиления") },
+            )
         }
     }
 }

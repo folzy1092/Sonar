@@ -1074,6 +1074,22 @@ class PlaybackService : MediaLibraryService() {
         exo.seekTo(loop.startMs)
     }
 
+    internal fun blendMoment(shown: PlaybackState, plan: com.folzy.sonar.core.blend.BlendNext, preview: Boolean) {
+        if (handoffBlocked || loading || finishing != null || inRoom || recap.isActive || shared != null ||
+            !isWantingToPlay() || !shown.isPlaying || !exo.isPlaying || lyricsLoop != null || PlaybackCommands.forwarder?.isActive == true ||
+            shown.accountGeneration != playbackOwner || playbackOwner != PlaybackCommands.accountGeneration ||
+            !timelineEpoch.accepts(shown.timelineEpoch) || !queueLayoutEpoch.accepts(shown.queueLayoutEpoch) ||
+            shown.pos != pos || shown.context != context || shown.current?.ref != currentTrack?.ref ||
+            !refreshPlaylist(allowFinish = false)) return
+        // Refresh can invalidate a queue; validate the same visible occurrence again.
+        if (!exo.isPlaying || !queueLayoutEpoch.accepts(shown.queueLayoutEpoch) || !timelineEpoch.accepts(shown.timelineEpoch) ||
+            shown.pos != pos || shown.current?.ref != currentTrack?.ref || shown.context != context) return
+        val duration = currentTrack?.let(::playbackDurationMs) ?: return
+        if (duration != shown.durationMs || duration <= 0L) return
+        if (!preview) decks.another(plan)
+        else decks.preview(plan, duration) { seek(it) }
+    }
+
     internal fun seekTimeline(
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) {

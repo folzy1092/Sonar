@@ -225,10 +225,13 @@ function setup(over: Setup = {}) {
   let enabled = true
   let remotelyOff = false
   let nextRef = 'b'
+  let manualScope = 'owner:load:entry-a:entry-b'
+  let manualGeneration = 0
   let current: Deck = deckA
 
-  const consider = () =>
-    ctl.consider({
+  const consider = () => {
+    const scope = manualScope
+    return ctl.consider({
       a: { ref: 'a' },
       b: { ref: nextRef },
       deckA,
@@ -238,7 +241,11 @@ function setup(over: Setup = {}) {
       rateA: over.rateA ?? 1,
       linkedA: false,
       tempoTarget: over.tempoTarget,
+      manualScope: scope,
+      manualGeneration,
+      manualCurrent: () => scope === manualScope ? manualGeneration : null,
     })
+  }
 
   /** Как плеер: шаг времени, `timeupdate` → `consider`, пока A текущий; потом таймеры контроллера. */
   async function advance(sec: number) {
@@ -295,12 +302,117 @@ function setup(over: Setup = {}) {
     setRemotelyOff: (v: boolean) => (remotelyOff = v),
     upgrade: (ref: string) => { const a = analyses.get(ref)!; analyses.set(ref, { ...a, version: a.version + 1 }) },
     setNext: (ref: string) => (nextRef = ref),
+    setManualScope: (scope: string) => { manualScope = scope },
+    setManualGeneration: (generation: number) => { manualGeneration = generation },
     setVocal: (v: BlendVocalSnapshot | undefined) => { vocal = v },
   }
 }
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
+
+describe('Будущий план (кнопки сведения)', () => {
+  const scope = 'owner:load:entry-a:entry-b'
+
+  async function planned() {
+    const s = setup({ settings: { type: 'auto' } })
+    s.deckA.el.currentTime = 30
+    await s.advance(STEP)
+    expect(s.ctl.phase).toBe('planned')
+    expect(s.ctl.next?.manualScope).toBe(scope)
+    return s
+  }
+
+  it('выбирает иной настоящий момент без перемотки, загрузки, смены скорости и записи в старый snapshot', async () => {
+    const s = await planned(), old = s.ctl.next!
+    const at = s.deckA.el.currentTime
+    expect(old.total).toBeGreaterThan(1)
+    expect(old.rank).toBeGreaterThan(0)
+    expect(old.durationMs).toBeGreaterThan(0)
+    expect(s.ctl.canAnother(old, scope)).toBe(true)
+    expect(s.ctl.another(old, scope)).toBe(true)
+    expect(s.ctl.next?.plan).not.toEqual(old.plan)
+    expect(s.ctl.next?.rank).not.toBe(old.rank)
+    expect(s.deckA.el.currentTime).toBe(at)
+    expect(s.deckA.el.rateWrites).toHaveLength(0)
+    expect(s.log.loads).toBe(0)
+    expect(s.log.released).toHaveLength(0)
+    expect(s.log.held).toHaveLength(0)
+    expect(s.ctl.another(old, scope)).toBe(false)
+    expect(s.ctl.previewAtMs(old, scope)).toBeNull()
+  })
+
+  it('после кнопки перемотки сохраняет выбранную точку только для того же владельца, дека и пары', async () => {
+    const s = await planned()
+    expect(s.ctl.another(s.ctl.next!, scope)).toBe(true)
+    const expected = s.ctl.next!
+    const ms = s.ctl.previewAtMs(expected, scope)
+    expect(ms).toBe(expected.bStartAMs - 8000)
+    expect(s.ctl.cancelForPreview(expected, scope, 1)).toBe(true)
+    expect(s.ctl.next).toBeNull()
+    s.setManualGeneration(1)
+    s.deckA.el.currentTime = ms! / 1000
+    s.consider()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.ctl.next?.plan).toEqual(expected.plan)
+    expect(s.log.loads).toBe(0)
+  })
+
+  it('одинаковые ref в другой позиции, новая загрузка/владелец и устаревшие ревизии не разрешают команду', async () => {
+    const s = await planned(), expected = s.ctl.next!
+    s.setManualScope('another-owner:load:entry-a:another-entry-b')
+    expect(s.ctl.another(expected, scope)).toBe(false)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+    s.setManualScope(scope)
+    s.upgrade('b')
+    expect(s.ctl.another(expected, scope)).toBe(false)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+    expect(s.log.loads).toBe(0)
+  })
+
+  it('не редактирует план на границе преролла, во время паузы, seek или при запрете функции', async () => {
+    const s = await planned(), expected = s.ctl.next!
+    const untilPreroll = s.ctl.previewAtMs(expected, scope)!
+    s.deckA.el.pause()
+    expect(s.ctl.another(expected, scope)).toBe(false)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+    await s.deckA.el.play()
+    s.deckA.el.seeking = true
+    expect(s.ctl.another(expected, scope)).toBe(false)
+    s.deckA.el.seeking = false
+    s.setRemotelyOff(true)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+    s.setRemotelyOff(false)
+    s.deckA.el.currentTime = untilPreroll / 1000
+    expect(s.ctl.another(expected, scope)).toBe(false)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+    expect(s.log.loads).toBe(0)
+  })
+
+  it('не закрепляет ручной момент, если анализ обновился во время подготовки после seek', async () => {
+    const s = await planned(), auto = s.ctl.next!.plan
+    expect(s.ctl.another(s.ctl.next!, scope)).toBe(true)
+    const expected = s.ctl.next!
+    expect(s.ctl.cancelForPreview(expected, scope, 1)).toBe(true)
+    s.setManualGeneration(1)
+    s.consider()
+    s.upgrade('b')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.ctl.next?.plan).toEqual(auto)
+  })
+
+  it('не переносит старую выбранную точку в следующее пользовательское действие', async () => {
+    const s = await planned(), auto = s.ctl.next!.plan
+    expect(s.ctl.another(s.ctl.next!, scope)).toBe(true)
+    const expected = s.ctl.next!
+    expect(s.ctl.cancelForPreview(expected, scope, 1)).toBe(true)
+    s.setManualGeneration(2)
+    s.consider()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.ctl.next?.plan).toEqual(auto)
+    expect(s.ctl.previewAtMs(expected, scope)).toBeNull()
+  })
+})
 
 describe('BlendController', () => {
   it('без анализа, на коротком треке, без B и с выключенным сведением — не берётся', () => {

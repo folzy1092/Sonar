@@ -16,7 +16,7 @@ import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import { fallbackOverlapMs } from './blend/tail'
 import type { BlendAnalysis } from './blend/analysis'
-import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
+import { BlendController, type BlendVocalSnapshot, type NextPlan } from './blend/controller.svelte'
 import { addLowCorrection } from './blend/low-mix'
 import type { RoomDeckPair } from './blend/room-decks'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
@@ -607,6 +607,34 @@ class Player {
   /** Идёт смена трека с наложением: кроссфейд старого дека или звучащий переход сведения (клипы не входят посреди). */
   get transitioning(): boolean {
     return this.fading !== null || this.blend.phase === 'prerolling' || this.blend.started()
+  }
+
+  /** Область будущего плана для кнопок сведения; повтор одинакового ref — другое вхождение. */
+  get blendPlanScope(): string | null {
+    if (!this.blendOn || !this.audio || !this.ctx || !this.current || !this.playing || this.loading || this.transitioning ||
+        this.error || this.installedBuildBlocked || this.repeatMode === 'one' || this.lyricLoop || this.inCall ||
+        this.finishingEntry !== null || this.offlineFade !== null || this.context === RECAP_CONTEXT ||
+        this.mediaPlayingHook?.() != null || this.provisionalRef || sleep.waitsFor(this.current.ref) ||
+        this.fixedTempoActive || isRoomContext(this.context) || !this.permits(this.current) || !offline.allows(this.current)) return null
+    const duration = this.deckDuration(this.audio)
+    if (streamExtent(this.current.duration_ms, duration, this.explicitPreview) !== 'full') return null
+    const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
+    const b = p === null ? null : this.tracks[this.order[p]]
+    const aId = this.entryIds[this.order[this.pos]], bId = p === null ? undefined : this.entryIds[this.order[p]]
+    if (!b || !Number.isInteger(aId) || !Number.isInteger(bId) || aId === bId ||
+        !this.permits(b) || !offline.allows(b) || b.available === false) return null
+    return JSON.stringify([account.sessionGeneration, this.loadToken, this.context, aId, bId,
+      this.current.ref, b.ref, tempo.rate, tempo.linked, settings.get('audio.blend_type')])
+  }
+
+  anotherBlendMoment(expected: NextPlan<Track>, scope: string): boolean {
+    return this.blendPlanScope === scope && this.blend.another(expected, scope)
+  }
+
+  seekBlendPreview(expected: NextPlan<Track>, scope: string): void {
+    if (this.blendPlanScope !== scope) return
+    const ms = this.blend.previewAtMs(expected, scope)
+    if (ms !== null) this.seek(ms, true, { expected, scope })
   }
 
   /** Идёт переход сведения: скоростью и тоном дек управляет контроллер, не меню скорости. */
@@ -1891,15 +1919,17 @@ class Player {
     return true
   }
 
-  seek(ms: number, user = true) {
+  seek(ms: number, user = true, preview?: { expected: NextPlan<Track>; scope: string }) {
     if (!this.permits(this.current)) return
+    if (preview && this.blendPlanScope !== preview.scope) return
     if ((user && this.routeRoomCommand('seek', ms)) || !this.audio) return
+    if (preview && !this.blend.cancelForPreview(preview.expected, preview.scope, this.intentGeneration + 1)) return
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
     if (this.lyricLoop && (t < this.lyricLoop.startMs || t >= this.lyricLoop.endMs)) this.stopLyricLoop()
     if (this.pendingLoad) this.pendingLoad.startMs = t
-    this.blend.cancel()
+    if (!preview) this.blend.cancel()
     this.endFade()
     this.endGlide(true)
     this.place(t)
@@ -2372,8 +2402,11 @@ class Player {
     const cur = this.current
     if (cur && chain) {
       const deckA = { el: a, chain }
+      const scope = this.blendPlanScope
       const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn,
-        rateA: tempo.rate, linkedA: tempo.linked }
+        rateA: tempo.rate, linkedA: tempo.linked, manualScope: scope ?? undefined,
+        manualGeneration: this.intentGeneration,
+        manualCurrent: () => scope && this.audio === a && this.blendPlanScope === scope ? this.intentGeneration : null }
       if (this.blend.consider(c)) return
       // A still owns playback. A failed late start must use its single normal ended → next path, not load B again here.
       if (next && this.blend.needsStraightHandoff(cur.ref, next.ref)) return

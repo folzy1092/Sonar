@@ -132,6 +132,14 @@ extension BlendHost {
     func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? { nil }
 }
 
+/// Queue identity for manual controls (track references need not be unique).
+struct BlendManualScope: Equatable {
+    let queue, currentIndex, nextIndex, loadGeneration: Int
+    let queueRevision: UInt64
+    var rate: Double = 1
+    var linked = false
+}
+
 /// Что плеер знает на каждом тике текущего трека.
 struct BlendConsider {
     var a: String
@@ -143,6 +151,7 @@ struct BlendConsider {
     var rateA: Double
     var linkedA: Bool
     var tempoTarget: BlendFixedTempoTarget? = nil
+    var manualScope: BlendManualScope? = nil
 }
 
 struct BlendCurrent: Hashable, Sendable {
@@ -241,6 +250,8 @@ final class BlendController {
         let deckA: any BlendDeckControl
         let anA: BlendAnalysis
         let anB: BlendAnalysis
+        /// Exact duration used by the vocal revision key at plan time.
+        let durationA: Double
         /// Пара, скорость A и настройки — поменялось что-то из этого, план считается заново.
         let key: String
         let settings: BlendSettings
@@ -253,6 +264,14 @@ final class BlendController {
         let bStartBar: Double
 
         var pairKey: String { "\(a)>\(b)" }
+
+        /// The selected moment is another plan from the same existing planner pool.
+        func with(plan: TransitionPlan) -> Pair {
+            Pair(a: a, b: b, deckA: deckA, anA: anA, anB: anB, durationA: durationA, key: key, settings: settings,
+                 rateA: rateA, soundB: soundB, fixedTempo: fixedTempo, plan: plan,
+                 curves: BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist),
+                 gainMul: pow(10, plan.gainDb / 20), bStartBar: BlendTimeline.startBar(plan, anB))
+        }
 
     }
 
@@ -349,6 +368,10 @@ final class BlendController {
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
     @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double, preservePause: Bool)?
     @ObservationIgnored private var options: [TransitionPlan] = []
+    // A user-selected moment may survive a seek of this exact deck and planning key only.
+    @ObservationIgnored private weak var preferredDeck: (any BlendDeckControl)?
+    @ObservationIgnored private var preferredMoment: (key: String, settings: BlendSettings, plan: TransitionPlan, scope: BlendManualScope?)?
+    @ObservationIgnored private var manualScope: BlendManualScope?
     @ObservationIgnored private var token = 0
     @ObservationIgnored private var timer: BlendTimer?
     @ObservationIgnored private var jobs: [Int: (timer: BlendTimer, run: @MainActor () -> Void)] = [:]
@@ -383,6 +406,11 @@ final class BlendController {
     /// Каждый тик текущего трека. true — переход запланирован или идёт.
     @discardableResult
     func consider(_ c: BlendConsider) -> Bool {
+        manualScope = c.manualScope
+        if let preferredMoment, preferredDeck !== c.deckA || preferredMoment.scope != c.manualScope || !c.enabled {
+            preferredDeck = nil
+            self.preferredMoment = nil
+        }
         if started() {
             // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
             if live?.promoted != true && c.b != pair?.b {
@@ -544,6 +572,65 @@ final class BlendController {
         return false
     }
 
+    /// Local sheet actions never replace a preparing or audible peer. A stale
+    /// button from another queue item or settings snapshot is a no-op.
+    private func manualVersionsMatch(_ pair: Pair) -> Bool {
+        let versions = "\(host.analysisVersion(pair.a) ?? 0)|\(host.analysisVersion(pair.b) ?? 0)"
+        let vocalsA = pair.settings.timing == .cutLimit ? nil : host.vocals(pair.a, durationMs: pair.durationA)
+        let vocalsB = pair.settings.timing == .auto
+            ? (pair.a == pair.b ? vocalsA : host.vocals(pair.b, durationMs: pair.anB.durationMs)) : nil
+        return pair.key.hasSuffix("|\(versions)|\(vocalsA?.revision ?? 0)|\(vocalsB?.revision ?? 0)")
+    }
+
+    private func editablePair(_ expected: BlendNext, generation: Int, deckA: any BlendDeckControl, scope: BlendManualScope?) -> Pair? {
+        guard generation == token, scope == manualScope, phase == .planned, live == nil, next == expected,
+              let pair, pair.deckA === deckA, !deckA.isPaused, !pair.fixedTempo,
+              abs(deckA.rate - pair.rateA) < 0.001, host.sound(pair.b) == pair.soundB,
+              pair.settings == host.settings(), !host.blendDisabledRemotely(), manualVersionsMatch(pair),
+              deckA.currentTime.isFinite, deckA.currentTime * 1000 < Self.prerollAtMs(pair) else { return nil }
+        return pair
+    }
+
+    private func alternative(to pair: Pair) -> TransitionPlan? {
+        guard let from = options.firstIndex(of: pair.plan), options.count > 1 else { return nil }
+        return (1..<options.count).lazy.map { self.options[(from + $0) % self.options.count] }.first {
+            pair.deckA.currentTime * 1000 < Self.prerollAtMs($0, anA: pair.anA, anB: pair.anB, rateA: pair.rateA) &&
+            Self.ahead($0, pair.anA, pair.anB, posMs: pair.deckA.currentTime * 1000, rateA: pair.rateA)
+        }
+    }
+
+    func canChooseMoment(_ expected: BlendNext, generation: Int, deckA: any BlendDeckControl, scope: BlendManualScope? = nil) -> Bool {
+        guard let pair = editablePair(expected, generation: generation, deckA: deckA, scope: scope) else { return false }
+        return alternative(to: pair) != nil
+    }
+
+    @discardableResult
+    func chooseMoment(_ expected: BlendNext, generation: Int, deckA: any BlendDeckControl, scope: BlendManualScope? = nil) -> Bool {
+        guard let pair = editablePair(expected, generation: generation, deckA: deckA, scope: scope),
+              let plan = alternative(to: pair) else { return false }
+        preferredDeck = deckA
+        preferredMoment = (pair.key, pair.settings, plan, scope)
+        setPair(pair.with(plan: plan))
+        return true
+    }
+
+    /// The normal seek path resets the controller. Retain the selected plan
+    /// for the exact deck/key so that preview doesn't silently pick another.
+    func previewAtMs(_ expected: BlendNext, generation: Int, deckA: any BlendDeckControl, scope: BlendManualScope? = nil) -> Double? {
+        guard let pair = editablePair(expected, generation: generation, deckA: deckA, scope: scope),
+              Self.ahead(pair.plan, pair.anA, pair.anB, posMs: deckA.currentTime * 1000, rateA: pair.rateA) else { return nil }
+        // Leave media time before the preroll boundary even after a seek
+        // rounding/tick. This is still roughly eight seconds before B.
+        return max(0, Self.prerollAtMs(pair) - 350 * pair.rateA)
+    }
+
+    func rememberPreview(_ expected: BlendNext, generation: Int, deckA: any BlendDeckControl, scope: BlendManualScope? = nil) -> Double? {
+        guard let ms = previewAtMs(expected, generation: generation, deckA: deckA, scope: scope), let pair else { return nil }
+        preferredDeck = deckA
+        preferredMoment = (pair.key, pair.settings, pair.plan, scope)
+        return ms
+    }
+
     /// Переход идёт (B играет или уже текущий).
     var isActive: Bool { started() }
 
@@ -620,7 +707,12 @@ final class BlendController {
             if let pause { options.removeAll { $0.outMs < pause } }
             fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
         }
-        guard let plan = fits.first else {
+        let wanted = preferredMoment.flatMap { preferred in
+            preferredDeck === c.deckA && preferred.key == key && preferred.settings == settings && preferred.scope == c.manualScope
+                ? fits.first { $0 == preferred.plan } : nil
+        }
+        if wanted == nil { preferredDeck = nil; preferredMoment = nil }
+        guard let plan = wanted ?? fits.first else {
             setPair(nil)
             // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
             noPlan = (pairKey, key, settings, anB.durationMs, pause.map { anA.durationMs - $0 <= 12_000 * c.rateA } ?? false)
@@ -628,7 +720,7 @@ final class BlendController {
             return true
         }
         let chosen = Pair(
-            a: c.a, b: b, deckA: c.deckA, anA: anA, anB: anB, key: key, settings: settings, rateA: c.rateA,
+            a: c.a, b: b, deckA: c.deckA, anA: anA, anB: anB, durationA: c.durMs, key: key, settings: settings, rateA: c.rateA,
             soundB: soundB, fixedTempo: fixedRate != nil, plan: plan,
             curves: BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist),
             gainMul: pow(10, plan.gainDb / 20),
@@ -656,6 +748,10 @@ final class BlendController {
 
     private static func prerollAtMs(_ pair: Pair) -> Double {
         pair.plan.outMs + pair.bStartBar * BlendPlanner.barMs(pair.anA) - prerollSec * 1000 * pair.rateA
+    }
+
+    private static func prerollAtMs(_ plan: TransitionPlan, anA: BlendAnalysis, anB: BlendAnalysis, rateA: Double) -> Double {
+        plan.outMs + BlendTimeline.startBar(plan, anB) * BlendPlanner.barMs(anA) - prerollSec * 1000 * rateA
     }
 
     private func prerollDue(_ posMs: Double) -> Bool {

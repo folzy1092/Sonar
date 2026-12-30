@@ -175,6 +175,8 @@ data class BlendUiState(
     val failed: Boolean = false,
 
     val plain: PlainTransition? = null,
+    val canChooseMoment: Boolean = false,
+    val canPreview: Boolean = false,
 ) {
     fun plainReason(a: String?, b: String?): PlainReason? =
         plain?.takeIf { it.from == a && it.to == b }?.reason
@@ -587,17 +589,30 @@ internal class ServiceDecks(
      * Перемотка текущего на [positionMs]: уходящий замолкает, сведение отменено, нарастание снято, время файла для DSP
      * переякорено (иначе кривые перехода считались бы от старой позиции).
      */
+    private data class RequestedPreview(val plan: BlendNext, val positionMs: Long)
+    private var requestedPreview: RequestedPreview? = null
+
+    private fun clearPreview() {
+        requestedPreview = null
+        blend.clearPreviewPreference()
+    }
+
     fun onSeek(positionMs: Long) {
         if (fadeProbe != null) dropPrepared()
         main.anchorTo(positionMs)
         stopOutgoing()
-        blend.cancel()
+        val preview = requestedPreview
+        clearPreview()
+        if (preview != null && positionMs == preview.positionMs && acceptsPreview(preview.plan)) {
+            blend.cancelForPreview(preview.plan, positionMs)
+        } else blend.cancel()
         cancelFadeIn()
         publish()
     }
 
     /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
     fun onLoadCurrent() {
+        clearPreview()
         roomPair?.close()
         retainAnalysis()
         failedFade = null
@@ -611,6 +626,7 @@ internal class ServiceDecks(
 
     /** Таймер «до конца трека» включили: следующий не начинается, уходящий замолкает. */
     fun onSleepEndOfTrack() {
+        clearPreview()
         roomPair?.close()
         host.keepAnalysis(null, null)
         dropPrepared()
@@ -619,6 +635,7 @@ internal class ServiceDecks(
 
     /** Очередь или повтор поменялись: подгруженное во второй дек не то, что играет следом, — выкинуть. */
     fun onQueueChanged() {
+        clearPreview()
         retainAnalysis()
         val expected = prepared?.ref ?: preparingRef
         if (expected != null && (host.upcoming?.ref != expected || host.repeatOne)) dropPrepared()
@@ -652,11 +669,30 @@ internal class ServiceDecks(
         !host.repeatOne && it.from == host.currentTrack?.ref && it.to == host.upcoming?.ref
     } == true
 
-    /** «Другой момент». */
+    private fun acceptsPreview(expected: BlendNext): Boolean =
+        host.blendOn && !host.blendDisabledRemotely && !host.endOfTrack && !host.isLoading &&
+            planMatchesQueue() && blend.next == expected && blend.pair?.let { it.deckA === main && it.durationA == main.durationMs.toDouble() } == true
 
-    /** С какой мс слушать предпросмотр перехода. */
+    /** UI commands cannot alter the preroll or a live transition. */
+    fun another(expected: BlendNext): Boolean {
+        if (!acceptsPreview(expected) || !blend.another(expected)) return false
+        clearPreview()
+        publish()
+        return true
+    }
+
+    fun preview(expected: BlendNext, duration: Long, seek: (Long) -> Unit): Boolean {
+        if (!acceptsPreview(expected)) return false
+        val ms = blend.previewAtMs(expected)?.takeIf { it in 0 until duration } ?: return false
+        requestedPreview = RequestedPreview(expected, ms)
+        // The reservation belongs to this synchronous app-looper seek, not to an arbitrary later event.
+        // If a discontinuity is delivered after this call returns, it takes the existing ordinary-seek path.
+        try { seek(ms) } finally { requestedPreview = null }
+        return true
+    }
 
     fun release() {
+        clearPreview()
         roomPair?.close()
         host.keepAnalysis(null, null)
         if (fadeProbe != null) dropPrepared() else clearFadeProbe()
@@ -674,7 +710,8 @@ internal class ServiceDecks(
             phase = blend.phase,
             active = blend.isActive,
             next = next,
-
+            canChooseMoment = next?.let { acceptsPreview(it) && blend.canChooseMoment(it) } == true,
+            canPreview = next?.let { acceptsPreview(it) && blend.canPreviewMoment(it) } == true,
             current = blend.current,
             done = blend.done,
             phaseErrMs = blend.phaseErrMs,

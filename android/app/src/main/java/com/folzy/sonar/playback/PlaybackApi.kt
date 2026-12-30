@@ -426,6 +426,17 @@ object PlaybackCommands {
     fun setSleep(option: SleepOption?) = post { it.setSleep(option) }
 
     /** 👍 (1) / 👎 (-1) прошлому переходу — один раз на переход (`BlendRatings.rate`). */
+    /** This plan is transient: never enqueue for a future service/account. */
+    internal fun blendMoment(shown: PlaybackState, plan: com.folzy.sonar.core.blend.BlendNext, preview: Boolean) {
+        val owner = accountGeneration
+        val target = service
+        if (target == null || forwarder?.isActive == true || !SonarApp.buildPlaybackAllowed()) return
+        poster {
+            if (owner == accountGeneration && service === target && forwarder?.isActive != true &&
+                SonarApp.buildPlaybackAllowed()) target.blendMoment(shown, plan, preview)
+        }
+    }
+
     fun blendRate(score: Int) = postBlend { SonarApp.blendRatings.rate(score) }
 
     /** «Свести в сет» принимает только показанную очередь [shown] с тем же владельцем. */

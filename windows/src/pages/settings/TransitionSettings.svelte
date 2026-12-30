@@ -1,5 +1,6 @@
 <script lang="ts">
   // Один выбор режимов и характера для экрана Аудио и быстрой панели плеера.
+  import type { Snippet } from 'svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import Slider from '../../components/settings/Slider.svelte'
   import { slide } from '../../lib/motion'
@@ -13,7 +14,7 @@
   import { deepLocked } from '../../lib/subscription'
   import { toast } from '../../lib/toast.svelte'
 
-  let { compact = false }: { compact?: boolean } = $props()
+  let { compact = false, details }: { compact?: boolean; details?: Snippet } = $props()
 
   const mode = $derived(transitionMode(settings.get('audio.blend'), settings.get('audio.crossfade')))
 
@@ -62,7 +63,9 @@
       onchange={(v) => settings.set('audio.crossfade', v)}
     />
   </div>
-{:else if mode === 'blend' && (!compact || (!blendOff && !blendLocked))}
+{/if}
+{#if details}{@render details()}{/if}
+{#if mode === 'blend' && (!compact || (!blendOff && !blendLocked))}
   <div transition:slide={{ duration: 220 }}>
     <BlendSettings showDebug={!compact} />
   </div>

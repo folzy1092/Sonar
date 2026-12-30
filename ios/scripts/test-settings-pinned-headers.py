@@ -57,8 +57,15 @@ class PinnedSettingsHeaders(unittest.TestCase):
 
     def test_player_settings(self):
         self.assert_pinned("Features/Settings/Player/PlayerSettingsKit.swift", "PlayerSettingsPage",
-                           "HStack(spacing: 12)", "BottomChrome.rootListInset",
-                           accessible=True, backdrop=".background(Theme.background.ignoresSafeArea())")
+                           "ZStack {", "BottomChrome.rootListInset",
+                           accessible=False, backdrop=".background(Theme.background.ignoresSafeArea())")
+        source = read("Features/Settings/Player/PlayerSettingsKit.swift")
+        header = body(source, "PlayerSettingsPage").split("            ScrollView {", 1)[0]
+        self.assertIn("if centeredTitle", header)
+        self.assertIn("label: t(\"навигация::Назад\")", header)
+        self.assertIn("{ dismiss() }", header)
+        self.assertIn(".accessibilityAddTraits(.isHeader)", source)
+        self.assertIn("PlayerSettingsPage(title: t(\"Аудио\"), centeredTitle: true)", read("Features/Settings/Player/AudioSettingsView.swift"))
 
     def test_look_settings(self):
         self.assert_pinned("Features/Settings/Look/LookComponents.swift", "LookScreen",

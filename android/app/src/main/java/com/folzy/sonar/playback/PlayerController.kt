@@ -240,6 +240,12 @@ class PlayerController internal constructor(
     /** Вопрос «Как прошлый переход?»: о каком переходе и что ответили (`BlendRatings.ask` / `answer` на iPhone). */
     val blendRating: StateFlow<BlendRatingView> get() = SonarApp.blendRatings.view
 
+    internal fun anotherBlend(shown: PlaybackState, plan: com.folzy.sonar.core.blend.BlendNext) =
+        PlaybackService.commands.blendMoment(shown, plan, preview = false)
+
+    internal fun previewBlend(shown: PlaybackState, plan: com.folzy.sonar.core.blend.BlendNext) =
+        PlaybackService.commands.blendMoment(shown, plan, preview = true)
+
     fun rateBlend(score: Int) = PlaybackService.commands.blendRate(score)
 
     /** «Свести в сет» из очереди плеера / «Закончить сет». */

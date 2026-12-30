@@ -125,6 +125,11 @@ export interface Consider<T, D> {
   rateA: number
   linkedA: boolean
   tempoTarget?: FixedTempoTarget
+  /** Конкретные вхождения очереди, владелец, загрузка и настройки для действий пользователя. */
+  manualScope?: string
+  manualGeneration?: number
+  /** Живой владелец, вхождения и дек. Возвращает поколение только пока scope актуален. */
+  manualCurrent?: () => number | null
 }
 
 export const TICK_MS = 50
@@ -168,6 +173,9 @@ interface Pair<T, D> {
   anB: BlendAnalysis
   key: string
   rateA: number
+  linkedA: boolean
+  manualScope?: string
+  manualCurrent?: () => number | null
   soundB: OwnSound
   fixedTempo: boolean
   feedback?: PairFeedback
@@ -186,6 +194,13 @@ export interface NextPlan<T> {
   from: T
   to: T
   plan: TransitionPlan
+  manualScope?: string
+  /** Прогноз по текущему плану, без задержек загрузки и коррекции фазы. */
+  bStartAMs: number
+  durationMs: number
+  overlapMs: number
+  rank: number
+  total: number
 }
 
 
@@ -265,6 +280,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private noPlan = $state.raw<{ pair: string; key: string; preservePause: boolean } | null>(null)
   /** Топ планировщика для диагностики текущей пары. */
   private options: TransitionPlan[] = []
+  /** Единственный явный seek «К переходу» может сохранить выбранный будущий план. */
+  private previewPreference: { scope: string; key: string; generation: number; plan: TransitionPlan } | null = null
   private token = 0
   private cancelTick: (() => void) | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
@@ -284,6 +301,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
     // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
     if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
+    if (this.previewPreference && (c.manualScope !== this.previewPreference.scope ||
+        c.manualGeneration !== this.previewPreference.generation)) this.previewPreference = null
     if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) {
       this.noPlan = null
       return this.drop()
@@ -299,8 +318,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     // После начала загрузки B меняем стык только по команде слушателя.
     if (this.phase === 'prerolling' && this.pair?.key.startsWith(intent)) return true
     const vocalsB = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.b.ref) : undefined
-    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings, this.host.feedbackRevision?.(),
-      this.host.analysis(c.a.ref)?.version, this.host.analysis(c.b.ref)?.version])
+    const key = this.revisionKey(intent, c.a.ref, c.b.ref, ratings, vocals, vocalsB)
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
     if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
@@ -308,6 +326,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!this.pair) return this.prepare(c, key, pairKey, settings, vocals?.timing, vocalsB?.timing)
     if (this.phase === 'planned' && this.prerollDue(c.posMs)) this.preroll()
     return true
+  }
+
+  private revisionKey(intent: string, a: string, b: string, ratings: BlendSettings['ratings'],
+      vocals: BlendVocalSnapshot | undefined, vocalsB: BlendVocalSnapshot | undefined): string {
+    return intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings, this.host.feedbackRevision?.(),
+      this.host.analysis(a)?.version, this.host.analysis(b)?.version])
   }
 
   /** Пауза: деки и часы перехода стоят. */
@@ -480,14 +504,20 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       fits = plans.filter(playable)
     }
     this.options = plans
+    const pref = this.previewPreference
+    this.previewPreference = null
+    const want = pref && pref.scope === c.manualScope && pref.key === key && pref.generation === c.manualGeneration &&
+      c.manualCurrent?.() === pref.generation && !c.tempoTarget && this.manualKey(c.a.ref, c.b.ref, c.rateA, c.linkedA) === key
+      ? fits.find(plan => sameMoment(plan, pref.plan)) : undefined
     const baseline = fits[0]
     if (!baseline) return null
-    const learn = !c.tempoTarget && settings.type === 'auto'
+    const learn = !want && !c.tempoTarget && settings.type === 'auto'
     const plan = learn && binding?.note ? preferForPair(fits, binding.note, anA, anB, candidate =>
       plannedWallMs(candidate, candidate.inAtBar, curvesFor(candidate, this.host.nyquist).promoteBar, false))
-      : baseline
+      : want ?? baseline
     const feedback = binding && { binding, plan }
-    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget, feedback }, plan)
+    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, linkedA: c.linkedA,
+      manualScope: c.manualScope, manualCurrent: c.manualCurrent, soundB, fixedTempo: !!c.tempoTarget, feedback }, plan)
   }
 
   private build(base: PairBase<T, D>, plan: TransitionPlan): Pair<T, D> {
@@ -502,7 +532,80 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       from: pair.a,
       to: pair.b,
       plan: pair.plan,
+      manualScope: pair.manualScope,
+      bStartAMs: pair.plan.outMs + pair.bStartBar * barMs(pair.anA),
+      durationMs: plannedWallMs(pair.plan, Math.min(0, pair.bStartBar), pair.curves.endBar, pair.fixedTempo),
+      overlapMs: plannedWallMs(pair.plan, Math.max(0, pair.plan.inAtBar), pair.curves.promoteBar, pair.fixedTempo),
+      rank: this.options.indexOf(pair.plan) + 1,
+      total: this.options.length,
     }
+  }
+
+  /** Снимок кнопки не даёт полномочий менять дек, другую пару или начатый преролл. */
+  private futurePair(expected: NextPlan<T>, scope: string): Pair<T, D> | null {
+    const p = this.pair
+    if (!p || this.next !== expected || !scope || p.manualScope !== scope || this.phase !== 'planned' ||
+        this.live || this.preparing || p.manualCurrent?.() == null || p.fixedTempo || this.host.disabledRemotely?.() ||
+        p.deckA.el.paused || p.deckA.el.seeking || p.deckA.el.readyState < HAVE_CURRENT_DATA ||
+        !Number.isFinite(p.deckA.el.playbackRate) || Math.abs(p.deckA.el.playbackRate - p.rateA) > RATE_EPS) return null
+    if (!this.beforePreroll(p.plan, p)) return null
+    return this.manualKey(p.a.ref, p.b.ref, p.rateA, p.linkedA) === p.key ? p : null
+  }
+
+  private manualKey(a: string, b: string, rateA: number, linkedA: boolean): string {
+    const { ratings, ...controls } = this.host.settings()
+    const intent = JSON.stringify([a, b, rateA, linkedA, controls, null]) + '|'
+    const vocals = controls.timing && controls.timing.mode !== 'cutLimit' ? this.host.vocals?.(a) : undefined
+    const vocalsB = controls.timing?.mode === 'auto' ? this.host.vocals?.(b) : undefined
+    return this.revisionKey(intent, a, b, ratings, vocals, vocalsB)
+  }
+
+  private beforePreroll(plan: TransitionPlan, p: Pair<T, D>): boolean {
+    const pos = p.deckA.el.currentTime * 1000
+    const start = plan.outMs + startBar(plan, p.anB) * barMs(p.anA)
+    return Number.isFinite(pos) && pos < start - PREROLL_SEC * 1000 * p.rateA
+  }
+
+  private alternate(p: Pair<T, D>): TransitionPlan | undefined {
+    const from = this.options.indexOf(p.plan)
+    if (from < 0) return
+    for (let k = 1; k < this.options.length; k++) {
+      const plan = this.options[(from + k) % this.options.length]
+      if (!sameMoment(plan, p.plan) && this.beforePreroll(plan, p)) return plan
+    }
+  }
+
+  canAnother(expected: NextPlan<T>, scope: string): boolean {
+    const p = this.futurePair(expected, scope)
+    return !!p && !!this.alternate(p)
+  }
+
+  /** Выбрать другой готовый момент до преролла; звук, деки и позиция не меняются. */
+  another(expected: NextPlan<T>, scope: string): boolean {
+    const p = this.futurePair(expected, scope)
+    if (!p) return false
+    const plan = this.alternate(p)
+    if (!plan) return false
+    const feedback = p.feedback?.binding.current() ? { binding: p.feedback.binding, plan } : undefined
+    this.setPair(this.build({ ...p, feedback }, plan))
+    return true
+  }
+
+  /** Перемотка к 8 секундам до фактического старта B, а не до номинального выхода A. */
+  previewAtMs(expected: NextPlan<T>, scope: string): number | null {
+    const p = this.futurePair(expected, scope)
+    if (!p) return null
+    return Math.max(0, p.plan.outMs + p.bStartBar * barMs(p.anA) - PREROLL_SEC * 1000 * p.rateA)
+  }
+
+  /** Используется только при подтверждённой перемотке этой же пары по кнопке. */
+  cancelForPreview(expected: NextPlan<T>, scope: string, nextGeneration: number): boolean {
+    const p = this.futurePair(expected, scope)
+    if (!p) return false
+    const pref = { scope, key: p.key, generation: nextGeneration, plan: p.plan }
+    this.cancel()
+    this.previewPreference = pref
+    return true
   }
 
   rankedPlans() { return this.next ? this.options.slice(0, 3) : [] }
@@ -1071,6 +1174,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private reset() {
     const held = !!this.live && this.live.settleFrom === null
     this.token++
+    this.previewPreference = null
     if (this.live) this.clearStart(this.live)
     this.stopTimer()
     this.setPair(null)
@@ -1099,6 +1203,13 @@ function statOf(plan: TransitionPlan | null, anA: BlendAnalysis, anB: BlendAnaly
 
 function setRate(el: MediaLike, rate: number) {
   if (Math.abs(el.playbackRate - rate) > RATE_EPS) el.playbackRate = rate
+}
+
+/** Независимо рассчитанные планы должны сохранить именно выбранную музыкальную точку. */
+function sameMoment(a: TransitionPlan, b: TransitionPlan): boolean {
+  return a.kind === b.kind && a.outMs === b.outMs && a.inMs === b.inMs &&
+    a.inAtBar === b.inAtBar && a.bars === b.bars && a.sync === b.sync && a.endAMs === b.endAMs &&
+    a.tempoA === b.tempoA && a.tempoB === b.tempoB && a.beatRatio === b.beatRatio && a.shift === b.shift
 }
 
 /** Старт B ещё хотя бы за `MIN_LEAD_SEC` от позиции A. */

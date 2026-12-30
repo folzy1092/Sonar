@@ -33,7 +33,7 @@ struct AudioSettingsView: View {
     }
 
     var body: some View {
-        PlayerSettingsPage(title: "Аудио") {
+        PlayerSettingsPage(title: t("Аудио"), centeredTitle: true) {
             PlayerCard(footer: "Если тот же трек есть на Яндексе (исполнитель, название и длительность совпадают), "
                 + "играть его оттуда, в качестве выше. Иначе SoundCloud.") {
                 PlayerToggleRow(icon: .soundcloud, title: "SoundCloud в качестве Яндекса", isOn: flag("audio.sc_via_yandex"))
@@ -345,7 +345,7 @@ struct EqualizerSheet: View {
 
     private var contents: some View {
         // Отложить полосы ниже видимой области: шторка не должна ждать их раскладки.
-        LazyVStack(alignment: .leading, spacing: 18) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             profileCard
 
             if engine.eqLayer == .track {
@@ -362,7 +362,7 @@ struct EqualizerSheet: View {
     }
 
     private var profileCard: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             Toggle(isOn: Binding(get: { enabled }, set: { value in
                 withAnimation(Motion.spring) { settings.set(Equalizer.enabledKey, value) }
                 Haptics.select()
@@ -399,6 +399,11 @@ struct EqualizerSheet: View {
     /// слева частота, справа дБ; середина — 0 дБ, влево — тише, вправо — громче.
     private var bands: some View {
         VStack(spacing: 4) {
+            Text(t("Полосы эквалайзера"))
+                .sonarFont(.small, weight: .semibold)
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 4)
             ForEach(0 ..< Equalizer.frequencies.count, id: \.self) { i in
                 row(i)
             }
@@ -536,36 +541,35 @@ struct EqualizerSheet: View {
                 .accessibilityLabel(t("Открыть каталог эквалайзера"))
             }
             if !snapshots.isEmpty {
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(snapshots) { snapshot in
-                            let selected = active == snapshot.id
-                            Button {
-                                guard CommunityEQSettingsView.scope(account) == scope else { return }
-                                apply(Equalizer.Preset(name: snapshot.name, gains: snapshot.gains))
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(snapshot.name).sonarFont(.small, weight: .semibold)
-                                    Text(snapshot.authorDisplayName).sonarFont(.meta)
-                                }
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .foregroundStyle(selected ? Theme.background : Theme.text)
-                                .background(selected ? Theme.accent : Theme.plate, in: Capsule())
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 6)], spacing: 6) {
+                    ForEach(snapshots) { snapshot in
+                        let selected = active == snapshot.id
+                        Button {
+                            guard CommunityEQSettingsView.scope(account) == scope else { return }
+                            apply(Equalizer.Preset(name: snapshot.name, gains: snapshot.gains))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(snapshot.name).sonarFont(.small, weight: .semibold)
+                                Text(snapshot.authorDisplayName).sonarFont(.meta)
                             }
-                            .buttonStyle(PressableStyle(scale: 0.95))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .contextMenu {
-                                Button(t("Удалить из добавленных"), role: .destructive) {
-                                    guard CommunityEQSettingsView.scope(account) == scope else { return }
-                                    communityPresets.remove(snapshot.id, scope: scope)
-                                }
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .foregroundStyle(selected ? Theme.background : Theme.text)
+                            .background(selected ? Theme.accent : Theme.plate, in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.95))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .contextMenu {
+                            Button(t("Удалить из добавленных"), role: .destructive) {
+                                guard CommunityEQSettingsView.scope(account) == scope else { return }
+                                communityPresets.remove(snapshot.id, scope: scope)
                             }
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
                 .disabled(!enabled)
                 .opacity(enabled ? 1 : 0.4)
             }
@@ -576,22 +580,30 @@ struct EqualizerSheet: View {
     private var presets: some View {
         let mine = userPresets
         let current = EqualizerUserPresets.matching(shown, user: mine)?.name
-        return ScrollView(.horizontal) {
-            LazyHStack(spacing: 8) {
-                if mix == nil {
-                    Button {
-                        newName = ""
-                        naming = true
-                    } label: {
-                        Text(t("Сохранить текущий"))
-                            .sonarFont(.small, weight: .semibold)
-                            .foregroundStyle(Theme.text)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(Theme.plate, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.9))
+        return VStack(spacing: 8) {
+            // Complete chips wrap into rows; never leave a cut-off action at the
+            // trailing edge. The first three stock presets remain easy to reach.
+            presetGrid {
+                ForEach(Array(Equalizer.presets.prefix(3))) { preset in
+                    presetChip(preset, on: preset.name == current, builtin: true)
                 }
+            }
+            if mix == nil {
+                Button {
+                    newName = ""
+                    naming = true
+                } label: {
+                    Text(t("Сохранить текущий"))
+                        .sonarFont(.small, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Theme.plate, in: Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.9))
+            }
+            presetGrid {
                 ForEach(mine) { preset in
                     presetChip(preset, on: preset.name == current, builtin: false)
                         .contextMenu {
@@ -600,17 +612,19 @@ struct EqualizerSheet: View {
                                 settings.set(EqualizerUserPresets.key, .string(EqualizerUserPresets.encode(list)))
                             }
                         }
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
-                ForEach(Equalizer.presets) { preset in
+                ForEach(Array(Equalizer.presets.dropFirst(3))) { preset in
                     presetChip(preset, on: preset.name == current, builtin: true)
                 }
             }
-            .padding(.horizontal, 14)
         }
-        .scrollIndicators(.hidden)
+        .padding(.horizontal, 14)
         .animation(Motion.spring, value: current)
         .animation(Motion.spring, value: mine.map(\.name))
+    }
+
+    private func presetGrid<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 6)], spacing: 6, content: content)
     }
 
     /// Встроенные пресеты — «удержи, чтобы послушать» (как на ПК, `hold-preview.ts`), короткое касание применяет.
@@ -662,10 +676,11 @@ struct EqualizerSheet: View {
         Text(builtin ? t(preset.name) : preset.name)
             .sonarFont(.small, weight: .semibold)
             .foregroundStyle(on ? Theme.accentInk : Theme.text)
-            .padding(.horizontal, 16)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
             .padding(.vertical, 8)
-            .frame(minHeight: 44)
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .fixedSize(horizontal: false, vertical: true)
             .background(on ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.plate), in: Capsule())
     }
 

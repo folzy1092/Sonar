@@ -658,5 +658,10 @@
  "Проверить и перенести": "Prüfen und importieren",
  "Найти другие версии": "Andere Versionen finden",
  "E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной.": "E ist die Kennzeichnung des Dienstes für explizite Liedtexte. Ohne sie kann die Version original oder bearbeitet sein.",
- "Введи название и исполнителя": "Titel und Künstler eingeben"
+ "Введи название и исполнителя": "Titel und Künstler eingeben",
+ "Переход": "Übergang",
+ "Следующий переход": "Nächster Übergang",
+ "Другой момент": "Anderer Moment",
+ "К переходу": "Zum Übergang",
+ "Полосы эквалайзера": "Equalizer-Frequenzbänder"
 }

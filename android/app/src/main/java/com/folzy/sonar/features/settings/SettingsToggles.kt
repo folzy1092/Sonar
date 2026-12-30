@@ -111,15 +111,18 @@ internal fun <T> Segments(
     modifier: Modifier = Modifier,
     /** Варианты, которые сейчас выбрать нельзя (приглушены, нажатие не срабатывает). */
     disabled: Set<T> = emptySet(),
+    capsule: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(if (capsule) 28.dp else 10.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Sp.s3, vertical = Sp.s2)
             .clip(shape)
             .background(Theme.raisedHigh, shape)
+            .then(if (capsule) Modifier.padding(4.dp) else Modifier)
             .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(if (capsule) 4.dp else 0.dp),
     ) {
         options.forEach { (value, title) ->
             val on = value == selected
@@ -127,7 +130,7 @@ internal fun <T> Segments(
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = SegmentHeight)
+                    .heightIn(min = if (capsule) 40.dp else SegmentHeight)
                     .clip(shape)
                     .background(if (on) Theme.accent else Theme.raisedHigh, shape)
                     .alpha(if (blocked) DISABLED_SEGMENT_ALPHA else 1f)

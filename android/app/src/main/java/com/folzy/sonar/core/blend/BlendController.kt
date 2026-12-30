@@ -29,6 +29,7 @@ internal class Pairing(
     val rateA: Double,
     val soundB: BlendSound,
     val plan: TransitionPlan,
+    val durationA: Double,
     val fixedTempo: Boolean = false,
 ) {
     val curves: BlendCurves = BlendMix.curvesFor(plan, BlendDeckAutomation.NYQUIST)
@@ -36,7 +37,7 @@ internal class Pairing(
     val bStartBar: Double = BlendTimeline.startBar(plan, anB)
     val pairKey: String get() = "$a>$b"
 
-    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan, fixedTempo)
+    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan, durationA, fixedTempo)
 }
 
 /** Идущий переход. Класс, как объект на ПК: отложенные дела держат его и после `reset()`. */
@@ -119,6 +120,65 @@ class BlendController(internal val host: BlendHost) {
     )
     internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
+    /** One explicit preview seek may retain only the same still-valid plan. Never a general planner preference. */
+    private data class PreviewPreference(val pair: Pairing, val positionMs: Long)
+    private var previewPreference: PreviewPreference? = null
+
+    internal fun clearPreviewPreference() { previewPreference = null }
+
+    private fun editablePhase(p: Pairing, expected: BlendNext): Boolean =
+        phase == BlendPhase.PLANNED && live == null && next == expected &&
+            !p.fixedTempo && !host.disabledRemotely() && !p.deckA.isPaused
+
+    private fun editorPlanCurrent(p: Pairing, expected: BlendNext): Boolean {
+        if (!editablePhase(p, expected) || host.settings() != p.settings) return false
+        if (kotlin.math.abs(p.deckA.rate - p.rateA) > 0.0001 ||
+            !p.key.startsWith("${p.pairKey}|${p.rateA}|${!p.deckA.preservesPitch}|") ||
+            host.sound(p.b) != p.soundB) return false
+        if ((host.analysisVersion(p.a) ?: p.anA.version) > p.anA.version ||
+            (host.analysisVersion(p.b) ?: p.anB.version) > p.anB.version) return false
+        val vocalsA = if (p.settings.timing == BlendTiming.CutLimit) null else host.vocals(p.a, p.durationA)
+        val vocalsB = if (p.settings.timing != BlendTiming.Auto) null else if (p.a == p.b) vocalsA
+            else host.vocals(p.b, p.anB.durationMs)
+        return p.key.endsWith("|${vocalsA?.revision ?: 0}|${vocalsB?.revision ?: 0}")
+    }
+
+    private fun editable(expected: BlendNext): Pairing? =
+        pair?.takeIf { editablePhase(it, expected) && it.deckA.isActuallyPlaying &&
+            it.deckA.currentTime * 1000 < prerollAtMs(it) }
+
+    private fun alternative(p: Pairing): TransitionPlan? {
+        val n = options.size
+        val from = options.indexOf(p.plan)
+        if (from < 0 || n <= 1) return null
+        val position = p.deckA.currentTime * 1000
+        return (1 until n).asSequence().map { options[(from + it) % n] }
+            .firstOrNull { ahead(it, p.anA, p.anB, position, p.rateA) && position < prerollAtMs(it, p.anA, p.anB, p.rateA) }
+    }
+
+    internal fun canChooseMoment(expected: BlendNext): Boolean = editable(expected)?.let(::alternative) != null
+
+    internal fun another(expected: BlendNext): Boolean {
+        val p = editable(expected)?.takeIf { editorPlanCurrent(it, expected) } ?: return false
+        val plan = alternative(p) ?: return false
+        clearPreviewPreference()
+        choosePair(p.with(plan))
+        return true
+    }
+
+    internal fun canPreviewMoment(expected: BlendNext): Boolean = editable(expected) != null
+
+    internal fun previewAtMs(expected: BlendNext): Long? =
+        editable(expected)?.takeIf { editorPlanCurrent(it, expected) }?.let { max(0.0, prerollAtMs(it)).toLong() }
+
+    /** Keep the existing seek cancellation, and remember the plan for one subsequent matching prepare only. */
+    internal fun cancelForPreview(expected: BlendNext, positionMs: Long) {
+        val p = pair?.takeIf { editorPlanCurrent(it, expected) &&
+            ahead(it.plan, it.anA, it.anB, positionMs.toDouble(), it.rateA)
+        }
+        cancel()
+        previewPreference = p?.let { PreviewPreference(it, positionMs) }
+    }
     internal var token = 0
     internal var timer: BlendTimer? = null
     internal val jobs = LinkedHashMap<Int, BlendJob>()
@@ -154,6 +214,11 @@ class BlendController(internal val host: BlendHost) {
         // отключено дистанционно, а B уже звучит (ещё до RUNNING): переход доигрываем, музыку не обрываем
         if (!c.enabled && host.disabledRemotely() && live?.bPlaying == true) return true
         val b = c.b
+        val saved = previewPreference
+        if (saved != null && (!c.enabled || c.a != saved.pair.a || b != saved.pair.b ||
+                c.deckA !== saved.pair.deckA || kotlin.math.abs(c.posMs - saved.positionMs) > 2500 * c.rateA)) {
+            clearPreviewPreference()
+        }
         if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) {
             noPlan = null
             return drop()
@@ -359,7 +424,14 @@ class BlendController(internal val host: BlendHost) {
             if (pause != null) options = options.filter { it.outMs >= pause }
             fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
         }
-        val plan = fits.firstOrNull()
+        val saved = previewPreference
+        clearPreviewPreference()
+        val preferred = saved?.pair?.takeIf {
+            it.deckA === c.deckA && it.a == c.a && it.b == b && it.key == key &&
+                it.settings == settings && it.durationA == c.durMs && it.anA == anA && it.anB == anB &&
+                it.soundB == soundB && kotlin.math.abs(c.posMs - saved.positionMs) <= 2500 * c.rateA
+        }?.plan
+        val plan = fits.firstOrNull { it == preferred } ?: fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
             // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
@@ -368,7 +440,7 @@ class BlendController(internal val host: BlendHost) {
             onFallback?.invoke(stat(null, anA, anB))
             return false // no DJ plan owns this tick: let the ordinary crossfade start now
         }
-        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan, fixedTempo = fixedRate != null))
+        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan, durationA = c.durMs, fixedTempo = fixedRate != null))
         phase = BlendPhase.PLANNED
         return true
     }
@@ -473,5 +545,8 @@ class BlendController(internal val host: BlendHost) {
 
         internal fun prerollAtMs(pair: Pairing): Double =
             pair.plan.outMs + pair.bStartBar * BlendPlanner.barMs(pair.anA) - PREROLL_SEC * 1000 * pair.rateA
+
+        private fun prerollAtMs(plan: TransitionPlan, anA: BlendAnalysis, anB: BlendAnalysis, rateA: Double): Double =
+            plan.outMs + BlendTimeline.startBar(plan, anB) * BlendPlanner.barMs(anA) - PREROLL_SEC * 1000 * rateA
     }
 }

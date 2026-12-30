@@ -3,6 +3,7 @@
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
+  import BlendUpcoming from './BlendUpcoming.svelte'
   import TransitionSettings from '../pages/settings/TransitionSettings.svelte'
   import { pairNotes } from './blend/pair-notes.svelte'
   import { confirm } from '../lib/confirm.svelte'
@@ -11,14 +12,14 @@
   import { buttonLabel, KIND_TEXT } from './blend/view'
   import { player } from './player.svelte'
   import { pop, scale } from '../lib/motion'
-  import { lyrics } from '../lyrics/lyrics.svelte'
-  import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
   import { remoteFlags } from '../lib/remote-flags.svelte'
   import { isRoomContext } from '../lib/rooms/room-context'
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
   import { toast } from '../lib/toast.svelte'
+  import { deepReason, mySubscription } from '../lib/my-subscription.svelte'
+  import { deepLocked } from '../lib/subscription'
 
   async function clearNotes() {
     const shelf = pairNotes.active
@@ -56,12 +57,6 @@
   function toggle() {
     if (!open) place()
     open = !open
-  }
-
-  function openAudio() {
-    open = false
-    if (lyrics.fullscreen) lyrics.close()
-    settingsPanel.show('player', 'audio')
   }
 
   function closeKey(e: KeyboardEvent) {
@@ -108,15 +103,20 @@
 
   {#if open}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
-      <TransitionSettings compact />
-      <button class="act press" onclick={openAudio}>
-        <Icon name="adjustments" size={16} />{t('Настройки → Аудио')}
-      </button>
-      {#if !blendOff}<BlendRate />{/if}
-      {#if !blendOff && !isRoomContext(player.context) && party.active}
-        <button class="act press" onclick={() => party.end()}>
-          <Icon name="waveform" size={16} />{t('Закончить сет')}
+      <TransitionSettings compact>
+        {#snippet details()}
+          {#if !blendOff}<BlendRate />{/if}
+          {#if on && !isRoomContext(player.context)}<BlendUpcoming />{/if}
+        {/snippet}
+      </TransitionSettings>
+      {#if !blendOff && !isRoomContext(player.context) && (party.active || (player.current && !player.sharedSessionProtected))}
+        <button class="act press" disabled={!party.active && !party.eligible} onclick={() => party.active ? party.end() : party.start()}>
+          <Icon name="waveform" size={16} />{t(party.active ? 'Закончить сет' : 'Свести в сет')}
         </button>
+        {#if !party.active && !party.eligible}
+          <small class="party-hint">{deepLocked(mySubscription()) ? deepReason() : player.shuffle
+            ? t('Для сета выключи перемешивание.') : t('Запусти плейлист хотя бы с двумя доступными треками.')}</small>
+        {/if}
       {/if}
       {#if !blendOff && pairNotes.count}
         <button class="act press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>
@@ -217,6 +217,8 @@
       background var(--fast) var(--ease),
       opacity var(--normal) var(--ease);
   }
+  .party-hint { color: var(--text-2); font-size: calc(12px * var(--fs, 1)); }
+  .act:disabled { opacity: .46; cursor: default; }
   .act:hover:not(:disabled) {
     background: var(--hover);
   }

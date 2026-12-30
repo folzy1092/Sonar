@@ -658,5 +658,10 @@
  "Проверить и перенести": "Check and import",
  "Найти другие версии": "Find other versions",
  "E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной.": "E is the service’s mark for explicit lyrics. Without it, the version may be either original or edited.",
- "Введи название и исполнителя": "Enter a title and artist"
+ "Введи название и исполнителя": "Enter a title and artist",
+ "Переход": "Transition",
+ "Следующий переход": "Next transition",
+ "Другой момент": "Another moment",
+ "К переходу": "Jump to transition",
+ "Полосы эквалайзера": "Equalizer bands"
 }

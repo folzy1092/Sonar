@@ -268,6 +268,7 @@ private final class Rig: BlendHost {
     /// Сведение отключено дистанционно (`RemoteFlags`): `BlendHost.blendDisabledRemotely`.
     var remotelyOff = false
     var nextRef = "b"
+    var manualScope: BlendManualScope?
     /// Правка настроек поверх `setup` (сменили настройку на ходу).
     var editSettings: ((inout BlendSettings) -> Void)?
     /// Вокал трека по тексту (`BlendHost.vocals`) и сколько раз его спросили.
@@ -336,7 +337,8 @@ private final class Rig: BlendHost {
         vocalQueries.append((ref, durationMs))
         return ref == "b" ? vocalB : vocalSnapshot
     }
-    func sound(_ ref: String) -> BlendSound { .none }
+    var soundB = BlendSound.none
+    func sound(_ ref: String) -> BlendSound { ref == "b" ? soundB : .none }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         loads += 1
@@ -410,7 +412,7 @@ private final class Rig: BlendHost {
     func consider() -> Bool {
         ctl.consider(BlendConsider(
             a: "a", b: nextRef, deckA: deckA, posMs: deckA.currentTime * 1000, durMs: durMs,
-            enabled: enabled, rateA: 1, linkedA: false, tempoTarget: setup.tempoTarget
+            enabled: enabled, rateA: 1, linkedA: false, tempoTarget: setup.tempoTarget, manualScope: manualScope
         ))
     }
 
@@ -465,6 +467,84 @@ private final class Rig: BlendHost {
 
 @MainActor
 final class BlendControllerTests: XCTestCase {
+    func testManualMomentOnlyChangesFuturePlanAndKeepsItThroughPreviewSeek() throws {
+        let rig = Rig()
+        let scope = BlendManualScope(queue: 1, currentIndex: 0, nextIndex: 1, loadGeneration: 4, queueRevision: 7)
+        rig.manualScope = scope
+        rig.deckA.currentTime = 60
+        XCTAssertTrue(rig.consider())
+        let old = try XCTUnwrap(rig.ctl.next)
+        let generation = rig.ctl.generation
+        XCTAssertTrue(rig.ctl.canChooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        let writes = rig.deckA.rateWrites
+        XCTAssertTrue(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        let selected = try XCTUnwrap(rig.ctl.next)
+        XCTAssertNotEqual(old.plan, selected.plan)
+        XCTAssertEqual(rig.loads, 0)
+        XCTAssertEqual(rig.deckA.rateWrites, writes)
+        XCTAssertTrue(rig.deckA.ramps.isEmpty)
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        let ms = try XCTUnwrap(rig.ctl.rememberPreview(selected, generation: generation, deckA: rig.deckA, scope: scope))
+        // Same sequence as the ordinary user seek: reset, native seek, then
+        // consideration regenerates the pool for this exact deck and position.
+        rig.ctl.cancel()
+        rig.deckA.currentTime = ms / 1000
+        XCTAssertTrue(rig.consider())
+        XCTAssertEqual(rig.ctl.next?.plan, selected.plan)
+        XCTAssertFalse(rig.ctl.chooseMoment(selected, generation: generation, deckA: rig.deckA, scope: scope))
+    }
+
+    func testManualMomentRejectsSameRefNewOccurrencePausedSettingsAndPreroll() throws {
+        let rig = Rig()
+        let scope = BlendManualScope(queue: 1, currentIndex: 0, nextIndex: 1, loadGeneration: 4, queueRevision: 7)
+        let other = BlendManualScope(queue: 1, currentIndex: 0, nextIndex: 2, loadGeneration: 4, queueRevision: 8)
+        rig.manualScope = scope
+        rig.deckA.currentTime = 60
+        XCTAssertTrue(rig.consider())
+        let old = try XCTUnwrap(rig.ctl.next)
+        let generation = rig.ctl.generation
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: other))
+        var changedRate = scope
+        changedRate.rate = 1.1
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: changedRate))
+        var changedLinked = scope
+        changedLinked.linked = true
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: changedLinked))
+        let analysis = rig.analyses["a"]
+        rig.upgrade("a")
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.analyses["a"] = analysis
+        rig.vocalSnapshot = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.88, spans: []))
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.vocalSnapshot = nil
+        rig.deckA.rate = 1.1
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.deckA.rate = 1
+        rig.soundB.pitch = 2
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.soundB = .none
+        rig.deckA.pause()
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.deckA.play()
+        rig.editSettings = { $0.type = .echo }
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.editSettings = nil
+        let ms = try XCTUnwrap(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.deckA.currentTime = ms / 1000 + 0.351
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        rig.deckA.currentTime = 60
+        rig.manualScope = other // same b ref, different occurrence
+        XCTAssertTrue(rig.consider())
+        XCTAssertFalse(rig.ctl.chooseMoment(old, generation: generation, deckA: rig.deckA, scope: scope))
+        XCTAssertNil(rig.ctl.previewAtMs(old, generation: generation, deckA: rig.deckA, scope: scope))
+        try rig.toPreroll()
+        let loading = try XCTUnwrap(rig.ctl.next)
+        XCTAssertFalse(rig.ctl.chooseMoment(loading, generation: rig.ctl.generation, deckA: rig.deckA, scope: other))
+        XCTAssertNil(rig.ctl.previewAtMs(loading, generation: rig.ctl.generation, deckA: rig.deckA, scope: other))
+    }
+
     func testPauseSurvivesCutLimitRetryAndFallback() {
         let rig = Rig(.init(type: .auto, timing: .auto))
         rig.analyses["a"]?.sections = [.init(bar: 55, role: .pause, confidence: 0.8),
