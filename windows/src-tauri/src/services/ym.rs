@@ -97,18 +97,22 @@ impl Provider for YmProvider<'_> {
 
   async fn playlist(&self, id: &str) -> Result<PlaylistPage> {
     let core = self.core;
+    // Keep malformed-ref validation independent of login state, before taking
+    // the credential snapshot. Both valid branches still use the same fence.
+    let pair = if id == "likes" { None } else {
+      Some(id.split_once(':').ok_or_else(|| anyhow!("плохой ref ympl:{id}"))?)
+    };
     core.with_ym(|s| async move {
-      if id == "likes" {
-        let uid = core.ym_uid(&s).await?;
-        let tracks = yandex::Yandex { http: &core.http(), creds: &s.creds }.likes(&uid, MAX_LIKES).await?;
-        let playlist = ServicePlaylist {
-          ref_: "ympl:likes".into(), title: "Мне нравится".into(), owner: s.account.name.clone().unwrap_or_default(),
-          cover_url: tracks.first().and_then(|t| t.cover_url.clone()), track_count: tracks.len() as u32,
-        };
+      if let Some((uid, kind)) = pair {
+        let (playlist, tracks) = yandex::Yandex { http: &core.http(), creds: &s.creds }.playlist(uid, kind).await?;
         return Ok(PlaylistPage { playlist, tracks });
       }
-      let (uid, kind) = id.split_once(':').ok_or_else(|| anyhow!("плохой ref ympl:{id}"))?;
-      let (playlist, tracks) = yandex::Yandex { http: &core.http(), creds: &s.creds }.playlist(uid, kind).await?;
+      let uid = core.ym_uid(&s).await?;
+      let tracks = yandex::Yandex { http: &core.http(), creds: &s.creds }.likes(&uid, MAX_LIKES).await?;
+      let playlist = ServicePlaylist {
+        ref_: "ympl:likes".into(), title: "Мне нравится".into(), owner: s.account.name.clone().unwrap_or_default(),
+        cover_url: tracks.first().and_then(|t| t.cover_url.clone()), track_count: tracks.len() as u32,
+      };
       Ok(PlaylistPage { playlist, tracks })
     }).await
   }

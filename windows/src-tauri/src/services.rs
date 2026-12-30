@@ -1728,7 +1728,7 @@ mod tests {
     assert_eq!(err_text(core.resolve("spalb:1", false).await), "неизвестный источник в spalb:1");
   }
 
-  /// Без Яндекса ветки ym доходят до своего провайдера и отвечают прежними текстами — без сети.
+  /// Без Яндекса ветки ym дают понятную подсказку подключения, неверный ref остается ошибкой — без сети.
   #[tokio::test]
   async fn ym_dispatch_without_account() {
     let core = Core::new_empty();
@@ -1742,7 +1742,8 @@ mod tests {
     assert_eq!(err_text(core.album_page("ymalb:1").await), not_connected);
     assert_eq!(err_text(core.similar("ym:1", 5).await), not_connected);
     assert_eq!(err_text(core.service_playlist("ympl:42:1003").await), not_connected);
-    assert_eq!(err_text(core.service_playlist("ympl:likes").await), "Яндекс Музыка не подключена");
+    // Лайки и обычный плейлист используют одну проверку подключенного аккаунта.
+    assert_eq!(err_text(core.service_playlist("ympl:likes").await), not_connected);
     assert_eq!(err_text(core.service_playlist("ympl:42").await), "плохой ref ympl:42");
     assert_eq!(err_text(core.resolve("ym:1", false).await), "Яндекс Музыка не подключена");
     assert_eq!(err_text(core.resolve("ym:1", true).await), "Яндекс Музыка не подключена");
