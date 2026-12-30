@@ -31,6 +31,7 @@ mod sc_repair;
 pub use sc_repair::Silent as ScSilent;
 mod sp;
 mod ym;
+mod ym_lifecycle;
 mod yt;
 pub use provider::{AnyProvider, Provider};
 
@@ -38,6 +39,7 @@ pub use provider::{AnyProvider, Provider};
 const STREAM_TTL: Duration = Duration::from_secs(240);
 const SC_PRIVATE_ACCESS: &str = "SoundCloud: для этого трека нужен личный вход";
 const SC_GUEST_ACCESS: &str = "SoundCloud: трек недоступен без входа";
+const YM_CHANGED: &str = "Сессия сменилась — повтори";
 
 /// Что нашлось по ссылке из строки поиска.
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +144,7 @@ pub struct Core {
   dead: reqwest::Client,
   sc: RwLock<Option<Stored<soundcloud::Creds>>>,
   ym: RwLock<Option<Stored<yandex::Creds>>>,
+  ym_lifecycle: ym_lifecycle::Lifecycle,
   /// Cookie входа YouTube Music (каталог и поток работают и без него).
   yt: RwLock<Option<Stored<youtube::Creds>>>,
   /// `visitorData` гостя YouTube Music для `player` — одна на сессию.
@@ -228,6 +231,7 @@ impl Core {
       dead: crate::net::client(true),
       sc: RwLock::new(sc),
       ym: RwLock::new(secrets::load(ServiceId::Ym.key())),
+      ym_lifecycle: ym_lifecycle::Lifecycle::default(),
       yt: RwLock::new(secrets::load(ServiceId::Yt.key())),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(secrets::load(ServiceId::Sp.key())),
@@ -319,6 +323,7 @@ impl Core {
       dead: crate::net::client(true),
       sc: RwLock::new(None),
       ym: RwLock::new(None),
+      ym_lifecycle: ym_lifecycle::Lifecycle::default(),
       yt: RwLock::new(None),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(None),
@@ -365,7 +370,10 @@ impl Core {
     }
     let http = self.http();
     let sc = self.sc.read().await.clone().filter(|s| lack(&s.account) && s.creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()));
-    let ym = self.ym.read().await.clone().filter(|s| lack(&s.account));
+    let (ym, ym_epoch) = {
+      let slot = self.ym.read().await;
+      (slot.clone().filter(|s| lack(&s.account)), self.ym_generation())
+    };
     let yt = self.yt.read().await.clone().filter(|s| lack(&s.account));
     let sp = self.sp.read().await.clone().filter(|s| lack(&s.account));
     futures_util::join!(
@@ -378,7 +386,15 @@ impl Core {
       async {
         if let Some(s) = &ym {
           let a = wait(yandex::Yandex { http, creds: &s.creds }.account()).await;
-          keep(&self.ym, ServiceId::Ym, a.and_then(|a| a.profile_url)).await;
+          if let Some(url) = a.and_then(|a| a.profile_url) {
+            let mut slot = self.ym.write().await;
+            if self.ym_generation() == ym_epoch && let Some(current) = slot.as_mut() {
+              current.account.profile_url = Some(url);
+              if let Err(e) = secrets::save(ServiceId::Ym.key(), current) {
+                log::warn!("профиль yandex: ссылка не сохранилась: {e}");
+              }
+            }
+          }
         }
       },
       async {
@@ -508,12 +524,49 @@ impl Core {
     Ok(Stored { creds, account, reauth_required: false })
   }
 
+  /// Start before token acquisition/verification, not when the network response comes back.
+  pub(crate) async fn begin_yandex_login(&self) -> u64 {
+    let _slot = self.ym.write().await;
+    self.ym_lifecycle.begin()
+  }
+
   pub async fn connect_yandex(&self, creds: yandex::Creds) -> Result<ServiceStatus> {
-    let stored = self.verified_yandex(creds).await?;
-    secrets::save(ServiceId::Ym.key(), &stored)?;
-    *self.ym.write().await = Some(stored.clone());
-    self.streams.lock().unwrap().clear();
-    Ok(status(&Some(stored)))
+    let session = SyncSession::observe(&crate::settings_profile::PROFILE_REVIEWS)?;
+    let attempt = self.begin_yandex_login().await;
+    self.connect_yandex_started(creds, attempt, &session).await
+  }
+
+  pub(crate) async fn connect_yandex_started(&self, creds: yandex::Creds, attempt: u64, session: &SyncSession<'_>) -> Result<ServiceStatus> {
+    self.check_yandex_login(attempt, session)?;
+    let checked = self.verified_yandex(creds).await;
+    // Even an error from a superseded verification belongs to the old attempt.
+    self.check_yandex_login(attempt, session)?;
+    let stored = checked?;
+    self.commit_yandex(attempt, stored, Some(session), |stored| secrets::save(ServiceId::Ym.key(), stored)).await
+  }
+
+  pub(crate) fn check_yandex_login(&self, attempt:u64, session:&SyncSession<'_>) -> Result<()> {
+    session.check()?;
+    if !self.ym_lifecycle.latest(attempt) { bail!(YM_CHANGED); }
+    crate::offline::guard().map_err(anyhow::Error::msg)
+  }
+
+  async fn commit_yandex(&self, attempt: u64, stored: Stored<yandex::Creds>, session: Option<&SyncSession<'_>>,
+    save: impl FnOnce(&Stored<yandex::Creds>) -> Result<()>) -> Result<ServiceStatus> {
+    let mut slot = self.ym.write().await;
+    commit_credentials(session, || {
+      if !self.ym_lifecycle.latest(attempt) || crate::offline::is_on() { bail!(YM_CHANGED); }
+      save(&stored)?;
+      *slot = Some(stored.clone());
+      self.ym_lifecycle.changed();
+      self.invalidate_yandex_online();
+      Ok(status(&Some(stored)))
+    })
+  }
+
+  fn invalidate_yandex_online(&self) {
+    self.streams.lock().unwrap().retain(|r, _| !r.starts_with("ym:"));
+    self.fallback.invalidate_ym();
   }
 
   async fn verified_youtube(&self, cookie: &str) -> Result<Stored<youtube::Creds>> {
@@ -569,14 +622,8 @@ impl Core {
         self.connect_soundcloud_for(creds, Some(session)).await.map(|_| ())
       }
       Some(ServiceId::Ym) => {
-        let stored = self.verified_yandex(yandex::Creds { token: get("token") }).await?;
-        let mut guard = self.ym.write().await;
-        commit_credentials(Some(session), || {
-          secrets::save(ServiceId::Ym.key(), &stored)?;
-          *guard = Some(stored);
-          self.forget_streams();
-          Ok(())
-        })
+        let attempt = self.begin_yandex_login().await;
+        self.connect_yandex_started(yandex::Creds { token: get("token") }, attempt, session).await.map(|_| ())
       }
       Some(ServiceId::Yt) => {
         let stored = self.verified_youtube(&get("cookie")).await?;
@@ -632,7 +679,9 @@ impl Core {
         let mut guard = self.ym.write().await;
         commit_credentials(session, || {
           *guard = None;
-          if session.is_none() { drop(guard); }
+          self.ym_lifecycle.revoked();
+          self.invalidate_yandex_online();
+          // The same lock covers erase: a new login cannot save before this deletion finishes.
           erase(info.key)
         })
       }
@@ -691,6 +740,13 @@ impl Core {
   }
 
   pub async fn search(&self, q: &str, src: &str, limit: u32) -> Result<Vec<Track>> {
+    self.search_at(q, src, limit, None).await
+  }
+
+  pub(crate) async fn search_at(&self, q:&str, src:&str, limit:u32, epoch:Option<u64>) -> Result<Vec<Track>> {
+    if src == "ym" {
+      return self.with_ym_at(epoch, |s| async move { yandex::Yandex { http:self.http(), creds:&s.creds }.search(q,limit).await }).await;
+    }
     self.source(src)?.search(q, limit).await
   }
 
@@ -910,20 +966,47 @@ impl Core {
     Err(out.result.err().unwrap_or_else(sc_repair::retry_error))
   }
 
-  async fn ym_creds(&self) -> Result<Stored<yandex::Creds>> {
-    self.ym.read().await.clone().ok_or_else(|| anyhow!("Яндекс Музыка не подключена — открой Настройки → Сервисы"))
+  pub(crate) fn ym_generation(&self) -> u64 { self.ym_lifecycle.generation() }
+
+  pub(crate) async fn ym_write_fence(&self, expected: Option<u64>) -> Result<tokio::sync::RwLockReadGuard<'_, Option<Stored<yandex::Creds>>>> {
+    let slot = self.ym.read().await;
+    self.check_ym_generation(expected)?;
+    Ok(slot)
+  }
+
+  fn check_ym_generation(&self, expected: Option<u64>) -> Result<()> {
+    if expected.is_some_and(|epoch| epoch != self.ym_generation()) { bail!(YM_CHANGED); }
+    Ok(())
+  }
+
+  // Do not hold credential locks across the provider request. Results from an older
+  // provider generation can't become the newest catalog or a reusable stream.
+  async fn with_ym<T, F, Fut>(&self, load: F) -> Result<T>
+  where F: FnOnce(Stored<yandex::Creds>) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    self.with_ym_at(None, load).await
+  }
+
+  async fn with_ym_at<T, F, Fut>(&self, expected:Option<u64>, load:F) -> Result<T>
+  where F: FnOnce(Stored<yandex::Creds>) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let (stored, epoch) = {
+      let slot = self.ym_write_fence(expected).await?;
+      (slot.clone().ok_or_else(|| anyhow!("Яндекс Музыка не подключена — открой Настройки → Сервисы"))?, self.ym_generation())
+    };
+    let result = load(stored).await;
+    if epoch != self.ym_generation() { bail!(YM_CHANGED); }
+    crate::offline::guard().map_err(anyhow::Error::msg)?;
+    result
   }
 
   pub async fn search_page(
-    &self, q: &str, src: &str, kind: crate::providers::SearchKind, cursor: u32,
+    &self, q: &str, src: &str, kind: crate::providers::SearchKind, cursor: u32, epoch:Option<u64>,
   ) -> Result<(SearchResults, Option<u32>)> {
     use crate::providers::SearchKind;
     if q.is_empty() { bail!("Пустой запрос поиска"); }
     let http = &self.http();
     match self.source(src)? {
       AnyProvider::Ym(_) => {
-        let stored = self.ym_creds().await?;
-        return yandex::Yandex { http, creds: &stored.creds }.search_page(q, kind, cursor).await;
+        return self.with_ym_at(epoch, |stored| async move { yandex::Yandex { http, creds: &stored.creds }.search_page(q, kind, cursor).await }).await;
       }
       AnyProvider::Sp(provider) => return provider.search_page(q, kind, cursor).await,
       AnyProvider::Sc(_) => {}
@@ -1046,8 +1129,7 @@ impl Core {
 
   /// Новинки Яндекса — когда у любимых исполнителей свежего нет.
   pub async fn yandex_new_releases(&self) -> Result<Vec<Album>> {
-    let s = self.ym_creds().await?;
-    yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases().await
+    self.with_ym(|s| async move { yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases().await }).await
   }
 
   /// id своего аккаунта в сервисе: из сохранённого, иначе спросить у сервиса.
@@ -1088,17 +1170,12 @@ impl Core {
     Ok(Some((stored.creds.clone(), uid)))
   }
 
-  async fn ym_uid(&self) -> Result<Option<(yandex::Creds, String)>> {
-    let Some(s) = self.ym.read().await.clone() else { return Ok(None) };
-    let uid = match s.account.uid.clone() {
-      Some(u) => u,
-      None => yandex::Yandex { http: &self.http(), creds: &s.creds }
-        .account()
-        .await?
-        .uid
-        .ok_or_else(|| anyhow!("Яндекс Музыка: не узнал id аккаунта"))?,
-    };
-    Ok(Some((s.creds, uid)))
+  async fn ym_uid(&self, s: &Stored<yandex::Creds>) -> Result<String> {
+    match s.account.uid.clone() {
+      Some(u) => Ok(u),
+      None => yandex::Yandex { http: &self.http(), creds: &s.creds }.account().await?.uid
+        .ok_or_else(|| anyhow!("Яндекс Музыка: не узнал id аккаунта")),
+    }
   }
 
   /// Фантомные плейлисты подключённых аккаунтов: сначала «Лайки» сервиса, потом свои плейлисты.
@@ -1130,8 +1207,9 @@ impl Core {
           RefKind::Playlist => Ok(LinkItem::Playlist { playlist: self.service_playlist(&r).await?.playlist }),
           RefKind::Track if svc.id == ServiceId::Ym => {
             let (_, id) = split_ref(&r).ok_or_else(|| anyhow!("плохая ссылка"))?;
-            let s = self.ym_creds().await?;
-            let t = yandex::Yandex { http: &self.http(), creds: &s.creds }.tracks(&[id.to_owned()]).await?;
+            let t = self.with_ym(|s| async move {
+              yandex::Yandex { http: &self.http(), creds: &s.creds }.tracks(&[id.to_owned()]).await
+            }).await?;
             let track = t.into_iter().next().ok_or_else(|| anyhow!("Яндекс Музыка: трек не найден"))?;
             Ok(LinkItem::Track { track })
           }
@@ -1188,10 +1266,14 @@ impl Core {
   /// Как `resolve`, но говорит, что это только отрывок (`true`): играть его можно, а класть в кэш под ref
   /// трека — нет.
   pub async fn resolve_marked(&self, track_ref: &str, fresh: bool) -> Result<(Source, bool)> {
-    if let Some(alias) = self.fallback.routed_ref(track_ref) {
-      return Ok((self.resolve_own(&alias, fresh).await?, false));
-    }
-    match self.resolve_own(track_ref, fresh).await {
+    let epoch = self.ym_generation();
+    let alias = self.fallback.routed_ref(track_ref);
+    let selected = alias.as_deref().unwrap_or(track_ref);
+    let scope = (selected.starts_with("ym:") || track_ref.starts_with("ym:")).then_some(epoch);
+    let resolved = self.resolve_own_at(selected, fresh, scope).await;
+    self.check_ym_generation(scope)?;
+    if alias.is_some() { return Ok((resolved?, false)); }
+    match resolved {
       Ok(src) => Ok((src, false)),
       Err(e) => preview_of(&e).map(|src| (src, true)).ok_or(e),
     }
@@ -1200,29 +1282,49 @@ impl Core {
   /// Keep the prior credential admission for explicit file acquisition (downloads,
   /// offline cache and blend scratch). Anonymous playback is not new download permission.
   pub async fn resolve_for_download(&self, track_ref: &str) -> Result<Source> {
+    let ym_epoch = self.ym_generation();
     let routed = self.fallback.routed_ref(track_ref);
     let r = routed.as_deref().unwrap_or(track_ref);
+    let ym_scope = (r.starts_with("ym:") || track_ref.starts_with("ym:")).then_some(ym_epoch);
+    self.check_ym_generation(ym_scope)?;
     if let Some((info, RefKind::Track)) = parse_ref(r) {
       if info.id == ServiceId::Sc {
         let (_, id) = split_ref(r).ok_or_else(|| anyhow!("SoundCloud: плохой ref"))?;
         let epoch = self.sc_epoch.load(Ordering::Acquire);
         let source = self.with_sc_at(|c| async move { self.sc_stream(&c, id).await }, epoch).await?;
         self.check_sc_epoch(epoch)?;
+        self.check_ym_generation(ym_scope)?;
         return Ok(source);
       }
     }
     // отрывок сюда не годится: на диск он лёг бы как целый трек
-    self.resolve_own(r, false).await
+    let result = self.resolve_own_at(r, false, ym_scope).await;
+    self.check_ym_generation(ym_scope)?;
+    result
   }
 
   /// Поток со своего сервиса трека, без резерва.
   async fn resolve_own(&self, track_ref: &str, fresh: bool) -> Result<Source> {
+    self.resolve_own_at(track_ref,fresh,None).await
+  }
+
+  async fn resolve_own_at(&self, track_ref:&str, fresh:bool, expected:Option<u64>) -> Result<Source> {
+    self.check_ym_generation(expected)?;
     #[cfg(test)]
     if let Some((src, preview)) = self.own_stub.lock().unwrap().get(track_ref).cloned() {
       return if preview { Err(Unplayable::preview("доступен только отрывок", src).into()) } else { Ok(src) };
     }
     let is_sc = crate::providers::registry::is_kind(track_ref, ServiceId::Sc, RefKind::Track);
-    if !fresh && !is_sc {
+    let is_ym = crate::providers::registry::is_kind(track_ref, ServiceId::Ym, RefKind::Track);
+    let ym_epoch = if is_ym {
+      let slot = self.ym_write_fence(expected).await?;
+      if slot.is_none() { bail!("Яндекс Музыка не подключена"); }
+      if !fresh && let Some((src, at)) = self.streams.lock().unwrap().get(track_ref) {
+        if at.elapsed() < STREAM_TTL { return Ok(src.clone()); }
+      }
+      Some(self.ym_generation())
+    } else { None };
+    if !fresh && !is_sc && !is_ym {
       if let Some((src, at)) = self.streams.lock().unwrap().get(track_ref) {
         if at.elapsed() < STREAM_TTL {
           return Ok(src.clone());
@@ -1230,9 +1332,14 @@ impl Core {
       }
     }
     let (p, id) = self.route(track_ref, RefKind::Track, "неизвестный источник в")?;
-    let src = p.stream(id, fresh).await?;
+    let src = if is_ym {
+      self.with_ym_at(ym_epoch, |s| async move { yandex::Yandex { http:self.http(), creds:&s.creds }.stream(id).await }).await?
+    } else { p.stream(id, fresh).await? };
+    self.check_ym_generation(expected)?;
     // путь к файлу не протухает, а файл могли переместить — локальные не кэшируем
     if p.id() != ServiceId::Local && !is_sc {
+      // A late resolved URL cannot re-enter the cache after disconnect or re-login.
+      let _ym = if ym_epoch.is_some() { Some(self.ym_write_fence(ym_epoch).await?) } else { None };
       self.streams.lock().unwrap().insert(track_ref.to_owned(), (src.clone(), Instant::now()));
     }
     Ok(src)
@@ -1246,11 +1353,11 @@ impl Core {
   /// Как `resolve_own`, но YouTube Music, не открывшийся с первого раза, пробует ещё раз с новой
   /// visitorData; не помогло — причина в журнал ошибок. У остальных сервисов ошибки не временные
   /// (нет входа, нет трека) — повтор ничего не даст. В тексте ошибок нет ни cookie, ни подписанных ссылок.
-  async fn resolve_own_retrying(&self, track_ref: &str) -> Result<Source> {
-    match self.resolve_own(track_ref, false).await {
+  async fn resolve_own_retrying_at(&self, track_ref: &str, expected:Option<u64>) -> Result<Source> {
+    match self.resolve_own_at(track_ref, false, expected).await {
       Err(e) if retries_resolve(track_ref) => {
         log::warn!("поток {track_ref}: {e}; пробую ещё раз");
-        self.resolve_own(track_ref, true).await.inspect_err(|e| log::error!("поток {track_ref}: {e}"))
+        self.resolve_own_at(track_ref, true, expected).await.inspect_err(|e| log::error!("поток {track_ref}: {e}"))
       }
       r => r,
     }
@@ -1835,5 +1942,78 @@ mod live_twin {
       };
       println!("{q}: SC «{} — {}» → {quality}", t.artist, t.title);
     }
+  }
+}
+
+#[cfg(test)]
+mod yandex_lifecycle_tests {
+  use super::*;
+
+  fn stored(uid:&str) -> Stored<yandex::Creds> {
+    Stored { creds:yandex::Creds {token:format!("fixture-{uid}")},
+      account:Account {uid:Some(uid.into()), name:Some(uid.into()), ..Account::default()}, reauth_required:false }
+  }
+
+  async fn install(core:&Core, uid:&str) {
+    let attempt=core.begin_yandex_login().await;
+    core.commit_yandex(attempt,stored(uid),None,|_|Ok(())).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn delayed_login_never_overwrites_newer_or_disconnected_account() {
+    let core=Core::new_empty_for_tests();
+    let old=core.begin_yandex_login().await;
+    install(&core,"B").await;
+    assert!(core.commit_yandex(old,stored("A"),None,|_|panic!("stale keyring write")).await.is_err());
+    assert_eq!(core.ym.read().await.as_ref().unwrap().account.uid.as_deref(),Some("B"));
+    let pending=core.begin_yandex_login().await;
+    core.disconnect_with("ym",|_|Ok(())).await.unwrap();
+    assert!(core.commit_yandex(pending,stored("C"),None,|_|panic!("stale keyring write")).await.is_err());
+    assert!(core.ym.read().await.is_none());
+  }
+
+  #[tokio::test]
+  async fn failed_keyring_write_preserves_admitted_generation() {
+    let core=Core::new_empty_for_tests();
+    install(&core,"A").await;
+    let old=core.ym_generation();
+    let ticket=core.begin_yandex_login().await;
+    assert!(core.commit_yandex(ticket,stored("B"),None,|_|Err(anyhow!("fixture failure"))).await.is_err());
+    assert_eq!(core.ym_generation(),old);
+    assert_eq!(core.ym.read().await.as_ref().unwrap().account.uid.as_deref(),Some("A"));
+  }
+
+  #[tokio::test]
+  async fn old_metadata_is_rejected_after_disconnect_reconnect_even_same_uid() {
+    let core=Core::new_empty_for_tests();
+    install(&core,"A").await;
+    let old=core.ym_generation();
+    let core_ref=&core;
+    let delayed=core.with_ym(|snapshot| async move {
+      assert_eq!(snapshot.account.uid.as_deref(),Some("A"));
+      core_ref.disconnect_with("ym",|_|Ok(())).await.unwrap();
+      install(core_ref,"A").await;
+      Ok("old metadata")
+    }).await;
+    assert!(delayed.is_err());
+    assert!(core.with_ym_at(Some(old),|_|async {panic!("old request must not start with the new token"); #[allow(unreachable_code)] Ok::<_,anyhow::Error>(())}).await.is_err());
+    assert!(core.ym_write_fence(Some(old)).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn disconnected_cache_cannot_return_old_signed_url_or_stale_route() {
+    let core=Core::new_empty_for_tests();
+    install(&core,"A").await;
+    let epoch=core.ym_generation();
+    let url=Source::File {url:"https://fixture.invalid/signed-a".into(), quality:"fixture".into()};
+    core.streams.lock().unwrap().insert("ym:42".into(),(url.clone(),Instant::now()));
+    core.streams.lock().unwrap().insert("yt:fixture".into(),(url.clone(),Instant::now()));
+    assert_eq!(core.resolve_own("ym:42",false).await.unwrap(),url);
+    core.disconnect_with("ym",|_|Ok(())).await.unwrap();
+    assert!(core.resolve_own("ym:42",false).await.is_err());
+    assert_eq!(core.resolve_own("yt:fixture",false).await.unwrap(),url);
+    install(&core,"B").await;
+    assert!(core.resolve_own_at("ym:42",false,Some(epoch)).await.is_err());
+    assert!(!core.streams.lock().unwrap().contains_key("ym:42"));
   }
 }

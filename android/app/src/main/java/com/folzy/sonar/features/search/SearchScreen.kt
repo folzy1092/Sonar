@@ -213,6 +213,8 @@ fun SearchScreen(
             if (state.versionLookup) item(key = "versions-note") {
                 HintCard(R.drawable.ic_info, t("E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной."),
                     SideGutter.padding(bottom = Sp.s2))
+                Text(t("При прослушивании действуют обычные настройки источника и резерва."),
+                    style = TypeScale.small.style(), color = Theme.textSecondary, modifier = SideGutter.padding(bottom = Sp.s2))
             }
             body(state, shown, selected, swipes, controller, onOpenArtist, onOpenAlbum, onOpenServices,
                 { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following && !state.versionLookup, onPlay) }, onNext, { focus.clearFocus() })
@@ -362,7 +364,11 @@ private fun LazyListScope.body(
     when (val body = shown.displayed.body) {
         SearchBody.Idle -> idle(state, controller, onOpenServices, dismissKeyboard)
         SearchBody.Loading -> item(key = "loading") { TrackRowsSkeleton(SideGutter) }
-        is SearchBody.Failed -> item(key = "failed") { HintCard(R.drawable.ic_info, body.message, SideGutter.padding(top = Sp.s2)) }
+        is SearchBody.Failed -> item(key = "failed") {
+            val connect = state.versionLookup && state.service !in state.available
+            HintCard(R.drawable.ic_info, body.message, SideGutter.padding(top = Sp.s2),
+                actionLabel = if (connect) t("Подключить") else null, onAction = if (connect) onOpenServices else null)
+        }
         SearchBody.Empty -> item(key = "empty") {
             if (state.filters.active && state.tracks.isNotEmpty()) {
                 HintCard(R.drawable.ic_filter, t("Нет совпадений с фильтрами"), SideGutter.padding(top = Sp.s2))

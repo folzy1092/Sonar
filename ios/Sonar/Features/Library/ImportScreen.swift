@@ -85,7 +85,7 @@ final class ImportModel {
               file?.folder == checkpoint()?.folder else { return }
         if let saved, let head = saved.head,
            requested == nil || PlaylistImport.sameSource(requested ?? "", head.source),
-           let scope = RemoteLibraryScope.capture(soundCloud: head.service == .sc) {
+           let scope = RemoteLibraryScope.capture(soundCloud: head.service == .sc, yandex: true) {
             reset()
             journal = file
             sourceScope = scope
@@ -169,7 +169,7 @@ final class ImportModel {
         case let .collection(ref): soundCloud = ServiceRegistry.service(of: ref) == .sc
         default: soundCloud = false
         }
-        guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
+        guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud, yandex: true) else { return }
         sourceScope = scope
         journal = checkpoint()
         consume(PlaylistImport.events(link, backend: backend.scoped(to: scope.owner)), scope: scope)
@@ -208,7 +208,9 @@ final class ImportModel {
     /// Search only after a deliberate choice of playlist. Matched rows use the normal importer.
     func matchFile(_ index: Int, run: UUID) {
         guard run == runID, !running, !OfflineFlag.isOn, fileChoices.indices.contains(index),
-              let scope = sourceScope, scope.isCurrent() else { return }
+              let selectedScope = sourceScope, selectedScope.isCurrent(),
+              let scope = RemoteLibraryScope.capture(soundCloud: false, yandex: true),
+              scope.owner == selectedScope.owner else { return }
         let source = fileChoices[index]
         reset()
         sourceScope = scope
@@ -283,6 +285,10 @@ final class ImportModel {
         error = nil
         savedID = nil
         capped = nil
+    }
+
+    func providerChanged() {
+        if let sourceScope, !sourceScope.isCurrent() { reset() }
     }
 
     func accountChanged() {
@@ -450,6 +456,12 @@ struct ImportScreen: View {
         .statusBarBackdrop()
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
+        .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
+            Task { @MainActor in
+                guard accountEpoch == model.accountEpoch else { return }
+                model.providerChanged()
+            }
+        }
         .onChange(of: model.link) { _, _ in
             sourceOffset = 0
             missingOffset = 0

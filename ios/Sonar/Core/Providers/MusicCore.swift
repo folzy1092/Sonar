@@ -35,7 +35,7 @@ enum LinkItem: Sendable {
 /// только через него. В сервисы ходит сам телефон, со своего IP (SPEC §9).
 /// Android-порт: `android/app/src/main/java/com/folzy/sonar/core/providers/MusicCore.kt` (+ `SoundCloudSession.kt`, `Links.kt`; `myPlaylists` / `playlist(_ ref)` — `MusicCorePlaylists.kt`) — **менять в обоих местах**.
 /// The UI can synchronously fence an import commit against a provider/account replacement.
-private final class SoundCloudEpochBox: @unchecked Sendable {
+private final class ServiceEpochBox: @unchecked Sendable {
     private let lock = NSLock()
     private var epoch = UUID()
     func value() -> UUID { lock.withLock { epoch } }
@@ -53,6 +53,28 @@ actor MusicCore {
     private var soundCloud: StoredService<SoundCloudCreds>?
     /// Яндекс, сырой JSON SoundCloud, `withSoundCloud` — ещё и для резерва в `MusicCore+Fallback.swift` (не private).
     var yandex: StoredService<YandexCreds>?
+    private nonisolated let yandexEpochBox = ServiceEpochBox()
+    /// A pending verification cannot resurrect a disconnected account or overwrite a later login.
+    private var yandexLoginAttempt = UUID()
+
+    nonisolated func yandexSessionEpoch() -> UUID { yandexEpochBox.value() }
+
+    private func resetYandexSession() {
+        yandexEpochBox.rotate()
+        // Metadata and aliases are session-scoped, but never touch an active audio deck.
+        artistTracksCache = artistTracksCache.filter { !$0.key.hasPrefix("yma:") }
+        var staleAliases = Set<String>()
+        for (ref, pairs) in aliases {
+            for (provider, target) in pairs where ServiceRegistry.service(of: ref) == .ym || provider == .ym {
+                if let target { staleAliases.insert(target) }
+            }
+        }
+        aliases = aliases.filter { ServiceRegistry.service(of: $0.key) != .ym }
+            .mapValues { $0.filter { $0.key != .ym } }
+        aliasURLs = aliasURLs.filter { ServiceRegistry.service(of: $0.key) != .ym && !staleAliases.contains($0.key) }
+        routed = routed.filter { ServiceRegistry.service(of: $0.key) != .ym && $0.value.service != .ym && $0.value.from != .ym }
+    }
+
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
     private let guestIDs = SoundCloudPublicIDs()
     private var accountForegroundCheckAt: Date?
@@ -110,7 +132,7 @@ actor MusicCore {
     private enum RepairDecision: Sendable {
         case retry(SoundCloudCreds), profileValid, failure(any Error)
     }
-    private nonisolated let soundCloudEpochBox = SoundCloudEpochBox()
+    private nonisolated let soundCloudEpochBox = ServiceEpochBox()
     private var soundCloudEpoch: UUID { soundCloudEpochBox.value() }
     private var repairFlight = SoundCloudRepair.Flight<RepairDecision>()
     private var repairBackoff: (at: ContinuousClock.Instant, foreground: Bool, decision: RepairDecision)?
@@ -253,15 +275,40 @@ actor MusicCore {
     /// Токен входа SoundCloud, который сейчас сохранён (окно входа не берёт эту же устаревшую cookie).
     func soundCloudToken() -> String? { soundCloud?.creds.oauthToken }
 
-    func connectYandex(token: String) async throws -> ServiceAccount {
+    func connectYandex(token: String, syncedScope: CredentialSessionScope? = nil) async throws -> ServiceAccount {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw ServiceError(message: "Вставь токен Яндекс Музыки") }
-        let account = try await Yandex(token: token).account()
+        try Task.checkCancellation()
+        guard syncedScope?.isCurrent() ?? true else { throw CancellationError() }
+        let attempt = UUID()
+        yandexLoginAttempt = attempt
+        let account: ServiceAccount
+        do {
+            account = try await Yandex(token: token).account()
+        } catch {
+            guard !Task.isCancelled, yandexLoginAttempt == attempt, syncedScope?.isCurrent() ?? true else { throw CancellationError() }
+            throw error
+        }
+        guard !Task.isCancelled, yandexLoginAttempt == attempt else { throw CancellationError() }
         let stored = StoredService(creds: YandexCreds(token: token), account: account)
-        ServiceVault.save("yandex", stored)
-        yandex = stored
-        streams.removeAll()
+        func install() {
+            ServiceVault.save("yandex", stored)
+            yandex = stored
+            resetYandexSession()
+            streams.removeAll()
+        }
+        if let syncedScope {
+            guard syncedScope.commit({ install() }) else { throw CancellationError() }
+        } else {
+            install()
+        }
+        Task { @MainActor in NotificationCenter.default.post(name: .servicesChanged, object: nil) }
         return account
+    }
+
+    func disconnectSyncedYandex(_ scope: CredentialSessionScope) throws {
+        try Task.checkCancellation()
+        guard scope.commit({ disconnect(.yandex) }) else { throw CancellationError() }
     }
 
     /// Cookie music.youtube.com (из окна входа или вставленный) → проверка аккаунтом → Keychain.
@@ -280,13 +327,19 @@ actor MusicCore {
         case .soundcloud:
             soundCloud = nil
             resetSoundCloudSession()
-        case .yandex: yandex = nil
+        case .yandex:
+            yandexLoginAttempt = UUID()
+            yandex = nil
+            resetYandexSession()
         case .youtube: youtube = nil
         }
         ServiceVault.delete(service.info.key)
         streams.removeAll()
         aliases.removeAll()
         routed.removeAll()
+        if service == .yandex {
+            Task { @MainActor in NotificationCenter.default.post(name: .servicesChanged, object: nil) }
+        }
     }
 
     // MARK: - Клиенты
@@ -521,6 +574,23 @@ actor MusicCore {
         return Yandex(token: yandex.creds.token)
     }
 
+    /// Metadata queries must belong to the same committed Yandex account even if an actor
+    /// resumes after a simultaneous login/logout. Keep the existing playback path separate.
+    func withYandexMetadata<T: Sendable>(_ call: @Sendable (Yandex) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        guard !OfflineFlag.isOn else { throw CancellationError() }
+        let epoch = yandexSessionEpoch()
+        let client = try yandexClient()
+        do {
+            let value = try await call(client)
+            guard !Task.isCancelled, !OfflineFlag.isOn, epoch == yandexSessionEpoch() else { throw CancellationError() }
+            return value
+        } catch {
+            guard !Task.isCancelled, !OfflineFlag.isOn, epoch == yandexSessionEpoch() else { throw CancellationError() }
+            throw error
+        }
+    }
+
     /// YouTube Music: с cookie, если подключён, иначе гостем.
     func youTubeClient() -> YouTube {
         YouTube(creds: youtube?.creds)
@@ -550,7 +620,7 @@ actor MusicCore {
             let found = try await withPublicSoundCloud { try await $0.search(query, limit: limit) }
             return keep(found.map(\.json))
         case .yandex:
-            return try await yandexClient().search(query, limit: limit)
+            return try await withYandexMetadata { try await $0.search(query, limit: limit) }
         case .youtube:
             return try await youTubeClient().search(query, limit: limit)
         }
@@ -559,7 +629,7 @@ actor MusicCore {
     func searchMore(_ query: String, in service: Service, limit: Int = 12) async throws -> SearchResults {
         let found = switch service {
         case .soundcloud: try await withPublicSoundCloud { try await $0.searchMore(query, limit: limit) }
-        case .yandex: try await yandexClient().searchMore(query, limit: limit)
+        case .yandex: try await withYandexMetadata { try await $0.searchMore(query, limit: limit) }
         case .youtube: try await youTubeClient().searchMore(query, limit: limit)
         }
         return SearchResults(tracks: [], artists: found.artists, albums: found.albums, playlists: found.playlists)
@@ -576,7 +646,8 @@ actor MusicCore {
             let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
             switch parts[0] {
             case "ym":
-                guard let track = try await yandexClient().tracks([parts[1]]).first else { throw ServiceError(message: "Яндекс Музыка: трек не найден") }
+                let rows = try await withYandexMetadata { try await $0.tracks([parts[1]]) }
+                guard let track = rows.first(where: { $0.ref == ref }) else { throw ServiceError(message: "Яндекс Музыка: трек не найден") }
                 return .track(track)
             case "sp":
                 return .track(try await SpotifyCore.shared.track(parts[1]))
@@ -637,7 +708,7 @@ actor MusicCore {
         guard parts.count == 2 else { return [] }
         switch parts[0] {
         case "sc": return keep(try await withPublicSoundCloud { try await $0.related(parts[1], limit: limit) })
-        case "ym": return try await yandexClient().similar(parts[1])
+        case "ym": return try await withYandexMetadata { try await $0.similar(parts[1]) }
         case "yt": return Array(try await youTubeClient().similar(parts[1]).prefix(limit))
         default: return []
         }
@@ -672,7 +743,7 @@ actor MusicCore {
         case "sca":
             let raw = try await withPublicSoundCloud { try await $0.user(id) }
             artist = SoundCloud.parseArtist(raw)
-        case "yma": artist = try await yandexClient().artist(id).artist // one brief-info response
+        case "yma": artist = try await withYandexMetadata { try await $0.artist(id).artist } // one brief-info response
         default: return nil
         }
         guard artist?.ref == ref else { return nil }
@@ -693,7 +764,7 @@ actor MusicCore {
             guard let artist = SoundCloud.parseArtist(user) else { throw ServiceError(message: "SoundCloud: исполнитель не найден") }
             return (artist, keep(top), albums)
         case "yma":
-            let page = try await yandexClient().artist(id)
+            let page = try await withYandexMetadata { try await $0.artist(id) }
             return (page.artist, page.top, page.albums)
         case "yta":
             let page = try await youTubeClient().artist(id)
@@ -723,7 +794,7 @@ actor MusicCore {
             guard head["id"].idString == id, let album = SoundCloud.parseAlbum(head) else { throw ServiceError(message: "SoundCloud: альбом не найден") }
             return (album, keep(raw))
         case "ymalb":
-            return try await yandexClient().album(id)
+            return try await withYandexMetadata { try await $0.album(id) }
         case "ytalb":
             return try await youTubeClient().album(id)
         case "spalb":
@@ -738,7 +809,7 @@ actor MusicCore {
         let (kind, id) = try Self.split(ref)
         switch kind {
         case "sca": return keep(try await withPublicSoundCloud { try await $0.topTracks(id, limit: limit) })
-        case "yma": return Array(try await yandexClient().artist(id).top.prefix(limit))
+        case "yma": return try await withYandexMetadata { Array(try await $0.artist(id).top.prefix(limit)) }
         case "yta": return Array(try await youTubeClient().artist(id).top.prefix(limit))
         case "spa": return Array(try await SpotifyCore.shared.artist(id).tracks.prefix(limit))
         default: throw ServiceError(message: "Неизвестный исполнитель \(ref)")
@@ -757,7 +828,7 @@ actor MusicCore {
         let (kind, id) = try Self.split(ref)
         switch kind {
         case "sca": return try await withPublicSoundCloud { try await $0.userAlbums(id) }
-        case "yma": return try await yandexClient().artist(id).albums
+        case "yma": return try await withYandexMetadata { try await $0.artist(id).albums }
         case "yta": return try await youTubeClient().artist(id).albums
         case "spa": return try await SpotifyCore.shared.artistAlbums(id)
         default: throw ServiceError(message: "Неизвестный исполнитель \(ref)")
@@ -767,7 +838,7 @@ actor MusicCore {
     /// Новинки Яндекса; не подключён — пусто.
     func newReleases(limit: Int) async throws -> [Album] {
         guard yandex != nil else { return [] }
-        return try await yandexClient().newReleases(limit: limit)
+        return try await withYandexMetadata { try await $0.newReleases(limit: limit) }
     }
 
     var hasYandex: Bool { yandex != nil }
@@ -785,7 +856,7 @@ actor MusicCore {
             })
         case .ym:
             guard let yandex, let uid = yandex.account.uid else { return [] }
-            return try await Yandex(token: yandex.creds.token).likes(uid: uid, max: limit)
+            return try await withYandexMetadata { try await $0.likes(uid: uid, max: limit) }
         case .yt:
             guard let youtube else { return [] }
             return try await YouTube(creds: youtube.creds).likesFirst(limit: limit)
@@ -821,10 +892,12 @@ actor MusicCore {
                 failures[.sc] = "SoundCloud: обновление библиотеки приостановлено"
             }
         }
+        var yandexSnapshotEpoch: UUID?
         if let yandex, let uid = yandex.account.uid {
+            yandexSnapshotEpoch = yandexSessionEpoch()
             out.append(ServicePlaylist(ref: "ympl:likes", title: "Мне нравится", owner: yandex.account.name ?? "", coverURL: nil, trackCount: 0))
             // «Мне нравится» в Яндексе — kind 3, он уже есть строкой выше
-            let lists = (try? await Yandex(token: yandex.creds.token).userPlaylists(uid)) ?? []
+            let lists = (try? await withYandexMetadata { try await $0.userPlaylists(uid) }) ?? []
             // «Мне нравится» бывает и под другим kind — второй раз не показываем
             out += lists.filter { !$0.ref.hasSuffix(":3") && $0.title != "Мне нравится" }
         }
@@ -832,7 +905,11 @@ actor MusicCore {
             out.append(ServicePlaylist(ref: Self.youTubeLikesRef, title: YouTube.likesTitle, owner: youtube.account.name ?? "", coverURL: nil, trackCount: 0))
             out += (try? await YouTube(creds: youtube.creds).libraryPlaylists()) ?? []
         }
-        return ServicePlaylistsSnapshot(playlists: out + (await SpotifyCore.shared.playlists()), failures: failures)
+        let spotify = await SpotifyCore.shared.playlists()
+        if let yandexSnapshotEpoch, yandexSnapshotEpoch != yandexSessionEpoch() {
+            out.removeAll { ServiceRegistry.service(of: $0.ref) == .ym }
+        }
+        return ServicePlaylistsSnapshot(playlists: out + spotify, failures: failures)
     }
 
     /// «Лайки YouTube Music» («Понравившиеся», нужен вход).
@@ -868,13 +945,13 @@ actor MusicCore {
             return (playlist, keep(raw))
         case ("ympl", "likes"):
             guard let yandex, let uid = yandex.account.uid else { throw ServiceError(message: "Яндекс Музыка не подключена — открой Профиль → Сервисы") }
-            let tracks = try await Yandex(token: yandex.creds.token).likes(uid: uid, max: Self.maxServiceLikes)
+            let tracks = try await withYandexMetadata { try await $0.likes(uid: uid, max: Self.maxServiceLikes) }
             return (ServicePlaylist(ref: ref, title: "Мне нравится", owner: yandex.account.name ?? "",
                                     coverURL: tracks.first?.coverURL, trackCount: tracks.count), tracks)
         case ("ympl", _):
             let ids = id.split(separator: ":").map(String.init)
             guard ids.count == 2 else { throw ServiceError(message: "Неверная ссылка на плейлист") }
-            return try await yandexClient().playlist(uid: ids[0], kind: ids[1])
+            return try await withYandexMetadata { try await $0.playlist(uid: ids[0], kind: ids[1]) }
         case ("ytpl", YouTube.likesID):
             guard let youtube else { throw ServiceError(message: "YouTube Music не подключён — открой Профиль → Сервисы") }
             var (head, tracks) = try await YouTube(creds: youtube.creds).playlist(id, max: Self.maxServiceLikes)
@@ -903,7 +980,15 @@ actor MusicCore {
         case "sp":
             throw Unplayable(reason: .premium, message: Spotify.needsFallback)
         case "ym":
-            guard let source = DownloadSource.from(try await yandexClient().stream(id)) else { throw cannot }
+            let epoch = yandexSessionEpoch()
+            let resolved: StreamSource
+            do { resolved = try await yandexClient().stream(id) }
+            catch {
+                guard !Task.isCancelled, epoch == yandexSessionEpoch() else { throw CancellationError() }
+                throw error
+            }
+            guard !Task.isCancelled, epoch == yandexSessionEpoch() else { throw CancellationError() }
+            guard let source = DownloadSource.from(resolved) else { throw cannot }
             return source
         case "yt":
             // свежая ссылка googlevideo, качается кусками (`CoreDownloadFetcher.fetch` → `GVideo`); менять в обоих местах
@@ -943,9 +1028,12 @@ actor MusicCore {
 
     /// Тот же трек на Яндексе файлом (сверка и память пар — общие с резервом).
     private func twinDownload(_ ref: String, id: String) async -> DownloadSource? {
-        guard yandex != nil, let wanted = await fallbackMatch(ref: ref, meta: nil),
-              let alias = await aliasRef(ref, wanted: wanted, in: .ym),
-              let stream = try? await stream(alias) else { return nil }
+        let epoch = yandexSessionEpoch()
+        guard !Task.isCancelled, yandex != nil, let wanted = await fallbackMatch(ref: ref, meta: nil),
+              epoch == yandexSessionEpoch(),
+              let alias = await aliasRef(ref, wanted: wanted, in: .ym, expectedYandexEpoch: epoch),
+              epoch == yandexSessionEpoch(), let stream = try? await stream(alias),
+              !Task.isCancelled, epoch == yandexSessionEpoch() else { return nil }
         return DownloadSource.from(stream)
     }
 
@@ -959,15 +1047,18 @@ actor MusicCore {
         // Spotify на iPhone не играет — трек сыграет резервный сервис
         if ServiceRegistry.service(of: ref) == .sp { throw Unplayable(reason: .premium, message: Spotify.needsFallback) }
         try Self.rejectRetired(ref)
+        let yandexEpoch = ServiceRegistry.service(of: ref) == .ym ? yandexSessionEpoch() : nil
+        if yandexEpoch != nil, yandex == nil { _ = try yandexClient() } // reject cached URL after disconnect
         if safe {
             let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { throw ServiceError(message: "Неверный трек \(ref)") }
             let source = switch parts[0] {
-            case "ym": try await yandexClient().stream(parts[1], allowLossless: false)
+            case "ym": try await yandexResolvedStream(parts[1], allowLossless: false)
             case "yt": try await youTubeStream(parts[1], fresh: true)
             default: try await soundCloudStream(ref, id: parts[1], fresh: true)
             }
             try Task.checkCancellation()
+            if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
             if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
             return source
         }
@@ -981,15 +1072,31 @@ actor MusicCore {
         case "sc":
             source = try await soundCloudStream(ref, id: parts[1], fresh: fresh)
         case "ym":
-            source = try await yandexClient().stream(parts[1])
+            source = try await yandexResolvedStream(parts[1])
         case "yt":
             source = try await youTubeStream(parts[1], fresh: fresh)
         default:
             throw ServiceError(message: "Неизвестный источник в \(ref)")
         }
         try Task.checkCancellation()
+        if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
         if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
         return source
+    }
+
+    /// A delayed provider error belongs to the old session just as a successful handle does.
+    /// Do not turn that error into a new account's retry.
+    private func yandexResolvedStream(_ id: String, allowLossless: Bool = true) async throws -> StreamSource {
+        let epoch = yandexSessionEpoch()
+        let client = try yandexClient()
+        do {
+            let source = try await client.stream(id, allowLossless: allowLossless)
+            guard !Task.isCancelled, epoch == yandexSessionEpoch() else { throw CancellationError() }
+            return source
+        } catch {
+            guard !Task.isCancelled, epoch == yandexSessionEpoch() else { throw CancellationError() }
+            throw error
+        }
     }
 
     /// Поток SoundCloud. Только отрывок (`policy: SNIP`, обрезанный вариант) — `Unplayable` с превью:
@@ -1105,6 +1212,7 @@ extension MusicCore {
         if useCache, let cached = artistTracksCache[ref] { return cached }
         let (kind, id) = try Self.split(ref)
         let list: [ArtistTrack]
+        let yandexEpoch = kind == "yma" ? yandexSessionEpoch() : nil
         switch kind {
         case "sca":
             let raw = try await withPublicSoundCloud { try await $0.allUserTracks(id, max: Self.artistTracksMax) }
@@ -1113,10 +1221,11 @@ extension MusicCore {
                 SoundCloud.parseTrack(json).map { ArtistTrack(track: $0, released: SoundCloud.releaseDate(json)) }
             })
         case "yma":
-            list = try await yandexClient().artistTracks(id, max: Self.artistTracksMax)
+            list = try await withYandexMetadata { try await $0.artistTracks(id, max: Self.artistTracksMax) }
         default:
             list = try await artist(ref).tracks.map { ArtistTrack(track: $0, released: nil) }
         }
+        if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
         if artistTracksCache.count >= 4 { artistTracksCache.removeAll() }
         artistTracksCache[ref] = list
         return list
@@ -1127,7 +1236,7 @@ extension MusicCore {
         guard let (kind, id) = try? Self.split(ref) else { return [] }
         switch kind {
         case "sca": return (try? await withPublicSoundCloud { try await $0.relatedArtists(id) }) ?? []
-        case "yma": return (try? await yandexClient().similarArtists(id)) ?? []
+        case "yma": return (try? await withYandexMetadata { try await $0.similarArtists(id) }) ?? []
         default: return []
         }
     }

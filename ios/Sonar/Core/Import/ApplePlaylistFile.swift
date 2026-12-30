@@ -73,8 +73,32 @@ enum ApplePlaylistFile {
             throw ServiceError(message: invalid)
         }
         let dtd = #"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
-        let clean = xml.replacingOccurrences(of: dtd, with: "")
-            .replacingOccurrences(of: dtd.replacingOccurrences(of: "http://", with: "https://"), with: "")
+        let legacy = dtd.replacingOccurrences(of: "-//Apple//DTD", with: "-//Apple Computer//DTD")
+        let allowed = [dtd, legacy, dtd.replacingOccurrences(of: "http://", with: "https://"),
+                       legacy.replacingOccurrences(of: "http://", with: "https://")]
+        var clean = xml
+        var position = clean.startIndex
+        if position < clean.endIndex, clean[position] == "\u{FEFF}" {
+            position = clean.index(after: position)
+        }
+        func skipWhitespace() {
+            while position < clean.endIndex, clean[position].isWhitespace {
+                position = clean.index(after: position)
+            }
+        }
+        skipWhitespace()
+        if clean[position...].hasPrefix("<?xml") {
+            guard let declarationEnd = clean[position...].range(of: "?>") else {
+                throw ServiceError(message: invalid)
+            }
+            position = declarationEnd.upperBound
+            skipWhitespace()
+        }
+        if let declaration = allowed.first(where: { clean[position...].hasPrefix($0) }) {
+            clean.removeSubrange(position..<clean.index(position, offsetBy: declaration.count))
+        }
+        // Only one exact declaration in the prolog may be removed. Duplicates, embedded
+        // declarations, unknown DTDs and entity definitions are rejected, not normalized.
         guard !clean.contains("<!DOCTYPE"), !clean.contains("<!ENTITY") else { throw ServiceError(message: invalid) }
         let data = Data(clean.utf8)
         let bounds = XMLBounds()

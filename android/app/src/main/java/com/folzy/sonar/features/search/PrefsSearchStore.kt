@@ -3,6 +3,7 @@ package com.folzy.sonar.features.search
 import android.content.Context
 import androidx.core.content.edit
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.providers.CatalogLink
 
 // История запросов и выбранный сервис поиска в `SharedPreferences` — ключи те же, что на iPhone (`search.history`,
 // `search.source`; в `@AppStorage` там то же самое).
@@ -12,7 +13,14 @@ class PrefsSearchStore(context: Context, private val owner: String) : SearchStor
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     override var history: List<String>
-        get() = SearchHistory.decode(prefs.getString("$owner.$HISTORY_KEY", null))
+        get() {
+            val key = "$owner.$HISTORY_KEY"
+            val raw = prefs.getString(key, null)
+            val history = SearchHistory.decode(raw)
+            // Убираем лишь каталожные адреса, которые старый поиск ошибочно мог сохранить.
+            if (raw?.lineSequence()?.any(CatalogLink::onCatalogHost) == true) prefs.edit { putString(key, SearchHistory.encode(history)) }
+            return history
+        }
         set(value) = prefs.edit { putString("$owner.$HISTORY_KEY", SearchHistory.encode(value)) }
 
     override var saved: List<SavedSearch>

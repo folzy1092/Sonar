@@ -1,7 +1,11 @@
 package com.folzy.sonar.core.providers
 
+import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
+import com.folzy.sonar.core.importer.CATALOG_GUIDE
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.net.OfflineFlag
@@ -22,6 +26,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -218,6 +223,217 @@ class MusicCoreTest {
         assertTrue(core.hasYandex)
         assertTrue(core().hasYandex)
         assertFailsWith<ServiceError> { core.connectYandex("   ") }
+    }
+
+    @Test
+    fun yandexLatestStartedLoginWinsEvenWhenOlderValidationCompletesFirst() = runBlocking<Unit> {
+        seedYandex("y0_current", ServiceAccount(uid = "50"))
+        val firstEntered = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val firstRelease = CountDownLatch(1)
+        val secondRelease = CountDownLatch(1)
+        handler = { hit ->
+            when (hit.auth) {
+                "OAuth y0_old" -> {
+                    firstEntered.complete(Unit)
+                    check(firstRelease.await(5, TimeUnit.SECONDS))
+                    ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 51"))
+                }
+                "OAuth y0_new" -> {
+                    secondEntered.complete(Unit)
+                    check(secondRelease.await(5, TimeUnit.SECONDS))
+                    ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 52"))
+                }
+                else -> reply(401, "{}")
+            }
+        }
+        val core = core()
+        val old = async { core.connectYandex("y0_old") }
+        try {
+            withTimeout(5_000) { firstEntered.await() }
+            val newest = async { core.connectYandex("y0_new") }
+            withTimeout(5_000) { secondEntered.await() }
+            firstRelease.countDown()
+            assertFailsWith<CancellationException> { old.await() }
+            assertEquals("50", core.status.value.yandex?.uid)
+            assertEquals("y0_current", core.credentialSnapshot()[Service.Yandex]?.fields?.get("token"))
+            secondRelease.countDown()
+            assertEquals("52", newest.await().uid)
+            assertEquals("52", core.status.value.yandex?.uid)
+            assertEquals("y0_new", core.credentialSnapshot()[Service.Yandex]?.fields?.get("token"))
+        } finally { firstRelease.countDown(); secondRelease.countDown() }
+    }
+
+    @Test
+    fun disconnectWhileYandexValidatesCannotReinstallOldCredentials() = runBlocking<Unit> {
+        seedYandex()
+        val seen = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        handler = { seen.complete(Unit); check(release.await(5, TimeUnit.SECONDS)); ok(yandexAccount) }
+        val core = core()
+        val pending = async { core.connectYandex("y0_delayed") }
+        try {
+            withTimeout(5_000) { seen.await() }
+            core.disconnect(Service.Yandex)
+            release.countDown()
+            assertFailsWith<CancellationException> { pending.await() }
+            assertNull(core.status.value.yandex)
+            assertNull(secrets.get("service.yandex"))
+        } finally { release.countDown() }
+    }
+
+    @Test
+    fun oldYandexStreamCannotBeReturnedOrRepopulateCacheAfterReconnect() = runBlocking<Unit> {
+        seedYandex("y0_old")
+        val seen = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        handler = { hit -> when (hit.path) {
+            "/ym/account/status" -> ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 8"))
+            "/ym/get-file-info" -> if (hit.auth == "OAuth y0_old") {
+                seen.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+                ok("""{"result":{"downloadInfo":{"codec":"flac-mp4","transport":"raw","url":"https://cdn.invalid/old"}}}""")
+            } else ok("""{"result":{"downloadInfo":{"codec":"flac-mp4","transport":"raw","url":"https://cdn.invalid/new"}}}""")
+            else -> reply(404, "{}")
+        } }
+        val core = core()
+        core.ready()
+        val previousGeneration = core.currentYandexGeneration()
+        val stale = async { core.stream("ym:5") }
+        try {
+            withTimeout(5_000) { seen.await() }
+            core.disconnect(Service.Yandex)
+            core.connectYandex("y0_new")
+            val expected = StreamSource.File("https://cdn.invalid/new", "FLAC")
+            assertEquals(expected, core.stream("ym:5"))
+            assertFailsWith<CancellationException> { core.stream("ym:5", expectedYandexGeneration = previousGeneration) }
+            release.countDown()
+            assertFailsWith<CancellationException> { stale.await() }
+            assertEquals(expected, core.stream("ym:5"))
+            assertEquals(1, hits.count { it.path == "/ym/get-file-info" && it.auth == "OAuth y0_new" })
+            core.disconnect(Service.Yandex)
+            assertFailsWith<ServiceError> { core.stream("ym:5") }
+            assertEquals(2, count("/ym/get-file-info"))
+        } finally { release.countDown() }
+    }
+
+    @Test
+    fun lateYandexSearchAndAliasesAreNotPublishedUnderNewProviderAccount() = runBlocking<Unit> {
+        seedYandex("y0_old")
+        val seen = CompletableDeferred<Unit>()
+        val requestCount = AtomicInteger()
+        val release = CountDownLatch(1)
+        fun result(id: Int) = """{"result":{"tracks":{"results":[{"id":$id,"title":"Song","artists":[{"id":3,"name":"Artist"}],"durationMs":180000}]}}}"""
+        handler = { hit -> when (hit.path) {
+            "/ym/account/status" -> ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 8"))
+            "/ym/search" -> if (hit.auth == "OAuth y0_old") {
+                if (requestCount.incrementAndGet() == 2) seen.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS)); ok(result(11))
+            } else ok(result(22))
+            else -> reply(404, "{}")
+        } }
+        val core = core()
+        core.ready()
+        val state = core.fallbackState
+        state.remember("sc:1", ServiceID.Ym, "ym:11")
+        state.remember("sc:2", ServiceID.Ym, null)
+        state.remember("ym:11", ServiceID.Sc, "sc:1")
+        state.remember("sc:1", ServiceID.Yt, "yt:3")
+        state.setRoute("sc:1", FallbackVia("ym:11", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preferred))
+        val wanted = TrackMatch.from(Track("sc:99", "Song", "Artist", durationMs = 180000))
+        val search = async { core.search("Artist Song", Service.Yandex) }
+        val alias = async { core.aliasRef("sc:99", wanted, ServiceID.Ym) }
+        try {
+            withTimeout(5_000) { seen.await() }
+            core.connectYandex("y0_new")
+            assertNull(state.known("sc:1", ServiceID.Ym))
+            assertNull(state.known("sc:2", ServiceID.Ym))
+            assertNull(state.known("ym:11", ServiceID.Sc))
+            assertNull(state.route("sc:1"))
+            assertEquals("yt:3", state.known("sc:1", ServiceID.Yt)?.ref)
+            release.countDown()
+            assertFailsWith<CancellationException> { search.await() }
+            assertFailsWith<CancellationException> { alias.await() }
+            assertNull(state.known("sc:99", ServiceID.Ym))
+            assertEquals("ym:22", core.aliasRef("sc:99", wanted, ServiceID.Ym))
+            assertEquals("ym:22", state.known("sc:99", ServiceID.Ym)?.ref)
+            assertEquals(listOf("ym:22"), core.search("Artist Song", Service.Yandex).map { it.ref })
+        } finally { release.countDown() }
+    }
+
+    @Test
+    fun reconnectWithIdenticalAccountMetadataStillAdvancesVisibleSession() = runBlocking<Unit> {
+        seedYandex("y0_old", ServiceAccount(name = "Ян", uid = "7", premium = true))
+        handler = { ok(yandexAccount) }
+        val core = core()
+        core.ready()
+        val old = core.status.value
+        assertNotNull(old.yandexSession)
+        core.connectYandex("y0_new")
+        val fresh = core.status.value
+        assertEquals(old.yandex, fresh.yandex)
+        assertNotEquals(old.yandexSession, fresh.yandexSession)
+        core.disconnect(Service.Yandex)
+        assertNull(core.status.value.yandexSession)
+    }
+
+    @Test
+    fun myPlaylistsDoesNotReturnPrivateYandexAlbumFromEarlierAccountAfterAnotherProviderWait() = runBlocking<Unit> {
+        seedYandex("y0_old")
+        secrets.put("service.youtube", SonarJson.encodeToString(StoredService.serializer(YouTubeCreds.serializer()),
+            StoredService(YouTubeCreds("SAPISID=synthetic"), ServiceAccount(name = "YT"))))
+        val laterProvider = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        handler = { hit -> when (hit.path) {
+            "/ym/users/7/playlists/list" -> ok("""{"result":[{"uid":7,"kind":5,"title":"Old private list"}]}""")
+            "/yt/browse" -> {
+                laterProvider.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS)); ok("{}")
+            }
+            "/ym/account/status" -> ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 8"))
+            else -> reply(404, "{}")
+        } }
+        val core = core()
+        val stale = async { core.myPlaylists() }
+        try {
+            withTimeout(5_000) { laterProvider.await() }
+            assertEquals(1, count("/ym/users/7/playlists/list"))
+            core.connectYandex("y0_new")
+            release.countDown()
+            assertFailsWith<CancellationException> { stale.await() }
+        } finally { release.countDown() }
+    }
+
+    @Test
+    fun oldYandexLikesCannotBeReturnedAfterChangingAccount() = runBlocking<Unit> {
+        seedYandex("y0_old")
+        val seen = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        handler = { hit -> when (hit.path) {
+            "/ym/account/status" -> ok(yandexAccount.replace("\"uid\": 7", "\"uid\": 8"))
+            "/ym/users/7/likes/tracks" -> {
+                check(hit.auth == "OAuth y0_old")
+                seen.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS)); ok("""{"result":{"library":{"tracks":[]}}}""")
+            }
+            "/ym/users/8/likes/tracks" -> {
+                check(hit.auth == "OAuth y0_new")
+                ok("""{"result":{"library":{"tracks":[]}}}""")
+            }
+            else -> reply(404, "{}")
+        } }
+        val core = core()
+        val stale = async { core.playlist("ympl:likes") }
+        try {
+            withTimeout(5_000) { seen.await() }
+            core.connectYandex("y0_new")
+            val current = core.playlist("ympl:likes")
+            assertEquals(0, current.tracks.size)
+            release.countDown()
+            assertFailsWith<CancellationException> { stale.await() }
+            assertEquals(1, count("/ym/users/7/likes/tracks"))
+            assertEquals(1, count("/ym/users/8/likes/tracks"))
+        } finally { release.countDown() }
     }
 
     @Test
@@ -976,8 +1192,19 @@ class MusicCoreTest {
     @Test
     fun linksThatAreNotOpenedOnAndroid() = runBlocking<Unit> {
         val core = core()
-        assertFailsWith<ServiceError> { core.resolveLink("просто текст") }
-        assertTrue(assertFailsWith<ServiceError> { core.resolveLink("https://music.apple.com/ru/album/x/123") }.message.contains("Apple Music"))
+        for (invalid in listOf("просто текст", "https://vk.com/music/playlist/1_2?private=example")) {
+            assertEquals("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса",
+                assertFailsWith<ServiceError> { core.resolveLink(invalid) }.message)
+        }
+        // Публичные списки Apple переносим только через отдельный экран импорта, не через resolveLink.
+        for (collection in listOf("https://music.apple.com/ru/album/example/123", "https://music.apple.com/ru/playlist/example/pl.test")) {
+            assertEquals(CATALOG_GUIDE, assertFailsWith<ServiceError> { core.resolveLink(collection) }.message)
+        }
+        // Отдельная песня Apple, Deezer и VK открываются только в исходном сервисе.
+        for (external in listOf("https://music.apple.com/ru/album/example/123?i=456",
+            "https://www.deezer.com/album/123", "https://vk.com/music/playlist/1_2", "https://vk.com/audio1_2")) {
+            assertEquals(CATALOG_EXTERNAL, assertFailsWith<ServiceError> { core.resolveLink(external) }.message)
+        }
         // трек Spotify открывается через ядро Spotify: без входа — просьба подключить; YouTube Music — пока заглушка
         val track = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT") }
         assertEquals(Spotify.NOT_CONNECTED, track.message)

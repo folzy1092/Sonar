@@ -13,7 +13,8 @@ final class TrackVersionSearchTests: XCTestCase {
         let candidate = track()
         let seed = try XCTUnwrap(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|1",
                                                        offlineRevision: 7, offline: false))
-        XCTAssertEqual(seed.text, "Artist A Song (Clean)")
+        XCTAssertEqual(seed.text, "Artist A Song")
+        XCTAssertEqual(candidate.title, " Song  (Clean) ")
         XCTAssertTrue(seed.versionLookup)
         XCTAssertEqual(candidate.ref, "sc:1")
         XCTAssertFalse(candidate.explicit, "absence of the marker is not a classification of the recording")
@@ -45,9 +46,24 @@ final class TrackVersionSearchTests: XCTestCase {
             XCTAssertFalse(SearchSeed.isVersionText(query), query)
         }
         XCTAssertTrue(SearchSeed.isVersionText("Artist A Song (Clean)"))
+        let ym = try? XCTUnwrap(SearchSeed.forVersions(track("ym:8"), originatingOwner: "a", owner: "a", offlineRevision: 7, offline: false))
+        XCTAssertEqual(ym?.versionOrigin, .ym)
         // The text-only gate must not break normal link parsing/import when the user explicitly exits the mode.
         XCTAssertNotNil(ExternalCatalogLink.parse("https://music.apple.com/us/album/demo/42"))
         XCTAssertNotNil(ExternalCatalogLink.parse("https://www.deezer.com/album/42"))
+    }
+
+    func testOnlyOneTerminalEditionLabelMayBeOmittedAfterValidation() {
+        for title in ["Song (Clean)", "Song[CenSored]", "Song [EXPLICIT]"] {
+            XCTAssertEqual(SearchSeed.versionQuery(track(artist: "Artist", title: title)), "Artist Song")
+        }
+        for title in ["(Clean)", "Song (Radio Edit)", "Song (Remix)", "Song (Live)", "Song (Clean) other",
+                      "Song (Clеan)", "Song [Clean", "Song clean"] {
+            XCTAssertEqual(SearchSeed.versionQuery(track(artist: "Artist", title: title)), "Artist " + title)
+        }
+        XCTAssertEqual(SearchSeed.versionQuery(track(artist: "Artist", title: "Song [Clean] (Explicit)")), "Artist Song [Clean]")
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "Artist", title: String(repeating: "A", count: 505) + " (Clean)")))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "Artist", title: "spotify:track:1 (Clean)")))
     }
 
     func testExplicitChoiceQueuesOnlyOneVersionWithoutChangingOrdinarySearch() throws {

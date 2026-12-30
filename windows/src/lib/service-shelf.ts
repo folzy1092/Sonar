@@ -35,7 +35,7 @@ export function readCache(storage: Pick<Storage, 'getItem'> | undefined = global
     const v = raw ? JSON.parse(raw) : null
     if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
     // только списки: битая запись не должна уронить страницу
-    return Object.fromEntries(Object.entries(v).filter(([, list]) => Array.isArray(list))) as Record<string, ServicePlaylist[]>
+    return Object.fromEntries(Object.entries(v).filter(([id, list]) => id !== 'ym' && Array.isArray(list))) as Record<string, ServicePlaylist[]>
   } catch {
     return {}
   }
@@ -43,7 +43,10 @@ export function readCache(storage: Pick<Storage, 'getItem'> | undefined = global
 
 export function writeCache(lists: Record<string, ServicePlaylist[]>, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage) {
   try {
-    storage?.setItem(KEY, JSON.stringify(lists))
+    // A provider-only cache key cannot tell one Yandex login from another. Its
+    // private shelf is retained in memory only, and fetched fresh on a new view.
+    const { ym: _privateYandex, ...others } = lists
+    storage?.setItem(KEY, JSON.stringify(others))
   } catch {
     // нет места или приватный режим — просто без кэша
   }

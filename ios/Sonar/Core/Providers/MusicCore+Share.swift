@@ -31,10 +31,15 @@ extension MusicCore {
 
     private func findShareTwins(_ track: Track, from: ServiceID) async -> ShareTwins {
         var out = ShareTwins()
+        let yandexEpoch = yandexSessionEpoch()
         let wanted = await fallbackMatch(ref: track.ref, meta: track)
+        if from == .ym, yandexEpoch != yandexSessionEpoch() { return ShareTwins() }
         await withTaskGroup(of: (ServiceID, Track?, String?).self) { group in
             for svc in Self.shareLookIn where svc != from {
-                group.addTask { await self.shareTwin(track.ref, wanted: wanted, in: svc) }
+                group.addTask {
+                    await self.shareTwin(track.ref, wanted: wanted, in: svc,
+                                         expectedYandexEpoch: from == .ym || svc == .ym ? yandexEpoch : nil)
+                }
             }
             for await (svc, found, known) in group {
                 if let found {
@@ -47,15 +52,26 @@ extension MusicCore {
         }
         let sc = from == .sc ? track.ref : out.refs["sc"]
         if let sc { out.scFull = await soundCloudIsFull(sc) }
+        if yandexEpoch != yandexSessionEpoch() {
+            if from == .ym { return ShareTwins() }
+            out.refs[ServiceID.ym.rawValue] = nil
+            out.urls[ServiceID.ym.rawValue] = nil
+        }
         return out
     }
 
     /// Двойник в `service`: известная пара (только ref) или поиск (трек со ссылкой — нужен путь SoundCloud).
-    private func shareTwin(_ ref: String, wanted: TrackMatch?, in service: ServiceID) async -> (ServiceID, Track?, String?) {
+    private func shareTwin(_ ref: String, wanted: TrackMatch?, in service: ServiceID,
+                           expectedYandexEpoch: UUID? = nil) async -> (ServiceID, Track?, String?) {
+        let yandexEpoch = expectedYandexEpoch ?? (service == .ym || ServiceRegistry.service(of: ref) == .ym ? yandexSessionEpoch() : nil)
+        func current() -> Bool { !Task.isCancelled && (yandexEpoch == nil || yandexEpoch == yandexSessionEpoch()) }
+        guard current() else { return (service, nil, nil) }
         if let known = aliases[ref]?[service] { return (service, nil, known) }
         guard canSearch(service), let wanted, let target = Service(id: service) else { return (service, nil, nil) }
         for query in wanted.queries {
+            guard current() else { return (service, nil, nil) }
             guard let candidates = try? await search(query, in: target, limit: Self.aliasSearchLimit) else { continue }
+            guard current() else { return (service, nil, nil) }
             if let match = wanted.best(candidates, reuploads: service == .sc) {
                 aliases[ref, default: [:]][service] = .some(match.ref)
                 if let url = match.url, !url.isEmpty { aliasURLs[match.ref] = url }
@@ -83,7 +99,8 @@ extension MusicCore {
         let id = String(ref[ref.index(after: i)...])
         switch ServiceRegistry.service(of: ref) {
         case .ym?:
-            return try? await yandexClient().tracks([id]).first
+            guard let found = try? await withYandexMetadata({ try await $0.tracks([id]) }) else { return nil }
+            return found.first { Self.ymKey($0.ref) == Self.ymKey(ref) }
         case .sc?:
             guard let json = try? await withPublicSoundCloud({ try await $0.trackJSON(id) }) else { return nil }
             soundCloudRaw[ref] = json
@@ -108,14 +125,18 @@ extension MusicCore {
         }
         var out: [String: Track] = [:]
         let ym = ids(.ym)
-        if !ym.isEmpty, let client = try? yandexClient() {
+        let ymEpoch = yandexSessionEpoch()
+        if !ym.isEmpty, yandex != nil {
             // Яндекс отвечает `ym:<id>`, а спрашивали, бывает, `ym:<id>:<альбом>` — кладём под спрошенный ref,
             // как `ym_key` в backfill.rs, иначе трек выпадет из очереди
             let asked = Dictionary(grouping: refs.filter { ServiceRegistry.service(of: $0) == .ym }, by: Self.ymKey)
             for start in stride(from: 0, to: ym.count, by: 50) {
-                let found = (try? await client.tracks(Array(ym[start ..< min(start + 50, ym.count)]))) ?? []
+                guard !Task.isCancelled, ymEpoch == yandexSessionEpoch() else { break }
+                let ids = Array(ym[start ..< min(start + 50, ym.count)])
+                let found = (try? await withYandexMetadata { try await $0.tracks(ids) }) ?? []
+                guard !Task.isCancelled, ymEpoch == yandexSessionEpoch() else { break }
                 for track in found {
-                    for ref in asked[Self.ymKey(track.ref)] ?? [track.ref] { out[ref] = track }
+                    for ref in asked[Self.ymKey(track.ref)] ?? [] { out[ref] = track }
                 }
             }
         }
@@ -123,6 +144,7 @@ extension MusicCore {
         if !sc.isEmpty, let raw = try? await withPublicSoundCloud({ try await $0.tracksJSON(sc) }) {
             for track in keep(raw) { out[track.ref] = track }
         }
+        if ymEpoch != yandexSessionEpoch() { out = out.filter { ServiceRegistry.service(of: $0.key) != .ym } }
         return out
     }
 

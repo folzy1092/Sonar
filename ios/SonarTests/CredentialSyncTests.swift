@@ -134,6 +134,23 @@ final class CredentialSyncerTests: XCTestCase {
         APIClient(base: URL(string: "https://try-sonar.ru/api")!, token: token, fetch: api.fetch)
     }
 
+    func testCredentialCommitScopeRejectsSameTokenRelogin() throws {
+        let v = SessionVault(secrets: MemorySecrets())
+        let owner = AccountUser(id: "fixture", login: "fixture", username: "fixture", displayName: "Fixture")
+        let auth = AuthResult(session: "synthetic-token", user: owner)
+        v.save(auth)
+        let old = try XCTUnwrap(v.credentialSession(for: auth.session))
+        XCTAssertTrue(old.isCurrent())
+        v.clear()
+        v.save(auth)
+        var wrote = false
+        XCTAssertFalse(old.commit { wrote = true })
+        XCTAssertFalse(wrote)
+        let current = try XCTUnwrap(v.credentialSession(for: auth.session))
+        XCTAssertTrue(current.commit { wrote = true })
+        XCTAssertTrue(wrote)
+    }
+
     func testRunPushesMineAppliesRemoteAndSavesBase() async throws {
         let api = FakeAPI()
         api.on("GET /services/credentials", 200, #"{"yandex":{"token":"y0_a"},"vk":{"token":"x"}}"#)

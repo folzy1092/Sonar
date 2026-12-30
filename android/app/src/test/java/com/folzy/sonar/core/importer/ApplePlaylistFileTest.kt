@@ -34,6 +34,16 @@ class ApplePlaylistFileTest {
         assertEquals(src, read(plist.replace("/PRIVATE/not-a-source", "/another/path")))
     }
 
+    @Test fun modernAndLegacyApplePlistDeclarationsAreEquivalentAndInert() {
+        val modern = read(plist)
+        val legacy = read(plist.replace("-//Apple//DTD", "-//Apple Computer//DTD"))
+        assertEquals(modern.head.source, legacy.head.source)
+        assertEquals(modern, legacy)
+        assertFailsWith<ServiceError> { read(plist.replace("-//Apple//DTD", "-//Apple Other//DTD")) }
+        assertFailsWith<ServiceError> { read(plist.replace("-//Apple//DTD", "-//Apple Computer//DTD")
+            .replace("PropertyList-1.0.dtd\">", "PropertyList-1.0.dtd\" [<!ENTITY x SYSTEM \"file:///never\">]>")) }
+    }
+
     @Test fun fileRepeatsAreKeptByDefaultButUserCanRemoveThemAndOnlineImportsStayUnchanged() {
         val src = read(plist)
         val repeated = FakeImportBackend.yandex(1, "Person B", "Second")

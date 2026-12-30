@@ -113,6 +113,8 @@ class MusicCore(
         val yandex: ServiceAccount? = null,
         val youtube: ServiceAccount? = null,
         val spotify: ServiceAccount? = null,
+        /** Только локальный номер сеанса, без ключей. Отличает повторный вход с тем же аккаунтом. */
+        val yandexSession: Long? = null,
     )
 
     private val lock = Any()
@@ -174,6 +176,9 @@ class MusicCore(
     /** Сырой JSON треков SoundCloud — в нём варианты потока. */
     private val soundCloudRaw = HashMap<String, JsonElement>()
     private var soundCloudGeneration = 0L
+    // Намерение входа и установленный сеанс независимы: новая попытка не отменяет музыку старого аккаунта, пока не прошла проверку.
+    private var yandexAttempt = 0L
+    private var yandexGeneration = 0L
     private val streams = HashMap<String, Pair<StreamSource, Long>>()
 
     /** Состояние резерва: что играет вместо трека, найденные пары ref → ref, настройки (`MusicCoreFallback.kt`). */
@@ -187,7 +192,7 @@ class MusicCore(
     var soundCloudViaYandex: Boolean = false
         private set
 
-    private val statusFlow = MutableStateFlow(Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account))
+    private val statusFlow = MutableStateFlow(Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account, yandex?.let { yandexGeneration }))
     private val reloginNeededFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Подключённые аккаунты; обновляется при входе, выходе и починке ключей. */
@@ -218,7 +223,7 @@ class MusicCore(
     private inline fun <R> locked(block: () -> R): R = synchronized(lock, block)
 
     private fun publishStatus() {
-        statusFlow.value = Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account)
+        statusFlow.value = Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account, yandex?.let { yandexGeneration })
     }
 
     // Хранилище ключей (`ServiceVault` на iPhone: один JSON на сервис)
@@ -237,12 +242,13 @@ class MusicCore(
 
     /** Publish the durable and in-memory connection together, only for the requesting account. */
     private suspend fun <C> saveStored(service: Service, creds: KSerializer<C>, value: StoredService<C>,
-                                       commit: CredentialCommit, install: () -> Unit) {
+                                       commit: CredentialCommit, validate: () -> Unit = {}, install: () -> Unit) {
         val text = SonarJson.encodeToString(StoredService.serializer(creds), value)
         try {
             withContext(ioDispatcher) {
                 commit.run {
                     locked {
+                        validate()
                         secrets.put(vaultKey(service), text)
                         install()
                         streams.clear()
@@ -299,9 +305,22 @@ class MusicCore(
         loaded.await()
         val clean = token.trim()
         if (clean.isEmpty()) throw ServiceError("Вставь токен Яндекс Музыки")
-        val account = clients.yandex(clean).account()
+        val ticket = locked { ++yandexAttempt }
+        val account = try {
+            clients.yandex(clean).account()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            locked { if (ticket != yandexAttempt) throw CancellationException() }
+            throw error
+        }
+        currentCoroutineContext().ensureActive()
         val stored = StoredService(YandexCreds(clean), account)
-        saveStored(Service.Yandex, YandexCreds.serializer(), stored, commit) { yandex = stored }
+        saveStored(Service.Yandex, YandexCreds.serializer(), stored, commit,
+            validate = { if (ticket != yandexAttempt) throw CancellationException() }) {
+            yandex = stored
+            invalidateYandexSession()
+        }
         return account
     }
 
@@ -320,7 +339,7 @@ class MusicCore(
             touched += service
             when (service) {
                 Service.Soundcloud -> { soundCloud = null; soundCloudGeneration++; soundCloudRaw.clear(); session.reset() }
-                Service.Yandex -> yandex = null
+                Service.Yandex -> { yandex = null; yandexAttempt++; invalidateYandexSession() }
                 Service.Youtube -> youtube = null
             }
             secrets.remove(vaultKey(service))
@@ -407,15 +426,38 @@ class MusicCore(
         session.refreshIfOld(maxAgeMs)
     }
 
-    /** Яндекс Музыка; не подключена — ошибка с подсказкой, куда идти. До конца чтения входа с диска — «не подключена». */
-    fun yandexClient(): Yandex {
-        val stored = locked { yandex } ?: throw ServiceError(YANDEX_NOT_CONNECTED)
-        return clients.yandex(stored.creds.token)
+    /** Только под общим замком: новые ключи не используют кэш карточек/пар предыдущего аккаунта. */
+    private fun invalidateYandexSession() {
+        yandexGeneration++
+        artistTracksCache.keys.removeAll { it.startsWith("yma:") }
+        fallbackState.invalidateYandex()
     }
 
-    private suspend fun yandex(): Yandex {
+    internal fun currentYandexGeneration(): Long = locked { yandexGeneration }
+
+    /** Применить результат только в том сеансе, который его запросил; null — операция другого сервиса. */
+    internal fun <T> withYandexGeneration(generation: Long?, publish: () -> T): T = if (generation == null) publish() else locked {
+        if (generation != yandexGeneration) throw CancellationException()
+        publish()
+    }
+
+    /** Запрос на неизменном подключении. Для личного списка передаём и снимок аккаунта с его uid. */
+    internal suspend fun <T> withYandex(expected: StoredService<YandexCreds>? = null, generation: Long? = null,
+                                       call: suspend (Yandex) -> T): T {
         loaded.await()
-        return yandexClient()
+        val (epoch, stored) = locked {
+            if (generation != null && generation != yandexGeneration || expected != null && expected !== yandex) throw CancellationException()
+            yandexGeneration to (yandex ?: throw ServiceError(YANDEX_NOT_CONNECTED))
+        }
+        val result = try {
+            call(clients.yandex(stored.creds.token))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            withYandexGeneration(epoch) { throw error }
+        }
+        currentCoroutineContext().ensureActive()
+        return withYandexGeneration(epoch) { result }
     }
 
     /** Подключённый SoundCloud (после чтения входа с диска); нет — null. Для `MusicCorePlaylists.kt`. */
@@ -468,14 +510,14 @@ class MusicCore(
 
     suspend fun search(query: String, service: Service, limit: Int = 30): List<Track> = when (service) {
         Service.Soundcloud -> withPublicSoundCloud { it.search(query, limit) }.map { it.track }
-        Service.Yandex -> yandex().search(query, limit)
+        Service.Yandex -> withYandex { it.search(query, limit) }
         Service.Youtube -> youTubeClient().search(query, limit)
     }
 
     suspend fun searchMore(query: String, service: Service, limit: Int = 12): SearchResults = when (service) {
         Service.Soundcloud -> withPublicSoundCloud { it.searchMore(query, limit) }
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
-        Service.Yandex -> yandex().searchMore(query, limit)
+        Service.Yandex -> withYandex { it.searchMore(query, limit) }
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
         Service.Youtube -> youTubeClient().searchMore(query, limit)
     }
@@ -486,7 +528,10 @@ class MusicCore(
             ?: throw ServiceError("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса")
         return when (link) {
             is ServiceLink.Ref -> resolveRef(link.ref)
-            is ServiceLink.Catalog -> throw ServiceError(com.folzy.sonar.core.importer.CATALOG_GUIDE)
+            is ServiceLink.Catalog -> throw ServiceError(
+                if (link.item.importable) com.folzy.sonar.core.importer.CATALOG_GUIDE
+                else com.folzy.sonar.core.importer.CATALOG_EXTERNAL,
+            )
             is ServiceLink.SoundCloudUrl -> resolveSoundCloud(link.url)
         }
     }
@@ -498,7 +543,7 @@ class MusicCore(
         if (!com.folzy.sonar.core.share.ShareLinkCodec.validId(service, id)) return null
         return when (service) {
             "sc" -> keep(listOf(withSoundCloud { it.trackJson(id) })).firstOrNull()
-            "ym" -> yandex().tracks(listOf(id)).firstOrNull()
+            "ym" -> withYandex { it.tracks(listOf(id)).firstOrNull() }
             "sp" -> spotify.track(id)
             "yt" -> youTubeClient().sharedTrack(id)
             else -> null
@@ -510,7 +555,7 @@ class MusicCore(
         val parts = ref.split(":", limit = 2)
         return when (parts[0]) {
             "ym" -> {
-                val track = yandex().tracks(listOf(parts[1])).firstOrNull()
+                val track = withYandex { it.tracks(listOf(parts[1])).firstOrNull() }
                     ?: throw ServiceError("Яндекс Музыка: трек не найден")
                 LinkItem.FoundTrack(track)
             }
@@ -557,7 +602,7 @@ class MusicCore(
         if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) return emptyList()
         return when (parts[0]) {
             "sc" -> keep(withSoundCloud { it.related(parts[1], limit) })
-            "ym" -> yandex().similar(parts[1])
+            "ym" -> withYandex { it.similar(parts[1]) }
             "yt" -> youTubeClient().similar(parts[1]).take(limit)
             else -> emptyList()
         }
@@ -571,7 +616,7 @@ class MusicCore(
         val (kind, id) = split(ref)
         val artist = when (kind) {
             "sca" -> SoundCloud.parseArtist(withPublicSoundCloud { it.user(id) })
-            "yma" -> yandex().artist(id).artist // one brief-info response
+            "yma" -> withYandex { it.artist(id).artist } // one brief-info response
             else -> null
         }
         return artist?.takeIf { it.ref == ref }?.avatarUrl
@@ -593,7 +638,7 @@ class MusicCore(
                 val artist = SoundCloud.parseArtist(user) ?: throw ServiceError("SoundCloud: исполнитель не найден")
                 ArtistPage(artist, keep(top), albums)
             }
-            "yma" -> yandex().artist(id).let { ArtistPage(it.artist, it.top, it.albums) }
+            "yma" -> withYandex { it.artist(id) }.let { ArtistPage(it.artist, it.top, it.albums) }
             "yta" -> youTubeClient().artist(id).let { ArtistPage(it.artist, it.top, it.albums) }
             "spa" -> spotify.artist(id)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
@@ -609,7 +654,7 @@ class MusicCore(
                 val album = SoundCloud.parseAlbum(page.head) ?: throw ServiceError("SoundCloud: альбом не найден")
                 AlbumPage(album, keep(page.tracks))
             }
-            "ymalb" -> yandex().album(id).let { AlbumPage(it.album, it.tracks) }
+            "ymalb" -> withYandex { it.album(id) }.let { AlbumPage(it.album, it.tracks) }
             "ytalb" -> youTubeClient().album(id)
             "spalb" -> spotify.album(id)
             else -> throw ServiceError("Неизвестный альбом $ref")
@@ -621,7 +666,7 @@ class MusicCore(
         val (kind, id) = split(ref)
         return when (kind) {
             "sca" -> keep(withSoundCloud { it.topTracks(id, limit) })
-            "yma" -> yandex().artist(id).top.take(limit)
+            "yma" -> withYandex { it.artist(id).top.take(limit) }
             "yta" -> youTubeClient().artist(id).top.take(limit)
             "spa" -> spotify.artist(id).tracks.take(limit)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
@@ -640,7 +685,7 @@ class MusicCore(
         val (kind, id) = split(ref)
         return when (kind) {
             "sca" -> withSoundCloud { it.userAlbums(id) }
-            "yma" -> yandex().artist(id).albums
+            "yma" -> withYandex { it.artist(id).albums }
             "yta" -> youTubeClient().artist(id).albums
             "spa" -> spotify.artistAlbums(id)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
@@ -651,7 +696,7 @@ class MusicCore(
     suspend fun newReleases(limit: Int): List<Album> {
         loaded.await()
         if (!hasYandex) return emptyList()
-        return yandex().newReleases(limit)
+        return withYandex { it.newReleases(limit) }
     }
 
     // Поток
@@ -662,7 +707,8 @@ class MusicCore(
      * `safe` — запасной путь, если поток не открылся: без FLAC (Яндекс — mp3 до 320). Не играет — `Unplayable` с причиной.
      * YouTube Music (`yt:`) — гостем, AAC (`MusicCoreYouTube.kt`).
      */
-    suspend fun stream(ref: String, fresh: Boolean = false, safe: Boolean = false): StreamSource {
+    suspend fun stream(ref: String, fresh: Boolean = false, safe: Boolean = false,
+                       expectedYandexGeneration: Long? = null): StreamSource {
         // Spotify на телефоне не играет — трек сыграет резервный сервис
         if (ServiceRegistry.serviceOf(ref) == ServiceID.Sp) throw Unplayable(FallbackReason.Premium, Spotify.NEEDS_FALLBACK)
         rejectRetired(ref)
@@ -670,20 +716,24 @@ class MusicCore(
         if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) throw ServiceError("Неверный трек $ref")
         loaded.await()
         val scGeneration = locked { soundCloudGeneration }
+        val ymGeneration = if (parts[0] == "ym") expectedYandexGeneration ?: currentYandexGeneration() else null
         if (!safe && !fresh && parts[0] != "sc") {
-            val cached = locked { streams[ref] }
-            if (cached != null && clockMs() - cached.second < STREAM_TTL_MS) return cached.first
+            val cached = withYandexGeneration(ymGeneration) { locked { streams[ref] } }
+            if (cached != null && clockMs() - cached.second < STREAM_TTL_MS) {
+                return withYandexGeneration(ymGeneration) { cached.first }
+            }
         }
         val id = parts[1]
         val source = when (parts[0]) {
             "sc" -> soundCloudStream(ref, id, scGeneration)
-            "ym" -> yandex().stream(id, if (safe) SAFE_MAX_KBPS else Yandex.LOSSLESS_KBPS)
+            "ym" -> withYandex(generation = ymGeneration) { it.stream(id, if (safe) SAFE_MAX_KBPS else Yandex.LOSSLESS_KBPS) }
             "yt" -> youTubeStream(id, fresh = fresh || safe)
             else -> if (safe) soundCloudStream(ref, id, scGeneration) else throw ServiceError("Неизвестный источник в $ref")
         }
         currentCoroutineContext().ensureActive()
         locked {
             if (parts[0] == "sc" && soundCloudGeneration != scGeneration) throw CancellationException()
+            if (ymGeneration != null && yandexGeneration != ymGeneration) throw CancellationException()
             if (parts[0] == "ym" || parts[0] == "yt") streams[ref] = source to clockMs()
         }
         return source
@@ -761,22 +811,25 @@ class MusicCore(
      * памяти, результат заменяет запомненный (кэша `URLCache` на Android нет — `Http` ответы не копит).
      */
     suspend fun artistTracks(ref: String, fresh: Boolean = false): List<ArtistTrack> {
-        if (!fresh) locked { artistTracksCache[ref] }?.let { return it }
         val (kind, id) = split(ref)
+        val ymGeneration = if (kind == "yma") { ready(); currentYandexGeneration() } else null
+        if (!fresh) withYandexGeneration(ymGeneration) { locked { artistTracksCache[ref] } }?.let { return it }
         val list = when (kind) {
             "sca" -> {
                 val raw = withSoundCloud { it.allUserTracks(id, ARTIST_TRACKS_MAX) }
                 // в `soundCloudRaw` не складываем: тысяча сырых ответов вытеснила бы JSON треков очереди
                 popular(raw.mapNotNull { json -> SoundCloud.parseTrack(json)?.let { ArtistTrack(it, SoundCloud.releaseDate(json)) } })
             }
-            "yma" -> yandex().artistTracks(id, ARTIST_TRACKS_MAX)
+            "yma" -> withYandex(generation = ymGeneration) { it.artistTracks(id, ARTIST_TRACKS_MAX) }
             else -> artist(ref).tracks.map { ArtistTrack(it, null) }
         }
-        locked {
-            if (artistTracksCache.size >= ARTIST_CACHE_LIMIT) artistTracksCache.clear()
-            artistTracksCache[ref] = list
+        return withYandexGeneration(ymGeneration) {
+            locked {
+                if (artistTracksCache.size >= ARTIST_CACHE_LIMIT) artistTracksCache.clear()
+                artistTracksCache[ref] = list
+            }
+            list
         }
-        return list
     }
 
     /** Похожие исполнители от сервиса: Яндекс — `/artists/{id}/similar`, SoundCloud — `relatedartists`; у остальных — нет. */
@@ -784,7 +837,7 @@ class MusicCore(
         val (kind, id) = runCatching { split(ref) }.getOrNull() ?: return emptyList()
         return when (kind) {
             "sca" -> attempt { withSoundCloud { it.relatedArtists(id) } }.orEmpty()
-            "yma" -> attempt { yandex().similarArtists(id) }.orEmpty()
+            "yma" -> attempt { withYandex { it.similarArtists(id) } }.orEmpty()
             else -> emptyList()
         }
     }

@@ -204,10 +204,16 @@ async def search(query: str, *, developer_token: str | None = None, storefront: 
                            params={"term": query.strip(), "types": "songs", "limit": limit})
     if not isinstance(data.get("results"), dict):
         raise AppleCatalogError("invalid_metadata")
-    result = _object(data["results"].get("songs"))
-    if result and not isinstance(result.get("data"), list):
+    # Apple can omit a result group when it has no matches. When present it must
+    # be an object with the documented required data array, even if it is empty.
+    if "songs" not in data["results"]:
+        return []
+    result = data["results"]["songs"]
+    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
         raise AppleCatalogError("invalid_metadata")
-    tracks = [track for value in _array(result.get("data"))[:limit] if (track := _api_track(value)) is not None]
+    tracks = [track for value in result["data"][:limit] if (track := _api_track(value)) is not None]
+    if result["data"] and not tracks:
+        raise AppleCatalogError("invalid_metadata")
     return tracks
 
 

@@ -16,7 +16,8 @@ async def check(browser, width):
     now = datetime.now(timezone.utc)
     ts, day = int(now.timestamp() * 1000), now.date().isoformat()
     good = {"state": "ok", "checked_at": ts, "infra": [{"id": name, "state": "ok"} for name in ("api", "bot")],
-            "platforms": [{"id": "genius", "state": "degraded", "ms": None}]}
+            "platforms": [{"id": "genius", "state": "degraded", "ms": None},
+                          {"id": "apple", "state": "ok", "ms": 100}]}  # legacy cached iTunes Search
     state = {"current": good, "history": {"days": [], "incidents": []}}
     state["me"] = 503
     started, release = asyncio.Event(), asyncio.Event()
@@ -80,6 +81,7 @@ async def check(browser, width):
         await expect(banner).to_have_attribute("data-state", "ok", timeout=3000)
         history_release.set()
         await expect(page.locator("[data-row=storage]")).to_have_count(0)
+        await expect(page.locator("[data-row=apple]")).to_have_count(0)  # not the Apple Music catalog
         await expect(genius).to_have_attribute("data-state", "degraded")
         await expect(genius.locator("[data-bars]")).to_be_hidden()
         await expect(legend).to_be_hidden()
@@ -131,7 +133,7 @@ async def check(browser, width):
         await expect(banner).to_have_attribute("data-state", "ok")
         await expect(api.locator("[data-bars]")).to_be_hidden()
         await expect(legend).to_be_hidden()
-        await expect(page.locator("[data-row=apple]")).to_be_hidden()
+        await expect(page.locator("[data-row=apple]")).to_have_count(0)
         await expect(incidents).to_have_text("Нет данных")
         # На узком экране уведомление закрывает кнопку повторной попытки в кабинете.
         await page.locator("[data-cookie-ok]").click()

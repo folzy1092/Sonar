@@ -71,7 +71,7 @@ export const SERVICE_GROUPS: readonly StatusGroup[] = [
     ],
   },
   { id: 'other', title: 'Другое', rows: [{ id: 'telegram', name: 'Telegram', icon: 'si:telegram' }] },
-  { id: 'import', title: 'Только импорт', rows: [{ id: 'apple', name: 'Apple Music', icon: 'svc:am' }] },
+  // Apple Music’s old iTunes Search probes do not establish authorized catalog access.
 ]
 
 export const HISTORY_DAYS = 30

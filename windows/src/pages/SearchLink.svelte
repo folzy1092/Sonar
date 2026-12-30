@@ -1,7 +1,7 @@
 <script lang="ts">
   import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
   import CatalogExternalCard from '../components/CatalogExternalCard.svelte'
-  import { catalogExternalLink, appleCollectionUrl } from '../lib/catalog-external'
+  import { catalogExternalLink, appleCollectionUrl, blockedCatalogInput } from '../lib/catalog-external'
   import SavePlaylist from '../components/SavePlaylist.svelte'
   // Ссылка в строке поиска (решение владельца 2026-11-16): вставил ссылку на трек, альбом, артиста
   // или плейлист SoundCloud / Яндекс Музыки — вместо поиска карточка того, что за ней, и одна
@@ -32,6 +32,7 @@
 
   const external = $derived(catalogExternalLink(url))
   const appleURL=$derived(appleCollectionUrl(url))
+  const blocked=$derived(blockedCatalogInput(url))
   let item = $state<LinkItem | null>(null)
   let error = $state<string | null>(null)
   let busy = $state(false)
@@ -51,8 +52,8 @@
     }
     const off = onImportScopeChange(invalidate)
     const mode = offline.onChange(on => { if (on) invalidate() })
-    if (!external) api
-      .resolveLink(u, importStamp())
+    if (!external && !blocked) api
+      .resolveLink(appleURL ?? u, importStamp())
       .then((r) => request === revision && (item = r))
       .catch((e) => request === revision && (error = errorText(e)))
     return () => { ++revision; off(); mode() }
@@ -101,7 +102,7 @@
 
   function importWithMatch() {
     if (!view) return
-    openImport(item?.kind === 'import' ? url.trim() : view.ref)
+    openImport(item?.kind === 'import' ? appleURL ?? url.trim() : view.ref)
   }
 
   const added = $derived(!!view && library.isLiked(view.ref))
@@ -143,7 +144,9 @@
   }
 </script>
 
-{#if external}
+{#if blocked}
+  <EmptyState icon="link" title={t('Не открылось')} text={t('Это не ссылка на плейлист или альбом')} />
+{:else if external}
   <CatalogExternalCard link={external} />
 {:else if error}
   <EmptyState icon="link" title={t('Не открылось')} text={error} />

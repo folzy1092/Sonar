@@ -307,7 +307,7 @@ struct LibraryView: View {
 
     private func reloadPlaylists(force: Bool) async {
         guard !offline.isOn else { return }
-        guard let scope = RemoteLibraryScope.capture(soundCloud: true) else { return }
+        guard let scope = RemoteLibraryScope.capture(soundCloud: true, yandex: true) else { return }
         let status = await MusicCore.shared.status()
         guard scope.isCurrent() else { return }
         let key = [status.soundCloud, status.yandex, status.youtube].map { $0?.uid ?? $0?.name ?? "-" }.joined(separator: "|")

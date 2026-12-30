@@ -5,7 +5,7 @@ import { api, errorText, onImportProgress, type Playlist, type Track, type Impor
 import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
 import { offline } from './offline.svelte'
-import { catalogExternalLink } from './catalog-external'
+import { catalogExternalLink, appleCollectionUrl, blockedCatalogInput } from './catalog-external'
 import { appleFileSource, type FileSource } from './apple-playlist-file'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
@@ -153,7 +153,8 @@ class ImportJob {
 
   /** Начать импорт `link`; тот же, что уже открыт, — ничего не делать. */
   async start(link: string, force = false) {
-    if (catalogExternalLink(link)) return // External-only card: no reads, drafts or requests.
+    if (catalogExternalLink(link) || blockedCatalogInput(link)) return // External-only card: no reads, drafts or requests.
+    link = appleCollectionUrl(link) ?? link
     if (!force && link === this.link && !this.error) return
     this.stop()
     this.draftEpoch++
@@ -386,6 +387,9 @@ export function openAppleFile(source:FileSource, stamp:string) {
 }
 
 export function openImport(link: string) {
+  // Never retain an unsupported/private catalog link in route or a draft. Public Apple links
+  // are stripped of tracking information before the authenticated catalog request.
+  link = blockedCatalogInput(link) ? 'catalog:unsupported' : appleCollectionUrl(link) ?? catalogExternalLink(link)?.url ?? link
   // У текущего маршрута не будет повторного монтирования страницы.
   if (router.page === 'import' && router.param === link && importJob.link === link) return
   importJob.reset()

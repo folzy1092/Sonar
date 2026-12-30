@@ -28,6 +28,11 @@ extension MusicCore {
         guard let from = ServiceRegistry.service(of: ref), from != .local else {
             return Playable(source: try await stream(ref, fresh: fresh, safe: safe), via: nil)
         }
+        let originYandexEpoch = from == .ym ? yandexSessionEpoch() : nil
+        func checkOrigin() throws {
+            try Task.checkCancellation()
+            if let originYandexEpoch, originYandexEpoch != yandexSessionEpoch() { throw CancellationError() }
+        }
         var skip: [ServiceID] = []
         var ownBroken = broken
         // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера
@@ -38,6 +43,7 @@ extension MusicCore {
             routed[ref] = nil
         }
         if let via = routed[ref] {
+            let yandexEpoch = via.from == .ym || via.service == .ym ? yandexSessionEpoch() : nil
             if broken {
                 // сломалась замена, а не свой поток
                 ownBroken = false
@@ -45,11 +51,13 @@ extension MusicCore {
             } else {
                 do {
                     let source = try await stream(via.ref, fresh: fresh, safe: safe)
+                    if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
                     return Playable(source: FallbackPlan.labeled(source, via.service), via: via)
-                } catch where Task.isCancelled || FallbackGate.keepsCurrent(error) {
+                } catch where Task.isCancelled || (yandexEpoch != nil && error is CancellationError) || FallbackGate.keepsCurrent(error) {
                     throw error // a temporary outage does not disprove the known track match
                 } catch { /* Retry a different route below. */ }
             }
+            if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
             routed[ref] = nil
             forget(ref, via.service)
             skip.append(via.service)
@@ -57,7 +65,10 @@ extension MusicCore {
         if ownBroken { streams[ref] = nil }
         // «Играть из» другого сервиса: двойник оттуда первым; не нашёлся или не играет — как в «Авто»
         if let pin, pin != from, !skip.contains(pin), canSearch(pin) {
-            if let played = await tryAlias(track, from: from, in: pin, reason: .pinned, fresh: fresh) { return played }
+            let picked = await tryAlias(track, from: from, in: pin, reason: .pinned, fresh: fresh,
+                                        expectedYandexEpoch: originYandexEpoch)
+            try checkOrigin()
+            if let picked { return picked }
             skip.append(pin)
         }
         // «SoundCloud через Яндекс» — только в «Авто»
@@ -75,12 +86,13 @@ extension MusicCore {
         } else {
             do {
                 let own = try await ownStream(ref, fresh: fresh, safe: safe)
+                try checkOrigin()
                 return Playable(source: TrackSourcePlan.labeled(own, ref: ref, via: nil, pinned: pin), via: nil)
             } catch {
                 failure = error
             }
         }
-        try Task.checkCancellation()
+        try checkOrigin()
         if FallbackGate.keepsCurrent(failure) { throw failure }
         let reason = Unplayable.reason(of: failure)
         let network = FallbackGate.isNetwork(failure)
@@ -89,8 +101,11 @@ extension MusicCore {
         } else if fallback.enabled {
             for service in FallbackPlan.candidates(order: fallback.order, from: from, skip: skip) where canSearch(service) {
                 // Do not query the denied origin a third time merely to search another catalog.
-                if let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh,
-                                               allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied)) { return played }
+                let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh,
+                                            allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied),
+                                            expectedYandexEpoch: originYandexEpoch)
+                try checkOrigin()
+                if let played { return played }
             }
         }
         if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil, preview: true) }
@@ -102,29 +117,36 @@ extension MusicCore {
     func playSources(for track: Track) async -> [ServiceID] {
         let ref = track.ref
         guard let from = ServiceRegistry.service(of: ref), from != .local else { return [] }
+        let yandexEpoch = yandexSessionEpoch()
         // где искать — заранее, в ядре: тело группы задач состояние ядра не трогает
         let look = FallbackPlan.defaultOrder.filter { $0 != from && (aliases[ref]?[$0] != nil || canSearch($0)) }
         let found: [ServiceID] = await withTaskGroup(of: ServiceID?.self) { group in
             for service in look {
                 group.addTask {
-                    await Self.within(Self.sourcesTimeout) { await self.twin(track, in: service) } ?? nil
+                    await Self.within(Self.sourcesTimeout) {
+                        await self.twin(track, in: service, expectedYandexEpoch: from == .ym || service == .ym ? yandexEpoch : nil)
+                    } ?? nil
                 }
             }
             var out: [ServiceID] = []
             for await id in group { if let id { out.append(id) } }
             return out
         }
-        return FallbackPlan.defaultOrder.filter { $0 == from || found.contains($0) }
+        if yandexEpoch != yandexSessionEpoch(), from == .ym { return [] }
+        return FallbackPlan.defaultOrder.filter {
+            ($0 != .ym || yandexEpoch == yandexSessionEpoch()) && ($0 == from || found.contains($0))
+        }
     }
 
     /// Дольше одного сервиса лист «Играть из» не ждёт.
     static let sourcesTimeout: Duration = .seconds(5)
 
     /// Двойник трека в сервисе (или nil): известная пара или поиск.
-    private func twin(_ track: Track, in service: ServiceID) async -> ServiceID? {
+    private func twin(_ track: Track, in service: ServiceID, expectedYandexEpoch: UUID? = nil) async -> ServiceID? {
+        if let expectedYandexEpoch, expectedYandexEpoch != yandexSessionEpoch() { return nil }
         if let known = aliases[track.ref]?[service] { return known == nil ? nil : service }
         guard let wanted = await fallbackMatch(ref: track.ref, meta: track) else { return nil }
-        return await aliasRef(track.ref, wanted: wanted, in: service) == nil ? nil : service
+        return await aliasRef(track.ref, wanted: wanted, in: service, expectedYandexEpoch: expectedYandexEpoch) == nil ? nil : service
     }
 
     /// Результат работы или nil, если не успела за `limit`.
@@ -140,9 +162,11 @@ extension MusicCore {
 
     /// Свой поток; сетевой сбой (не «не играет») — ещё раз со свежей ссылкой.
     private func ownStream(_ ref: String, fresh: Bool, safe: Bool) async throws -> StreamSource {
+        let yandexEpoch = ServiceRegistry.service(of: ref) == .ym ? yandexSessionEpoch() : nil
         do {
             return try await stream(ref, fresh: fresh, safe: safe)
         } catch where !(error is Unplayable) && FallbackGate.mayRetryOwn(error) && !fresh {
+            if let yandexEpoch, yandexEpoch != yandexSessionEpoch() { throw CancellationError() }
             return try await stream(ref, fresh: true, safe: safe)
         }
     }
@@ -158,16 +182,18 @@ extension MusicCore {
 
     /// Тот же трек в `service` и его поток; нет или не играет — nil.
     private func tryAlias(_ track: Track, from: ServiceID, in service: ServiceID, reason: FallbackReason, fresh: Bool,
-                          allowOriginFetch: Bool = true) async -> Playable? {
-        guard !Task.isCancelled, let wanted = await fallbackMatch(ref: track.ref, meta: track, allowOriginFetch: allowOriginFetch),
-              let alias = await aliasRef(track.ref, wanted: wanted, in: service) else { return nil }
+                          allowOriginFetch: Bool = true, expectedYandexEpoch: UUID? = nil) async -> Playable? {
+        let yandexEpoch = expectedYandexEpoch ?? (service == .ym || from == .ym ? yandexSessionEpoch() : nil)
+        func current() -> Bool { !Task.isCancelled && (yandexEpoch == nil || yandexEpoch == yandexSessionEpoch()) }
+        guard current(), let wanted = await fallbackMatch(ref: track.ref, meta: track, allowOriginFetch: allowOriginFetch),
+              current(), let alias = await aliasRef(track.ref, wanted: wanted, in: service, expectedYandexEpoch: yandexEpoch), current() else { return nil }
         guard let source = try? await stream(alias, fresh: fresh) else {
-            guard !Task.isCancelled else { return nil }
+            guard current() else { return nil }
             // найденное перестало играть — в следующий раз искать заново
             forget(track.ref, service)
             return nil
         }
-        guard !Task.isCancelled else { return nil }
+        guard current() else { return nil }
         let via = FallbackVia(ref: alias, service: service, from: from, reason: reason, url: aliasURLs[alias])
         routed[track.ref] = via
         return Playable(source: FallbackPlan.labeled(source, service), via: via)
@@ -197,16 +223,19 @@ extension MusicCore {
     }
 
     /// ref того же трека в `service` (память на сеанс; «нет» тоже помнится, сбой сети — нет).
-    func aliasRef(_ ref: String, wanted: TrackMatch, in service: ServiceID) async -> String? {
+    func aliasRef(_ ref: String, wanted: TrackMatch, in service: ServiceID, expectedYandexEpoch: UUID? = nil) async -> String? {
+        let yandexEpoch = expectedYandexEpoch ?? (service == .ym || ServiceRegistry.service(of: ref) == .ym ? yandexSessionEpoch() : nil)
+        func current() -> Bool { !Task.isCancelled && (yandexEpoch == nil || yandexEpoch == yandexSessionEpoch()) }
+        guard current() else { return nil }
         if let known = aliases[ref]?[service] { return known }
         guard let target = Service(id: service) else { return nil }
         var failed = false
         var found: String?
         for query in wanted.queries {
-            guard !Task.isCancelled else { return nil }
+            guard current() else { return nil }
             do {
                 let candidates = try await search(query, in: target, limit: Self.aliasSearchLimit)
-                guard !Task.isCancelled else { return nil }
+                guard current() else { return nil }
                 if let match = wanted.best(candidates, reuploads: service == .sc) {
                     found = match.ref
                     if let url = match.url, !url.isEmpty { aliasURLs[match.ref] = url }
@@ -216,6 +245,7 @@ extension MusicCore {
                 failed = true
             }
         }
+        guard current() else { return nil }
         if found != nil || !failed { remember(ref, service, found) }
         return found
     }

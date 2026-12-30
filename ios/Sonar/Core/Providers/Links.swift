@@ -18,9 +18,28 @@ enum ServiceLink: Equatable, Sendable {
 
     /// Похоже ли на ссылку (как `looksLikeLink` в строке поиска Windows).
     static func looksLikeLink(_ text: String) -> Bool {
-        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return !s.contains(where: { $0.isWhitespace })
             && (s.hasPrefix("http://") || s.hasPrefix("https://") || s.hasPrefix("spotify:") || hosts.contains { s.contains($0) })
+    }
+
+    /// Includes malformed/private and short catalog addresses, not just valid importable
+    /// collection URLs. Never forward such text to another provider as an ordinary query.
+    static func containsExternalCatalogAddress(_ raw: String) -> Bool {
+        raw.range(of: #"(?i)(?:music\.apple\.com|deezer\.com|deezer\.page\.link|vk\.com|vk\.ru|vk\.cc)"#,
+                  options: .regularExpression) != nil
+    }
+
+    /// The history and saved-query boundary accepts text, not URLs or possible access keys.
+    static func isTextQuery(_ raw: String) -> Bool {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              raw.utf16.count <= 512,
+              !raw.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) }),
+              raw.range(of: #"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|spotify:|sonar:)"#, options: .regularExpression) == nil,
+              raw.range(of: #"(?i)(?:soundcloud\.com|music\.yandex\.|open\.spotify\.com|play\.spotify\.com|youtube\.com|youtu\.be|try-sonar\.ru|snd\.sc)"#,
+                        options: .regularExpression) == nil,
+              !containsExternalCatalogAddress(raw) else { return false }
+        return !raw.split(whereSeparator: \.isWhitespace).contains { looksLikeLink(String($0)) }
     }
 
     /// Короткая ссылка SoundCloud (`on.soundcloud.com/<код>`, `snd.sc/<код>`). `/resolve` её не понимает и отвечает 404,

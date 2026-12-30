@@ -66,12 +66,12 @@ final class SearchHistory {
         let active = current()
         guard active.owner == owner, let key = active.scope.key else { return [] }
         _ = revision
-        return defaults.stringArray(forKey: key) ?? []
+        return (defaults.stringArray(forKey: key) ?? []).filter(ServiceLink.isTextQuery)
     }
 
     func remember(_ text: String, owner: String) {
         let item = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !item.isEmpty, !ServiceLink.looksLikeLink(item) else { return }
+        guard ServiceLink.isTextQuery(item) else { return }
         let others = items(owner: owner).filter { $0 != item }
         save([item] + others.prefix(19), owner: owner)
     }

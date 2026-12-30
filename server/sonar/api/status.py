@@ -52,7 +52,7 @@ HTTP = HttpState()
 # Хранилище — только владельцу в боте (решение 2026-11-25), на публичную страницу не идёт.
 INFRA = [("main", "api", "Основной", "🗄"), ("bot", "bot", "Бот", "🤖"), ("site", "site", "Сайт", "🌐")]
 PLATFORMS = [("soundcloud", "SoundCloud", "🌐"), ("yandex", "Яндекс Музыка", "🌐"), ("youtube", "YouTube Music", "🌐"),
-             ("spotify", "Spotify", "🌐"), ("apple", "Apple Music", "🌐"), ("lrclib", "lrclib", "📝"),
+             ("spotify", "Spotify", "🌐"), ("lrclib", "lrclib", "📝"),
              ("genius", "Genius", "📝"), ("telegram", "Telegram", "✈️")]
 # С чем Sonar работает сейчас: их сбой портит шапку, остальные платформы — нет (как в боте).
 CORE = {"soundcloud", "yandex"}

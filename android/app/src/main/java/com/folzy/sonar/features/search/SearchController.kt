@@ -6,6 +6,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceErrorText
+import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.search.Autocomplete
 import com.folzy.sonar.core.search.SearchMatch
 import kotlinx.coroutines.CancellationException
@@ -87,7 +88,7 @@ class SearchController(
         if (save && (!request.valid || now.versionLookup && !TrackVersionLookup.isText(now.query))) return@withOwner
         val saved = if (save) (listOf(request) + now.saved).distinct() else now.saved
         if (save) store.saved = saved
-        if (!now.offline) store.source = service
+        if (!now.offline && !now.versionLookup) store.source = service
         if (filters != now.filters) position = SearchPosition()
         mutable.update { it.copy(filters = filters, service = service, kind = kind, saved = saved) }
         if (now.service != service || now.kind != kind && now.kind != SearchKind.All) search(immediately = true)
@@ -113,6 +114,8 @@ class SearchController(
     private var job: Job? = null
     private var revision = 0L
     private var currentStatus: MusicCore.Status = status.value
+    private data class VersionConnection(val account: ServiceAccount, val yandexSession: Long?)
+    private var versionAccount: VersionConnection? = null
 
     init {
         applyStatus(status.value, search = false)
@@ -142,9 +145,12 @@ class SearchController(
         withOwner {
             val now = mutable.value
             val available = SearchSources.available(status.value)
-            if (offline.value || now.offline || available.isEmpty()) return@withOwner
+            if (offline.value || now.offline || available.isEmpty() && track.service != Service.Yandex) return@withOwner
+            // Яндекс-версия ищется сначала в Яндексе даже без входа: другие сервисы выбирает сам слушатель.
+            val preferred = track.service?.takeIf { it == Service.Yandex || it in available }
+                ?: now.service.takeIf(available::contains) ?: available.first()
             mutable.update { it.copy(query = query, kind = SearchKind.Tracks, filters = SearchFilters(),
-                versionLookup = true, available = available, service = now.service.takeIf(available::contains) ?: available.first()) }
+                versionLookup = true, available = available, service = preferred) }
             search(immediately = true)
             started = true
         }
@@ -155,7 +161,8 @@ class SearchController(
         val now = mutable.value
         val versions = now.versionLookup && text.isNotBlank() && (!immediately || !TrackVersionLookup.isText(text))
         if (offline.value != now.offline || text == now.query && versions == now.versionLookup) return@withOwner
-        mutable.update { it.copy(query = text, versionLookup = versions) }
+        mutable.update { it.copy(query = text, versionLookup = versions,
+            service = if (now.versionLookup && !versions) SearchSources.pick(store.source, status.value) else it.service) }
         search(immediately)
     }
 
@@ -224,21 +231,28 @@ class SearchController(
     }
 
     private fun chooseService(service: Service) {
-        store.source = service
+        if (!mutable.value.versionLookup) store.source = service
         if (service == mutable.value.service) return
         mutable.update { it.copy(service = service) }
         search(immediately = true)
     }
 
+    private fun MusicCore.Status.connection(service: Service): VersionConnection? = when (service) {
+        Service.Soundcloud -> soundCloud?.let { VersionConnection(it, null) }
+        Service.Yandex -> yandex?.let { VersionConnection(it, yandexSession) }
+        Service.Youtube -> youtube?.let { VersionConnection(it, null) }
+    }
+
     private fun hasVersionService(shown: SearchState): Boolean = !shown.versionLookup ||
-        (!offline.value && shown.service in SearchSources.available(status.value))
+        (!offline.value && status.value.connection(shown.service)?.let { it == versionAccount } == true)
 
     private fun applyStatus(status: MusicCore.Status, search: Boolean) = withOwner {
         currentStatus = status
         val was = mutable.value
         val available = SearchSources.available(status)
-        val picked = if (was.versionLookup && was.service in available) was.service else SearchSources.pick(store.source, status)
-        val changed = picked != was.service || was.versionLookup && available != was.available
+        val picked = if (was.versionLookup) was.service else SearchSources.pick(store.source, status)
+        val changed = picked != was.service || was.versionLookup &&
+            (available != was.available || versionAccount != status.connection(picked))
         mutable.update { it.copy(available = available, service = picked) }
         if (changed && search && !was.offline && !offline.value) search(immediately = true)
     }
@@ -250,6 +264,7 @@ class SearchController(
             it.copy(
                 filters = SearchFilters(), offline = localOnly, query = if (localOnly && !it.versionLookup) it.query else "",
                 versionLookup = false,
+                service = if (it.versionLookup) SearchSources.pick(store.source, status.value) else it.service,
                 kind = if (localOnly) SearchKind.Tracks else SearchKind.All,
                 tracks = emptyList(), more = SearchResults(), error = null, loading = false,
             )
@@ -262,6 +277,8 @@ class SearchController(
         val request = ++revision
         job?.cancel()
         val s = mutable.value
+        versionAccount = if (s.versionLookup) status.value.connection(s.service) else null
+        val requestAccount = versionAccount
         val text = s.query.trim()
         if (text.isEmpty()) {
             mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = null) }
@@ -281,7 +298,8 @@ class SearchController(
         mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = true, error = null) }
         job = scope.launch {
             if (!immediately) delay(debounceMs) else yield()
-            fun current() = revision == request && s.offline == offline.value && hasVersionService(s)
+            fun current() = revision == request && s.offline == offline.value && hasVersionService(s) &&
+                (!s.versionLookup || status.value.connection(s.service) == requestAccount)
             var active = false
             withOwner { active = current() }
             if (!active) return@launch

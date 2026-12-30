@@ -2,7 +2,7 @@
   import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
   import { appleFileSource } from '../lib/apple-playlist-file'
   import CatalogExternalCard from '../components/CatalogExternalCard.svelte'
-  import { catalogExternalLink, appleCollectionUrl } from '../lib/catalog-external'
+  import { catalogExternalLink, appleCollectionUrl, blockedCatalogInput } from '../lib/catalog-external'
   // Перенос плейлиста по ссылке (NEXT_PROMPT этап 5): Spotify, YouTube Music, Яндекс, SoundCloud
   // или Apple Music → каждому треку пара в подключённых сервисах (сверка резервного сервиса, этап 4).
   // Строки появляются каскадом и оживают по мере поиска (событие `import:progress`), сверху —
@@ -35,7 +35,8 @@
 
   const link = router.param ?? ''
   const external = catalogExternalLink(link)
-  if (!external) void importJob.start(link)
+  const blocked=blockedCatalogInput(link)
+  if (!external && !blocked) void importJob.start(link)
 
   const appleURL=appleCollectionUrl(link)
   const appleEntry=appleFileSource(link) || !!appleURL
@@ -135,7 +136,9 @@
   {/if}
 {/snippet}
 
-{#if external}
+{#if blocked}
+  <EmptyState icon="link" title={t('Не открылось')} text={t('Это не ссылка на плейлист или альбом')} />
+{:else if external}
   <CatalogExternalCard link={external} />
 {:else if job.recovered}
   <section class="sum">

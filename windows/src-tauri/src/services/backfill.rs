@@ -62,8 +62,7 @@ impl Core {
 
   async fn ym_meta(&self, refs: &[&String]) -> anyhow::Result<Vec<Track>> {
     let ids: Vec<String> = refs.iter().map(|r| r["ym:".len()..].to_owned()).collect();
-    let s = self.ym_creds().await?;
-    let found = yandex::Yandex { http: &self.http(), creds: &s.creds }.tracks(&ids).await?;
+    let found = self.with_ym(|s| async move { yandex::Yandex { http: &self.http(), creds: &s.creds }.tracks(&ids).await }).await?;
     // Яндекс отвечает `ym:<id>` — возвращаем под тем ref, что спрашивали (может быть `ym:<id>:<альбом>`)
     Ok(
       refs

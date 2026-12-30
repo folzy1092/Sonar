@@ -97,8 +97,10 @@ def test_status_public_numbers_and_platforms():
     html = S.status(items, 1, 5, 99.9, owner=False, day=3).html
     assert "Слушателей за 24 часа: <b>3</b>" in html
     assert "Основной: " in html and "42 мс" in html.split("Хранилище")[0]  # мс «Основного» — всем
-    for name in ("YouTube Music", "Spotify", "Apple Music"):
+    for name in ("YouTube Music", "Spotify"):
         assert name in html
+    assert "Apple Music" not in html  # legacy iTunes probe is not authorized catalog health
+    assert "Apple Music" not in S.status(items, 1, 5, 99.9, owner=True).html
     assert "VK" not in html  # VK убран 2026-11-25
     items["spotify"] = Item("spotify", DOWN)
     assert "штатно" in S.status(items, 0, 0, None, owner=False).html  # будущие платформы шапку не портят

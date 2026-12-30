@@ -98,8 +98,17 @@ describe('removeFolder', () => {
 })
 
 describe('trackVersionsQuery', () => {
-  it('uses both metadata fields without guessing censorship', () => {
-    expect(trackVersionsQuery(track({artist:'  A ',title:' T (Clean) '}))).toBe('A T (Clean)')
+  it('uses both metadata fields, broadening only a literal terminal rating qualifier', () => {
+    expect(trackVersionsQuery(track({artist:'  A ',title:' T (Clean) '}))).toBe('A T')
+    for (const suffix of ['(cLeAn)', '[EXPLICIT]', '(Censored)', '[censored]']) {
+      expect(trackVersionsQuery(track({artist:'A',title:'T'+suffix}))).toBe('A T')
+    }
+    for (const title of ['Clean','T (Radio Edit)','T [Remix]','T (Live)','T (Clean Version)','T [Explicit)','T (Explicit) live','(Clean)']) {
+      expect(trackVersionsQuery(track({artist:'A',title}))).toBe('A '+title)
+    }
+    expect(trackVersionsQuery(track({artist:'A',title:'T (Remix) (Clean)'}))).toBe('A T (Remix)')
+    expect(trackVersionsQuery(track({artist:'A',title:'T (Clean) [Explicit]'}))).toBe('A T (Clean)')
+    expect(trackVersionsQuery(track({artist:'A',title:'x'.repeat(507)+' (Clean)'}))).toBeNull()
     expect(trackVersionsQuery(track({artist:'',title:'T'}))).toBeNull()
     expect(trackVersionsQuery(track({artist:'A',title:' '}))).toBeNull()
   })

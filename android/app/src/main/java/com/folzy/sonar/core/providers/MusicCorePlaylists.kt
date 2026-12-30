@@ -58,10 +58,11 @@ suspend fun MusicCore.myPlaylists(): ServicePlaylistSnapshot {
         }
     }
     val ym = storedYandex()
+    val ymGeneration = currentYandexGeneration().takeIf { ym?.account?.uid != null }
     val ymUid = ym?.account?.uid
     if (ym != null && ymUid != null) {
         parts += readServicePlaylists(ServiceID.Ym, ServicePlaylist("ympl:likes", YM_LIKES_TITLE, ym.account.name.orEmpty())) {
-            yandexClient().userPlaylists(ymUid).filter { !it.ref.endsWith(YM_LIKES_KIND_SUFFIX) && it.title != YM_LIKES_TITLE }
+            withYandex(ym, ymGeneration) { it.userPlaylists(ymUid) }.filter { !it.ref.endsWith(YM_LIKES_KIND_SUFFIX) && it.title != YM_LIKES_TITLE }
         }
     }
     storedYouTube()?.let { yt ->
@@ -70,7 +71,9 @@ suspend fun MusicCore.myPlaylists(): ServicePlaylistSnapshot {
         }
     }
     parts += spotify.playlists()
-    return ServicePlaylistSnapshot(parts.flatMap { it.playlists }, parts.flatMap { it.failures.entries }.associate { it.toPair() })
+    return withYandexGeneration(ymGeneration) {
+        ServicePlaylistSnapshot(parts.flatMap { it.playlists }, parts.flatMap { it.failures.entries }.associate { it.toPair() })
+    }
 }
 
 /**
@@ -91,7 +94,7 @@ suspend fun MusicCore.playlist(ref: String): PlaylistContents {
             val ids = id.split(":").filter { it.isNotEmpty() }
             if (ids.size != YM_REF_PARTS) throw ServiceError("Неверная ссылка на плейлист")
             ready()
-            yandexClient().playlist(ids[0], ids[1]).let { PlaylistContents(it.head, it.tracks) }
+            withYandex { it.playlist(ids[0], ids[1]) }.let { PlaylistContents(it.head, it.tracks) }
         }
         kind == "ytpl" && id == YouTube.LIKES_ID -> youTubeLikes(ref)
         kind == "ytpl" -> youTubeClient().playlist(id, MAX_YOUTUBE_PLAYLIST)
@@ -117,7 +120,7 @@ private suspend fun MusicCore.scLikes(ref: String): PlaylistContents {
 private suspend fun MusicCore.yandexLikes(ref: String): PlaylistContents {
     val stored = storedYandex()
     val uid = stored?.account?.uid ?: throw ServiceError(MusicCore.YANDEX_NOT_CONNECTED)
-    val tracks = yandexClient().likes(uid, MusicCore.MAX_SERVICE_LIKES)
+    val tracks = withYandex(stored) { it.likes(uid, MusicCore.MAX_SERVICE_LIKES) }
     return PlaylistContents(
         ServicePlaylist(ref, YM_LIKES_TITLE, stored.account.name.orEmpty(), tracks.firstOrNull()?.coverUrl, tracks.size),
         tracks,

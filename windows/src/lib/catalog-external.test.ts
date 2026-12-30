@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { catalogExternalLink, sameCatalogSource } from './catalog-external'
+import { catalogExternalLink, sameCatalogSource, appleCollectionUrl, blockedCatalogInput, isCatalogInput } from './catalog-external'
 import { isCollectionLink } from './import'
 
 describe('official external links are actions, never streams or connected accounts', () => {
@@ -36,4 +36,29 @@ it('recognizes a prior Apple slug without conflating storefront, type or ID',()=
   expect(sameCatalogSource(current,'https://music.apple.com/us/playlist/my-old-slug/pl.12')).toBe(false)
   expect(sameCatalogSource(current,'https://music.apple.com/gb/playlist/-/pl.13')).toBe(false)
   expect(sameCatalogSource('scpl:3','scpl:4')).toBe(false)
+})
+
+// Unknown/private candidate URLs must not become text queries or import drafts.
+it.each([
+  'MUSIC.APPLE.COM/us/album/fixture/123?access_token=SYNTHETIC',
+  'https://music.apple.com/us/album/fixture/123#credential=SYNTHETIC',
+  'https://music.apple.com/us/album/bad title/123',
+  'https://music.apple.com@fixture.invalid/us/album/fixture/123',
+  'https://geo.music.apple.com/redirect/example',
+  'https://itunes.apple.com/redirect/example',
+  'https://deezer.com/album/123?%61ccess_token=SYNTHETIC',
+  'https://link.deezer.com/example',
+  'https://music.vk.com/audio1_2',
+  'https://vk.com/music/playlist/1_2_PRIVATE',
+  'VK.COM/music/playlist/1_2?access_key=PRIVATE',
+])('blocks %s from search/import pathways', raw => {
+  expect(isCatalogInput(raw)).toBe(true)
+  expect(blockedCatalogInput(raw)).toBe(true)
+  expect(catalogExternalLink(raw)).toBeNull()
+  expect(appleCollectionUrl(raw)).toBeNull()
+})
+it('canonicalizes only valid public Apple collections; ordinary text remains searchable', () => {
+  expect(appleCollectionUrl('MUSIC.APPLE.COM/US/album/sample/123?l=de#title')).toBe('https://music.apple.com/us/album/sample/123')
+  expect(blockedCatalogInput('https://music.apple.com/us/album/sample/123?l=de')).toBe(false)
+  expect(isCatalogInput('deezering with Apple Music')).toBe(false)
 })

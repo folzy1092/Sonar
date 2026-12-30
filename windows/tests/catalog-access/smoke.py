@@ -23,5 +23,14 @@ with sync_playwright() as pw:
             link.focus(); link.press("Enter")
             assert page.evaluate("window.calls")==[["open",canonical]]
             n+=1
+    for via in ("library","search"):
+        for raw in ["MUSIC.APPLE.COM/us/album/sample/123?access_token=SYNTHETIC",
+                    "https://music.apple.com/us/album/bad title/123",
+                    "https://deezer.com/album/123#credential=SYNTHETIC",
+                    "https://vk.com/music/playlist/1_2_PRIVATE"]:
+            page.goto(base+"/tests/catalog-access/preview.html?"+urlencode({"via":via,"url":raw}))
+            expect(page.get_by_text("This isn’t a link to a playlist or album")).to_be_visible(timeout=45000)
+            assert page.evaluate("window.calls")==[]
+            n+=1
     assert errors==[],errors
-    browser.close();print(f"{n} real search/import screen cases: initial state, zero requests on paste, keyboard opener, canonical URL passed")
+    browser.close();print(f"{n} real search/import screen cases: initial state, zero requests on paste, keyboard opener, canonical URL passed or malformed/private link blocked")

@@ -213,3 +213,55 @@ def test_unknown_total_never_forces_a_complete_import(client, auth, configured, 
     monkeypatch.setattr(apple, "import_collection", part)
     r = post(client, auth, ALBUM)
     assert r.status_code == 200 and r.json()["total"] == len(r.json()["tracks"]) and not r.json()["complete"]
+
+
+@pytest.mark.parametrize("results", [{"songs": []}, {"songs": {}}, {"songs": None}, {"songs": {"data": {}}},
+                                     {"songs": {"data": [{"type": "songs", "attributes": {"name": "Synthetic"}}]}}])
+def test_malformed_provider_search_is_not_reported_as_empty_success(client, auth, configured, monkeypatch, results):
+    async def transport(_session, _url, **kwargs):
+        return json.dumps({"results": results}).encode()
+    monkeypatch.setattr(apple, "_body", transport)
+    r = client.post("/api/catalog/search", json={"provider": "apple", "query": "Synthetic"}, headers=auth)
+    assert r.status_code == 502 and code(r) == "invalid_response"
+    assert r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("results", [{}, {"songs": {"data": []}}])
+def test_valid_empty_provider_search_remains_success(client, auth, configured, monkeypatch, results):
+    async def transport(_session, _url, **kwargs):
+        return json.dumps({"results": results}).encode()
+    monkeypatch.setattr(apple, "_body", transport)
+    r = client.post("/api/catalog/search", json={"provider": "apple", "query": "Synthetic"}, headers=auth)
+    assert r.status_code == 200 and r.json() == {"provider": "apple", "tracks": []}
+
+
+def test_catalog_is_app_session_only_and_rejects_banned_accounts(client, auth, con, configured, monkeypatch):
+    from sonar import web_sessions
+    account = client.app.state.accounts.by_login("catalogtest")
+    key = client.app.state.accounts.new_token(account)
+    web_token = web_sessions.create(con, account.id, "Synthetic browser")
+    monkeypatch.setattr(apple, "import_collection", lambda *a, **k: pytest.fail("unauthorized catalog fetch"))
+    for headers in ({"Authorization": "Bearer " + key},
+                    {"Authorization": "Bearer " + web_token},
+                    {"Cookie": web_sessions.COOKIE + "=" + web_token}):
+        r = post(client, headers, ALBUM)
+        assert r.status_code == 401 and code(r) == "auth_required"
+        assert r.headers["cache-control"] == "no-store"
+    con.execute("UPDATE users SET banned=1, ban_reason='synthetic restriction' WHERE id = ?", (account.id,))
+    r = post(client, auth, ALBUM)
+    assert r.status_code == 403 and code(r) == "account_banned"
+
+
+def test_catalog_access_log_does_not_contain_provider_credentials_or_link(client, auth, configured, monkeypatch, caplog):
+    import logging
+
+    async def unavailable(*a, **k):
+        raise apple.AppleCatalogError("authorization_failed")
+    monkeypatch.setattr(apple, "import_collection", unavailable)
+    with caplog.at_level(logging.INFO, logger="sonar.web"):
+        r = post(client, auth, ALBUM + "?campaign=synthetic-private-marker")
+    assert r.status_code == 503 and code(r) == "catalog_unavailable"
+    lines = [record.getMessage() for record in caplog.records if record.name == "sonar.web"]
+    assert any("/api/catalog/import -> 503" in line for line in lines)
+    assert all(value not in repr(lines) and value not in r.text
+               for value in (ALBUM, "synthetic-private-marker", "test.CATALOG.only", auth["Authorization"]))

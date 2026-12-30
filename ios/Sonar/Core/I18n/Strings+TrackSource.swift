@@ -3,6 +3,7 @@
 
 extension I18n {
     static let trackSourceEN: [String: String] = [
+        "Повтори поиск": "Search again",
         "Введи название и исполнителя": "Enter the title and artist",
         "Нет подходящих данных для поиска": "Not enough track metadata to search",
         "Действуют обычные настройки источника.": "Your usual source settings apply.",
@@ -19,6 +20,7 @@ extension I18n {
     ]
 
     static let trackSourceUK: [String: String] = [
+        "Повтори поиск": "Повтори пошук",
         "Введи название и исполнителя": "Введи назву та виконавця",
         "Нет подходящих данных для поиска": "Немає відповідних даних для пошуку",
         "Действуют обычные настройки источника.": "Діють звичайні налаштування джерела.",
@@ -35,6 +37,7 @@ extension I18n {
     ]
 
     static let trackSourceES: [String: String] = [
+        "Повтори поиск": "Vuelve a buscar",
         "Введи название и исполнителя": "Introduce el título y el artista",
         "Нет подходящих данных для поиска": "No hay datos suficientes para buscar",
         "Действуют обычные настройки источника.": "Se aplican tus ajustes habituales de fuente.",
@@ -51,6 +54,7 @@ extension I18n {
     ]
 
     static let trackSourceDE: [String: String] = [
+        "Повтори поиск": "Suche erneut",
         "Введи название и исполнителя": "Gib Titel und Interpret ein",
         "Нет подходящих данных для поиска": "Nicht genügend Track-Metadaten für die Suche",
         "Действуют обычные настройки источника.": "Es gelten die üblichen Quelleneinstellungen.",
@@ -67,6 +71,7 @@ extension I18n {
     ]
 
     static let trackSourcePL: [String: String] = [
+        "Повтори поиск": "Wyszukaj ponownie",
         "Введи название и исполнителя": "Wpisz tytuł i wykonawcę",
         "Нет подходящих данных для поиска": "Brak odpowiednich danych do wyszukiwania",
         "Действуют обычные настройки источника.": "Obowiązują zwykłe ustawienia źródła.",

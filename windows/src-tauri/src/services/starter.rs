@@ -17,8 +17,11 @@ impl Core {
         Ok(raw.iter().filter(|j| resolved_sc_credit(j)).filter_map(soundcloud::track_from_json).collect())
       }
       "ym" => {
-        let Some((creds, uid)) = self.ym_uid().await? else { return Ok(vec![]) };
-        yandex::Yandex { http: &self.http(), creds: &creds }.likes(&uid, FIRST_LIKES).await
+        if self.ym.read().await.is_none() { return Ok(vec![]); }
+        self.with_ym(|s| async move {
+          let uid = self.ym_uid(&s).await?;
+          yandex::Yandex { http: &self.http(), creds: &s.creds }.likes(&uid, FIRST_LIKES).await
+        }).await
       }
       "sp" => self.starter_sp_likes(FIRST_LIKES).await,
       "yt" => {

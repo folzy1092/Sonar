@@ -103,10 +103,11 @@ object RoomTracks {
         if (OfflineFlag.isOn || refs.isEmpty()) return emptyMap()
         val out = HashMap<String, Track>()
         val yandexRefs = refs.filter { it.startsWith("ym:") }
+        val ymGeneration = if (yandexRefs.isNotEmpty()) { music.ready(); music.currentYandexGeneration() } else null
         if (yandexRefs.isNotEmpty()) {
             // Яндекс отвечает `ym:<id>`, а спрашивали, бывает, `ym:<id>:<альбом>` — кладём под спрошенный ref
             val asked = yandexRefs.groupBy(::ymKey)
-            val found = MusicCore.attempt { music.yandexClient().tracks(yandexRefs.map(::idOf)) }.orEmpty()
+            val found = MusicCore.attempt { music.withYandex(generation = ymGeneration) { it.tracks(yandexRefs.map(::idOf)) } }.orEmpty()
             for (track in found) for (ref in asked[ymKey(track.ref)] ?: listOf(track.ref)) out[ref] = track
         }
         val soundCloudIds = refs.filter { it.startsWith("sc:") }.map(::idOf)
@@ -114,7 +115,7 @@ object RoomTracks {
             MusicCore.attempt { music.withSoundCloud { it.tracksJson(soundCloudIds) } }
                 ?.let { raw -> for (track in music.keep(raw)) out[track.ref] = track }
         }
-        return out
+        return music.withYandexGeneration(ymGeneration) { out }
     }
 }
 

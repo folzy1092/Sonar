@@ -34,10 +34,11 @@ impl Core {
     if from == ServiceId::Local {
       return out;
     }
+    let epoch = self.ym_generation();
     let work = async {
       let wanted = self.wanted(track_ref, meta).await;
       let twins = futures_util::future::join_all(
-        LOOK_IN.into_iter().filter(|s| *s != from).map(|svc| self.share_twin(track_ref, wanted.as_ref(), svc)),
+        LOOK_IN.into_iter().filter(|s| *s != from).map(|svc| self.share_twin(track_ref, wanted.as_ref(), svc,epoch)),
       )
       .await;
       let mut out = ShareTwins::default();
@@ -67,8 +68,11 @@ impl Core {
     &self,
     track_ref: &str,
     wanted: Option<&crate::providers::matching::Wanted>,
-    svc: ServiceId,
+    svc: ServiceId, epoch:u64,
   ) -> Option<(String, Option<String>)> {
+    let scope = super::fallback::ym_pair(track_ref, svc).then_some(epoch);
+    self.check_ym_generation(scope).ok()?;
+    if svc == ServiceId::Ym && !self.can_search(svc).await { return None; }
     if let Some(known) = self.fallback.known(track_ref, svc) {
       // ссылки у пары из памяти нет — путь SoundCloud тогда возьмём из кэша треков, если есть
       return known.map(|r| (r, None));
@@ -76,8 +80,9 @@ impl Core {
     if !self.can_search(svc).await {
       return None;
     }
-    match self.search_twin(wanted?, svc).await {
+    match self.search_twin_at(wanted?, svc, scope).await {
       Ok(t) => {
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await.ok()?) } else { None };
         self.fallback.put(track_ref, svc, t.as_ref().map(|t| t.ref_.clone()));
         t.map(|t| (t.ref_, t.url))
       }

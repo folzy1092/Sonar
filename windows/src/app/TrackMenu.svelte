@@ -20,7 +20,7 @@
   import { search } from './search.svelte'
   import { byId, serviceOf } from '../lib/services'
   import { isMissingLocal, servicesQuery, trackVersionsQuery } from '../lib/local'
-  import { tick, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import { fly } from '../lib/motion'
   import { bindMenuLayout } from './track-menu-layout'
   import { wave } from '../player/my-wave.svelte'
@@ -31,7 +31,7 @@
   import { isLocalRef } from '../lib/services'
   import ArtistTasteSeg from '../components/ArtistTasteSeg.svelte'
   import { mainArtist } from '../lib/artist-prefs-core'
-  import { api, errorText, type Track } from '../lib/api'
+  import { api, errorText, onServicesChanged, type Track } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
   import { account } from '../lib/account.svelte'
   import { canShare, enrichShare, quickShareLink } from '../lib/share'
@@ -69,6 +69,11 @@
   let sourcesFor = $state<string | null>(null)
   let sourcesFailed = $state(false)
   let sourcesReq = 0
+  onDestroy(onServicesChanged(() => {
+    ++sourcesReq
+    sources = null; sourcesFor = null; sourcesFailed = false
+    trackMenu.close()
+  }))
   let newName = $state('')
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const

@@ -31,6 +31,34 @@ pub fn looks_like_link(s: &str) -> bool {
     && (s.starts_with("http://") || s.starts_with("https://") || s.starts_with("spotify:") || LINK_HOSTS.iter().any(|h| s.contains(h)))
 }
 
+/// A known catalog address, including malformed/private URLs. Never send these raw strings
+/// as provider search text or persist them in search history.
+pub(crate) fn catalog_address(raw: &str) -> bool {
+  static MATCH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+  raw == "catalog:unsupported" || MATCH.get_or_init(|| regex::Regex::new(
+    r"(?i)(?:^|[\s/@])(?:www\.|m\.)?(?:music\.apple\.com|geo\.music\.apple\.com|itunes\.apple\.com|deezer\.com|deezer\.page\.link|link\.deezer\.com|music\.vk\.com|vk\.com|vk\.ru|vk\.cc)(?:[\s/:?#@]|$)"
+  ).expect("static catalog host pattern")).is_match(raw.trim())
+}
+
+fn private_catalog_key(key: &str) -> bool {
+  static MATCH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+  MATCH.get_or_init(|| regex::Regex::new(r"(?i)token|secret|password|credential|signature|session|access.?key|auth|oauth").expect("static catalog key pattern")).is_match(key)
+}
+
+fn apple_public_link(raw: &str, url: &Url, parts: &[&str]) -> Option<Link> {
+  let low = raw.to_ascii_lowercase();
+  if !["https://music.apple.com/", "music.apple.com/"].iter().any(|prefix|low.starts_with(*prefix)) ||
+    raw.len()>2048 || raw.chars().any(|c|c.is_whitespace() || c.is_control() || c=='\\') ||
+    url.host_str()!=Some("music.apple.com") || url.scheme()!="https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() ||
+    !apple(parts) || url.query_pairs().any(|(key,_)|key=="i" || private_catalog_key(&key)) ||
+    url.fragment().is_some_and(|s|url::form_urlencoded::parse(s.as_bytes()).any(|(key,_)|private_catalog_key(&key))) {
+    return None;
+  }
+  let clean=without_query(url);
+  crate::import_apple_catalog::identity(&clean)?;
+  Some(Link::Apple(clean))
+}
+
 pub fn parse(raw: &str) -> Option<Link> {
   let raw = raw.trim();
   if let Some(uri) = raw.strip_prefix("spotify:") {
@@ -39,6 +67,7 @@ pub fn parse(raw: &str) -> Option<Link> {
   let url = Url::parse(raw).or_else(|_| Url::parse(&format!("https://{raw}"))).ok()?;
   let host = url.host_str()?.trim_start_matches("www.").trim_start_matches("m.").to_owned();
   let parts: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+  if catalog_address(raw) { return apple_public_link(raw,&url,&parts); }
   if host.ends_with("soundcloud.com") || host == "snd.sc" {
     // свои страницы SoundCloud без контента — не ссылки на музыку
     if host == "soundcloud.com" && parts.is_empty() {
@@ -52,7 +81,7 @@ pub fn parse(raw: &str) -> Option<Link> {
   match host.as_str() {
     "open.spotify.com" | "play.spotify.com" => spotify(&parts),
     "youtube.com" | "music.youtube.com" | "youtu.be" => youtube(&host, &parts, &url),
-    "music.apple.com" => (apple(&parts) && !(parts.get(1)==Some(&"album") && url.query_pairs().any(|(key,_)|key=="i"))).then(|| Link::Apple(without_query(&url))),
+
     _ => None,
   }
 }
@@ -256,6 +285,20 @@ mod tests {
     assert_eq!(parse("https://music.apple.com/us/artist/tate-mcrae/1446365464"), None);
     assert_eq!(parse("https://music.apple.com/library/playlist/p.abc"), None);
     assert_eq!(parse("https://music.apple.com/us/album/sample/123?i=456"), None);
+  }
+
+  #[test]
+  fn private_catalog_input_never_resolves() {
+    for input in ["MUSIC.APPLE.COM/us/album/sample/123?access_token=SYNTHETIC",
+      "https://music.apple.com/us/album/sample/123#credential=SYNTHETIC",
+      "https://music.apple.com@fixture.invalid/us/album/sample/123",
+      "https://music.apple.com/us/album/bad title/123",
+      "https://deezer.com/album/1?%61ccess_token=SYNTHETIC",
+      "https://vk.com/music/playlist/1_2_private"] {
+      assert!(catalog_address(input), "{input}");
+      assert_eq!(parse(input),None);
+    }
+    assert!(!catalog_address("deezering with Apple Music"));
   }
 
   #[test]

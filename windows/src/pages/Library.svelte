@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appleCollectionUrl } from '../lib/catalog-external'
+  import { appleCollectionUrl, isCatalogInput } from '../lib/catalog-external'
   import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
@@ -42,6 +42,7 @@
   import { collage } from '../lib/covers'
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
+  import { onImportScopeChange } from '../lib/import-scope'
   import { readCache, shelfState, writeCache } from '../lib/service-shelf'
   import { groupAlbums, groupArtists, groupId, type OfflineGroup } from '../lib/offline-groups'
   import { offlineListCounts } from '../lib/offline-list-counts'
@@ -80,7 +81,7 @@
   let linking = $state(false)
   let linkText = $state('')
   // ссылка сервиса или Sonar на плейлист / альбом (`/p/<код>`, `sonar://playlist/<код>`)
-  const linkOk = $derived(looksLikeLink(linkText) || listShareCode(linkText) !== null)
+  const linkOk = $derived(looksLikeLink(linkText) || isCatalogInput(linkText) || listShareCode(linkText) !== null)
   /** Файлы из «Папок с музыкой» (Система → Хранилище): сколько и первые обложки для плитки. */
   let localCount = $state(0)
   let localCovers = $state<string[]>([])
@@ -181,8 +182,10 @@
   async function fillLinks() {
     if (linksAsked || offline.on || accounts.every((a) => a.url)) return
     linksAsked = true
+    const run = svcRun
     try {
-      status = await api.servicesFillLinks()
+      const next = await api.servicesFillLinks()
+      if (run === svcRun) status = next
     } catch {
       // вне приложения или сервис не ответил — строки остаются без ссылок
     }
@@ -242,10 +245,20 @@
         ),
       )
     } catch {
-      status = null
+      if (run === svcRun) status = null
     } finally {
-      servicesTried = true
+      if (run === svcRun) servicesTried = true
     }
+  }
+
+  function serviceChanged() {
+    ++svcRun
+    linksAsked = false
+    if (status) status = { ...status, yandex: { connected:false, name:null, avatar_url:null } }
+    const { ym: _oldYandex, ...rest } = phantom
+    phantom = rest
+    writeCache(rest as Record<string, ServicePlaylist[]>)
+    if (!offline.on) void loadServices()
   }
 
   $effect(() => {
@@ -280,7 +293,9 @@
       .catch(() => {})
   })
   onDestroy(onLocalFilesChanged(() => void loadLocal()))
-  onDestroy(onServicesChanged(() => { if (!offline.on) void loadServices() }))
+  onDestroy(onServicesChanged(serviceChanged))
+  onDestroy(onImportScopeChange(serviceChanged))
+  onDestroy(() => { ++svcRun })
 
   function refresh() {
     void library.load(true)

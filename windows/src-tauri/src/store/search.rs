@@ -30,7 +30,7 @@ const KEEP: i64 = 100;
 impl Store {
   pub fn add_search(&self, owner: &str, e: &SearchEntry) -> Result<()> {
     let query = e.query.trim();
-    if e.kind == "query" && query.is_empty() {
+    if crate::providers::links::catalog_address(query) || (e.kind == "query" && query.is_empty()) {
       return Ok(());
     }
     // тот же запрос (без учёта регистра) или тот же результат — одна строка, свежая наверху
@@ -98,6 +98,15 @@ mod tests {
     assert_eq!(s.search_history_count("owner").unwrap(), 2);
     s.clear_search_history("owner").unwrap();
     assert!(s.search_history("owner", 10).unwrap().is_empty());
+  }
+
+  #[test]
+  fn catalog_addresses_do_not_enter_history() {
+    let s = Store::memory().unwrap();
+    s.add_search("owner", &q("MUSIC.APPLE.COM/us/album/sample/123?access_token=SYNTHETIC")).unwrap();
+    s.add_search("owner", &q("https://vk.com/music/playlist/1_2_private")).unwrap();
+    s.add_search("owner", &q("ordinary music")).unwrap();
+    assert_eq!(s.search_history("owner",10).unwrap().iter().map(|e|e.query.as_str()).collect::<Vec<_>>(),vec!["ordinary music"]);
   }
 
   #[test]

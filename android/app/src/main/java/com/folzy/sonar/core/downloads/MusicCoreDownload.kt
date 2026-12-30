@@ -30,7 +30,7 @@ suspend fun MusicCore.downloadSource(ref: String): DownloadSource {
     val (kind, id) = MusicCore.split(ref)
     return when (kind) {
         "sp" -> throw Unplayable(FallbackReason.Premium, SPOTIFY_NEEDS_FALLBACK)
-        "ym" -> DownloadSource.from(yandexClient().stream(id, Yandex.LOSSLESS_KBPS)) ?: throw ServiceError(CANNOT_DOWNLOAD)
+        "ym" -> DownloadSource.from(withYandex { it.stream(id, Yandex.LOSSLESS_KBPS) }) ?: throw ServiceError(CANNOT_DOWNLOAD)
         "sc" -> soundCloudDownload(ref, id)
         // ссылка на googlevideo живёт недолго — берём свежую, не из кэша плеера
         "yt" -> DownloadSource.from(stream(ref, fresh = true)) ?: throw ServiceError(CANNOT_DOWNLOAD)
@@ -74,9 +74,11 @@ private suspend fun MusicCore.soundCloudHls(ref: String): DownloadSource? {
 
 /** Тот же трек на Яндексе файлом (сверка и память пар — общие с резервом). */
 private suspend fun MusicCore.twinDownload(ref: String): DownloadSource? {
+    val generation = currentYandexGeneration()
     if (!hasYandex) return null
     val wanted = fallbackMatch(ref, null) ?: return null
-    val alias = aliasRef(ref, wanted, ServiceID.Ym) ?: return null
-    val stream = MusicCore.attempt { stream(alias) } ?: return null
-    return DownloadSource.from(stream)
+    val alias = aliasRef(ref, wanted, ServiceID.Ym, generation) ?: return null
+    withYandexGeneration(generation) { }
+    val stream = MusicCore.attempt { stream(alias, expectedYandexGeneration = generation) } ?: return null
+    return withYandexGeneration(generation) { DownloadSource.from(stream) }
 }

@@ -5,6 +5,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceLink
+import com.folzy.sonar.core.providers.CatalogLink
 import com.folzy.sonar.features.settings.connectedServices
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -93,7 +94,7 @@ data class SearchState(
 
 /** Корню нужны лишь поля восстановления, не промежуточные выдачи, ошибки и анимации загрузки. */
 internal fun Flow<SearchState>.restoreFields(): Flow<Pair<String, Boolean>> =
-    map { (if (it.versionLookup) "" else it.query) to it.offline }.distinctUntilChanged()
+    map { (if (it.versionLookup || CatalogLink.onCatalogHost(it.query)) "" else it.query) to it.offline }.distinctUntilChanged()
 
 /** История запросов: новые первыми, без повторов и пустых, не больше [LIMIT]; ссылки не запоминаем. */
 object SearchHistory {
@@ -103,16 +104,16 @@ object SearchHistory {
 
     fun remember(history: List<String>, text: String): List<String> {
         val item = text.trim()
-        if (item.isEmpty() || ServiceLink.looksLikeLink(item)) return history
+        if (item.isEmpty() || ServiceLink.looksLikeLink(item) || CatalogLink.onCatalogHost(item)) return history
         return (listOf(item) + history.filter { it != item }).take(LIMIT)
     }
 
     fun forget(history: List<String>, item: String): List<String> = history.filter { it != item }
 
     /** В `SharedPreferences` история лежит одной строкой через перевод строки, как `search.history` на iPhone. */
-    fun encode(history: List<String>): String = history.joinToString("\n")
+    fun encode(history: List<String>): String = history.filterNot(CatalogLink::onCatalogHost).joinToString("\n")
 
-    fun decode(raw: String?): List<String> = raw.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    fun decode(raw: String?): List<String> = raw.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() && !CatalogLink.onCatalogHost(it) }
 }
 
 // Между композицией и запуском эффекта поле уже могло принять следующий символ.

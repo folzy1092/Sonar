@@ -489,7 +489,6 @@ const en: Dict = {
   "Поиск и звук": "Search and audio",
   "Тексты": "Lyrics",
   "Другое": "Other",
-  "Только импорт": "Import only",
   "МБ": "MB",
   "Возраст": "Age",
   "Пользоваться Sonar можно с 13 лет, оплачивать Sonar Deep — с 18 лет или с согласия родителей.": "You can use Sonar from age 13; to pay for Sonar Deep you must be 18 or have a parent’s consent.",

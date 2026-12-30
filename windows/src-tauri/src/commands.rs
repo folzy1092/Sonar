@@ -41,6 +41,13 @@ pub(crate) fn search_write<T>(
   }).map_err(|_| "Аккаунт изменился. Повтори поиск.".to_owned())?
 }
 
+fn ym_source_scope(core: &Core, src: &str) -> Option<u64> {
+  by_key(src).filter(|s| s.id == ServiceId::Ym).map(|_| core.ym_generation())
+}
+fn ym_ref_scope(core: &Core, r: &str) -> Option<u64> {
+  crate::providers::registry::parse_ref(r).filter(|(s, _)| s.id == ServiceId::Ym).map(|_| core.ym_generation())
+}
+
 #[tauri::command]
 pub async fn services_status(core: State<'_, Arc<Core>>) -> Res<ServicesStatus> {
   Ok(core.status().await)
@@ -71,9 +78,11 @@ pub async fn connect_soundcloud(
 }
 
 #[tauri::command]
-pub async fn connect_yandex(core: State<'_, Arc<Core>>, token: String) -> Res<ServiceStatus> {
+pub async fn connect_yandex(app: tauri::AppHandle, core: State<'_, Arc<Core>>, token: String) -> Res<ServiceStatus> {
   crate::offline::guard()?;
-  core.connect_yandex(ym_creds(&token)).await.map_err(err)
+  let connected = core.connect_yandex(ym_creds(&token)).await.map_err(err)?;
+  let _ = app.emit("services-changed", ());
+  Ok(connected)
 }
 
 /// Ключи SoundCloud как их вставили: без пробелов по краям и без `OAuth ` перед токеном.
@@ -120,16 +129,17 @@ pub async fn services_list(core: State<'_, Arc<Core>>) -> Res<Vec<ServiceEntry>>
 
 /// Подключить сервис по вставленному ключу (`service` — `sc` или `soundcloud` и т. д.).
 #[tauri::command]
-pub async fn connect_service_key(core: State<'_, Arc<Core>>, service: String, fields: HashMap<String, String>) -> Res<ServiceStatus> {
+pub async fn connect_service_key(app: tauri::AppHandle, core: State<'_, Arc<Core>>, service: String, fields: HashMap<String, String>) -> Res<ServiceStatus> {
   crate::offline::guard()?;
   let info = by_key(&service).ok_or_else(|| format!("Неизвестный сервис: {service}"))?;
-  match key_creds(info, &fields)? {
+  let connected = match key_creds(info, &fields)? {
     KeyCreds::Sc(creds) => core.connect_soundcloud(creds).await,
     KeyCreds::Ym(creds) => core.connect_yandex(creds).await,
     KeyCreds::Yt(cookie) => core.connect_youtube(&cookie).await,
     KeyCreds::Sp(sp_dc) => core.connect_spotify(&sp_dc).await,
-  }
-  .map_err(err)
+  }.map_err(err)?;
+  if info.id == ServiceId::Ym { let _ = app.emit("services-changed", ()); }
+  Ok(connected)
 }
 
 /// Подключить сервис в один клик: окно входа самого сервиса, ключи Sonar забирает сам (login.rs).
@@ -137,13 +147,17 @@ pub async fn connect_service_key(core: State<'_, Arc<Core>>, service: String, fi
 pub async fn login_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, service: String) -> Res<ServiceStatus> {
   crate::offline::guard()?;
   let core = core.inner().clone();
-  match by_key(&service).map(|s| s.key).unwrap_or(service.as_str()) {
+  let notify = app.clone();
+  let key = by_key(&service).map(|s| s.key).unwrap_or(service.as_str());
+  let connected = match key {
     // Яндекс — в браузере по умолчанию по коду; вход по коду недоступен — прежнее окно
     "yandex" => {
       let device = db.0.lock().unwrap().device_id().unwrap_or_else(|_| if cfg!(target_os = "macos") { "sonar-macos".into() } else { "sonar-windows".into() });
-      match crate::login::yandex_device(&app, &core, &device).await {
+      let session = crate::cred_sync::Session::observe(&crate::settings_profile::PROFILE_REVIEWS).map_err(err)?;
+      let ticket = core.begin_yandex_login().await;
+      match crate::login::yandex_device(&app, &core, &device, ticket, &session).await {
         Ok(Some(s)) => Ok(s),
-        Ok(None) => crate::login::yandex(app, core).await,
+        Ok(None) => crate::login::yandex(app, core, ticket, &session).await,
         Err(e) => Err(e),
       }
     }
@@ -151,20 +165,26 @@ pub async fn login_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db
     "youtube" => crate::login::youtube(app, core).await,
     "spotify" => crate::login::spotify(app, core).await,
     _ => Err(anyhow::anyhow!("Неизвестный сервис: {service}")),
-  }
-  .map_err(err)
+  }.map_err(err)?;
+  if key == "yandex" { let _ = notify.emit("services-changed", ()); }
+  Ok(connected)
 }
 
 /// «Отмена» входа через браузер (Яндекс по коду).
 #[tauri::command]
-pub fn cancel_login() {
+pub async fn cancel_login(core: State<'_, Arc<Core>>) {
   crate::login::cancel();
+  // The token may already be undergoing verification, outside the browser poller.
+  core.begin_yandex_login().await;
 }
 
 #[tauri::command]
 pub async fn disconnect_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, service: String) -> Res<()> {
   // Core сам понимает и `sc`, и `soundcloud`; неизвестное — прежний текст с тем, что прислали
-  core.disconnect(&service).await.map_err(err)?;
+  let disconnected = core.disconnect(&service).await;
+  // Also notify after keyring/site cleanup errors: admission in memory may have changed.
+  if by_key(&service).is_some_and(|s| s.id == ServiceId::Ym) { let _ = app.emit("services-changed", ()); }
+  disconnected.map_err(err)?;
   // вместе с ключами стираем и вход на сайте сервиса в окне входа, иначе «Войти» подхватит старый аккаунт;
   // не вышло — ошибка наверх (сервис уже отключён, но «Другой аккаунт» не должен открывать вход на старом)
   if let Some(info) = by_key(&service) {
@@ -183,8 +203,11 @@ pub async fn search(
   scope_token: Option<String>,
 ) -> Res<Vec<Track>> {
   crate::offline::guard()?;
+  if crate::providers::links::catalog_address(&q) { return Err("Укажи название и исполнителя без ссылок (до 512 символов).".into()); }
   let token = search_scope(scope_token.as_deref())?;
-  let tracks = core.search(q.trim(), &src, limit.unwrap_or(30)).await.map_err(err)?;
+  let epoch = ym_source_scope(&core, &src);
+  let tracks = core.search_at(q.trim(), &src, limit.unwrap_or(30), epoch).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| store.upsert_tracks(&tracks).map_err(err))?;
   Ok(tracks)
 }
@@ -323,8 +346,10 @@ pub async fn share_twins(
     let meta = track.or_else(|| db.tracks(std::slice::from_ref(&track_ref)).ok().and_then(|t| t.into_iter().next()));
     (known, meta)
   };
+  let epoch = core.ym_generation();
   core.fallback.remember(&known);
   let mut twins = core.share_twins(&track_ref, meta.as_ref()).await;
+  let _ym = core.ym_write_fence(Some(epoch)).await.map_err(err)?;
   let writes = core.fallback.take_writes();
   let mut db = db.0.lock().unwrap();
   if !writes.is_empty() {
@@ -360,12 +385,16 @@ async fn playable_url(
     });
     (known, meta, pin)
   };
+  let epoch = core.ym_generation();
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
   let played = match ended_preview {
     Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
     None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
   };
+  // Protect any Yandex source/alias result and linearize pending positive offline mappings.
+  let ym_related = track_ref.starts_with("ym:") || ended_preview.is_some_and(|r|r.starts_with("ym:")) || played.as_ref().is_ok_and(|p| p.via.as_ref().is_some_and(|v| v.service == ServiceId::Ym));
+  let _ym = core.ym_write_fence(ym_related.then_some(epoch)).await.map_err(err)?;
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
   let writes = core.fallback.take_writes();
   if !writes.is_empty() {
@@ -424,8 +453,10 @@ pub async fn track_sources(core: State<'_, Arc<Core>>, db: State<'_, Db>, track_
   if crate::offline::is_on() {
     return Ok(TrackSources { services: Vec::new(), pinned });
   }
+  let epoch = core.ym_generation();
   core.fallback.remember(&known);
   let mut services = core.play_sources(&track_ref, meta.as_ref()).await;
+  let _ym = core.ym_write_fence(Some(epoch)).await.map_err(err)?;
   let writes = core.fallback.take_writes();
   if !writes.is_empty() {
     if let Err(e) = db.0.lock().unwrap().apply_track_alias_writes(&writes) {
@@ -458,6 +489,7 @@ pub async fn preferred_twins(
     return Ok(BTreeMap::new());
   }
   let token = search_scope(scope_token.as_deref())?;
+  let epoch = (svc == ServiceId::Ym || tracks.iter().any(|t| t.ref_.starts_with("ym:"))).then(|| core.ym_generation());
   let mut cached = BTreeMap::new();
   let mut rest: Vec<Track> = Vec::new();
   {
@@ -475,6 +507,7 @@ pub async fn preferred_twins(
     }
   }
   let found = core.preferred_twins(&rest, svc).await;
+  let _ym = core.ym_write_fence(epoch).await.map_err(err)?;
   search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |db, _| {
     let writes = core.fallback.take_writes();
     if !writes.is_empty() {
@@ -588,7 +621,20 @@ pub async fn fill_tracks(core: State<'_, Arc<Core>>, db: State<'_, Db>, refs: Ve
   if refs.is_empty() {
     return Ok(Default::default());
   }
-  let meta = core.track_meta(&refs).await;
+  let epoch = refs.iter().any(|r| r.starts_with("ym:")).then(|| core.ym_generation());
+  let mut meta = core.track_meta(&refs).await;
+  let _ym = if epoch.is_some() {
+    match core.ym_write_fence(epoch).await {
+      Ok(guard) => Some(guard),
+      Err(_) => {
+        meta.tracks.retain(|t| !t.ref_.starts_with("ym:"));
+        for r in refs.iter().filter(|r| r.starts_with("ym:")) {
+          if !meta.failed.contains(r) { meta.failed.push(r.clone()); }
+        }
+        None
+      }
+    }
+  } else { None };
   if !meta.tracks.is_empty() {
     db.0.lock().unwrap().apply_backfill(&meta.tracks).map_err(err)?;
   }
@@ -795,23 +841,31 @@ pub async fn search_page(
   cursor: u32,
 ) -> Res<SearchPage> {
   crate::offline::guard()?;
-  let (items, next_cursor) = core.search_page(q.trim(), &src, kind, cursor).await.map_err(err)?;
-  if !items.tracks.is_empty() {
-    db.0.lock().unwrap().upsert_tracks(&items.tracks).map_err(err)?;
-  }
+  if crate::providers::links::catalog_address(&q) { return Err("Укажи название и исполнителя без ссылок (до 512 символов).".into()); }
+  let token = search_scope(None)?;
+  let epoch = ym_source_scope(&core, &src);
+  let (items, next_cursor) = core.search_page(q.trim(), &src, kind, cursor, epoch).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
+    if !items.tracks.is_empty() { store.upsert_tracks(&items.tracks).map_err(err)?; }
+    Ok(())
+  })?;
   Ok(SearchPage { items, next_cursor, exhausted: next_cursor.is_none() })
 }
 
 #[tauri::command]
 pub async fn search_more(core: State<'_, Arc<Core>>, q: String, src: String, limit: Option<u32>) -> Res<SearchResults> {
   crate::offline::guard()?;
+  if crate::providers::links::catalog_address(&q) { return Err("Укажи название и исполнителя без ссылок (до 512 символов).".into()); }
   core.search_more(q.trim(), &src, limit.unwrap_or(12)).await.map_err(err)
 }
 
 #[tauri::command]
 pub async fn artist_page(core: State<'_, Arc<Core>>, db: State<'_, Db>, artist_ref: String) -> Res<ArtistPage> {
   crate::offline::guard()?;
+  let epoch = ym_ref_scope(&core, &artist_ref);
   let page = core.artist_page(&artist_ref).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   let mut store = db.0.lock().unwrap();
   let _ = store.put_catalog(&page.artist.ref_, "artist", &serde_json::to_value(&page.artist).map_err(err)?);
   store.upsert_tracks(&page.top).map_err(err)?;
@@ -849,7 +903,9 @@ pub async fn artist_page_saved(db: State<'_, Db>, artist_ref: String) -> Res<Opt
 #[tauri::command]
 pub async fn album_page(core: State<'_, Arc<Core>>, db: State<'_, Db>, album_ref: String) -> Res<AlbumPage> {
   crate::offline::guard()?;
+  let epoch = ym_ref_scope(&core, &album_ref);
   let page = core.album_page(&album_ref).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   let mut store = db.0.lock().unwrap();
   let _ = store.put_catalog(&page.album.ref_, "album", &serde_json::to_value(&page.album).map_err(err)?);
   store.upsert_tracks(&page.tracks).map_err(err)?;
@@ -866,7 +922,9 @@ pub async fn service_playlists(core: State<'_, Arc<Core>>, service: String) -> R
 pub async fn service_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, scope_token: String) -> Res<PlaylistPage> {
   crate::offline::guard()?;
   crate::import_link::check_scope(&scope_token)?;
+  let epoch = ym_ref_scope(&core, &pl_ref);
   let page = core.service_playlist(&pl_ref).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   crate::settings_profile::PROFILE_REVIEWS.with_expected_owner(&scope_token, |_| {
     let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
     Ok(store.upsert_tracks(&page.tracks).map_err(err))
@@ -880,7 +938,9 @@ pub async fn service_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_
 pub async fn import_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, name: Option<String>, scope_token: String) -> Res<Playlist> {
   crate::offline::guard()?;
   crate::import_link::check_scope(&scope_token)?;
+  let epoch = ym_ref_scope(&core, &pl_ref);
   let page = core.service_playlist(&pl_ref).await.map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   let title = name.filter(|n| !n.trim().is_empty()).unwrap_or(page.playlist.title);
   crate::import_link::commit_import(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, Some(&pl_ref), &title, &page.tracks)
 }
@@ -1413,7 +1473,9 @@ pub async fn resolve_link(core: State<'_, Arc<Core>>, db: State<'_, Db>, url: St
   crate::offline::guard()?;
   // Официальный каталог может догружать несколько страниц; остальные провайдеры ждём до 20 с.
   let token = search_scope(scope_token.as_deref())?;
-  let apple = matches!(crate::providers::links::parse(&url),Some(crate::providers::links::Link::Apple(_)));
+  let parsed = crate::providers::links::parse(&url);
+  let apple = matches!(&parsed,Some(crate::providers::links::Link::Apple(_)));
+  let epoch = match &parsed { Some(crate::providers::links::Link::Ref(r)) => ym_ref_scope(&core,r), _ => None };
   let item = tokio::time::timeout(std::time::Duration::from_secs(if apple { 45 } else { 20 }), async {
     if apple {
       crate::import_apple_catalog::source(&core,&db,&url,&token).await
@@ -1423,6 +1485,7 @@ pub async fn resolve_link(core: State<'_, Arc<Core>>, db: State<'_, Db>, url: St
     .await
     .map_err(|_| if apple { "Сервис не ответил — попробуй ещё раз" } else { "Сервис не ответил за 20 секунд — попробуй ещё раз" }.to_owned())?
     .map_err(err)?;
+  let _ym = if epoch.is_some() { Some(core.ym_write_fence(epoch).await.map_err(err)?) } else { None };
   search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
     if let crate::services::LinkItem::Track { track } = &item {
       store.upsert_tracks(std::slice::from_ref(track)).map_err(err)?;

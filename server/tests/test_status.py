@@ -32,7 +32,7 @@ def test_never_ok_items(con, tmp_path):
 
 def test_extra_platforms_checked():
     from sonar.status import EXTRA_PLATFORMS
-    assert set(EXTRA_PLATFORMS) == {"youtube", "spotify", "apple"}
+    assert set(EXTRA_PLATFORMS) == {"youtube", "spotify"}
 
 
 def test_storage_counts_own_files_against_quota(con, tmp_path, monkeypatch):
@@ -173,6 +173,7 @@ def test_media_ignores_missing_yandex_data(con, tmp_path, monkeypatch):
     monkeypatch.setattr(Status, "_telegram", lambda self: asyncio.sleep(0, Item("telegram", OK, 1)))
     st = Status(con, tmp_path, Settings(data_dir=tmp_path, site_url="https://x"), bot=object())
     got = asyncio.run(st.check())
+    assert "apple" not in got  # no background iTunes probe, including on an otherwise healthy server
     assert "yandex" not in got and got["media"].state == OK and "нет данных" in got["media"].target
     _report(con, "a", False, note="HTTP 451")
     again = asyncio.run(st.check())

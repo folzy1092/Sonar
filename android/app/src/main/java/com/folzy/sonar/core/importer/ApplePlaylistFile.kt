@@ -23,7 +23,7 @@ internal object ApplePlaylistFile {
     const val LIMIT = "Предел файла: 2 МБ и 2000 треков."
     private val id = Regex("[1-9][0-9]{0,18}")
     private val persistent = Regex("[A-Fa-f0-9]{16}")
-    private val prolog = Regex("""\A\s*(?:<\?xml\s+[^?]{1,160}\?>\s*)?<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https?://www\.apple\.com/DTDs/PropertyList-1\.0\.dtd">""")
+    private val prolog = Regex("""\A\s*(?:<\?xml\s+[^?]{1,160}\?>\s*)?<!DOCTYPE plist PUBLIC "-//Apple(?: Computer)?//DTD PLIST 1.0//EN" "https?://www\.apple\.com/DTDs/PropertyList-1\.0\.dtd">""")
 
     fun read(input: InputStream): List<ImportSource> {
         val bytes = ByteArrayOutputStream()
@@ -37,7 +37,7 @@ internal object ApplePlaylistFile {
         }
         try {
             val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString().removePrefix("\uFEFF")
-            // Typical Apple exports contain this one fixed public declaration. It is never passed to an XML parser.
+            // Typical Apple exports use a modern or legacy fixed public declaration. Neither is passed to the XML parser.
             val xml = prolog.replaceFirst(text, "").trimStart()
             if ("<!" in xml) throw ServiceError(INVALID) // no DTDs, entity definitions or internal subsets
             val h = Plist()

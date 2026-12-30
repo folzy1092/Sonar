@@ -70,12 +70,13 @@ impl Core {
   /// «нет» пропускается; пара без трека в кэше и новые треки ищутся поиском (каждый — не дольше
   /// `PREFERRED_TIMEOUT`, не успели — этого трека в ответе нет).
   pub async fn preferred_twins(&self, tracks: &[Track], svc: ServiceId) -> BTreeMap<String, Track> {
+    let epoch = self.ym_generation();
     let list = candidates(tracks, svc);
     if list.is_empty() || !self.can_search(svc).await {
       return BTreeMap::new();
     }
     let found = futures_util::future::join_all(list.iter().map(|t| async move {
-      match tokio::time::timeout(PREFERRED_TIMEOUT, self.twin_track(t, svc)).await {
+      match tokio::time::timeout(PREFERRED_TIMEOUT, self.twin_track(t, svc,epoch)).await {
         Ok(found) => found,
         Err(_) => {
           log::info!("[preferred] {}: двойник в {svc:?} не успел за {PREFERRED_TIMEOUT:?}", t.ref_);
@@ -88,16 +89,19 @@ impl Core {
   }
 
   /// Двойник одного трека поиском. Пара «нет» — пропуск; ошибка поиска не запоминается (сеть — не «нет»).
-  async fn twin_track(&self, track: &Track, svc: ServiceId) -> Option<Track> {
+  async fn twin_track(&self, track: &Track, svc: ServiceId, epoch:u64) -> Option<Track> {
+    let scope = super::fallback::ym_pair(&track.ref_,svc).then_some(epoch);
+    self.check_ym_generation(scope).ok()?;
     let known = self.fallback.known(&track.ref_, svc);
     if matches!(known, Some(None)) {
       return None;
     }
     let wanted = self.wanted(&track.ref_, Some(track)).await?;
-    match self.search_twin(&wanted, svc).await {
+    match self.search_twin_at(&wanted, svc,scope).await {
       Ok(found) => {
         let raw = found.as_ref().and_then(|t| self.sc_raw.lock().unwrap().get(&t.ref_).cloned());
         let verdict = judge(&known, found, raw.as_ref());
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await.ok()?) } else { None };
         if let Some(alias) = verdict.write {
           self.fallback.put(&track.ref_, svc, alias);
         }
@@ -192,11 +196,11 @@ mod tests {
   #[test]
   fn pair_from_memory_is_taken_without_network() {
     let f = Fallback::default();
-    f.remember(&[pair("ym:1", "sc", Some("sc:10"))]);
-    let got = cached_twin(&f, "ym:1", ServiceId::Sc, |r| Some(track(r)));
+    f.remember(&[pair("sp:1", "sc", Some("sc:10"))]);
+    let got = cached_twin(&f, "sp:1", ServiceId::Sc, |r| Some(track(r)));
     assert_eq!(got.map(|t| t.ref_), Some("sc:10".to_owned()));
     // трека пары нет в кэше — None (дальше его найдёт поиск)
-    assert!(cached_twin(&f, "ym:1", ServiceId::Sc, |_| None).is_none());
+    assert!(cached_twin(&f, "sp:1", ServiceId::Sc, |_| None).is_none());
     // пары нет вообще
     assert!(cached_twin(&f, "ym:9", ServiceId::Sc, |r| Some(track(r))).is_none());
   }
@@ -204,9 +208,9 @@ mod tests {
   #[test]
   fn known_no_pair_gives_no_twin() {
     let f = Fallback::default();
-    f.remember(&[pair("ym:1", "sc", None)]);
-    assert_eq!(f.known("ym:1", ServiceId::Sc), Some(None));
-    assert!(cached_twin(&f, "ym:1", ServiceId::Sc, |r| Some(track(r))).is_none());
+    f.remember(&[pair("sp:1", "sc", None)]);
+    assert_eq!(f.known("sp:1", ServiceId::Sc), Some(None));
+    assert!(cached_twin(&f, "sp:1", ServiceId::Sc, |r| Some(track(r))).is_none());
   }
 
   #[test]

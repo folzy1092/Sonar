@@ -17,6 +17,7 @@
 //! «Отмена» (`cancel`) обрывает ожидание любого входа через браузер.
 
 use crate::providers::{soundcloud, yandex, youtube};
+use crate::cred_sync::Session as CredentialSession;
 use crate::services::{Core, ScSilent as Silent, ServiceStatus};
 use anyhow::{anyhow, bail, Result};
 use std::sync::Arc;
@@ -79,8 +80,9 @@ pub struct DeviceCode {
 /// Яндекс через браузер по умолчанию: код устройства → `ya.ru/device` → ждём подтверждения → токен.
 /// Не удалось даже получить код (сеть, Яндекс отключил вход по коду) — `Ok(None)`, тогда вход
 /// откроется прежним окном.
-pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -> Result<Option<ServiceStatus>> {
+pub(crate) async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str, ticket:u64, session:&CredentialSession<'_>) -> Result<Option<ServiceStatus>> {
   let attempt = begin();
+  core.check_yandex_login(ticket, session)?;
   let started = core
     .http()
     .post("https://oauth.yandex.ru/device/code")
@@ -90,7 +92,7 @@ pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -
   let Ok(r) = started else { return Ok(None) };
   let Ok(v) = r.json::<serde_json::Value>().await else { return Ok(None) };
   let (Some(device_code), Some(user_code)) = (v["device_code"].as_str(), v["user_code"].as_str()) else {
-    log::warn!("Яндекс: вход по коду недоступен: {v}");
+    log::warn!("Яндекс: вход по коду недоступен");
     return Ok(None);
   };
   let url = v["verification_url"].as_str().unwrap_or("https://ya.ru/device").to_owned();
@@ -104,9 +106,8 @@ pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -
   let token = loop {
     tokio::time::sleep(Duration::from_secs(interval)).await;
     if crate::offline::is_on() { bail!(crate::offline::MESSAGE); }
-    if cancelled(attempt) {
-      bail!("Вход отменён");
-    }
+    if cancelled(attempt) { bail!("Вход отменён"); }
+    core.check_yandex_login(ticket, session)?;
     if tokio::time::Instant::now() > deadline {
       bail!("Код устарел — нажми «Войти через Яндекс» ещё раз");
     }
@@ -132,7 +133,7 @@ pub async fn yandex_device(app: &AppHandle, core: &Arc<Core>, device_id: &str) -
   if cancelled(attempt) {
     bail!("Вход отменён");
   }
-  core.connect_yandex(yandex::Creds { token }).await.map(Some)
+  core.connect_yandex_started(yandex::Creds { token }, ticket, session).await.map(Some)
 }
 const WAIT: Duration = Duration::from_secs(600);
 
@@ -431,7 +432,8 @@ async fn probe_login<E>(interval: Duration, mut probe: impl FnMut() -> std::resu
   }
 }
 
-pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
+pub(crate) async fn yandex(app: AppHandle, core: Arc<Core>, ticket:u64, session:&CredentialSession<'_>) -> Result<ServiceStatus> {
+  core.check_yandex_login(ticket, session)?;
   let (tx, mut rx) = mpsc::unbounded_channel::<Option<String>>();
   let url = format!("https://oauth.yandex.ru/authorize?response_type=token&client_id={YM_CLIENT_ID}");
   // токен в адресе — вход закончен, дальше на music.yandex.ru не идём
@@ -446,7 +448,7 @@ pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
   };
   let _ = w.close();
   let token = token?;
-  core.connect_yandex(yandex::Creds { token }).await
+  core.connect_yandex_started(yandex::Creds { token }, ticket, session).await
 }
 
 /// Окно входа сервиса: ждём, пока на `cookie_url` появится cookie `name` (её значение и вернём).

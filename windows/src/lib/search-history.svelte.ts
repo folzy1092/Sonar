@@ -4,6 +4,7 @@ import { account } from './account.svelte'
 import { onImportScopeChange } from './import-scope'
 import { settings } from './settings.svelte'
 import { api } from './api'
+import { isCatalogInput } from './catalog-external'
 
 export interface SearchEntry {
   kind: 'query' | 'track' | 'artist' | 'album' | 'playlist'
@@ -44,7 +45,7 @@ class SearchHistory {
     this.loaded = true
     try {
       const rows = await api.searchHistory(20, settings.verifiedProfileStamp())
-      if (request === this.generation && this.session === account.sessionGeneration) this.items = rows
+      if (request === this.generation && this.session === account.sessionGeneration) this.items = rows.filter(row => !isCatalogInput(row.query))
     } catch {
       if (request === this.generation) this.loaded = false
     }
@@ -52,7 +53,7 @@ class SearchHistory {
 
   /** Записать и сразу показать наверху (повтор — без дубля, как в базе). */
   add(e: SearchEntry) {
-    if (e.kind === 'query' && !e.query.trim()) return
+    if (isCatalogInput(e.query) || (e.kind === 'query' && !e.query.trim())) return
     this.syncSession()
     this.generation++
     const same = (x: SearchEntry) => (e.kind === 'query' ? x.kind === 'query' && x.query.toLowerCase() === e.query.trim().toLowerCase() : x.kind === e.kind && x.ref === e.ref)

@@ -66,8 +66,7 @@ struct SavedSearch: Hashable, Codable, Sendable {
 
     var valid: Bool {
         let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !clean.isEmpty && clean.count <= 512 && !ServiceLink.looksLikeLink(clean) &&
-            !clean.contains("://") && !clean.lowercased().contains("www.") &&
+        return ServiceLink.isTextQuery(clean) &&
             (["soundcloud", "yandex", "youtube", "spotify"].contains(source) || (localOnly && source == "any")) &&
             ["all", "tracks", "albums", "artists", "playlists"].contains(kind) && filters.valid
     }

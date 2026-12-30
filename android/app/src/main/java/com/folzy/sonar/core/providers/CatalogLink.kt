@@ -28,7 +28,9 @@ data class CatalogLink(val brand: CatalogBrand, val kind: String, val url: Strin
         /** Prevent even an unsupported/private catalog link from becoming a cross-provider search query. */
         fun onCatalogHost(input: String): Boolean {
             val authority = input.trim().substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
-            return authority.substringAfterLast('@').substringBefore(':').lowercase(Locale.ROOT) in hosts
+            // Even a pasted link with whitespace around its authority must not reach history or a different provider.
+            return authority.substringAfterLast('@').substringBefore(':').trim().takeWhile { !it.isWhitespace() }
+                .lowercase(Locale.ROOT) in hosts
         }
 
         fun parse(input: String): CatalogLink? {

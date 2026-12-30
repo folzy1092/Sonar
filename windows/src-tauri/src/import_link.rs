@@ -92,6 +92,9 @@ pub fn import_cancel(job: String) {
 /// тот же источник второй раз не создаёт копию, а дописывает в прежний плейлист новые треки.
 #[tauri::command]
 pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>, keep_repeats: Option<bool>, save_only: Option<bool>) -> Result<Playlist, String> {
+  if crate::providers::links::catalog_address(&source) && crate::import_apple_catalog::identity(&source).is_none() {
+    return Err("Это не ссылка на плейлист или альбом".into());
+  }
   let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
   if name.is_empty() {
     return Err("Назови плейлист".into());

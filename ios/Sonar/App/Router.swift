@@ -130,7 +130,8 @@ final class Router {
     func push(_ requested: Route, on tab: Tab, chrome: ChromeState) {
         let route: Route
         if case let .playlist(playlist, origin) = requested {
-            let scope = origin ?? RemoteLibraryScope.capture(soundCloud: ServiceRegistry.service(of: playlist.ref) == .sc)
+            let scope = origin ?? RemoteLibraryScope.capture(soundCloud: ServiceRegistry.service(of: playlist.ref) == .sc,
+                                                              yandex: ServiceRegistry.service(of: playlist.ref) == .ym)
             guard let scope, scope.isCurrent() else { return }
             route = .playlist(playlist, scope: scope)
         } else {

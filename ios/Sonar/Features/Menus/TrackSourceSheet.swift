@@ -9,6 +9,8 @@ struct TrackSourceSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @State private var services: [ServiceID]?
+    @State private var loadingOwner: String?
+    @State private var yandexEpoch: UUID?
 
     private var choices: [TrackSourcePlan.Choice] {
         TrackSourcePlan.choices(ref: track.ref, services: services ?? [], pinned: library.source(for: track.ref))
@@ -46,8 +48,17 @@ struct TrackSourceSheet: View {
         .animation(Motion.spring, value: services)
         .task {
             let track = track
+            let owner = RemoteLibraryScope.ownerKey
+            let epoch = MusicCore.shared.yandexSessionEpoch()
+            loadingOwner = owner
+            yandexEpoch = epoch
             let found = await MusicCore.shared.playSources(for: track)
-            services = found
+            guard !Task.isCancelled, owner == RemoteLibraryScope.ownerKey else { return }
+            if epoch != MusicCore.shared.yandexSessionEpoch(), track.ref.hasPrefix("ym:") {
+                services = []
+            } else {
+                services = epoch == MusicCore.shared.yandexSessionEpoch() ? found : found.filter { $0 != .ym }
+            }
         }
     }
 
@@ -97,6 +108,10 @@ struct TrackSourceSheet: View {
     }
 
     private func pick(_ service: ServiceID?, on: Bool) {
+        guard loadingOwner == RemoteLibraryScope.ownerKey else { return picked(t("Повтори поиск")) }
+        if service == .ym || track.ref.hasPrefix("ym:") {
+            guard yandexEpoch == MusicCore.shared.yandexSessionEpoch() else { return picked(t("Повтори поиск")) }
+        }
         guard !on else { return picked("") }
         withAnimation(Motion.spring) { library.rememberSource(service, for: track.ref) }
         engine.sourceChanged(track.ref)

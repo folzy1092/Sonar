@@ -29,10 +29,50 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
     }
 }
 
+/// A short synchronous commit fence for credentials fetched from a particular Sonar login.
+/// Holding it only during session mutation or the final local credential commit avoids an ABA
+/// re-login with the same token accepting previous asynchronous work.
+private final class CredentialSessionFence: @unchecked Sendable {
+    let lock = NSLock()
+    var generation = UUID()
+}
+
+struct CredentialSessionScope: Sendable {
+    fileprivate let vault: SessionVault
+    fileprivate let generation: UUID
+    fileprivate let token: String
+
+    func isCurrent() -> Bool { commit {} }
+
+    /// The caller performs a synchronous local mutation under the same fence as login/logout.
+    @discardableResult
+    func commit(_ action: () -> Void) -> Bool {
+        vault.commitCredentials(generation: generation, token: token, action)
+    }
+}
+
 /// Сессия Sonar и id устройства. Токен сессии — только здесь (Keychain «только это устройство»), не в
 /// настройках и не в синке. Пользователь хранится рядом, чтобы профиль был виден до ответа `GET /me`.
 struct SessionVault: Sendable {
     let secrets: SecretStore
+    private let credentialFence = CredentialSessionFence()
+
+    init(secrets: SecretStore) { self.secrets = secrets }
+
+    func credentialSession(for token: String?) -> CredentialSessionScope? {
+        credentialFence.lock.withLock {
+            guard let token, self.token == token else { return nil }
+            return CredentialSessionScope(vault: self, generation: credentialFence.generation, token: token)
+        }
+    }
+
+    fileprivate func commitCredentials(generation: UUID, token: String, _ action: () -> Void) -> Bool {
+        credentialFence.lock.withLock {
+            guard credentialFence.generation == generation, self.token == token else { return false }
+            action()
+            return true
+        }
+    }
 
     static let tokenAccount = "session"
     static let userAccount = "user"
@@ -50,10 +90,13 @@ struct SessionVault: Sendable {
     }
 
     func save(_ result: AuthResult) {
-        smartPlaylistScopeKey = nil  // старое подтверждение не относится к новой сессии
-        secrets.set(result.session, Self.tokenAccount)
-        secrets.set(nil, Self.credBaseAccount)
-        saveUser(result.user)
+        credentialFence.lock.withLock {
+            credentialFence.generation = UUID()
+            smartPlaylistScopeKey = nil  // старое подтверждение не относится к новой сессии
+            secrets.set(result.session, Self.tokenAccount)
+            secrets.set(nil, Self.credBaseAccount)
+            saveUser(result.user)
+        }
     }
 
     /// Хэш подтверждённой пары адреса и аккаунта, не токен и не содержимое списков.
@@ -82,10 +125,13 @@ struct SessionVault: Sendable {
 
     /// Выход: токен и профиль стираются, id устройства остаётся.
     func clear() {
-        smartPlaylistScopeKey = nil
-        secrets.set(nil, Self.tokenAccount)
-        secrets.set(nil, Self.userAccount)
-        secrets.set(nil, Self.credBaseAccount)
+        credentialFence.lock.withLock {
+            credentialFence.generation = UUID()
+            smartPlaylistScopeKey = nil
+            secrets.set(nil, Self.tokenAccount)
+            secrets.set(nil, Self.userAccount)
+            secrets.set(nil, Self.credBaseAccount)
+        }
     }
 
     /// Постоянный id устройства: UUID, создаётся один раз. В Keychain он переживает переустановку

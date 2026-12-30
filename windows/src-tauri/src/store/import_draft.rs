@@ -35,6 +35,9 @@ impl Store {
     let mut result = None;
     match op {
       Checkpoint::Read { link } => {
+        if crate::providers::links::catalog_address(&link) && !matches!(crate::providers::links::parse(&link), Some(crate::providers::links::Link::Apple(_))) {
+          return Ok(None);
+        }
         let saved = tx.query_row("SELECT draft_id,original FROM import_drafts WHERE owner=?1 AND link_hash=?2",
           params![owner,key(&link)], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
         if let Some((id,original)) = saved {
@@ -53,6 +56,13 @@ impl Store {
       }
       Checkpoint::Begin { link,id,head,tracks } => {
         ensure!(!id.is_empty() && !link.trim().is_empty(), "draft_id");
+        if crate::providers::links::catalog_address(&link) || crate::providers::links::catalog_address(&head.source) {
+          let Some(crate::providers::links::Link::Apple(clean)) = crate::providers::links::parse(&link) else {
+            anyhow::bail!("draft_source");
+          };
+          let expected = crate::import_apple_catalog::identity(&clean);
+          ensure!(expected.is_some() && expected==crate::import_apple_catalog::identity(&head.source), "draft_source");
+        }
         let original = serde_json::to_string(&(&head,&tracks))?;
         tx.execute("DELETE FROM import_drafts WHERE owner=?1", [owner])?;
         tx.execute("INSERT INTO import_drafts(owner,link_hash,draft_id,original,row_count,updated_at)
@@ -83,6 +93,19 @@ mod tests {
   use super::*;
   use crate::services::import::StepStatus;
   use super::super::stub_track;
+
+  #[test]
+  fn private_catalog_input_does_not_replace_a_saved_draft() {
+    let mut store = Store::memory().unwrap();
+    let head = ImportHead { partial:false,service:"am".into(),album:true,title:"Synthetic".into(),owner:"".into(),cover_url:None,total:1,source:"https://music.apple.com/us/album/-/123".into() };
+    let begin = |link: &str,id:&str| Checkpoint::Begin {link:link.into(),id:id.into(),head:head.clone(),tracks:vec![stub_track("am:1")]};
+    let public="https://music.apple.com/us/album/fixture/123";
+    store.import_checkpoint("A",begin(public,"public")).unwrap();
+    let private=format!("{public}?access_token=SYNTHETIC");
+    assert!(store.import_checkpoint("A",begin(&private,"private")).is_err());
+    assert!(store.import_checkpoint("A",Checkpoint::Read {link:private}).unwrap().is_none());
+    assert_eq!(store.import_checkpoint("A",Checkpoint::Read {link:public.into()}).unwrap().unwrap().id,"public");
+  }
 
   #[test]
   fn process_exit_inside_next_page_keeps_only_committed_rows() {

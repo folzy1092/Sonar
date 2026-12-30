@@ -44,11 +44,13 @@ struct SearchFiltersSheet: View {
     @State var source: String
     let localOnly: Bool
     let canSave: Bool
+    var allowedSources: [String]? = nil
     let apply: @MainActor (SearchFilters, String, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var spotify = false
 
     private var choices: [String] {
+        if let allowedSources { return allowedSources }
         var options = Service.allCases.map(\.rawValue)
         if localOnly || spotify || source == "spotify" { options.append("spotify") }
         return localOnly ? ["any"] + options : options
@@ -57,12 +59,16 @@ struct SearchFiltersSheet: View {
     var body: some View {
         SystemScreen(title: t("Фильтры поиска")) {
             SystemSection(footer: t("Фильтры применяются к найденным трекам.")) {
-                Menu {
-                    ForEach(choices, id: \.self) { value in
-                        Button(SearchView.Source(rawValue: value)?.title ?? t("Любой сервис")) { source = value }
+                if allowedSources != nil && choices.count <= 1 && (choices.isEmpty || choices.first == source) {
+                    SystemRow(title: t("Источник"), value: SearchView.Source(rawValue: source)?.title ?? t("Любой сервис"))
+                } else {
+                    Menu {
+                        ForEach(choices, id: \.self) { value in
+                            Button(SearchView.Source(rawValue: value)?.title ?? t("Любой сервис")) { source = value }
+                        }
+                    } label: {
+                        SystemRow(title: t("Источник"), value: SearchView.Source(rawValue: source)?.title ?? t("Любой сервис"), chevron: true)
                     }
-                } label: {
-                    SystemRow(title: t("Источник"), value: SearchView.Source(rawValue: source)?.title ?? t("Любой сервис"), chevron: true)
                 }
                 if !localOnly {
                     RowDivider()

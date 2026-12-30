@@ -230,7 +230,8 @@ fun TrackMenuHost(
         val versionStatus by SonarApp.music.status.collectAsState()
         val versionsUnavailable = when {
             versionOffline -> t("Нет доступа к сети: включён офлайн-режим")
-            com.folzy.sonar.features.search.SearchSources.available(versionStatus).isEmpty() -> t("Подключи сервис")
+            track.service != com.folzy.sonar.core.model.Service.Yandex &&
+                com.folzy.sonar.features.search.SearchSources.available(versionStatus).isEmpty() -> t("Подключи сервис")
             else -> null
         }
         TrackSheet(

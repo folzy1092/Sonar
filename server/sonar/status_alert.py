@@ -57,7 +57,7 @@ def alert_title(c: Change) -> str:
     return f"Статус: {NAMES.get(c.key, c.key)}"
 
 
-# Об этих пунктах пишем в лог-группу. Остальное (lrclib, Genius, SoundCloud, Яндекс, YouTube, Spotify, Apple, «Медиа») — чужие
+# Об этих пунктах пишем в лог-группу. Остальное (lrclib, Genius, SoundCloud, Яндекс, YouTube, Spotify, «Медиа») — чужие
 # сервисы, к которым ходит само устройство со своего IP, а тексты песен ищет приложение: что с ними видит сервер в Германии,
 # пользователям неважно (lrclib вечно отвечает дольше 5 с), поэтому в логе молчим; в `/status` и на странице статуса они видны.
 OWN = frozenset({"main", "bot", "site", "storage", "proxy", "telegram"})

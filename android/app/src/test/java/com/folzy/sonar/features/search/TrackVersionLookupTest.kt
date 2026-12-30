@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -48,6 +50,21 @@ class TrackVersionLookupTest {
             assertTrue(TrackMenuAction.FindVersions !in TrackMenuLogic.actions(invalid, false))
         }
         assertEquals(512, TrackVersionLookup.query(track.copy(artist = "a", title = "b".repeat(510)))?.length)
+    }
+
+    @Test fun queryRemovesOnlyOneKnownTerminalCatalogLabelAfterValidatingRawMetadata() {
+        for (suffix in listOf("(Clean)", "[cLeAn]", "(Censored)", "[CENSORED]", "(explicit)", "[Explicit]")) {
+            val track = source.copy(title = "Title $suffix")
+            assertEquals("Artist Title", TrackVersionLookup.query(track))
+            assertEquals("Title $suffix", track.title)
+            assertEquals("Artist Title", TrackVersionLookup.query(track.copy(explicit = true)))
+        }
+        for (title in listOf("Title [Radio Edit]", "Title (Remix)", "Title (Live)", "Title (Clean) [Live]", "(Clean)", "Title (Cleań)"))
+            assertEquals("Artist $title", TrackVersionLookup.query(source.copy(title = title)))
+        assertEquals("Artist Title (Explicit)", TrackVersionLookup.query(source.copy(title = "Title (Explicit) [Clean]")))
+        assertEquals("Artist Title", TrackVersionLookup.query(source.copy(title = "Title[Clean]")))
+        assertNull(TrackVersionLookup.query(source.copy(title = "https://example.test/a (Clean)")))
+        assertNull(TrackVersionLookup.query(source.copy(artist = "a", title = "b".repeat(510) + " (Clean)")))
     }
 
     @Test fun menuUsesNormalSearchAndChoiceIsExplicitWithBothKindsOfMetadata() = runBlocking {
@@ -115,6 +132,119 @@ class TrackVersionLookupTest {
                 assertEquals(history, store.history)
             }
         } finally { session.cancel() }
+    }
+
+    @Test fun startsAtOriginalConnectedProviderAndKeepsOrdinarySourcePreference() = runBlocking {
+        val session = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val requests = mutableListOf<Service>()
+            val backend = object : SearchBackend {
+                override suspend fun tracks(query: String, service: Service): List<Track> {
+                    requests += service; return emptyList()
+                }
+                override suspend fun more(query: String, service: Service) = SearchResults()
+            }
+            val status = MutableStateFlow(both)
+            val store = Store().apply { source = Service.Soundcloud }
+            val search = SearchController(session, backend, store, status, debounceMs = 0)
+            val ym = source.copy(ref = "ym:99")
+            assertTrue(search.findVersions(ym))
+            withTimeout(3000) { search.state.first { it.versionLookup && !it.loading } }
+            assertEquals(listOf(Service.Yandex), requests)
+            assertEquals(Service.Soundcloud, store.source)
+            search.cycleService()
+            withTimeout(3000) { search.state.first { it.service == Service.Soundcloud && !it.loading } }
+            search.cycleService()
+            withTimeout(3000) { search.state.first { it.service == Service.Yandex && !it.loading } }
+            assertEquals(Service.Soundcloud, store.source)
+            search.setQuery("")
+            assertEquals(Service.Soundcloud, search.state.value.service)
+            assertFalse(search.state.value.versionLookup)
+            status.value = sc
+            withTimeout(3000) { search.state.first { it.available == listOf(Service.Soundcloud) } }
+            val previousCount = requests.size
+            assertTrue(search.findVersions(ym))
+            val disconnected = withTimeout(3000) { search.state.first { it.versionLookup && !it.loading } }
+            assertEquals(Service.Yandex, disconnected.service)
+            assertEquals("Подключи сервис", disconnected.error)
+            assertEquals(previousCount, requests.size)
+            search.cycleService()
+            withTimeout(3000) { search.state.first { it.service == Service.Soundcloud && !it.loading } }
+            assertEquals(Service.Soundcloud, requests.last())
+            assertEquals(previousCount + 1, requests.size)
+        } finally { session.cancel() }
+    }
+
+    @Test fun normalCatalogPasteAndMalformedPrivateLinksAreNeitherSearchedNorPersisted() = runBlocking {
+        val session = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val values = listOf("VK.COM/music/playlist/-1_2?access_key=synthetic",
+                "https://vk.com /music/playlist/-1_2?access_key=synthetic", "vk.com", "DEEZER.COM/album/1",
+                "music.apple.com", "https://vk.com/music/playlist/-1_2?access_key=synthetic text")
+            val backend = object : SearchBackend {
+                override suspend fun tracks(query: String, service: Service): List<Track> = error("Catalog link must not reach provider search")
+                override suspend fun more(query: String, service: Service): SearchResults = error("Catalog link must not reach provider search")
+            }
+            val store = Store().apply { history = listOf("Ordinary song") }
+            val search = SearchController(session, backend, store, MutableStateFlow(both), debounceMs = 0)
+            for (value in values) {
+                search.setQuery(value, immediately = true)
+                search.submit()
+                assertFalse(search.state.value.loading)
+                assertEquals(listOf("Ordinary song"), store.history)
+                assertFalse(SavedSearch(value, Service.Yandex, SearchKind.Tracks, false, SearchFilters()).valid)
+            }
+            assertEquals(listOf("Ordinary song"), SearchHistory.decode(values.joinToString("\n") + "\nOrdinary song"))
+            assertEquals("Ordinary song", SearchHistory.encode(listOf("Ordinary song") + values))
+            val states = listOf(SearchState(query = "Ordinary song")) + values.map { SearchState(query = it) }
+            assertEquals(listOf("Ordinary song" to false, "" to false), states.asFlow().restoreFields().toList())
+        } finally { session.cancel() }
+    }
+
+    @Test fun changingAccountAtTheSameProviderRejectsOldDisplayedAndPendingVersions() = runBlocking {
+        val session = CoroutineScope(coroutineContext + SupervisorJob())
+        val release = CompletableDeferred<Unit>()
+        try {
+            val a = MusicCore.Status(yandex = ServiceAccount(name = "A", uid = "10"), yandexSession = 1)
+            // Даже та же карточка аккаунта могла выйти и снова войти между кадрами StateFlow.
+            val b = a.copy(yandexSession = 3)
+            val c = MusicCore.Status(yandex = ServiceAccount(name = "C", uid = "12"), yandexSession = 4)
+            val status = MutableStateFlow(a)
+            val pending = CompletableDeferred<Unit>()
+            val old = marked.copy(ref = "ym:1")
+            val fresh = marked.copy(ref = "ym:2")
+            var requests = 0
+            val backend = object : SearchBackend {
+                override suspend fun tracks(query: String, service: Service): List<Track> = when (++requests) {
+                    1 -> listOf(old)
+                    2 -> withContext(NonCancellable) {
+                        pending.complete(Unit)
+                        release.await()
+                        listOf(old)
+                    }
+                    else -> listOf(fresh)
+                }
+                override suspend fun more(query: String, service: Service) = SearchResults()
+            }
+            val store = Store()
+            val search = SearchController(session, backend, store, status)
+            assertTrue(search.findVersions(old))
+            val displayed = withTimeout(3000) { search.state.first { it.versionLookup && !it.loading } }
+            assertEquals(listOf(old), displayed.tracks)
+            status.value = b
+            var played = false
+            search.openTrackResult(displayed, displayed.tracks, 0, { false }) { played = true }
+            assertFalse(played)
+            assertFalse(search.current(displayed))
+            withTimeout(3000) { pending.await() }
+            status.value = c
+            val result = withTimeout(3000) { search.state.first { it.tracks == listOf(fresh) } }
+            release.complete(Unit)
+            assertTrue(search.current(result))
+            assertEquals(listOf(fresh), search.state.value.tracks)
+            assertEquals(3, requests)
+            assertTrue(store.history.isEmpty())
+        } finally { release.complete(Unit); session.cancel() }
     }
 
     @Test fun offlineDisconnectedOrChangedOwnerNeverGetsAnAutomaticSearchOrLateResult() = runBlocking {

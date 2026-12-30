@@ -351,10 +351,11 @@ private suspend fun fetchTracks(refs: List<String>, waitMs: Long): Map<String, T
             MusicCore.attempt { music.withSoundCloud { it.tracksJson(soundCloud) } }
                 ?.let { raw -> for (track in music.keep(raw)) out[track.ref] = track }
         }
+        val ymGeneration = if (yandex.isNotEmpty()) { music.ready(); music.currentYandexGeneration() } else null
         if (yandex.isNotEmpty()) {
-            MusicCore.attempt { music.yandexClient().tracks(yandex) }?.forEach { out[it.ref] = it }
+            MusicCore.attempt { music.withYandex(generation = ymGeneration) { it.tracks(yandex) } }?.forEach { out[it.ref] = it }
         }
-        out
+        music.withYandexGeneration(ymGeneration) { out }
     } ?: emptyMap()
 }
 

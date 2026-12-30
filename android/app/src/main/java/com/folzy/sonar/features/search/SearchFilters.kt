@@ -4,6 +4,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.ServiceLink
+import com.folzy.sonar.core.providers.CatalogLink
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -64,7 +65,7 @@ data class SavedSearch(
     val offline: Boolean, val filters: SearchFilters,
 ) {
     val valid get() = query.isNotBlank() && query.length <= 512 && !query.contains('\n') && !query.contains('\r') &&
-        !ServiceLink.looksLikeLink(query) && !LINK.containsMatchIn(query) && filters.valid &&
+        !ServiceLink.looksLikeLink(query) && !CatalogLink.onCatalogHost(query) && !LINK.containsMatchIn(query) && filters.valid &&
         (offline || filters.localService == null) && (!offline || kind == SearchKind.Tracks)
 
     fun available(state: SearchState): Boolean = valid && offline == state.offline &&

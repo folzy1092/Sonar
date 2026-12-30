@@ -51,10 +51,11 @@ def dir_size(root) -> int:
 
 # Платформы, которые Sonar ещё не подключил (решение владельца 2026-11-18; VK убран 2026-11-25): в статусе — видит ли их сервер.
 # Лёгкий запрос без входа; в шапку статуса не идут (там только то, с чем Sonar работает сейчас).
+# Apple Music: iTunes Search не проверяет разрешенный MusicKit-каталог Sonar.
+# Проверяем каталог только при запросе пользователя /api/catalog, без фоновых проб.
 EXTRA_PLATFORMS: dict[str, tuple[str, dict]] = {
     "youtube": ("https://music.youtube.com/", {}),
     "spotify": ("https://open.spotify.com/", {}),
-    "apple": ("https://itunes.apple.com/search", {"term": "sonar", "entity": "song", "limit": 1}),
 }
 
 

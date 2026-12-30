@@ -217,8 +217,9 @@ describe('formatting', () => {
 describe('rows', () => {
   it('lists the public Sonar parts and every service group from SITE.md, with unique ids', () => {
     expect(SONAR_ROWS.map((r) => r.id)).toEqual(['api', 'bot', 'site'])
-    expect(SERVICE_GROUPS.map((g) => g.title)).toEqual(['Поиск и звук', 'Тексты', 'Другое', 'Только импорт'])
+    expect(SERVICE_GROUPS.map((g) => g.title)).toEqual(['Поиск и звук', 'Тексты', 'Другое'])
     const ids = [...SONAR_ROWS, ...SERVICE_GROUPS.flatMap((g) => g.rows)].map((r) => r.id)
     expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).not.toContain('apple') // legacy iTunes reachability is not catalog health
   })
 })

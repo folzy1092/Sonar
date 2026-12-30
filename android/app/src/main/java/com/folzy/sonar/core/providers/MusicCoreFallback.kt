@@ -80,6 +80,21 @@ internal class FallbackState {
 
     fun known(ref: String, service: ServiceID): Alias? = synchronized(lock) { aliases[ref]?.get(service) }
 
+    /** Права и доступ к каталогу Яндекса зависят от подключения. Не переносим старые пары, в том числе отрицательные. */
+    fun invalidateYandex() = synchronized(lock) {
+        val iterator = aliases.entries.iterator()
+        while (iterator.hasNext()) {
+            val (ref, pairs) = iterator.next()
+            if (ServiceRegistry.serviceOf(ref) == ServiceID.Ym) iterator.remove()
+            else {
+                pairs.remove(ServiceID.Ym)
+                if (pairs.isEmpty()) iterator.remove()
+            }
+        }
+        routed.entries.removeAll { (ref, via) -> ServiceRegistry.serviceOf(ref) == ServiceID.Ym ||
+            via.from == ServiceID.Ym || via.service == ServiceID.Ym }
+    }
+
     /** Пара перестала играть — забыть (и найденное, и «нет»). */
     fun forget(ref: String, service: ServiceID) {
         synchronized(lock) { aliases[ref]?.remove(service) }
@@ -119,6 +134,8 @@ suspend fun MusicCore.playable(
     if (from == null || from == ServiceID.Local) return Playable(stream(ref, fresh, safe), null)
     currentCoroutineContext().ensureActive()
     val state = fallbackState
+    val requestGeneration = currentYandexGeneration()
+    val sourceGeneration = requestGeneration.takeIf { from == ServiceID.Ym }
     val skip = mutableListOf<ServiceID>()
     var ownBroken = broken
     // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера (`fresh`)
@@ -129,29 +146,36 @@ suspend fun MusicCore.playable(
         if (!TrackSourcePlan.keeps(it, pin, soundCloudViaYandex, state.settings.enabled)) state.clearRoute(ref)
     }
     if (routeCurrent()) state.route(ref)?.let { via ->
+        val ymGeneration = requestGeneration.takeIf { via.from == ServiceID.Ym || via.service == ServiceID.Ym }
+        withYandexGeneration(ymGeneration) { }
         if (broken) {
             // сломалась замена, а не свой поток
             ownBroken = false
             forgetStream(via.ref)
         } else {
-            attempt { stream(via.ref, fresh, safe) }?.let { return Playable(FallbackPlan.labeled(it, via.service), via) }
+            attempt { stream(via.ref, fresh, safe, expectedYandexGeneration = ymGeneration) }?.let { source ->
+                return withYandexGeneration(ymGeneration) { Playable(FallbackPlan.labeled(source, via.service), via) }
+            }
         }
         currentCoroutineContext().ensureActive()
-        if (routeCurrent()) {
-            state.clearRoute(ref)
-            state.forget(ref, via.service)
+        val stillCurrent = routeCurrent()
+        withYandexGeneration(ymGeneration) {
+            if (stillCurrent) {
+                state.clearRoute(ref)
+                state.forget(ref, via.service)
+            }
         }
         skip += via.service
     }
     if (ownBroken) forgetStream(ref)
     // «Играть из» другого сервиса: двойник оттуда первым; не нашёлся или не играет — как в «Авто»
     if (pin != null && pin != from && pin !in skip && canSearch(pin)) {
-        tryAlias(track, from, pin, FallbackReason.Pinned, fresh, routeCurrent)?.let { return it }
+        tryAlias(track, from, pin, FallbackReason.Pinned, fresh, requestGeneration, routeCurrent)?.let { return it }
         skip += pin
     }
     // «SoundCloud через Яндекс» — только в «Авто»
     if (pin == null && from == ServiceID.Sc && soundCloudViaYandex && !safe && !ownBroken && hasYandex && ServiceID.Ym !in skip) {
-        tryAlias(track, from, ServiceID.Ym, FallbackReason.Preferred, fresh, routeCurrent)?.let { return it }
+        tryAlias(track, from, ServiceID.Ym, FallbackReason.Preferred, fresh, requestGeneration, routeCurrent)?.let { return it }
         skip += ServiceID.Ym
     }
     // резерв по сбою — только со второй неудачной попытки своего потока (`FallbackGate`, как на ПК). Здесь она всегда
@@ -161,8 +185,9 @@ suspend fun MusicCore.playable(
         Unplayable(FallbackReason.Failed, STREAM_NOT_OPENED)
     } else {
         try {
-            val own = ownStream(ref, fresh, safe)
-            return Playable(TrackSourcePlan.labeled(own, ref, null, pin), null)
+            withYandexGeneration(sourceGeneration) { }
+            val own = ownStream(ref, fresh, safe, sourceGeneration)
+            return withYandexGeneration(sourceGeneration) { Playable(TrackSourcePlan.labeled(own, ref, null, pin), null) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -170,6 +195,7 @@ suspend fun MusicCore.playable(
         }
     }
     currentCoroutineContext().ensureActive()
+    withYandexGeneration(sourceGeneration) { }
     val reason = Unplayable.reason(failure)
     val network = FallbackGate.isNetwork(failure)
     if (!FallbackGate.allows(reason, SECOND_ATTEMPT, network)) {
@@ -177,11 +203,12 @@ suspend fun MusicCore.playable(
     } else if (state.settings.enabled) {
         for (service in FallbackPlan.candidates(state.settings.order, from, skip)) {
             if (!canSearch(service)) continue
-            tryAlias(track, from, service, reason, fresh, routeCurrent)?.let { return it }
+            tryAlias(track, from, service, reason, fresh, requestGeneration, routeCurrent)?.let { return it }
         }
     }
-    Unplayable.preview(failure)?.let { return Playable(it, null, preview = true) }
-    throw failure
+    return withYandexGeneration(sourceGeneration) {
+        Unplayable.preview(failure)?.let { Playable(it, null, preview = true) } ?: throw failure
+    }
 }
 
 /**
@@ -193,31 +220,36 @@ suspend fun MusicCore.playSources(track: Track): List<ServiceID> {
     val ref = track.ref
     val from = ServiceRegistry.serviceOf(ref)
     if (from == null || from == ServiceID.Local) return emptyList()
+    val ymGeneration = currentYandexGeneration()
     val look = FallbackPlan.defaultOrder.filter { it != from && (fallbackState.known(ref, it) != null || canSearch(it)) }
     val found: List<ServiceID> = coroutineScope {
         look.map { service ->
-            async { withTimeoutOrNull(SOURCES_TIMEOUT_MS) { twin(track, service) } }
+            async { withTimeoutOrNull(SOURCES_TIMEOUT_MS) { twin(track, service, ymGeneration) } }
         }.awaitAll().filterNotNull()
     }
-    return FallbackPlan.defaultOrder.filter { it == from || it in found }
+    return withYandexGeneration(ymGeneration.takeIf { from == ServiceID.Ym || ServiceID.Ym in look }) {
+        FallbackPlan.defaultOrder.filter { it == from || it in found }
+    }
 }
 
 /** Двойник трека в сервисе (или null): известная пара или поиск. */
-private suspend fun MusicCore.twin(track: Track, service: ServiceID): ServiceID? {
-    fallbackState.known(track.ref, service)?.let { return if (it.ref == null) null else service }
+private suspend fun MusicCore.twin(track: Track, service: ServiceID, requestGeneration: Long): ServiceID? {
+    val ymGeneration = requestGeneration.takeIf { service == ServiceID.Ym || ServiceRegistry.serviceOf(track.ref) == ServiceID.Ym }
+    withYandexGeneration(ymGeneration) { fallbackState.known(track.ref, service) }?.let { return if (it.ref == null) null else service }
     val wanted = fallbackMatch(track.ref, track) ?: return null
-    return if (aliasRef(track.ref, wanted, service) == null) null else service
+    withYandexGeneration(ymGeneration) { }
+    return if (aliasRef(track.ref, wanted, service, ymGeneration) == null) null else service
 }
 
 /** Свой поток; сетевой сбой (не «не играет») — ещё раз со свежей ссылкой. */
-private suspend fun MusicCore.ownStream(ref: String, fresh: Boolean, safe: Boolean): StreamSource = try {
-    stream(ref, fresh, safe)
+private suspend fun MusicCore.ownStream(ref: String, fresh: Boolean, safe: Boolean, ymGeneration: Long?): StreamSource = try {
+    stream(ref, fresh, safe, expectedYandexGeneration = ymGeneration)
 } catch (cancel: CancellationException) {
     throw cancel
 } catch (error: Exception) {
     currentCoroutineContext().ensureActive()
     if (error is Unplayable || fresh) throw error
-    stream(ref, fresh = true, safe = safe)
+    stream(ref, fresh = true, safe = safe, expectedYandexGeneration = ymGeneration)
 }
 
 /**
@@ -237,20 +269,28 @@ private suspend fun MusicCore.tryAlias(
     service: ServiceID,
     reason: FallbackReason,
     fresh: Boolean,
+    requestGeneration: Long,
     routeCurrent: () -> Boolean,
 ): Playable? {
+    val ymGeneration = requestGeneration.takeIf { service == ServiceID.Ym || from == ServiceID.Ym }
     val wanted = fallbackMatch(track.ref, track) ?: return null
-    val alias = aliasRef(track.ref, wanted, service) ?: return null
-    val source = attempt { stream(alias, fresh) }
+    withYandexGeneration(ymGeneration) { }
+    val alias = aliasRef(track.ref, wanted, service, ymGeneration) ?: return null
+    withYandexGeneration(ymGeneration) { }
+    val source = attempt { stream(alias, fresh, expectedYandexGeneration = ymGeneration) }
     currentCoroutineContext().ensureActive()
-    if (source == null) {
-        // найденное перестало играть — в следующий раз искать заново
-        if (routeCurrent()) fallbackState.forget(track.ref, service)
-        return null
+    val stillCurrent = routeCurrent()
+    return withYandexGeneration(ymGeneration) {
+        if (source == null) {
+            // найденное перестало играть — в следующий раз искать заново
+            if (stillCurrent) fallbackState.forget(track.ref, service)
+            null
+        } else {
+            val via = FallbackVia(alias, service, from, reason, url = fallbackState.aliasUrl(track.ref, service))
+            if (stillCurrent) fallbackState.setRoute(track.ref, via)
+            Playable(FallbackPlan.labeled(source, service), via)
+        }
     }
-    val via = FallbackVia(alias, service, from, reason, url = fallbackState.aliasUrl(track.ref, service))
-    if (routeCurrent()) fallbackState.setRoute(track.ref, via)
-    return Playable(FallbackPlan.labeled(source, service), via)
 }
 
 /** Что искать. SoundCloud — по сырому JSON (исполнитель из метаданных, полная длительность), иначе — по треку. */
@@ -273,15 +313,17 @@ suspend fun MusicCore.fallbackMatch(ref: String, meta: Track?): TrackMatch? {
 }
 
 /** ref того же трека в `service` (память на сеанс; «нет» тоже помнится, сбой сети — нет). */
-suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: ServiceID): String? {
-    fallbackState.known(ref, service)?.let { return it.ref }
+suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: ServiceID, generation: Long? = null): String? {
+    val ymGeneration = (generation ?: currentYandexGeneration()).takeIf { service == ServiceID.Ym || ServiceRegistry.serviceOf(ref) == ServiceID.Ym }
+    withYandexGeneration(ymGeneration) { fallbackState.known(ref, service) }?.let { return it.ref }
     val target = Service.fromId(service) ?: return null
     var failed = false
     var found: String? = null
     var foundUrl: String? = null
     for (query in wanted.queries) {
         try {
-            val candidates = search(query, target, ALIAS_SEARCH_LIMIT)
+            val candidates = if (service == ServiceID.Ym) withYandex(generation = ymGeneration) { it.search(query, ALIAS_SEARCH_LIMIT) }
+                else search(query, target, ALIAS_SEARCH_LIMIT)
             val match = wanted.best(candidates, reuploads = service == ServiceID.Sc)
             if (match != null) {
                 found = match.ref
@@ -295,8 +337,10 @@ suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: Service
         }
     }
     currentCoroutineContext().ensureActive()
-    if (found != null || !failed) fallbackState.remember(ref, service, found, foundUrl)
-    return found
+    return withYandexGeneration(ymGeneration) {
+        if (found != null || !failed) fallbackState.remember(ref, service, found, foundUrl)
+        found
+    }
 }
 
 /** `try?` из Swift: ошибка — null, но отмену не глотаем. */

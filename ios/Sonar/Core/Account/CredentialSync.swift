@@ -133,6 +133,21 @@ protocol CredentialHost: Sendable {
     func hasRecord(_ service: String) async -> Bool
     func apply(_ service: String, _ fields: CredentialSync.Fields) async throws
     func forget(_ service: String) async
+    /// The Yandex live host rechecks this scope atomically at the provider commit.
+    func applyYandex(_ fields: CredentialSync.Fields, scope: CredentialSessionScope) async throws
+    func forgetYandex(scope: CredentialSessionScope) async throws
+}
+
+extension CredentialHost {
+    func applyYandex(_ fields: CredentialSync.Fields, scope: CredentialSessionScope) async throws {
+        guard scope.isCurrent() else { throw CancellationError() }
+        try await apply("yandex", fields)
+    }
+
+    func forgetYandex(scope: CredentialSessionScope) async throws {
+        guard scope.isCurrent() else { throw CancellationError() }
+        await forget("yandex")
+    }
 }
 
 /// Обмен входами с сервером. Один на приложение: обмен после входа и по таймеру не идут одновременно.
@@ -155,13 +170,15 @@ actor CredentialSyncer {
 
     /// Один обмен. → true, если здесь что-то подключилось или отключилось.
     func run(client: APIClient, vault: SessionVault) async throws -> Bool {
-        guard !running else { return false }
+        guard !running, let scope = vault.credentialSession(for: client.token) else { return false }
         running = true
         defer { running = false }
 
         let localFull = await host.snapshot()
         let local = localFull.mapValues(\.fields)
+        guard !Task.isCancelled, scope.isCurrent() else { return false }
         let remote = CredentialSync.known(try await client.send("GET", "services/credentials", as: [String: CredentialSync.Fields].self))
+        guard !Task.isCancelled, scope.isCurrent() else { return false }
         let old = vault.credBase
         var steps = CredentialSync.plan(local: local, remote: remote, base: old)
         var failed = Set<String>(), postponed = Set<String>()
@@ -178,17 +195,21 @@ actor CredentialSyncer {
         steps.removeAll { postponed.contains($0.service) }
 
         let body = CredentialSync.pushBody(steps: steps, local: localFull)
+        guard !Task.isCancelled, scope.isCurrent() else { return false }
         if !body.isEmpty { try await client.call("PUT", "services/credentials", body: body) }
 
         var changed = false
         for step in steps {
+            guard !Task.isCancelled, scope.isCurrent() else { return changed }
             switch step {
             case let .apply(svc):
                 guard let fields = remote[svc] else { continue }
                 do {
-                    try await host.apply(svc, fields)
+                    if svc == "yandex" { try await host.applyYandex(fields, scope: scope) }
+                    else { try await host.apply(svc, fields) }
                     changed = true
                 } catch {
+                    guard !Task.isCancelled, scope.isCurrent() else { return changed }
                     CrashLog.warn("вход в \(svc) с другого устройства не прошёл")
                     if ServiceErrorText.isTemporary(error) {
                         postponed.insert(svc)
@@ -198,16 +219,23 @@ actor CredentialSyncer {
                     failed.insert(svc)
                 }
             case let .forget(svc):
-                await host.forget(svc)
+                if svc == "yandex" {
+                    do { try await host.forgetYandex(scope: scope) }
+                    catch is CancellationError { return changed }
+                } else {
+                    await host.forget(svc)
+                }
                 changed = true
             case .push, .delete:
                 continue
             }
         }
         // за время обмена могли выйти из аккаунта — тогда базу не пишем (её уже стёр выход)
-        if let token = vault.token, token == client.token {
-            vault.credBase = CredentialSync.nextBase(local: local, remote: remote, old: old, steps: steps, failed: failed,
-                                                    postponed: postponed)
+        if !Task.isCancelled {
+            scope.commit {
+                vault.credBase = CredentialSync.nextBase(local: local, remote: remote, old: old, steps: steps, failed: failed,
+                                                        postponed: postponed)
+            }
         }
         return changed
     }
@@ -238,6 +266,14 @@ struct LiveCredentialHost: CredentialHost {
         case "spotify": _ = try await SpotifyCore.shared.connect(spDc: f["sp_dc"] ?? "")
         default: throw ServiceError(message: "Неизвестный сервис")
         }
+    }
+
+    func applyYandex(_ fields: CredentialSync.Fields, scope: CredentialSessionScope) async throws {
+        _ = try await MusicCore.shared.connectYandex(token: fields["token"] ?? "", syncedScope: scope)
+    }
+
+    func forgetYandex(scope: CredentialSessionScope) async throws {
+        try await MusicCore.shared.disconnectSyncedYandex(scope)
     }
 
     func forget(_ service: String) async {

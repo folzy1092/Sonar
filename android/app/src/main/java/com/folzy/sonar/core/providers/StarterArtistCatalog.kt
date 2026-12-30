@@ -37,7 +37,11 @@ suspend fun MusicCore.starterLikes(source: ServiceID): List<StarterCandidate> {
                 t.takeIf { isAttributedUploader(it.artist, raw["publisher_metadata"]["artist"].string, it.title) }
             }
         }
-        ServiceID.Ym -> yandexClient().likes(storedYandex()?.account?.uid ?: return emptyList(), limit)
+        ServiceID.Ym -> {
+            val account = storedYandex() ?: return emptyList()
+            val uid = account.account.uid ?: return emptyList()
+            withYandex(account) { it.likes(uid, limit) }
+        }
         ServiceID.Yt -> clients.youtube(storedYouTube()?.creds ?: return emptyList()).playlist(YouTube.LIKES_ID, limit).tracks
         ServiceID.Sp -> spotify.playlist(SpotifyCore.LIKES_ID, limit).tracks
         else -> emptyList()
@@ -47,9 +51,11 @@ suspend fun MusicCore.starterLikes(source: ServiceID): List<StarterCandidate> {
 
 suspend fun MusicCore.starterSearch(source: ServiceID, query: String): List<StarterCandidate> {
     val service = Service.fromId(source)
+    val ymGeneration = if (source == ServiceID.Ym) { ready(); currentYandexGeneration() } else null
     val named = try {
         when {
             source == ServiceID.Sp -> spotify.searchMore(query, 12).artists
+            source == ServiceID.Ym -> withYandex(generation = ymGeneration) { it.searchMore(query, 12).artists }
             service != null -> searchMore(query, service, 12).artists
             else -> emptyList()
         }
@@ -64,12 +70,14 @@ suspend fun MusicCore.starterSearch(source: ServiceID, query: String): List<Star
         } catch (e: CancellationException) { throw e } catch (e: Exception) { if (named.isEmpty()) throw e else emptyList() }
         source == ServiceID.Sp -> try { spotify.search(query, 10) } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (named.isEmpty()) throw e else emptyList() }
+        source == ServiceID.Ym -> try { withYandex(generation = ymGeneration) { it.search(query, 10) } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { if (named.isEmpty()) throw e else emptyList() }
         service != null -> try { search(query, service, 10) } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (named.isEmpty()) throw e else emptyList() }
         else -> emptyList()
     }
     val examples = starterRank(source.raw, tracks, 30)
-    return (named.filter { it.ref.startsWith("${source.raw}a:") && it.ref.substringAfter(':') !in listOf("", "0") && it.name.isNotBlank() }
+    return withYandexGeneration(ymGeneration) { (named.filter { it.ref.startsWith("${source.raw}a:") && it.ref.substringAfter(':') !in listOf("", "0") && it.name.isNotBlank() }
         .map { artist -> StarterCandidate(artist.ref, artist.name, artist.avatarUrl, examples.find { it.ref == artist.ref }?.example) } +
-        examples).distinctBy { it.ref }.take(12)
+        examples).distinctBy { it.ref }.take(12) }
 }

@@ -41,6 +41,19 @@ final class ApplePlaylistFileTests: XCTestCase {
         let current = try ApplePlaylistFile.parse(Data(xml.utf8))
         let original = try ApplePlaylistFile.parse(fixture())
         XCTAssertEqual(current, original)
+        let legacy = xml.replacingOccurrences(of: "-//Apple//DTD PLIST 1.0//EN", with: "-//Apple Computer//DTD PLIST 1.0//EN")
+        XCTAssertEqual(try ApplePlaylistFile.parse(Data(legacy.utf8)), original)
+        let legacyHTTP = legacy.replacingOccurrences(of: "https://www.apple.com/DTDs/PropertyList-1.0.dtd",
+                                                      with: "http://www.apple.com/DTDs/PropertyList-1.0.dtd")
+        XCTAssertEqual(try ApplePlaylistFile.parse(Data(legacyHTTP.utf8)), original)
+        let unknown = legacy.replacingOccurrences(of: "-//Apple Computer//DTD PLIST 1.0//EN", with: "-//Unknown//DTD PLIST 1.0//EN")
+        XCTAssertThrowsError(try ApplePlaylistFile.parse(Data(unknown.utf8)))
+        let dtd = #"<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
+        let duplicate = legacyHTTP.replacingOccurrences(of: dtd, with: dtd + "\n" + dtd)
+        XCTAssertThrowsError(try ApplePlaylistFile.parse(Data(duplicate.utf8)))
+        let embedded = legacyHTTP.replacingOccurrences(of: dtd, with: "").replacingOccurrences(of: #"<plist version="1.0">"#,
+                                                                                               with: #"<plist version="1.0">"# + dtd)
+        XCTAssertThrowsError(try ApplePlaylistFile.parse(Data(embedded.utf8)))
         XCTAssertNotEqual(current[0].head.source, ApplePlaylistFile.sourceRef(title: current[0].head.title,
                                                                            ordered: current[0].tracks.reversed().map(Optional.some) + [nil]))
     }

@@ -16,7 +16,7 @@
   import Icon from '../components/Icon.svelte'
   import SelectBar from '../components/SelectBar.svelte'
   import TrackRow from '../components/TrackRow.svelte'
-  import { api, errorText, onLocalFilesChanged, type ListTrack, type Playlist, type Track } from '../lib/api'
+  import { api, errorText, onLocalFilesChanged, onServicesChanged, type ListTrack, type Playlist, type Track } from '../lib/api'
   import { adderOf, isCollab, isOwner } from '../lib/collab'
   import { account } from '../lib/account.svelte'
   import { myQuotasOn } from '../lib/my-subscription.svelte'
@@ -126,14 +126,16 @@
   }
 
   let serviceStamp = '', serviceRequest = 0
-  if (kind === 'service') onDestroy(onImportScopeChange(() => {
+  function invalidateServicePage() {
     serviceRequest++
     serviceStamp = title = owner = ''
     image = null
     items = []
     loading = false
     error = t('Аккаунт изменился. Начни перенос заново.')
-  }))
+  }
+  if (kind === 'service') onDestroy(onImportScopeChange(invalidateServicePage))
+  if (kind === 'service' && id.startsWith('ympl:')) onDestroy(onServicesChanged(invalidateServicePage))
 
   async function readService(refreshing = false) {
     const stamp = importStamp(), request = ++serviceRequest

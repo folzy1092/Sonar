@@ -8,14 +8,16 @@ struct SearchSeed: Equatable, Sendable {
     let owner: String
     let offlineRevision: UInt64
     var versionLookup = false
+    var versionOrigin: ServiceID? = nil
 
     /// A deliberate metadata search, never a request to replace the currently playing track.
-    /// Use the provider's original display text; do not strip versions or invent an explicit/clean flag.
+    /// Keep the provider's Track unchanged. Only remove one known terminal editorial marker from the query.
     static func forVersions(_ track: Track, originatingOwner: String, owner: String, offlineRevision: UInt64,
                             offline: Bool) -> Self? {
         guard owner == originatingOwner, !offline else { return nil }
         guard let query = versionQuery(track) else { return nil }
-        return Self(text: query, owner: owner, offlineRevision: offlineRevision, versionLookup: true)
+        return Self(text: query, owner: owner, offlineRevision: offlineRevision, versionLookup: true,
+                    versionOrigin: ServiceRegistry.service(of: track.ref))
     }
 
     static func versionQuery(_ track: Track) -> String? {
@@ -23,18 +25,18 @@ struct SearchSeed: Equatable, Sendable {
         let title = track.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let query = artist + " " + title
         guard !artist.isEmpty, !title.isEmpty, isVersionText(query) else { return nil }
+        // Only a terminal edition label may be omitted from this *search query*. Keep the
+        // actual Track, ID and provider metadata unchanged; never drop remix/live/radio edit.
+        let terminal = #"(?:\((?:[Cc][Ll][Ee][Aa][Nn]|[Cc][Ee][Nn][Ss][Oo][Rr][Ee][Dd]|[Ee][Xx][Pp][Ll][Ii][Cc][Ii][Tt])\)|\[(?:[Cc][Ll][Ee][Aa][Nn]|[Cc][Ee][Nn][Ss][Oo][Rr][Ee][Dd]|[Ee][Xx][Pp][Ll][Ii][Cc][Ii][Tt])\])$"#
+        if let range = title.range(of: terminal, options: .regularExpression) {
+            let base = String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !base.isEmpty { return artist + " " + base }
+        }
         return query
     }
 
     /// The same text-only gate as the other clients, also used after a user refines the query.
-    static func isVersionText(_ value: String) -> Bool {
-        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              value.utf16.count <= 512,
-              !value.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) }),
-              value.range(of: #"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|spotify:|sonar:)"#, options: .regularExpression) == nil,
-              value.range(of: #"(?i)(?:soundcloud\.com|music\.yandex\.|open\.spotify\.com|play\.spotify\.com|youtube\.com|youtu\.be|music\.apple\.com|deezer\.com|deezer\.page\.link|vk\.com|vk\.ru|vk\.cc|try-sonar\.ru|snd\.sc)"#, options: .regularExpression) == nil else { return false }
-        return !value.split(whereSeparator: \.isWhitespace).contains { ServiceLink.looksLikeLink(String($0).lowercased()) }
-    }
+    static func isVersionText(_ value: String) -> Bool { ServiceLink.isTextQuery(value) }
 
     /// The version-search list consists of alternative choices, never an implicit playback queue.
     static func playbackSelection(_ tracks: [Track], at index: Int, versionLookup: Bool) -> (tracks: [Track], at: Int)? {

@@ -79,7 +79,7 @@ struct ListeningSession: Equatable, Sendable {
 }
 struct RemoteLibraryScope: Equatable {
     let owner = "test"
-    static func capture(soundCloud: Bool) -> Self? { Self() }
+    static func capture(soundCloud: Bool, yandex: Bool = false) -> Self? { Self() }
     func isCurrent() -> Bool { true }
 }
 enum ListeningOwner: Equatable {

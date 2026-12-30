@@ -36,6 +36,7 @@
   import { toast } from '../lib/toast.svelte'
   import { removedTracks } from '../lib/removed-tracks.svelte'
   import { validVersionSearchText } from '../lib/local'
+  import { isCatalogInput } from '../lib/catalog-external'
   import { matcher, orderMatches, trackFields } from '../lib/search-match'
   import { searchOfflineAsync, uniqueByRef } from '../lib/offline-core'
 
@@ -147,9 +148,9 @@
     search.openedListCode = listCode
     router.go('shared', listCode)
   })
-  const link = $derived(!versions && !artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
+  const link = $derived(!versions && !artistLookup && !localOnly && !listCode && (looksLikeLink(search.query) || isCatalogInput(search.query)) ? search.query.trim() : null)
 
-  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup, versions]))
+  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup, versions, search.serviceGeneration]))
   $effect(() => {
     const key = identity
     const q = search.query.trim()
@@ -374,7 +375,7 @@
 {#if invalidVersionQuery}
   <EmptyState icon="search" title={t('Не получилось')} text={t('Укажи название и исполнителя без ссылок (до 512 символов).')} />
 {:else if link}
-  <SearchLink url={link} />
+  {#key search.serviceGeneration}<SearchLink url={link} />{/key}
 {:else if localOnly && !error && (!search.query.trim() || (!loading && !results.length))}
   <EmptyState
     icon="wifiOff"

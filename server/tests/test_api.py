@@ -336,3 +336,24 @@ def test_access_log_writes_real_ip_and_hides_query(caplog, tmp_path):
     assert any("/api/whoami -> 200" in line for line in lines)
     assert not any("секрет" in line or "token" in line for line in lines)
     assert not any("/api/health" in line for line in lines)      # постоянные запросы клиентов в консоль не пишем
+
+
+def test_status_never_reuses_old_itunes_probe_as_catalog_health(client, app, con, monkeypatch):
+    # The previously checked iTunes Search endpoint is not the Apple Music
+    # catalog import operation, even when it answers successfully.
+    monkeypatch.delenv("SONAR_APPLE_MUSIC_CATALOG_ENABLED", raising=False)
+    monkeypatch.delenv("SONAR_APPLE_MUSIC_DEVELOPER_TOKEN", raising=False)
+    _seed_checks(con, {"main": OK, "bot": OK, "apple": OK})
+    first = client.get("/api/status").json()
+    assert "apple" not in {p["id"] for p in first["platforms"]}
+    assert first["state"] == "ok"
+    # Also suppress stale in-memory checks and all old history; do not delete data.
+    app.state.status.last = {"main": Item("main", OK), "bot": Item("bot", OK), "apple": Item("apple", OK)}
+    app.state.status.sampled_at_ms = now_ms()
+    app.state.status_cache = None
+    second = client.get("/api/status").json()
+    assert "apple" not in {p["id"] for p in second["platforms"]}
+    history = client.get("/api/status/history").json()
+    assert all("apple" not in day["items"] for day in history["days"])
+    assert all(incident["id"] != "apple" for incident in history["incidents"])
+    assert con.execute("SELECT COUNT(*) FROM status_checks WHERE item='apple'").fetchone()[0] == 1

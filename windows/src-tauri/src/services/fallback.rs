@@ -59,6 +59,12 @@ pub enum AliasWrite {
   Drop { source_ref: String, service: String },
 }
 
+/// Positive persisted links are retained for existing offline files; live Yandex
+/// availability and misses belong only to the current provider generation.
+pub(crate) fn ym_pair(track_ref: &str, service: ServiceId) -> bool {
+  track_ref.starts_with("ym:") || service == ServiceId::Ym
+}
+
 /// Настройки и память резервного сервиса.
 pub struct Fallback {
   /// `audio.fallback` (по умолчанию включено).
@@ -100,7 +106,7 @@ impl Fallback {
   pub fn remember(&self, rows: &[TrackAlias]) {
     let mut map = self.aliases.lock().unwrap();
     for r in rows {
-      if let Some(s) = by_key(&r.service) {
+      if let Some(s) = by_key(&r.service) && !ym_pair(&r.source_ref, s.id) {
         map.insert((r.source_ref.clone(), s.id), r.alias_ref.clone());
       }
     }
@@ -112,16 +118,33 @@ impl Fallback {
 
   pub(super) fn put(&self, track_ref: &str, service: ServiceId, alias: Option<String>) {
     self.aliases.lock().unwrap().insert((track_ref.to_owned(), service), alias.clone());
-    let row = TrackAlias { source_ref: track_ref.to_owned(), service: service.as_str().to_owned(), alias_ref: alias, found_at: now_ms() };
-    self.writes.lock().unwrap().push(AliasWrite::Put(row));
+    if !ym_pair(track_ref, service) || alias.is_some() {
+      let row = TrackAlias { source_ref: track_ref.to_owned(), service: service.as_str().to_owned(), alias_ref: alias, found_at: now_ms() };
+      self.writes.lock().unwrap().push(AliasWrite::Put(row));
+    }
   }
 
   /// Найденная пара не играет — забыть (в памяти и на диске), чтобы в следующий раз искать заново.
   fn forget(&self, track_ref: &str, service: ServiceId) {
-    if self.aliases.lock().unwrap().remove(&(track_ref.to_owned(), service)).is_some() {
+    if self.aliases.lock().unwrap().remove(&(track_ref.to_owned(), service)).is_some() && !ym_pair(track_ref, service) {
       let row = AliasWrite::Drop { source_ref: track_ref.to_owned(), service: service.as_str().to_owned() };
       self.writes.lock().unwrap().push(row);
     }
+  }
+
+  /// Called with the Yandex credential write lock. Do not remove user's offline files
+  /// or existing DB links; only current online state and not-yet-persisted writes.
+  pub(super) fn invalidate_ym(&self) {
+    self.aliases.lock().unwrap().retain(|(source, service), _| !ym_pair(source, *service));
+    self.routed.lock().unwrap().retain(|source, via| !ym_pair(source, via.service));
+    self.broke_once.lock().unwrap().retain(|source| !source.starts_with("ym:"));
+    self.writes.lock().unwrap().retain(|write| {
+      let (source, service) = match write {
+        AliasWrite::Put(row) => (&row.source_ref, &row.service),
+        AliasWrite::Drop { source_ref, service } => (source_ref, service),
+      };
+      !source.starts_with("ym:") && by_key(service).is_none_or(|s| s.id != ServiceId::Ym)
+    });
   }
 
   /// Изменения пар для `track_alias` (по порядку); забирает их.
@@ -232,38 +255,51 @@ impl Core {
     let Some(from) = from.filter(|id| *id != ServiceId::Local) else {
       return Ok(Played::own(self.resolve(track_ref, false).await?));
     };
+    let ym_epoch = self.ym_generation();
+    let own_scope = (from == ServiceId::Ym).then_some(ym_epoch);
     let mut skip = Vec::new();
     let mut own_broken = broken;
-    if !broken {
-      // трек начали заново — счёт сбоев своего потока с нуля
-      self.fallback.broke_once.lock().unwrap().remove(track_ref);
-    }
-    let routed = self.fallback.routed.lock().unwrap().remove(track_ref);
+    let routed = {
+      let _ym = self.ym_write_fence(own_scope).await?;
+      if !broken {
+        // трек начали заново — счёт сбоев своего потока с нуля
+        self.fallback.broke_once.lock().unwrap().remove(track_ref);
+      }
+      let mut routes = self.fallback.routed.lock().unwrap();
+      if routes.get(track_ref).is_some_and(|v| ym_pair(track_ref,v.service)) { self.check_ym_generation(Some(ym_epoch))?; }
+      routes.remove(track_ref)
+    };
     // настройку выключили — замена больше не играет, трек снова со своего сервиса;
     // замена после сбоя живёт до конца трека: при новом запуске сначала свой поток
     let routed = routed.filter(|v| keeps_route(v.reason, broken));
     if let Some(via) = routed.filter(|v| self.fallback.allows(v, self.sc_via_yandex.load(Ordering::Relaxed), pin)) {
+      let scope = ym_pair(track_ref, via.service).then_some(ym_epoch);
       if broken {
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await?) } else { None };
         // сломалась замена, а не свой поток
         own_broken = false;
         self.forget_stream(&via.ref_);
-      } else if let Ok(src) = self.resolve_own_retrying(&via.ref_).await {
+      } else if let Ok(src) = self.resolve_own_retrying_at(&via.ref_, scope).await {
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await?) } else { None };
         self.fallback.routed.lock().unwrap().insert(track_ref.to_owned(), via.clone());
         return Ok(Played { preview: false, source: src, via: Some(via), found: None });
       }
+      let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await?) } else { None };
       self.fallback.forget(track_ref, via.service);
       skip.push(via.service);
     }
     if own_broken {
+      let _ym = if own_scope.is_some() { Some(self.ym_write_fence(own_scope).await?) } else { None };
       self.forget_stream(track_ref);
     }
     let mut wanted: Option<Option<Wanted>> = None;
     // «Играть из» другого сервиса: двойник оттуда первым; не нашёлся или не играет — как в «Авто»
     if let Some(p) = pin.filter(|p| *p != from && !skip.contains(p)) {
+      self.check_ym_generation(ym_pair(track_ref,p).then_some(ym_epoch))?;
       if self.can_search(p).await {
         let w = wanted.get_or_insert(self.wanted(track_ref, meta).await);
         if let Some(w) = w.as_ref() {
-          if let Some(played) = self.try_alias(track_ref, w, p, from, Reason::Pinned).await {
+          if let Some(played) = self.try_alias(track_ref, w, p, from, Reason::Pinned, ym_epoch).await? {
             return Ok(played);
           }
         }
@@ -273,10 +309,11 @@ impl Core {
     // «SoundCloud через Яндекс»: Яндекс первым, даже когда SoundCloud играет (только в «Авто»)
     let preferred = pin.is_none()
       && from == ServiceId::Sc && self.sc_via_yandex.load(Ordering::Relaxed) && !skip.contains(&ServiceId::Ym);
+    if !own_broken && preferred { self.check_ym_generation(Some(ym_epoch))?; }
     if !own_broken && preferred && self.can_search(ServiceId::Ym).await {
       let w = wanted.get_or_insert(self.wanted(track_ref, meta).await);
       if let Some(w) = w.as_ref() {
-        if let Some(p) = self.try_alias(track_ref, w, ServiceId::Ym, from, Reason::Preferred).await {
+        if let Some(p) = self.try_alias(track_ref, w, ServiceId::Ym, from, Reason::Preferred, ym_epoch).await? {
           return Ok(p);
         }
       }
@@ -284,7 +321,11 @@ impl Core {
     }
     // сколько раз подряд не открылся свой поток: резерв по сбою — только со второго раза (FIXES Э5в §3)
     let mut attempts = 1;
-    let err = if own_broken && !self.fallback.broke_once.lock().unwrap().insert(track_ref.to_owned()) {
+    let already_broken = if own_broken {
+      let _ym = if own_scope.is_some() { Some(self.ym_write_fence(own_scope).await?) } else { None };
+      !self.fallback.broke_once.lock().unwrap().insert(track_ref.to_owned())
+    } else { false };
+    let err = if already_broken {
       attempts = 2;
       anyhow!("поток {} не открылся", info(from).name)
     } else {
@@ -292,13 +333,16 @@ impl Core {
         // первый сбой в плеере — свежая ссылка своего потока, а не другой сервис
         Err(anyhow!("поток {} не открылся", info(from).name))
       } else {
-        self.resolve_own_retrying(track_ref).await
+        self.resolve_own_retrying_at(track_ref, own_scope).await
       };
+      self.check_ym_generation(own_scope)?;
       match first {
         Ok(src) => return Ok(Played::own(src)),
         Err(e) if reason_of(&e) == Reason::Failed && !is_network(&e) => {
           attempts = 2;
-          match self.resolve_own(track_ref, true).await {
+          let retry = self.resolve_own_at(track_ref, true, own_scope).await;
+          self.check_ym_generation(own_scope)?;
+          match retry {
             Ok(src) => return Ok(Played::own(src)),
             Err(e) => e,
           }
@@ -316,10 +360,11 @@ impl Core {
       }
       if let Some(w) = wanted.flatten() {
         for svc in candidates(&self.fallback.order(), from, &skip) {
+          self.check_ym_generation(ym_pair(track_ref, svc).then_some(ym_epoch))?;
           if !self.can_search(svc).await {
             continue;
           }
-          if let Some(p) = self.try_alias(track_ref, &w, svc, from, reason).await {
+          if let Some(p) = self.try_alias(track_ref, &w, svc, from, reason, ym_epoch).await? {
             log::info!("[fallback] {track_ref}: {} → {} ({reason:?}: {err})", info(from).name, info(svc).name);
             return Ok(p);
           }
@@ -327,6 +372,7 @@ impl Core {
       }
     }
     // замены нет: отрывок — лучше, чем ничего (как раньше), иначе — исходная ошибка
+    self.check_ym_generation(own_scope)?;
     match preview_of(&err) {
       Some(src) => Ok(Played { preview: true, ..Played::own(src) }),
       None => Err(err),
@@ -345,23 +391,30 @@ impl Core {
     if !self.fallback.enabled.load(Ordering::Relaxed) {
       return Err(anyhow!("резерв выключен"));
     }
-    self.fallback.routed.lock().unwrap().remove(track_ref);
+    let ym_epoch = self.ym_generation();
+    let scope = (from == ServiceId::Ym || ended == ServiceId::Ym).then_some(ym_epoch);
+    {
+      let _ym = self.ym_write_fence(scope).await?;
+      self.fallback.routed.lock().unwrap().remove(track_ref);
+    }
     // Если закончилась замена, исходный сервис мог быть доступен (например, при закреплении).
     if from != ended {
-      if let Ok(src) = self.resolve_own_retrying(track_ref).await {
-        return Ok(Played::own(src));
-      }
+      let result = self.resolve_own_retrying_at(track_ref, scope).await;
+      self.check_ym_generation(scope)?;
+      if let Ok(src) = result { return Ok(Played::own(src)); }
     }
     if let Some(wanted) = self.wanted(track_ref, meta).await {
       for svc in candidates(&self.fallback.order(), from, &[ended]) {
         if !self.fallback.enabled.load(Ordering::Relaxed) { break; }
+        self.check_ym_generation(scope.or_else(|| ym_pair(track_ref,svc).then_some(ym_epoch)))?;
         if self.can_search(svc).await {
-          if let Some(full) = self.try_alias(track_ref, &wanted, svc, from, Reason::Preview).await {
+          if let Some(full) = self.try_alias(track_ref, &wanted, svc, from, Reason::Preview, ym_epoch).await? {
             return Ok(full);
           }
         }
       }
     }
+    self.check_ym_generation(scope)?;
     Err(anyhow!("только отрывок"))
   }
 
@@ -403,40 +456,42 @@ impl Core {
 
   /// Замена в сервисе `svc`: пара из памяти или поиск (новая пара — в `searched`), потом поток.
   async fn try_alias(
-    &self,
-    track_ref: &str,
-    wanted: &Wanted,
-    svc: ServiceId,
-    from: ServiceId,
-    reason: Reason,
-  ) -> Option<Played> {
+    &self, track_ref: &str, wanted: &Wanted, svc: ServiceId, from: ServiceId, reason: Reason, ym_epoch: u64,
+  ) -> Result<Option<Played>> {
+    let scope = ym_pair(track_ref, svc).then_some(ym_epoch);
+    self.check_ym_generation(scope)?;
     let (alias, found) = match self.fallback.known(track_ref, svc) {
       Some(alias) => (alias, None),
       None => {
-        let t = match self.search_twin(wanted, svc).await {
+        let result = self.search_twin_at(wanted, svc, scope).await;
+        self.check_ym_generation(scope)?;
+        let t = match result {
           Ok(t) => t,
           // сеть или ключи — не «нет трека»: не запоминаем
           Err(e) => {
             log::warn!("[fallback] поиск {} для {track_ref}: {e}", info(svc).name);
-            return None;
+            return Ok(None);
           }
         };
         let alias = t.as_ref().map(|t| t.ref_.clone());
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await?) } else { None };
         self.fallback.put(track_ref, svc, alias.clone());
         (alias, t)
       }
     };
-    let alias = alias?;
-    match self.resolve_own_retrying(&alias).await {
+    let Some(alias) = alias else { return Ok(None) };
+    let resolved = self.resolve_own_retrying_at(&alias, scope).await;
+    let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await?) } else { None };
+    match resolved {
       Ok(src) => {
         let via = Via { ref_: alias, service: svc, from, reason };
         self.fallback.routed.lock().unwrap().insert(track_ref.to_owned(), via.clone());
-        Some(Played { preview: false, source: src, via: Some(via), found })
+        Ok(Some(Played { preview: false, source: src, via: Some(via), found }))
       }
       Err(e) => {
         log::warn!("[fallback] поток {alias}: {e}");
         self.fallback.forget(track_ref, svc);
-        None
+        Ok(None)
       }
     }
   }
@@ -446,6 +501,7 @@ impl Core {
   pub async fn play_sources(&self, track_ref: &str, meta: Option<&Track>) -> Vec<ServiceId> {
     let from = parse_ref(track_ref).filter(|(_, k)| *k == RefKind::Track).map(|(s, _)| s.id);
     let Some(from) = from.filter(|id| *id != ServiceId::Local) else { return Vec::new() };
+    let epoch = self.ym_generation();
     let others: Vec<ServiceId> = default_order().into_iter().filter(|s| *s != from).collect();
     let wanted = if others.iter().any(|s| self.fallback.known(track_ref, *s).is_none()) {
       self.wanted(track_ref, meta).await
@@ -453,7 +509,7 @@ impl Core {
       None
     };
     let found = futures_util::future::join_all(others.iter().map(|svc| async {
-      tokio::time::timeout(SOURCES_TIMEOUT, self.twin_in(track_ref, wanted.as_ref(), *svc)).await.ok().flatten()
+      tokio::time::timeout(SOURCES_TIMEOUT, self.twin_in(track_ref, wanted.as_ref(), *svc, epoch)).await.ok().flatten()
     }))
     .await;
     default_order()
@@ -463,16 +519,20 @@ impl Core {
   }
 
   /// Двойник в `svc`: известная пара или поиск (найденное и «нет» — в `track_alias`, как у резерва).
-  async fn twin_in(&self, track_ref: &str, wanted: Option<&Wanted>, svc: ServiceId) -> Option<String> {
+  async fn twin_in(&self, track_ref: &str, wanted: Option<&Wanted>, svc: ServiceId, epoch:u64) -> Option<String> {
+    let scope = ym_pair(track_ref, svc).then_some(epoch);
+    self.check_ym_generation(scope).ok()?;
+    if svc == ServiceId::Ym && !self.can_search(svc).await { return None; }
     if let Some(known) = self.fallback.known(track_ref, svc) {
       return known;
     }
     if !self.can_search(svc).await {
       return None;
     }
-    match self.search_twin(wanted?, svc).await {
+    match self.search_twin_at(wanted?, svc, scope).await {
       Ok(t) => {
         let alias = t.map(|t| t.ref_);
+        let _ym = if scope.is_some() { Some(self.ym_write_fence(scope).await.ok()?) } else { None };
         self.fallback.put(track_ref, svc, alias.clone());
         alias
       }
@@ -485,9 +545,17 @@ impl Core {
 
   /// Тот же трек в выдаче сервиса (не больше двух запросов). Им же ищет пары импорт по ссылке (`import.rs`).
   pub(super) async fn search_twin(&self, wanted: &Wanted, svc: ServiceId) -> Result<Option<Track>> {
+    let epoch = (svc == ServiceId::Ym).then(|| self.ym_generation());
+    self.search_twin_at(wanted,svc,epoch).await
+  }
+
+  pub(super) async fn search_twin_at(&self, wanted:&Wanted, svc:ServiceId, scope:Option<u64>) -> Result<Option<Track>> {
     let p = self.provider(svc)?;
     for q in wanted.queries() {
-      let found = p.search(&q, SEARCH_LIMIT).await?;
+      self.check_ym_generation(scope)?;
+      let found = if svc == ServiceId::Ym { self.search_at(&q,svc.as_str(),SEARCH_LIMIT,scope).await? }
+         else { p.search(&q,SEARCH_LIMIT).await? };
+      self.check_ym_generation(scope)?;
       if let Some(t) = wanted.best(&found) {
         return Ok(Some(t.clone()));
       }
@@ -578,18 +646,18 @@ mod tests {
   #[test]
   fn put_and_forget_queue_writes_in_order() {
     let f = Fallback::default();
-    f.put("sc:1", ServiceId::Ym, Some("ym:2".into()));
-    f.put("sc:1", ServiceId::Yt, None);
-    f.forget("sc:1", ServiceId::Ym);
+    f.put("sp:1", ServiceId::Sc, Some("sc:2".into()));
+    f.put("sp:1", ServiceId::Yt, None);
+    f.forget("sp:1", ServiceId::Sc);
     // чего не знали — забывать нечего
-    f.forget("sc:1", ServiceId::Vk);
+    f.forget("sp:1", ServiceId::Vk);
     let w = f.take_writes();
     assert_eq!(w.len(), 3);
-    assert!(matches!(&w[0], AliasWrite::Put(r) if r.service == "ym" && r.alias_ref.as_deref() == Some("ym:2")));
+    assert!(matches!(&w[0], AliasWrite::Put(r) if r.service == "sc" && r.alias_ref.as_deref() == Some("sc:2")));
     assert!(matches!(&w[1], AliasWrite::Put(r) if r.service == "yt" && r.alias_ref.is_none()));
-    assert_eq!(w[2], AliasWrite::Drop { source_ref: "sc:1".into(), service: "ym".into() });
+    assert_eq!(w[2], AliasWrite::Drop { source_ref: "sp:1".into(), service: "sc".into() });
     assert!(f.take_writes().is_empty());
-    assert_eq!(f.known("sc:1", ServiceId::Ym), None);
+    assert_eq!(f.known("sp:1", ServiceId::Sc), None);
   }
 
   #[test]
@@ -661,10 +729,8 @@ mod tests {
   #[tokio::test]
   async fn play_sources_lists_own_and_known_twins() {
     let core = Core::new_empty();
-    core.fallback.remember(&[
-      TrackAlias { source_ref: "ym:1".into(), service: "sc".into(), alias_ref: Some("sc:2".into()), found_at: 1 },
-      TrackAlias { source_ref: "ym:1".into(), service: "yt".into(), alias_ref: None, found_at: 1 },
-    ]);
+    core.fallback.put("ym:1", ServiceId::Sc, Some("sc:2".into()));
+    core.fallback.put("ym:1", ServiceId::Yt, None);
     assert_eq!(core.play_sources("ym:1", None).await, vec![ServiceId::Sc, ServiceId::Ym]);
     assert!(core.play_sources("local:abc", None).await.is_empty());
     assert!(core.play_sources("scpl:1", None).await.is_empty());
@@ -690,9 +756,28 @@ mod tests {
       TrackAlias { source_ref: "sc:1".into(), service: "youtube".into(), alias_ref: None, found_at: 1 },
       TrackAlias { source_ref: "sc:1".into(), service: "???".into(), alias_ref: None, found_at: 1 },
     ]);
-    assert_eq!(f.known("sc:1", ServiceId::Ym), Some(Some("ym:2".into())));
+    assert_eq!(f.known("sc:1", ServiceId::Ym), None, "persisted alias is not current Yandex availability");
     assert_eq!(f.known("sc:1", ServiceId::Yt), Some(None));
     assert_eq!(f.known("sc:1", ServiceId::Vk), None);
+  }
+
+  #[test]
+  fn yandex_epoch_rotates_online_hints_but_keeps_positive_offline_mapping() {
+    let f = Fallback::default();
+    f.put("sc:1", ServiceId::Ym, Some("ym:2".into()));
+    f.put("ym:3", ServiceId::Sc, None);
+    let writes = f.take_writes();
+    assert_eq!(writes.len(), 1);
+    assert!(matches!(&writes[0], AliasWrite::Put(row) if row.alias_ref.as_deref()==Some("ym:2")));
+    f.put("sp:4", ServiceId::Yt, None);
+    f.put("ym:5", ServiceId::Yt, Some("yt:6".into()));
+    f.routed.lock().unwrap().insert("sc:1".into(), Via { ref_:"ym:2".into(), service:ServiceId::Ym, from:ServiceId::Sc, reason:Reason::Preferred });
+    assert_eq!(f.known("ym:3", ServiceId::Sc), Some(None));
+    f.invalidate_ym();
+    assert!(f.known("ym:3", ServiceId::Sc).is_none() && f.known("ym:5", ServiceId::Yt).is_none());
+    assert!(f.known("sc:1", ServiceId::Ym).is_none() && f.routed_ref("sc:1").is_none());
+    assert_eq!(f.known("sp:4", ServiceId::Yt), Some(None));
+    assert_eq!(f.take_writes().len(), 1, "discard only the pending write from the old Yandex epoch");
   }
 
   #[tokio::test]

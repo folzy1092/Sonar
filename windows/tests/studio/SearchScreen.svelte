@@ -90,6 +90,7 @@
   api.search = async (q,src) => {
     read.push(['search',q,src])
     if (query.has('versions') && q.startsWith('Синтетика')) {
+      if (q === 'Синтетика Пример (Clean)') return src === 'ym' ? [song('ym:fixture','Пример (Clean)')] : []
       if (src === 'ym') return [song('ym:fixture','Пример (Clean)'), {...song('ym:marked','Пример'), explicit:true}]
       if (src === 'sc') return [song('sc:fixture','Пример (Clean)'), song('sc:unknown','Пример'), song('sc:fixture','Пример (Clean)')]
       if (src === 'yt') return [song('yt:fixture','Пример'),{...song('yt:unavailable','Пример (Remix)'),available:false}]
@@ -193,6 +194,7 @@
     get queue() { return player.order.slice(1).map(i => player.tracks[i].ref) },
     release: () => held.splice(0).forEach(f => f()),
     account: () => accountScopeChanged(true),
+    serviceChanged: () => { search.invalidateServices(); trackMenu.close() },
   }
 </script>
 {#if router.page === 'search'}

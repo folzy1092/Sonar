@@ -53,7 +53,9 @@
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
   import { invoke } from '@tauri-apps/api/core'
-  import { api } from './lib/api'
+  import { api, onServicesChanged } from './lib/api'
+  import { search as searchState } from './app/search.svelte'
+  import { trackMenu } from './lib/menu.svelte'
   import SignIn from './components/account/SignIn.svelte'
   import { admitsInstalledBuild, InstalledBuildGate, type InstalledAccess, type InstalledAccessView } from './lib/installed-build-access'
   import { installedBuildText } from './lib/installed-build-text'
@@ -201,6 +203,8 @@
   })
 
   onMount(watchSocialChanges)
+  // Invalidate even while the Search page is not mounted. Same visible account name is not an epoch.
+  onMount(() => onServicesChanged(() => { searchState.invalidateServices(); trackMenu.close() }))
 
   // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {

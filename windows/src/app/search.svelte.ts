@@ -24,15 +24,29 @@ export interface SearchSnapshot {
   localOnly: boolean
   artist: string | null
   versions: boolean
+  ordinarySource: SearchSource
   place: SearchPosition | null
   openedListCode: string | null
 }
 
 class SearchState {
   focusRequest = $state(0)
+  serviceGeneration = $state(0)
+  invalidateServices() {
+    this.serviceGeneration++
+    this.last = null
+  }
   private text = $state('')
   private local = $state(false)
-  versions = $state(false)
+  private comparing = $state(false)
+  private priorSource: SearchSource = 'all'
+  get versions(): boolean { return this.comparing }
+  set versions(value: boolean) {
+    if (value === this.comparing) return
+    if (value) this.priorSource = this.source
+    else this.source = this.priorSource
+    this.comparing = value
+  }
 
   constructor() {
     // Режим может поменяться и на другой странице. После этого прежний запрос
@@ -61,13 +75,11 @@ class SearchState {
   // Явный выбор трека, артиста или истории устанавливает query напрямую.
   edit(value: string) {
     if (this.text.trim() === value.trim() && this.local) this.text = value
-    else {
-      // A user may remove an edition suffix or refine the version query here.
-      // Direct assignments (new track/artist/history contexts) reset the mode.
-      const comparing = this.versions
-      this.query = value
-      if (comparing && value.trim()) this.versions = true
-    }
+    else if (this.versions && value.trim()) {
+      // Text refinements keep the temporary source. Direct new query contexts don't.
+      this.text = value
+      this.local = offline.on
+    } else this.query = value
   }
 
   submit(source = this.source) {
@@ -84,15 +96,16 @@ class SearchState {
 
   snapshot(): SearchSnapshot {
     return { text:this.query, source:this.source, tab:this.tab, localOnly:this.localOnly, artist:this.artistQuery,
-      place:this.last && {...this.last}, openedListCode:this.openedListCode, versions:this.versions }
+      place:this.last && {...this.last}, openedListCode:this.openedListCode, versions:this.versions, ordinarySource:this.versions ? this.priorSource : this.source }
   }
 
   restore(state: SearchSnapshot) {
     this.restoreText(state.text, state.localOnly)
+    this.source = state.ordinarySource
+    this.versions = state.versions
     this.source = state.source
     this.tab = state.tab
     this.artistQuery = state.artist
-    this.versions = state.versions
     this.last = state.place && {...state.place}
     this.openedListCode = state.openedListCode
   }
@@ -101,7 +114,7 @@ class SearchState {
 
   // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
   position(offline: boolean) {
-    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.versions])
+    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.versions, this.serviceGeneration])
     if (context !== this.last?.context) this.last = { context, top: 0, left: 0 }
     return this.last
   }
@@ -116,15 +129,17 @@ class SearchState {
   }
 
   /** Search actual catalog results, not an edition resolver. It never requests playback. */
-  forTrackVersions(track: Pick<Track, 'title' | 'artist'>): boolean {
+  forTrackVersions(track: Pick<Track, 'title' | 'artist' | 'ref'>): boolean {
     const query = trackVersionsQuery(track)
     if (!query || offline.on) return false
     this.artistQuery = null
     this.openedListCode = null
-    this.source = 'all'
     this.tab = 'Треки'
     this.query = query
     this.versions = true
+    // Yandex track: first look in its own catalog. A disconnected account gets
+    // the existing authentication/empty state, never an unsolicited SC lookup.
+    this.source = track.ref.startsWith('ym:') ? 'ym' : 'all'
     this.last = null
     return true
   }
@@ -132,8 +147,8 @@ class SearchState {
   forArtist(name: string) {
     this.tab = 'Артисты'
     this.artistQuery = name
-    this.source = 'all'
     this.query = name
+    this.source = 'all'
   }
 }
 

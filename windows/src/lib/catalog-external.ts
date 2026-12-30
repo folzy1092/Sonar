@@ -9,13 +9,24 @@ const validId = (id: string) => {
   return part.length < max.length || (part.length === max.length && part <= max)
 }
 
+/** Treat malformed and private links as link input, not a catalog search query. The
+ * original text is not used as a history entry or sent to a different provider. */
+export function isCatalogInput(raw:string):boolean {
+  return /(?:^|[\s/@])(?:www\.|m\.)?(?:music\.apple\.com|geo\.music\.apple\.com|itunes\.apple\.com|deezer\.com|deezer\.page\.link|link\.deezer\.com|music\.vk\.com|vk\.com|vk\.ru|vk\.cc)(?=[\s/:?#@]|$)/i.test(raw.trim())
+}
+function privateParams(query:string|undefined, fragment:string|undefined):boolean {
+  const secret = /(?:token|secret|password|credential|signature|session|access.?key|auth|oauth)/i
+  return [query,fragment].some(raw => [...new URLSearchParams(raw).keys()].some(key => secret.test(key)))
+}
+const appleHttps = (raw:string) => /^music\.apple\.com\//i.test(raw.trim()) ? 'https://'+raw.trim() : raw.trim()
+
 export function catalogExternalLink(raw: string): CatalogExternal | null {
-  const s = raw.trim()
+  const s = appleHttps(raw)
   if (!s || s.length > 2048 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(s)) return null
   // Match the literal authority and path. URL normalisation must not silently accept
   // credentials, explicit ports, dot-segments, encoded separators or redirects.
-  const a = /^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|song)\/([^/?#]+)\/([0-9]{1,24})\/?(?:\?([^#]*))?(?:#.*)?$/i.exec(s)
-  if (a) {
+  const a = /^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|song)\/([^/?#]+)\/([0-9]{1,24})\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(s)
+  if (a && !privateParams(a[5],a[6])) {
     // One song selected on its album page is not the whole album. Strip all tracking.
     const params = new URLSearchParams(a[5]), ids = params.getAll('i')
     if (a[2].toLowerCase() === 'song' || (ids.length === 1 && /^[0-9]{1,24}$/.test(ids[0]))) {
@@ -27,7 +38,7 @@ export function catalogExternalLink(raw: string): CatalogExternal | null {
     }
   }
   const d = /^https:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(track|album|artist|playlist)\/([1-9][0-9]{0,18})\/?(?:[?#][\x21-\x7e]*)?$/i.exec(s)
-  if (d && validId(d[2])) return { service: 'Deezer', url: 'https://www.deezer.com/' + d[1].toLowerCase() + '/' + d[2] }
+  if (d && validId(d[2]) && !privateParams(new URL(s).search.slice(1),new URL(s).hash.slice(1))) return { service: 'Deezer', url: 'https://www.deezer.com/' + d[1].toLowerCase() + '/' + d[2] }
   const v = /^https:\/\/(?:(?:www|m)\.)?vk\.com(\/[^#]*)$/i.exec(s)
   if (!v || s.length > 400) return null
   const p = v[1]
@@ -42,14 +53,18 @@ export function catalogExternalLink(raw: string): CatalogExternal | null {
 
 /** An album/playlist on Apple's exact official host. Only canonicalized URLs may reach the external opener. */
 export function appleCollectionUrl(raw:string):string|null {
-  const match=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/([^/?#]+)\/([^/?#]+)\/?(?:\?([^#]*))?(?:#.*)?$/i.exec(raw.trim())
+  const match=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/([^/?#]+)\/([^/?#]+)\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(appleHttps(raw))
   if(!match || raw.length>2048 || /[\u0000-\u0020\u007f\\]/.test(raw))return null
-  const [,store,k,slug,id,query]=match, kind=k.toLowerCase()
-  if(!(kind==='album'?/^[0-9]{1,24}$/:/^pl\.[A-Za-z0-9_.-]{1,160}$/).test(id) || new URLSearchParams(query).has('i')) return null
+  const [,store,k,slug,id,query,fragment]=match, kind=k.toLowerCase()
+  if(!(kind==='album'?/^[0-9]{1,24}$/:/^pl\.[A-Za-z0-9_.-]{1,160}$/).test(id) || new URLSearchParams(query).has('i') || privateParams(query,fragment)) return null
   let label:string
   try {label=decodeURIComponent(slug)}catch{return null}
   if(!label || label==='.' || label==='..' || /[/?#\\\u0000-\u001f\u007f]/.test(label))return null
   return 'https://music.apple.com/'+store.toLowerCase()+'/'+kind+'/'+encodeURIComponent(label)+'/'+id
+}
+
+export function blockedCatalogInput(raw:string):boolean {
+  return raw==='catalog:unsupported' || (isCatalogInput(raw) && !catalogExternalLink(raw) && !appleCollectionUrl(raw))
 }
 
 /** Match a pre-existing, localized Apple import draft without looking up tracks or touching files. */

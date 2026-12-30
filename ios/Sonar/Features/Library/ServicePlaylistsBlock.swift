@@ -4,6 +4,13 @@ import SwiftUI
 struct RemoteLibraryScope: Hashable, Sendable {
     let owner: String
     let soundCloudEpoch: UUID?
+    let yandexEpoch: UUID?
+
+    init(owner: String, soundCloudEpoch: UUID?, yandexEpoch: UUID? = nil) {
+        self.owner = owner
+        self.soundCloudEpoch = soundCloudEpoch
+        self.yandexEpoch = yandexEpoch
+    }
 
     nonisolated static func ownerKey(base: String?, userID: String?, signedIn: Bool, epoch: Int) -> String {
         "\(base ?? "-")|\(signedIn ? userID ?? "-" : "signed-out")|\(epoch)"
@@ -15,17 +22,21 @@ struct RemoteLibraryScope: Hashable, Sendable {
                         signedIn: account.signedIn, epoch: account.buildAccessSessionEpoch)
     }
 
-    @MainActor static func capture(soundCloud: Bool) -> Self? {
+    @MainActor static func capture(soundCloud: Bool, yandex: Bool = false) -> Self? {
         let owner = ownerKey
         let provider = soundCloud ? MusicCore.shared.soundCloudSessionEpoch() : nil
+        let yandexEpoch = yandex ? MusicCore.shared.yandexSessionEpoch() : nil
         guard owner == ownerKey else { return nil }
-        return Self(owner: owner, soundCloudEpoch: provider)
+        return Self(owner: owner, soundCloudEpoch: provider, yandexEpoch: yandexEpoch)
     }
 
     @MainActor func isCurrent() -> Bool {
         guard owner == Self.ownerKey else { return false }
         if let soundCloudEpoch {
             guard MusicCore.shared.soundCloudSessionEpoch() == soundCloudEpoch else { return false }
+        }
+        if let yandexEpoch {
+            guard MusicCore.shared.yandexSessionEpoch() == yandexEpoch else { return false }
         }
         return owner == Self.ownerKey
     }
@@ -346,15 +357,12 @@ struct ImportPlaylistsSheet: View {
         guard let shelfScope = scope, shelfScope.isCurrent() else { return }
         busy.insert(playlist.ref)
         failed[playlist.ref] = nil
-        let owner = shelfScope.owner
-        let soundCloud = ServiceRegistry.service(of: playlist.ref) == .sc
         Task {
             defer { busy.remove(playlist.ref) }
             do {
-                guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud), scope.owner == owner,
-                      (!soundCloud || shelfScope == scope) else { return }
+                guard shelfScope.isCurrent(), !Task.isCancelled else { return }
                 let tracks = try await MusicCore.shared.playlist(playlist.ref).tracks
-                guard scope.isCurrent(), !Task.isCancelled else { return }
+                guard shelfScope.isCurrent(), !Task.isCancelled else { return }
                 guard !tracks.isEmpty else {
                     failed[playlist.ref] = t("Плейлист пуст")
                     return
@@ -364,6 +372,7 @@ struct ImportPlaylistsSheet: View {
                     Haptics.success()
                 }
             } catch {
+                guard shelfScope.isCurrent(), !Task.isCancelled else { return }
                 failed[playlist.ref] = error.localizedDescription
             }
         }
