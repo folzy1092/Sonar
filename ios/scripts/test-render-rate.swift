@@ -39,7 +39,7 @@ private enum Studio {
 
     static func main() async throws {
         var failures = 0
-        for initial in [0.935, 0.962, 0.999, 1.0, 1.001, 1.035, 1.083] {
+        for initial in [0.90, 0.935, 0.962, 0.999, 1.0, 1.001, 1.035, 1.08, 1.083] {
             for mode in [false, true] where !measure(initial, preserve: mode) { failures += 1 }
             #if APPLE_COMPARISON
             let native = try await AppleTimeDomain.render(rate: initial, sample: SyntheticVoice.sample)
@@ -69,6 +69,21 @@ private enum Studio {
                 other.render(96_000, target: 1, block: quantum)
                 precondition(other.left == p.left && other.right == p.right && other.cursor == p.cursor)
             }
+        }
+        // Exact requested returns with pitch preservation through the real PCM path.
+        for initial in [0.90, 1.0, 1.08] {
+            let p = Probe()
+            p.render(2400, target: initial, preserve: true)
+            var previous = p.rate
+            for _ in 1...200 {
+                p.render(480, target: 1, preserve: true)
+                precondition(initial < 1 ? previous <= p.rate && p.rate <= 1 : previous >= p.rate && p.rate >= 1)
+                previous = p.rate
+            }
+            precondition(abs(p.rate - 1) < 1e-10)
+            precondition(p.stream.underruns.load(ordering: .acquiring) == 0)
+            if !SyntheticVoice.compare(initial, preserve: true, left: p.left, right: p.right,
+                position: p.cursor, source: "RenderStream", returning: true) { failures += 1 }
         }
         // Новая цель не меняет скорость или наклон в момент команды.
         for offset in [0, 24_000, 48_000, 91_200, 96_000] {

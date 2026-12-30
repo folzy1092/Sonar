@@ -7,7 +7,7 @@ struct ListeningSession: Equatable, Sendable {
     let stamp: AccountStore.SessionStamp
 
     @MainActor static var current: Self {
-        Self(owner: .current, stamp: AccountStore.shared.sessionStamp)
+        Self(owner: .current, stamp: AccountStore.shared.listeningSessionStamp)
     }
 }
 
@@ -18,11 +18,11 @@ enum ListeningOwner: Equatable, Sendable {
     case account(String)
     case unverified
 
-    static var root: URL {
+    static let root: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return base.appendingPathComponent("Sonar", isDirectory: true)
-    }
+    }()
 
     var historyFiles: [URL] {
         guard let folder = directory(in: Self.root) else { return [] }
@@ -42,13 +42,7 @@ enum ListeningOwner: Equatable, Sendable {
     }
 
     @MainActor static var current: Self {
-        let account = AccountStore.shared
-        switch account.smartPlaylistScope {
-        case let .account(key): return .account(key)
-        case .device:
-            // Сессия без загруженного профиля — не гость.
-            return account.user == nil && account.vault.token == nil ? .guest : .unverified
-        }
+        AccountStore.shared.listeningOwner
     }
 }
 
@@ -58,6 +52,10 @@ enum ListeningOwner: Equatable, Sendable {
 @MainActor
 final class ListeningArchive<Snapshot: AnyObject & Codable> {
     private let path: @MainActor () -> URL?
+    private let owner: @MainActor () -> ListeningOwner?
+    private let readData: (URL) throws -> Data
+    private var selectedOwner: ListeningOwner?
+    private var didSelect = false
     private let decoder: JSONDecoder
     private let empty: () -> Snapshot
     private var file: URL?
@@ -70,23 +68,35 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
 
     /// Явный file — локальное хранилище теста, либо имя внутри области при указанном owner.
     init(file: URL?, name: String, owner: (@MainActor () -> ListeningOwner)?,
-         decoder: JSONDecoder = JSONDecoder(), empty: @escaping () -> Snapshot) {
+         decoder: JSONDecoder = JSONDecoder(), readData: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) }, empty: @escaping () -> Snapshot) {
         let source = file ?? ListeningOwner.root.appendingPathComponent(name)
         if file != nil && owner == nil {
+            self.owner = { nil }
             path = { source }
         } else {
+            self.owner = { owner?() ?? ListeningOwner.current }
             path = {
                 let active = owner?() ?? ListeningOwner.current
                 return active.directory(in: source.deletingLastPathComponent())?.appendingPathComponent(source.lastPathComponent)
             }
         }
         self.decoder = decoder
+        self.readData = readData
         self.empty = empty
     }
 
+    /// Render-side read: owner check only; no URL construction, disk read or decode.
+    var cachedSnapshot: Snapshot? {
+        guard didSelect, selectedOwner == owner() else { return nil }
+        return cached
+    }
+
     var snapshot: Snapshot? {
+        let active = owner()
+        guard !didSelect || active != selectedOwner else { return cached }
         let next = path()
-        guard next != file else { return cached }
+        didSelect = true
+        selectedOwner = active
         generation &+= 1
         file = next
         cached = nil
@@ -94,7 +104,7 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
         existed = false
         guard let next else { return nil }
         do {
-            let data = try Data(contentsOf: next)
+            let data = try readData(next)
             cached = try decoder.decode(Snapshot.self, from: data)
             serialized = data
             existed = true

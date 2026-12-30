@@ -44,14 +44,17 @@ final class OnboardingStoreTests: XCTestCase {
 
     // MARK: старт
 
-    func testSignedOutShowsAccountStepOnlyWhenServerAnswers() {
+    func testSignedOutAccountStepSurvivesFirstHealthFailureAndRetry() {
         let store = makeStore()
         XCTAssertEqual(store.step, .account)
         source.serverReachable = false
-        XCTAssertEqual(store.step, .hidden)
+        XCTAssertEqual(store.step, .account)
         source.serverReachable = true
+        XCTAssertEqual(store.step, .account)
         source.offline = true
         XCTAssertEqual(store.step, .hidden)
+        source.offline = false
+        XCTAssertEqual(store.step, .account)
     }
 
     func testSignedOutWithServerSwitchedOffShowsNothing() {

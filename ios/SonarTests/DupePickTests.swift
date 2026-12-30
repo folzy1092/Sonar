@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class DupePickTests: XCTestCase {
     private func store() -> PlaylistStore {
-        PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
     }
 
     /// Плейлист с повторами одного ref — такой приходит синком с ПК (`create` повторы не пускает).

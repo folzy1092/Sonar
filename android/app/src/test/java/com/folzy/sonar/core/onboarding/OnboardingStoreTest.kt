@@ -84,14 +84,17 @@ class OnboardingStoreTest {
     // --- старт
 
     @Test
-    fun signedOutShowsAccountStepOnlyWhenServerAnswers() {
+    fun signedOutAccountStepSurvivesFirstHealthFailureAndRetry() {
         val store = makeStore()
         assertEquals(Step.Account, store.step)
         source.serverReachable = false
-        assertEquals(Step.Hidden, store.step)
+        assertEquals(Step.Account, store.step)
         source.serverReachable = true
+        assertEquals(Step.Account, store.step)
         source.offline = true
         assertEquals(Step.Hidden, store.step)
+        source.offline = false
+        assertEquals(Step.Account, store.step)
     }
 
     @Test

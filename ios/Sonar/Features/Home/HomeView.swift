@@ -68,7 +68,16 @@ struct HomeView: View {
         .task(id: Load(offline: offline.isOn, scope: feed.scope)) {
             feed.selectCurrent()
             capsule.refresh()
-            if !offline.isOn { await feed.refresh() }
+            if !offline.isOn {
+                // A cold journal becomes known during this task, which may restart the task id.
+                // The cancelled predecessor must release its job before the successor refreshes.
+                while feed.loading {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                await feed.refresh()
+            }
+            guard !Task.isCancelled else { return }
             capsule.refresh()
         }
         .task(id: FirstArtistsStore.shared.selectedKey) {
@@ -334,7 +343,8 @@ struct HomeView: View {
 
     @ViewBuilder
     private var mixes: some View {
-        if capsule.tracks.isEmpty, feed.forYou.isEmpty, feed.discoveries.isEmpty {
+        let capsuleTracks = capsule.tracks, forYou = feed.forYou, discoveries = feed.discoveries
+        if capsuleTracks.isEmpty, forYou.isEmpty, discoveries.isEmpty {
             if feed.loading {
                 HStack(spacing: tiles.gap) {
                     MosaicPlaceholder(tiles: tiles)
@@ -348,21 +358,21 @@ struct HomeView: View {
         } else {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: tiles.gap) {
-                    if !capsule.tracks.isEmpty {
-                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsule.tracks), tracks: capsule.tracks, tiles: tiles) {
+                    if !capsuleTracks.isEmpty {
+                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsuleTracks), tracks: capsuleTracks, tiles: tiles) {
                             router.push(.homeMix(.capsule), on: .home, chrome: chrome)
                         }
                         .cascade(0)
                     }
-                    if !feed.forYou.isEmpty {
+                    if !forYou.isEmpty {
                         // как на ПК: карточка открывает подборку, «Слушать» — на её странице
-                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(feed.forYou), tracks: feed.forYou, tiles: tiles) {
+                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(forYou), tracks: forYou, tiles: tiles) {
                             router.push(.homeMix(.forYou), on: .home, chrome: chrome)
                         }
                         .cascade(1)
                     }
-                    if !feed.discoveries.isEmpty {
-                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(feed.discoveries), tracks: feed.discoveries, tiles: tiles) {
+                    if !discoveries.isEmpty {
+                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(discoveries), tracks: discoveries, tiles: tiles) {
                             router.push(.homeMix(.discoveries), on: .home, chrome: chrome)
                         }
                         .cascade(2)

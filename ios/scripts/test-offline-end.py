@@ -136,7 +136,7 @@ enum ReleasePhase {case retiring}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
 struct Lease {var isActive=false}
-struct RateReturn {func settle(){};func cancel(){}}
+struct RateReturn {var routeChanges=0; mutating func routeChanged(){routeChanges+=1};func settle(){};func cancel(){}}
 enum AVAudioSession {
  enum InterruptionType {case began,ended}
  enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable,categoryChange}
@@ -367,6 +367,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
          }
          e.endInterruption(allow:true);e.endInterruption(allow:true)
          e.route(.newDeviceAvailable)
+         test("rate return receives each route event, graph=\(graph), manual=\(manual), unplug=\(unplug)",
+              e.rateReturn.routeChanges == (unplug ? 2 : 1))
          let shouldPlay = !manual && !unplug
          test("KVO, call, A2DP, graph=\(graph), manual=\(manual), unplug=\(unplug)",
               e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))

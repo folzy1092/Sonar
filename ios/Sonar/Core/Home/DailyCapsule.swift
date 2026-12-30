@@ -102,22 +102,27 @@ final class CapsuleStore {
 
     private var saved = Saved(day: "", tracks: [], slots: [])
     @ObservationIgnored private let file: URL?
+    @ObservationIgnored private let sourceFile: URL
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let owner: (() -> ListeningOwner)?
     @ObservationIgnored private let journal: PlayLog?
     private var loaded: RecommendationScope?
     private var scope: RecommendationScope {
-        RecommendationScope(name: "capsule.json", file: file, owner: owner, log: journal)
+        RecommendationScope(source: sourceFile, scoped: file == nil || owner != nil, owner: owner, log: journal)
     }
 
     var tracks: [Track] { loaded == scope ? saved.tracks : [] }
 
     init(file: URL? = nil, owner: (() -> ListeningOwner)? = nil, journal: PlayLog? = nil, now: @escaping () -> Date = Date.init) {
         self.file = file
+        self.sourceFile = file ?? ListeningOwner.root.appendingPathComponent("capsule.json")
         self.owner = owner
         self.journal = journal ?? (file == nil ? .shared : nil)
         self.now = now
-        select(scope)
+        if file != nil {
+            self.journal?.prepareRecommendationVersion()
+            select(scope)
+        }
     }
 
     private func select(_ state: RecommendationScope) {
@@ -145,6 +150,7 @@ final class CapsuleStore {
     /// Освежить, если пора; данные — Любимые, журнал, «Открытия» Главной и «Никогда».
     func refresh(library: LibraryStore = .shared, feed: HomeFeed = .shared, history recent: PlayHistory = .shared,
                  log: PlayLog = .shared, settings: SettingsStore = .shared) {
+        journal?.prepareRecommendationVersion()
         select(scope)
         guard loaded?.file != nil else { return }
         let today = DailyCapsule.day(now())

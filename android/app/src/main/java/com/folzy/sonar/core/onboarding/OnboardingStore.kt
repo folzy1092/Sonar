@@ -218,8 +218,8 @@ class OnboardingStore(
 
     private fun input(snapshot: OnboardingState, offline: Boolean = sources.offline) = OnboardingCore.StartInput(
         signedIn = sources.signedIn,
-        // сервер выключен — для потока он всё равно что не отвечает (как `AccountStore.gateRequired`)
-        serverReachable = sources.serverEnabled && sources.serverReachable,
+        // Вход виден даже до проверки или при временной недоступности настроенного сервера.
+        serverEnabled = sources.serverEnabled,
         isNewAccount = snapshot.createdHere,
         connectedServices = snapshot.connected ?: 0,
         done = snapshot.done && !snapshot.replay,

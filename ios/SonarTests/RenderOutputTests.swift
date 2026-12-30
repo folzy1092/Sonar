@@ -202,7 +202,7 @@ final class RenderOutputTests: XCTestCase {
     private func smooth(_ t: Double) -> Double { t * t * (3 - 2 * t) }
 
     func testContinuousTimeStretchThroughNativeMixer() throws {
-        for initial in [0.935, 0.962, 1.035, 1.083] {
+        for initial in [0.90, 0.935, 0.962, 1.035, 1.08, 1.083] {
             if clock == 0 { try start() }
             let input = make(0)
             input.voice.rate.store(initial, ordering: .releasing)

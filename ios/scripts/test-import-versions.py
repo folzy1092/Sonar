@@ -5,6 +5,7 @@
 """
 from pathlib import Path
 import shutil
+import json
 import subprocess
 import tempfile
 
@@ -29,7 +30,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
-                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
+                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Storage/ListeningJSON", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/AppleCatalogImport", "Import/ApplePlaylistFile", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistItemIDs",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
@@ -46,7 +47,15 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     for name in ("PrivateSessionTests", "NowPushTests", "SearchFiltersTests"):
         shutil.copyfile(tests / f"{name}.swift", suite / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
-    (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
+    # Preserve the implementation but keep the fixture's files wholly inside this
+    # temporary package, even when a developer runs it on a signed-in Mac.
+    archive = archive.replace(section(archive, "    static let root: URL = {", "\n\n    var historyFiles:"),
+        "    static let root = URL(fileURLWithPath: " + json.dumps(str(root / "listening-host")) + ")")
+    (src / "ListeningArchive.swift").write_text(archive)
+    # Swift 6.0 cannot infer MainActor through Optional.map(methodReference) here.
+    # Keep the actual PlayLog operation (and actor) in the standalone host.
+    playlog = src / "PlayLog.swift"
+    playlog.write_text(playlog.read_text().replace("track.map(Self.mainArtist)", "track.map { Self.mainArtist($0) }"))
     fallback = (core / "Providers/Fallback.swift").read_text()
     provider = (core / "Providers/MusicCore.swift").read_text()
     (src / "Provider.swift").write_text("import Foundation\n" + section(provider, "enum LinkItem:", "\n}") + "\n}\n"
@@ -73,22 +82,20 @@ extension CrashLog { static func note(_ text: String) {} }
     func begin(_ text: String) -> Int { 0 }
     func end(_ token: Int) {}
 }
-struct ListeningSession: Equatable, Sendable {
-    let owner = ListeningOwner.current
-    static let current = Self()
+@MainActor final class AccountStore {
+    struct SessionStamp: Equatable, Sendable {
+        let epoch: Int, serverRevision: UInt64, base: URL?, enabled: Bool
+    }
+    static let shared = AccountStore()
+    let listeningOwner = ListeningOwner.guest
+    let listeningSessionStamp = SessionStamp(epoch: 0, serverRevision: 0, base: nil, enabled: false)
 }
 struct RemoteLibraryScope: Equatable {
     let owner = "test"
     static func capture(soundCloud: Bool, yandex: Bool = false) -> Self? { Self() }
     func isCurrent() -> Bool { true }
 }
-enum ListeningOwner: Equatable {
-    case guest
-    static let root = FileManager.default.temporaryDirectory
-    func directory(in root: URL) -> URL? { root }
-    static let current = Self.guest
-    var accountKey: String? { nil }
-}
+
 @MainActor final class ListShareLive {
     static let shared = ListShareLive()
     func edited(_ id: String) {}
@@ -114,6 +121,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
 """)
     support = (tests / "TestSupport.swift").read_text()
     (suite / "TestSupport.swift").write_text(support.split("/// Сервисы без сети:")[0])
+    shutil.copyfile(tests / "PlaylistSessionFixture.swift", suite / "PlaylistSessionFixture.swift")
     shutil.copyfile(tests / "CoreTextTests.swift", suite / "CoreTextTests.swift")
     shutil.copyfile(tests / "ApplePlaylistFileTests.swift", suite / "ApplePlaylistFileTests.swift")
     sync = (tests / "PlaylistSyncTests.swift").read_text()

@@ -22,10 +22,11 @@ struct ImportReceipt: Codable, Equatable, Sendable {
         entries = Set(PlaylistItemIDs.keys(playlist))
     }
 
-    @MainActor static var currentOwner: String? {
-        let owner = ListeningOwner.current
-        return owner == .guest ? "guest" : owner.accountKey
+    static func ownerKey(_ owner: ListeningOwner) -> String? {
+        owner == .guest ? "guest" : owner.accountKey
     }
+
+    @MainActor static var currentOwner: String? { ownerKey(.current) }
 
     /// Удалённая и потом добавленная заново песня принадлежит пользователю.
     /// При перестановке защищаем обе стороны инверсии, но обычная вставка

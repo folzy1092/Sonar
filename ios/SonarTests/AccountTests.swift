@@ -138,6 +138,63 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(again.user?.login, "folzy")
     }
 
+    func testUnreadableListeningCredentialsNeverBecomeGuest() {
+        final class LockedSecrets: SecretStore, @unchecked Sendable {
+            private let lock = NSLock()
+            private var locked = true
+            func unlock() { lock.withLock { locked = false } }
+            func string(_ account: String) -> String? { nil }
+            func has(_ account: String) -> Bool { lock.withLock { locked && account == SessionVault.tokenAccount } }
+            func set(_ value: String?, _ account: String) {}
+        }
+        let secrets = LockedSecrets()
+        let store = AccountStore(settings: settings(enabled: true), secrets: secrets, plistURL: "https://fixture.example/api", fetch: FakeAPI().fetch)
+        XCTAssertEqual(store.listeningOwner, .unverified, "inaccessible credential is not an absent credential")
+        let stamp = store.listeningSessionStamp
+        secrets.unlock()
+        store.refreshListeningIdentity()
+        XCTAssertEqual(store.listeningOwner, .guest)
+        XCTAssertNotEqual(store.listeningSessionStamp, stamp)
+    }
+
+    func testListeningScopeUsesNoSecretsOnWarmReadsAndRejectsSessionABA() async throws {
+        final class CountingSecrets: SecretStore, @unchecked Sendable {
+            let storage = MemorySecrets([SessionVault.tokenAccount: "old-fixture", SessionVault.userAccount: userJSON])
+            private let lock = NSLock()
+            private var count = 0
+            var reads: Int { lock.withLock { count } }
+            func string(_ account: String) -> String? {
+                lock.withLock { count += 1 }
+                return storage.string(account)
+            }
+            func set(_ value: String?, _ account: String) { storage.set(value, account) }
+        }
+        let api = FakeAPI(), secrets = CountingSecrets(), config = settings(enabled: true)
+        api.on("GET /me", 200, userJSON)
+        api.on("POST /auth/login", 200, #"{"session":"fixture","user":\#(userJSON)}"#)
+        let store = AccountStore(settings: config, secrets: secrets, plistURL: "https://fixture.example/api", fetch: api.fetch)
+        XCTAssertEqual(store.listeningOwner, .unverified)
+        try await store.refreshMe()
+        let owner = store.listeningOwner, stamp = store.listeningSessionStamp, reads = secrets.reads
+        guard case .account = owner else { return XCTFail("Expected confirmed owner") }
+        for _ in 0..<1000 {
+            XCTAssertEqual(store.listeningOwner, owner)
+            XCTAssertEqual(store.listeningSessionStamp, stamp)
+        }
+        XCTAssertEqual(secrets.reads, reads)
+        config.set(AccountStore.urlKey, .string("https://other.example/api"))
+        XCTAssertEqual(store.listeningOwner, .unverified)
+        config.set(AccountStore.urlKey, .string("https://fixture.example/api"))
+        XCTAssertEqual(store.listeningOwner, owner)
+        XCTAssertNotEqual(store.listeningSessionStamp, stamp)
+        let previous = store.listeningSessionStamp
+        try await store.login("fixture", password: "fixture-password")
+        XCTAssertEqual(store.listeningOwner, owner)
+        XCTAssertNotEqual(store.listeningSessionStamp, previous)
+        store.signedOut()
+        XCTAssertEqual(store.listeningOwner, .guest)
+    }
+
     func testSmartLibraryScopeIsBoundToConfirmedServerAndSession() async throws {
         let api = FakeAPI()
         api.on("GET /me", 200, userJSON)

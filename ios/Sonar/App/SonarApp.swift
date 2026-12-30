@@ -74,7 +74,7 @@ private struct SonarMainContent: View {
         let stamp = account.sessionStamp
         return .init(user: account.signedIn ? account.user?.id : nil, stamp: stamp,
                      checkingServer: stamp.enabled && !offline.isOn && !checkedServer,
-                     needsLogin: account.needsGate && !offline.isOn,
+                     needsLogin: account.enabled() && !account.signedIn && !offline.isOn,
                      permitted: access.permitsUse && account.banned == nil,
                      checkingAccess: access.checking, offlineRevision: offline.revision, intent: engine.intentGeneration)
     }
@@ -157,7 +157,7 @@ private struct SonarMainContent: View {
                     // аккаунт заблокировали — музыка стоп (экран бана показывают ворота входа)
                     AccountStore.shared.onBanned = { PlaybackEngine.shared.pause() }
                     installRoomHooks()
-                    // сервер жив? — ворота входа встают только тогда (AccountStore.needsGate)
+                    // Проверка сервера уточняет статус входа, не решает видимость приветствия.
                     if !offline.isOn { await AccountStore.shared.checkServer() }
                     checkedServer = true
                     // «Классика» — основной вид: один раз переключаем и прежних пользователей

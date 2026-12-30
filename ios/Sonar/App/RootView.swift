@@ -28,9 +28,9 @@ struct RootView: View {
     @State private var bottomInset: CGFloat = 0
 
     var body: some View {
-        // Вход обязателен, как на ПК (решение владельца 2026-11-26): пока сервер отвечает, а входа нет, приложение закрыто
+        // Вход обязателен, как на ПК (решение владельца 2026-11-26): пока сервер включён, а входа нет, приложение закрыто
         // первым запуском — шаг 1 «аккаунт» (прежние ворота входа), шаг 2 «первый сервис» (`onboardingFlow()`, docs/ONBOARDING.md).
-        // Сервер лёг или включён офлайн-режим — потока нет. Заблокированному шаг 1 показывает срок и причину.
+        // Явный офлайн-режим или выключенный сервер скрывают поток; сбой связи — нет. Заблокированному шаг 1 показывает срок и причину.
         // Какой шаг и есть ли он, решает `OnboardingStore.step` (аккаунт, сервер и офлайн-режим ядро читает само).
         Group {
             if buildAccess.permitsUse {
@@ -62,6 +62,7 @@ struct RootView: View {
         .onChange(of: checker.available?.isRequired) { _, _ in offerPersonalInstallIfPossible() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            account.refreshListeningIdentity()
             buildAccess.refresh()
             guard !offline.isOn else { return }
             Task {

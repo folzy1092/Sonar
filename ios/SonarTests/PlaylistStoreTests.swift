@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class PlaylistStoreTests: XCTestCase {
     private func store(_ dir: URL) -> PlaylistStore {
-        PlaylistStore(file: dir.appendingPathComponent("collections.json"))
+        guestPlaylistStore(file: dir.appendingPathComponent("collections.json"))
     }
 
     func testPrivatePlaylistIsHiddenBeforeObserversSeeIt() throws {

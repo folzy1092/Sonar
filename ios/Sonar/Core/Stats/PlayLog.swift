@@ -64,6 +64,21 @@ final class PlayLog {
 
     var originalRows: [PlayRow] { snapshot?.rows ?? [] }
     var recommendationVersion: UUID? { snapshot?.version }
+    enum RecommendationVersion: Equatable, Sendable {
+        case unknown
+        case known(UUID?)
+    }
+    /// A failed/unloaded owner is not equivalent to a valid journal without corrections.
+    var cachedRecommendationVersion: RecommendationVersion {
+        _ = edits
+        _ = observedArchiveGeneration
+        return archive.cachedSnapshot.map { .known($0.version) } ?? .unknown
+    }
+    func prepareRecommendationVersion() {
+        _ = snapshot
+        if observedArchiveGeneration != archive.generation { observedArchiveGeneration = archive.generation }
+    }
+    private var observedArchiveGeneration = 0
     @ObservationIgnored private var projected: (revision: Int, rows: [PlayRow], included: [PlayRow])?
     var rows: [PlayRow] {
         guard let value = snapshot, value.version != nil else { return originalRows }
@@ -136,8 +151,8 @@ final class PlayLog {
         return archive.snapshot
     }
 
-    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil) {
-        archive = ListeningArchive(file: file, name: "plays.json", owner: owner, decoder: Self.decoder, empty: Snapshot.init)
+    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil, readData: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) }) {
+        archive = ListeningArchive(file: file, name: "plays.json", owner: owner, decoder: Self.decoder, readData: readData, empty: Snapshot.init)
     }
 
     /// Прослушивание засчитано (порог min(30 с, половины трека)).
