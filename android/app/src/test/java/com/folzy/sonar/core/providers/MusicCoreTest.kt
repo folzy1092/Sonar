@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.providers
 
+import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
+import com.folzy.sonar.core.importer.CATALOG_GUIDE
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.SonarJson
@@ -976,8 +978,19 @@ class MusicCoreTest {
     @Test
     fun linksThatAreNotOpenedOnAndroid() = runBlocking<Unit> {
         val core = core()
-        assertFailsWith<ServiceError> { core.resolveLink("просто текст") }
-        assertTrue(assertFailsWith<ServiceError> { core.resolveLink("https://music.apple.com/ru/album/x/123") }.message.contains("Apple Music"))
+        for (invalid in listOf("просто текст", "https://vk.com/music/playlist/1_2?private=example")) {
+            assertEquals("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса",
+                assertFailsWith<ServiceError> { core.resolveLink(invalid) }.message)
+        }
+        // Публичные списки Apple переносим только через отдельный экран импорта, не через resolveLink.
+        for (collection in listOf("https://music.apple.com/ru/album/example/123", "https://music.apple.com/ru/playlist/example/pl.test")) {
+            assertEquals(CATALOG_GUIDE, assertFailsWith<ServiceError> { core.resolveLink(collection) }.message)
+        }
+        // Отдельная песня Apple, Deezer и VK открываются только в исходном сервисе.
+        for (external in listOf("https://music.apple.com/ru/album/example/123?i=456",
+            "https://www.deezer.com/album/123", "https://vk.com/music/playlist/1_2", "https://vk.com/audio1_2")) {
+            assertEquals(CATALOG_EXTERNAL, assertFailsWith<ServiceError> { core.resolveLink(external) }.message)
+        }
         // трек Spotify открывается через ядро Spotify: без входа — просьба подключить; YouTube Music — пока заглушка
         val track = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT") }
         assertEquals(Spotify.NOT_CONNECTED, track.message)
