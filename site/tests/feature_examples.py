@@ -99,29 +99,44 @@ def check(browser, lang, width):
     click(imp.locator('summary'))
     expect(imp.locator('.missed')).to_be_hidden()
     shots = page.locator('#shots')
-    expect(shots.locator('button,canvas')).to_have_count(0)
+    expect(shots.locator('button,canvas,a,[tabindex],[role=button]')).to_have_count(0)
     expect(shots.locator('img')).to_have_count(2)
     for file in ('desktop','player'):
         img = shots.locator(f'img[src="/shots/{file}.webp"]')
         expect(img).to_be_visible()
         img.evaluate('async el=>{el.loading="eager";await el.decode()}')
+        assert img.evaluate('''el => { const r=el.getBoundingClientRect(); return Math.abs(r.width/r.height-el.naturalWidth/el.naturalHeight)<.01 }''')
+        assert not img.evaluate('el=>el.matches(":focus") || el.tabIndex >= 0')
+        url=page.url
+        count=len(page.context.pages)
+        img.tap() if width < 500 else img.click()
+        assert page.url==url and len(page.context.pages)==count
+    player=shots.locator('img[src="/shots/player.webp"]')
+    assert player.evaluate('el=>[el.naturalWidth,el.naturalHeight]')==[944,1928]
+    assert '27.12.2026' not in shots.inner_text()
     assert sum(map(int,sample('stats').locator('.week span').all_text_contents()))==252
     karaoke = sample('lyrics')
-    expect(karaoke.locator('blockquote p')).to_have_count(3)
+    expect(karaoke.locator('blockquote p')).to_have_count(2)
+    assert karaoke.locator('blockquote p').all_text_contents() == ['Они сейчас на нас спят,', 'будильник зазвонит']
     assert not karaoke.evaluate('e=>e.getAnimations({subtree:true}).length')
     assert karaoke.locator('audio').count() == 0
     # Уменьшение движения останавливает часы. Перелистывание доступно вручную.
     expect(karaoke.locator('.lyric-player.running')).to_have_count(0)
     expect(karaoke.locator('blockquote p').nth(1)).to_have_class('active')
     click(karaoke.locator('[data-step="1"]'))
-    expect(karaoke.locator('blockquote p').nth(2)).to_have_class('active')
+    expect(karaoke.locator('blockquote p').nth(0)).to_have_class('active')
     click(karaoke.locator('[data-step="-1"]'))
     expect(karaoke.locator('blockquote p').nth(1)).to_have_class('active')
     # При обычной скорости меняется и слово, и время. Пауза сохраняет оба.
     if lang == 'ru' and width in (375,1280):
         page.emulate_media(reduced_motion='no-preference')
         click(karaoke.locator('[data-play]'))
-        page.wait_for_function('''() => document.querySelector('[data-feature="lyrics"] blockquote p:nth-child(3)').classList.contains("active")''')
+        page.wait_for_function('''() => document.querySelector('[data-feature="lyrics"] blockquote p:nth-child(1)').classList.contains("active")''')
+        page.wait_for_function('''() => {
+          const words=[...document.querySelectorAll('[data-feature="lyrics"] .active span')];
+          const values=words.map(w=>parseFloat(w.style.getPropertyValue('--fill')));
+          return values[0]===100 && values.slice(1).some(v=>v>0&&v<100) && values.at(-1)===0;
+        }''')
         click(karaoke.locator('[data-play]'))
         def position():
             return karaoke.evaluate('''e=>[e.querySelector("output").value,
