@@ -98,8 +98,8 @@ final class OnboardingStore {
     }
 
     private func input(connected: Int, offline: Bool? = nil) -> OnboardingCore.StartInput {
-        // сервер выключен — для потока он всё равно что не отвечает (как `AccountStore.needsGate`)
-        OnboardingCore.StartInput(signedIn: sources.signedIn, serverReachable: sources.serverEnabled && sources.serverReachable,
+        // Вход виден даже при проверке или временной недоступности настроенного сервера.
+        OnboardingCore.StartInput(signedIn: sources.signedIn, serverEnabled: sources.serverEnabled,
                                   isNewAccount: createdHere, connectedServices: connected, done: done && !replay,
                                   offline: offline ?? sources.offline)
     }

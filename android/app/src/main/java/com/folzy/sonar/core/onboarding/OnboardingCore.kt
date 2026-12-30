@@ -37,8 +37,8 @@ object OnboardingCore {
     data class StartInput(
         /** Человек вошёл в аккаунт Sonar. */
         val signedIn: Boolean,
-        /** Сервер ответил на запуске. Нет — поток начнётся при следующем запуске. */
-        val serverReachable: Boolean,
+        /** Сервер настроен и включён; видимость входа не зависит от /health. */
+        val serverEnabled: Boolean,
         /** Аккаунт только что зарегистрирован в этом потоке. */
         val isNewAccount: Boolean,
         /** Сколько сервисов подключено: локально или по `GET /services/credentials`. */
@@ -52,7 +52,7 @@ object OnboardingCore {
     /** С какого шага начинать (§3). [Step.Hidden] — ничего не показывать. */
     fun startStep(input: StartInput): Step {
         if (input.offline) return Step.Hidden
-        if (!input.signedIn) return if (input.serverReachable) Step.Account else Step.Hidden
+        if (!input.signedIn) return if (input.serverEnabled) Step.Account else Step.Hidden
         // пройдено на устройстве — только для старого аккаунта; новый аккаунт получает весь поток (§3)
         if (input.done && !input.isNewAccount) return Step.Hidden
         if (input.connectedServices < 1) return Step.Service

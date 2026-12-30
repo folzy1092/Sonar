@@ -56,7 +56,7 @@ class OnboardingCoreTest {
             val input = row.getValue("input").jsonObject
             val start = OnboardingCore.StartInput(
                 signedIn = input.getValue("signedIn").jsonPrimitive.boolean,
-                serverReachable = input.getValue("serverReachable").jsonPrimitive.boolean,
+                serverEnabled = input.getValue("serverEnabled").jsonPrimitive.boolean,
                 isNewAccount = input.getValue("isNewAccount").jsonPrimitive.boolean,
                 connectedServices = input.getValue("connectedServices").jsonPrimitive.int,
                 done = input.getValue("done").jsonPrimitive.boolean,

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const store = new Map<string, unknown>()
 const fakeAccount = {
   signedIn: false,
+  server: 'https://sonar.invalid',
+  identityReady: true,
   reachable: true,
   firstSync: null as Promise<void> | null,
   register: vi.fn(async (_login: string, _password: string) => {}),
@@ -39,6 +41,8 @@ beforeEach(() => {
   store.clear()
   onboarding.reset()
   fakeAccount.signedIn = false
+  fakeAccount.server = 'https://sonar.invalid'
+  fakeAccount.identityReady = true
   fakeAccount.reachable = true
   fakeAccount.firstSync = null
   fakeAccount.register.mockReset()
@@ -58,14 +62,19 @@ it('only an explicit skip dismisses the pending artist step; automatic tip compl
 })
 
 describe('поток первого запуска: старт', () => {
-  it('не вошёл и сервер отвечает — шаг 1; сервер молчит или офлайн — ничего', () => {
+  it('fresh guest stays at account step across pending health, failure, retry and explicit offline', () => {
     expect(onboarding.phase).toBe('account')
     expect(onboarding.screen).toBe('account')
     fakeAccount.reachable = false
-    expect(onboarding.phase).toBe('none')
+    expect(onboarding.phase).toBe('account')
     fakeAccount.reachable = true
+    expect(onboarding.phase).toBe('account')
     fakeOffline.on = true
     expect(onboarding.phase).toBe('none')
+    expect(onboarding.screen).toBeNull()
+    fakeOffline.on = false
+    expect(onboarding.screen).toBe('account')
+    fakeAccount.identityReady = false // local status has not been read; do not misclassify a restored session
     expect(onboarding.screen).toBeNull()
   })
 

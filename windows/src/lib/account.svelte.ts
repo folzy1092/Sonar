@@ -117,6 +117,7 @@ class Account {
     return t(this.probeIssue || SONAR_REQUEST_FAILED)
   }
   checked = $state(false)
+  identityReady = $state(false)
   server = $state('')
   /** Аккаунт заблокирован (`403 account_banned`): ворота показывают срок и причину вместо обычного входа. */
   banned = $state<Ban | null>(null)
@@ -144,6 +145,7 @@ class Account {
       this.user = st.user
     }
     // Native account_status has already loaded local identity. /health is not a prerequisite for local profile access.
+    this.identityReady = true
     onLocalStatus?.()
     await this.ping()
     // Фон Rust (синк, «сейчас играет») узнал, что сессии больше нет или аккаунт заблокирован: выходим сразу.

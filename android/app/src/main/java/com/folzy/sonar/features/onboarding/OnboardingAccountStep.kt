@@ -19,6 +19,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +42,7 @@ import com.folzy.sonar.features.home.SonarField
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.launch
 
 // Шаг 1 первого запуска (docs/ONBOARDING.md §2) — порт `OnboardingAccountStep.swift`: знак Sonar полем точек, одна строка о том,
 // что это, и два пути — «Создать аккаунт» и «Войти». Формы те же, что в прежних воротах (`LoginForm`, `RegisterForm`, `LinkLogin`
@@ -80,6 +83,7 @@ private fun Welcome(go: (AuthStep) -> Unit) {
                 .align(Alignment.CenterHorizontally)
                 .widthIn(max = ContentMaxWidth)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Sp.s5)
                 .padding(bottom = Sp.s4),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -93,6 +97,7 @@ private fun Welcome(go: (AuthStep) -> Unit) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = Sp.s3),
             )
+            ConnectionStatus()
             AuthPrimaryButton(t("Создать аккаунт"), onClick = { go(AuthStep.Register) })
             AuthSecondaryButton(t("Войти"), onClick = { go(AuthStep.Login) })
             OnboardingTextLink(
@@ -102,6 +107,29 @@ private fun Welcome(go: (AuthStep) -> Unit) {
                 icon = R.drawable.ic_telegram_fill,
             )
             OnboardingTextLink(t("Слушать офлайн без входа"), onClick = ::listenOffline, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStatus() {
+    val account = SonarApp.account
+    val reachable by account.reachable.collectAsState()
+    val checked by account.healthChecked.collectAsState()
+    val checking by account.healthChecking.collectAsState()
+    val hint by account.healthHint.collectAsState()
+    val scope = rememberCoroutineScope()
+    var retrying by remember { mutableStateOf(false) }
+    if (!reachable) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            val status = if (retrying || checking) "Проверяю…" else if (checked) hint?.takeIf { it.isNotBlank() } ?: "Сервер Sonar сейчас недоступен. Войти можно, когда он ответит." else null
+            if (status != null) Text(t(status), style = TypeScale.small.style(), color = Theme.textSecondary, textAlign = TextAlign.Center)
+            if (!retrying && !checking) OnboardingTextLink(t("Повторить"), onClick = {
+                retrying = true
+                scope.launch {
+                    try { account.checkServer(detailed = true) } finally { retrying = false }
+                }
+            }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -125,6 +153,7 @@ private fun AccountForm(page: AuthStep, banned: BanInfo?, go: (AuthStep) -> Unit
                 Text(t(page.title), style = TypeScale.display.style(), color = Theme.text)
                 Text(t(page.subtitle), style = TypeScale.body.style(), color = Theme.textSecondary)
             }
+            ConnectionStatus()
             when (page) {
                 AuthStep.Login -> LoginForm(SonarApp.account, back = back.takeIf { banned == null }, register = { go(AuthStep.Register) }, banned = banned != null)
                 AuthStep.Register -> RegisterForm(SonarApp.account, back = back, banned = banned != null)

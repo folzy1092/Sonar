@@ -131,6 +131,8 @@ final class AccountStore {
     private(set) var reachable = false
     /// nil до первого ответа, после успеха или при выключенной настройке.
     private(set) var healthError: String?
+    private(set) var healthChecked = false
+    private(set) var healthChecking = false
     @ObservationIgnored private var healthProbe = UUID()
     /// Аккаунт заблокирован: срок и причина для ворот. Входом в другой аккаунт сбрасывается.
     private(set) var banned: BanInfo?
@@ -244,7 +246,15 @@ final class AccountStore {
         guard enabled(), !OfflineFlag.isOn, let base = apiBaseURL else {
             reachable = false
             healthError = nil
+            healthChecked = false
+            healthChecking = false
             return
+        }
+        healthChecking = true
+        defer {
+            if healthProbe == probe {
+                healthChecking = false
+            }
         }
         // Настройки адреса могут измениться даже без следующего checkServer().
         func acceptsResult() -> Bool {
@@ -261,12 +271,14 @@ final class AccountStore {
             guard acceptsResult() else { return }
             reachable = true
             healthError = nil
+            healthChecked = true
         } catch is CancellationError {
             // Отмена старой проверки, а не новый результат диагностики.
         } catch {
             guard acceptsResult() else { return }
             reachable = false
             healthError = error.localizedDescription
+            healthChecked = true
             if (error as? APIError)?.routeFailure == true, let diagnostic {
                 Task {
                     guard let report = await diagnostic.run(base: base), acceptsResult() else { return }

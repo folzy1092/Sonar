@@ -84,6 +84,8 @@ class AccountStore(
         val signingIn: Boolean = false,
         val reachable: Boolean = false,
         val healthHint: String? = null,
+        val healthChecked: Boolean = false,
+        val healthChecking: Boolean = false,
     )
 
     private val lock = Any()
@@ -94,6 +96,10 @@ class AccountStore(
     private var healthGeneration = 0L // guarded by lock
     private val _healthHint = MutableStateFlow<String?>(null)
     val healthHint: StateFlow<String?> = _healthHint.asStateFlow()
+    private val _healthChecked = MutableStateFlow(false)
+    val healthChecked: StateFlow<Boolean> = _healthChecked.asStateFlow()
+    private val _healthChecking = MutableStateFlow(false)
+    val healthChecking: StateFlow<Boolean> = _healthChecking.asStateFlow()
     private val _gateRequired = MutableStateFlow(false)
     private val _devices = MutableStateFlow<List<AccountDevice>>(emptyList())
     private val _pendingApproval = MutableStateFlow<String?>(null)
@@ -154,7 +160,7 @@ class AccountStore(
         change {
             if (enabled()) it else {
                 ++healthGeneration
-                it.copy(reachable = false, healthHint = null)
+                it.copy(reachable = false, healthHint = null, healthChecked = false, healthChecking = false)
             }
         }
     }
@@ -190,20 +196,29 @@ class AccountStore(
 
     /** Спросить сервер, жив ли он: ворота входа встают только тогда (при запуске, на возврате в приложение, после офлайна). */
     suspend fun checkServer(detailed: Boolean = false) {
-        val generation = synchronized(lock) { ++healthGeneration }
-        if (detailed && detailedCheck != null && enabled()) {
-            val result = detailedCheck.invoke()
-            val alive = result == com.folzy.sonar.core.net.SonarNetworkCheck.ONLINE
-            change { if (generation == healthGeneration) it.copy(reachable = alive, healthHint = result.takeUnless { alive }) else it }
-            return
+        val generation = synchronized(lock) {
+            ++healthGeneration
+            core = core.copy(healthChecking = true)
+            publish()
+            healthGeneration
         }
-        val error = if (enabled()) api.healthFailure() else ApiError.serverOff
-        val hint = when (error?.kind) {
-            ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> error.message
-            ApiError.Kind.SERVER -> ApiError.SERVER_RESPONSE_HINT
-            else -> null // A 4xx or malformed reply is not a network diagnosis.
+        try {
+            if (detailed && detailedCheck != null && enabled()) {
+                val result = detailedCheck.invoke()
+                val alive = result == com.folzy.sonar.core.net.SonarNetworkCheck.ONLINE
+                change { if (generation == healthGeneration) it.copy(reachable = alive, healthHint = result.takeUnless { alive }, healthChecked = true) else it }
+                return
+            }
+            val error = if (enabled()) api.healthFailure() else ApiError.serverOff
+            val hint = when (error?.kind) {
+                ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> error.message
+                ApiError.Kind.SERVER -> ApiError.SERVER_RESPONSE_HINT
+                else -> null // A 4xx or malformed reply is not a network diagnosis.
+            }
+            change { if (generation == healthGeneration) it.copy(reachable = error == null, healthHint = hint, healthChecked = true) else it }
+        } finally {
+            change { if (generation == healthGeneration) it.copy(healthChecking = false) else it }
         }
-        change { if (generation == healthGeneration) it.copy(reachable = error == null, healthHint = hint) else it }
     }
 
     // --- вход
@@ -522,6 +537,8 @@ class AccountStore(
             else -> AccountState.SignedOut
         }
         _healthHint.value = if (on) current.healthHint else null
+        _healthChecked.value = on && current.healthChecked
+        _healthChecking.value = on && current.healthChecking
         _reachable.value = current.reachable
         _gateRequired.value = on && current.reachable && user == null
     }

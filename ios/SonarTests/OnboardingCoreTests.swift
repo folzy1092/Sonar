@@ -33,7 +33,7 @@ final class OnboardingCoreTests: XCTestCase {
             let raw = try XCTUnwrap(row["input"] as? [String: Any], name)
             let input = OnboardingCore.StartInput(
                 signedIn: try XCTUnwrap(raw["signedIn"] as? Bool, name),
-                serverReachable: try XCTUnwrap(raw["serverReachable"] as? Bool, name),
+                serverEnabled: try XCTUnwrap(raw["serverEnabled"] as? Bool, name),
                 isNewAccount: try XCTUnwrap(raw["isNewAccount"] as? Bool, name),
                 connectedServices: try XCTUnwrap(raw["connectedServices"] as? Int, name),
                 done: try XCTUnwrap(raw["done"] as? Bool, name),

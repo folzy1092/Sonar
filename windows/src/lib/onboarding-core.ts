@@ -35,8 +35,8 @@ export type StartStep = 'account' | 'service' | 'tipsOffer' | 'tips' | 'none'
 export interface StartInput {
   /** Человек вошёл в аккаунт Sonar. */
   signedIn: boolean
-  /** Сервер ответил на запуске. Нет — поток начнётся при следующем запуске. */
-  serverReachable: boolean
+  /** Сервер настроен и локальная сессия прочитана. Ответ /health не решает видимость входа. */
+  serverEnabled: boolean
   /** Аккаунт только что зарегистрирован в этом потоке. */
   isNewAccount: boolean
   /** Сколько сервисов подключено: локально или по `GET /services/credentials`. */
@@ -50,7 +50,7 @@ export interface StartInput {
 /** С какого шага начинать (§3). `none` — ничего не показывать. */
 export function startStep(input: StartInput): StartStep {
   if (input.offline) return 'none'
-  if (!input.signedIn) return input.serverReachable ? 'account' : 'none'
+  if (!input.signedIn) return input.serverEnabled ? 'account' : 'none'
   // пройдено на устройстве — только для старого аккаунта; новый аккаунт получает весь поток (§3)
   if (input.done && !input.isNewAccount) return 'none'
   const hasService = input.connectedServices >= 1
