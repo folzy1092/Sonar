@@ -1,1 +1,2 @@
-Проверочные сборки Sonar из dev: Windows, iOS и Android. Без Releases и рассылки.
+Проверочные сборки Sonar из main: Windows, iOS и Android. Без Releases и рассылки.
+Проверяемый исходный коммит: 1014257ed3d6b69f00937fbb3b53411612ac8147
