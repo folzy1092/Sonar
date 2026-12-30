@@ -31,12 +31,15 @@ import { api, type Track } from '../api'
 import { dmLive } from '../dm/dm-live.svelte'
 import type { DMMessage } from '../dm/dm-core'
 import { sendSeed, type RoomSeed } from './room-seed'
+import { batchInput, sendBatch, type BatchInput, type BatchAttempt, type BatchReply, type BatchProposal } from './room-batch'
+import { privateSession } from '../private-session.svelte'
+import { confirm } from '../confirm.svelte'
 export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
 import type { PlayerCommand, RoomOnlyCommand } from '../../player/player.svelte'
 import { roomContext } from './room-context'
 import { roomSelection } from './room-selection.svelte'
-import { anchorPosition, applyOp, canEditQueue, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
+import { anchorPosition, applyOp, canEditQueue, ROOM_QUEUE_MAX, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import { RoomPlayback } from './room-playback.svelte'
 
@@ -176,6 +179,8 @@ function entryError(e: unknown): string {
   }
 }
 
+export type RoomBatchTarget = { id: string; valid: () => boolean }
+
 class RoomLive {
   /** Что показываем: снимок сервера или наше предсказание поверх него. */
   room = $state<Room | null>(null)
@@ -188,6 +193,18 @@ class RoomLive {
   invited = $state<string[]>([])
   private offlineEpoch = 0
   suggestions = $state<RoomSuggestion[]>([])
+  batchProtocol = $state(false)
+  batchBusy = $state(false)
+  proposals = $state<BatchProposal[]>([])
+  private priorBatch = $state.raw<{ input: BatchInput; privacy: number } | null>(null)
+  private batchAttempt = $state.raw<{ attempt: BatchAttempt; target: RoomBatchTarget } | null>(null)
+  private proposalRequest = 0
+  private proposalLoading = false
+  private batchConfirmId: number | undefined
+
+  get personalBatch() { return this.priorBatch && privateSession.publicSince(this.priorBatch.privacy) ? this.priorBatch.input : null }
+  get batchRetry() { return !!this.batchAttempt && this.batchAttempt.target.valid() }
+  get inActiveRoom() { return this.roomId !== null || (!!this.room && !this.room.closed) }
   limit = $state<RoomLimit>(DEFAULT_LIMIT)
   /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
   tracks = $state(new Map<string, Track>())
@@ -277,6 +294,8 @@ class RoomLive {
     this.inviteVersion++
     this.loaded = false
     this.loadFailed = false
+    this.batchProtocol = false
+    this.limitLoaded = false
   }
 
   private cancelClose() {
@@ -310,6 +329,13 @@ class RoomLive {
     this.pendingPause = null
     this.room = null
     this.suggestions = []
+    this.cancelBatchConfirm()
+    this.priorBatch = null
+    this.batchAttempt = null
+    this.batchBusy = false
+    this.proposals = []
+    ++this.proposalRequest
+    this.proposalLoading = false
     this.pending = []
     this.cancelRollback()
     this.cancelJoinTimer()
@@ -343,6 +369,10 @@ class RoomLive {
     this.stopWatch ??= $effect.root(() => {
       $effect(() => {
         if (!roomSelection.allowed) untrack(() => roomSelection.clear())
+        if (privateSession.active) untrack(() => {
+          this.cancelBatchConfirm(); this.priorBatch = null; this.batchAttempt = null; this.batchBusy = false; this.proposals = []
+          ++this.proposalRequest; this.proposalLoading = false
+        })
       })
       $effect(() => {
         const usable = this.usable, me = this.me, session = account.sessionGeneration
@@ -676,18 +706,21 @@ class RoomLive {
   private async loadLimit() {
     if (this.limitLoaded) return
     const current = this.currentSession()
-    const cfg = await roomApi<{ room_limit?: Partial<RoomLimit>; room_blend_version?: number }>('GET', 'config').catch(() => null)
+    const cfg = await roomApi<{ room_limit?: Partial<RoomLimit>; room_blend_version?: number; room_queue_batches_version?: number }>('GET', 'config').catch(() => null)
     if (!current() || !cfg) return
     this.limitLoaded = true
     this.blendProtocol = cfg.room_blend_version === 1
+    this.batchProtocol = cfg.room_queue_batches_version === 1
     if (this.blendProtocol && this.roomId && this.usable) void this.sendJoin()
     const { free, deep } = cfg.room_limit ?? {}
     if (Number.isInteger(free) && Number.isInteger(deep)) this.limit = { free: free as number, deep: deep as number }
   }
 
   /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
-  private open(room: Room, intent: number) {
+  private open(room: Room, intent: number, keepPersonal = true) {
+    const prior = keepPersonal ? this.capturePersonalBatch() : null
     this.clear()
+    this.priorBatch = prior
     this.joinIntent = intent
     roomSelection.enter(room.id)
     this.forgetInvite(room.id)
@@ -716,7 +749,7 @@ class RoomLive {
       if (seed && room.rev === 1 && (room.queue.length !== seed.tracks.length || room.pos !== seed.pos ||
           room.queue.some((entry, i) => entry.ref !== seed.tracks[i].ref))) throw new Error('room:queue_incomplete')
       if (seed) this.remember(seed.tracks)
-      this.open(room, intent)
+      this.open(room, intent, seed?.mode !== 'all')
       this.invited = [...invite]
       return true
     } catch (e) {
@@ -885,6 +918,7 @@ class RoomLive {
     ++this.roomEpoch
     const current = this.currentRoom()
     this.roomId = roomId
+    this.priorBatch = this.capturePersonalBatch()
     roomSelection.enter(roomId)
     this.joinIntent = this.playback.intentVersion
     this.blendRequest = null
@@ -1100,6 +1134,141 @@ class RoomLive {
         this.scheduleAdvance()
       }, 3000)
     } else this.op({ type: 'next' })
+  }
+
+  private cancelBatchConfirm() {
+    if (this.batchConfirmId !== undefined) confirm.answer(false, this.batchConfirmId)
+    this.batchConfirmId = undefined
+  }
+
+  private capturePersonalBatch() {
+    const privacy = privateSession.mark()
+    const input = privacy === null ? null : this.playback.personalBatch()
+    return input && privacy !== null ? { input, privacy } : null
+  }
+
+  /** Capture the room before a menu's asynchronous playlist lookup. No local fallback after a switch. */
+  batchTarget(): RoomBatchTarget {
+    const id = this.roomId ?? '', current = this.currentRoom(), privacy = privateSession.mark()
+    return { id, valid: () => !!id && current() && this.roomId === id &&
+      this.room?.id === id && !this.room.closed && this.room.members.some(m => m.username === this.me) &&
+      privateSession.publicSince(privacy) }
+  }
+
+  async submitPersonalBatch() {
+    const input = this.personalBatch
+    if (input) await this.confirmBatch(input, this.batchTarget())
+  }
+
+  async submitPlaylistBatch(tracks: Track[], target: RoomBatchTarget) {
+    await this.confirmBatch(batchInput(tracks), target)
+  }
+
+  private async confirmBatch(input: BatchInput, target: RoomBatchTarget) {
+    if (!target.valid() || !this.batchProtocol) return void toast.show(roomErrorText('incompatible'))
+    if (this.batchBusy || this.batchAttempt) return void toast.show(t('Сначала заверши предыдущую передачу.'))
+    const room = this.room!
+    if (this.pending.length || this.confirmed?.rev !== room.rev) return void toast.show(roomErrorText('stale'))
+    if (!input.refs.length) return void toast.show(t('В плейлисте нет треков'))
+    const mode = canEditQueue(room, this.me) ? 'append' : 'propose'
+    if (input.tooLong || (mode === 'append' && room.queue.length + input.refs.length > ROOM_QUEUE_MAX)) {
+      return void toast.show(t('В очереди комнаты недостаточно места для всех треков.'))
+    }
+    const rev = room.rev
+    this.batchBusy = true
+    try {
+      const answer = confirm.ask({
+        title: mode === 'append' ? t('В очередь комнаты') : t('Предложить в комнату'),
+        text: t('Передать {n} треков в комнату? Текущий трек не изменится.', { n: input.refs.length }) +
+          (input.skipped ? ' ' + t('Локальные и недоступные треки останутся на устройстве. Пропущено {n}.', { n: input.skipped }) : ''),
+        yes: t('Отправить'), no: t('Отмена'),
+        preview: { title: t('Моя очередь'), lines: [...input.refs], scroll: true },
+      })
+      const confirmId = this.batchConfirmId = confirm.current?.id
+      const yes = await answer
+      if (this.batchConfirmId === confirmId) this.batchConfirmId = undefined
+      if (!yes || !target.valid()) return
+      if (this.room?.rev !== rev || this.confirmed?.rev !== rev || this.pending.length ||
+          (canEditQueue(this.room, this.me) ? 'append' : 'propose') !== mode) {
+        return void toast.show(roomErrorText('stale'))
+      }
+      const attempt: BatchAttempt = { room: target.id, rev, mode, request: crypto.randomUUID(), refs: [...input.refs] }
+      this.batchAttempt = { attempt, target }
+      await this.runBatch()
+    } finally {
+      if (target.valid()) this.batchBusy = false
+    }
+  }
+
+  async retryBatch() {
+    if (this.batchBusy || !this.batchRetry) return
+    this.batchBusy = true
+    const saved = this.batchAttempt
+    try { await this.runBatch() }
+    finally { if (saved?.target.valid()) this.batchBusy = false }
+  }
+
+  private async runBatch() {
+    const saved = this.batchAttempt
+    if (!saved) return
+    try {
+      const result = await sendBatch(saved.attempt, (path, body) => roomApi('POST', path, body),
+        () => this.batchAttempt === saved && saved.target.valid())
+      if (!result || this.batchAttempt !== saved || !saved.target.valid()) return
+      if (!isRoom(result.room)) throw new Error('room:queue_incomplete')
+      this.batchAttempt = null
+      this.onState(result.room)
+      if (result.status === 'appended' || result.status === 'accepted') toast.show(t('Треки добавлены в очередь'))
+      else if (result.status === 'proposed') toast.show(t('Предложение отправлено'))
+      else toast.show(t('Предложение уже закрыто.'))
+    } catch (e) {
+      if (this.batchAttempt !== saved || !saved.target.valid()) return
+      const code = (e instanceof Error ? e.message : String(e)).replace(/^room:/, '')
+      // Definitive server rejection cannot have committed this request. A lost
+      // reply may have committed; keep the immutable request for explicit retry.
+      if (['stale','full','forbidden','bad_queue','queue_changed','not_member','closed','queue_busy','not_found'].includes(code)) {
+        this.batchAttempt = null
+        toast.show(code === 'full' ? t('В очереди комнаты недостаточно места для всех треков.') : failText(e))
+      } else toast.show(t('Не удалось подтвердить передачу. Повтори тот же запрос.'))
+    }
+  }
+
+  async refreshProposals() {
+    const target = this.batchTarget()
+    if (!target.valid() || !this.batchProtocol || this.room?.host !== this.me) { this.proposals = []; return }
+    if (this.proposalLoading) return
+    this.proposalLoading = true
+    const request = ++this.proposalRequest
+    const result = await roomApi<BatchProposal[]>('GET', `rooms/${encodeURIComponent(target.id)}/queue/proposals`).catch(() => null)
+    if (request === this.proposalRequest) this.proposalLoading = false
+    if (!target.valid() || request !== this.proposalRequest || this.room?.host !== this.me) return
+    if (!Array.isArray(result) || result.length > 8 || result.some(p => !p || typeof p.id !== 'string' ||
+      !/^[0-9a-f]{32}$/.test(p.id) || typeof p.by !== 'string' || !Array.isArray(p.refs) ||
+      p.refs.length !== p.count || p.count < 1 || p.count > ROOM_QUEUE_MAX || p.refs.some(ref => typeof ref !== 'string'))) {
+      this.proposals = []
+      return
+    }
+    this.proposals = result
+  }
+
+  async resolveBatch(proposal: BatchProposal, accept: boolean) {
+    const target = this.batchTarget(), room = this.room
+    if (!target.valid() || !room || room.host !== this.me || this.batchBusy ||
+        !this.proposals.some(p => p.id === proposal.id) || this.confirmed?.rev !== room.rev || this.pending.length) return
+    if (accept && room.queue.length + proposal.count > ROOM_QUEUE_MAX) return void toast.show(t('В очереди комнаты недостаточно места для всех треков.'))
+    this.batchBusy = true
+    try {
+      const result = await roomApi<BatchReply>('POST', `rooms/${encodeURIComponent(room.id)}/queue/resolve`,
+        { proposal: proposal.id, accept, rev: room.rev })
+      if (!target.valid() || !isRoom(result?.room) || result.room.id !== room.id ||
+          result.status !== (accept ? 'accepted' : 'rejected')) return
+      this.onState(result.room)
+      await this.refreshProposals()
+    } catch (e) {
+      if (target.valid()) toast.show(failText(e))
+    } finally {
+      if (target.valid()) this.batchBusy = false
+    }
   }
 
   /** Предложить трек лидеру и диджеям (состояние комнаты не меняет). */

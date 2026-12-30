@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { privateSession } from '../private-session.svelte'
+import { confirm } from '../confirm.svelte'
 
 const h = vi.hoisted(() => ({
   handlers: {} as Record<string, (e: { payload: unknown }) => void>,
@@ -43,6 +44,7 @@ vi.mock('../../app/router.svelte', () => ({ router: { finishRoom: h.finishRoom, 
 vi.mock('./room-playback.svelte', () => ({
   RoomPlayback: class {
     get intentVersion() { return h.intent }
+    personalBatch() { return { refs: ['sc:9','sc:9'], skipped: 1, tooLong: false } }
     follow = h.follow
     stop = h.stop
     resyncNow = h.resyncNow
@@ -1464,5 +1466,43 @@ describe('Q08 подборка из общей очереди', () => {
     if (issue === 'revoked') live({ type: 'room.error', code: 'not_member', room: 'r1' })
     live({ type: 'room.state', room: { ...start(), rev: 2, closed: true } })
     expect(roomSelection.current).toBeNull()
+  })
+})
+
+
+describe('явная передача каталожной очереди в открытую комнату', () => {
+  it('локальный снимок до входа не передаётся сам; подтверждение отправляет одну staged очередь', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    roomLive.batchProtocol = true
+    expect(roomLive.personalBatch?.refs).toEqual(['sc:9','sc:9'])
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'room_api' && String(c[1]?.path).includes('/queue/'))).toHaveLength(0)
+    const result = room({ rev:2, queue:[...room().queue,{ref:'sc:9',added_by:'me'},{ref:'sc:9',added_by:'me'}] })
+    h.invoke.mockImplementation(async (cmd:string,args:{path?:string;body?:Record<string,unknown>}) => {
+      if (cmd === 'room_api' && args.path?.endsWith('/part')) return {part:args.body?.part,total:args.body?.total}
+      if (cmd === 'room_api' && args.path?.endsWith('/finish')) return {status:'appended',count:2,room:result}
+      return undefined
+    })
+    const pending = roomLive.submitPersonalBatch()
+    expect(confirm.current?.preview?.lines).toEqual(['sc:9','sc:9'])
+    confirm.answer(true)
+    await pending
+    expect(roomLive.room?.queue).toEqual(result.queue)
+    expect(roomLive.room?.anchor).toEqual(room().anchor)
+    const posts = h.invoke.mock.calls.filter(c => c[0] === 'room_api' && String(c[1]?.path).includes('/queue/'))
+    expect(posts).toHaveLength(2)
+    expect(posts[0][1].body.refs).toEqual(['sc:9','sc:9'])
+    expect(posts[1][1].body.mode).toBe('append')
+  })
+  it('не передаёт снимок при смене комнаты во время подтверждения', async () => {
+    await roomLive.accept('r1')
+    live({type:'room.state',room:room()})
+    roomLive.batchProtocol=true
+    const pending=roomLive.submitPersonalBatch()
+    roomLive.leave()
+    confirm.answer(true)
+    await pending
+    expect(h.invoke.mock.calls.filter(c=>c[0]==='room_api' && String(c[1]?.path).includes('/queue/'))).toHaveLength(0)
+    expect(roomLive.personalBatch).toBeNull()
   })
 })

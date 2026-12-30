@@ -756,6 +756,8 @@ def prune(con: sqlite3.Connection, now: int | None = None) -> int:
     now = now or now_ms()
     cutoff = now - CLOSED_KEEP_MS
     with tx(con):
+        from . import room_queue_batches
+        room_queue_batches.prune(con, now)
         con.execute("DELETE FROM room_seeds WHERE room_id IS NULL AND created_at <= ?", (now - SEED_TTL_MS,))
         con.execute("DELETE FROM room_invites WHERE created_at <= ?", (now - INVITE_TTL_MS,))
         return con.execute("DELETE FROM rooms WHERE closed_at IS NOT NULL AND closed_at < ?", (cutoff,)).rowcount

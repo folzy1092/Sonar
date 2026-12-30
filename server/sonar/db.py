@@ -234,6 +234,30 @@ CREATE TABLE IF NOT EXISTS room_seed_parts (
   PRIMARY KEY (host_id, request_id, part),
   FOREIGN KEY (host_id, request_id) REFERENCES room_seeds(host_id, request_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+-- Явный перенос каталожных треков в уже открытую комнату.
+CREATE TABLE IF NOT EXISTS room_queue_batches (
+  room_id    TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  sender_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  membership_at INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  total      INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'draft',
+  manifest   TEXT,
+  proposal   TEXT UNIQUE,
+  PRIMARY KEY (room_id, sender_id, request_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_queue_batches_room_state ON room_queue_batches(room_id, state, created_at);
+CREATE TABLE IF NOT EXISTS room_queue_batch_parts (
+  room_id    TEXT NOT NULL,
+  sender_id  TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  part       INTEGER NOT NULL,
+  payload    TEXT,
+  digest     TEXT NOT NULL,
+  PRIMARY KEY (room_id, sender_id, request_id, part),
+  FOREIGN KEY (room_id, sender_id, request_id) REFERENCES room_queue_batches(room_id, sender_id, request_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 -- кого позвали и ещё не вошёл: войти в комнату можно только по приглашению
 CREATE TABLE IF NOT EXISTS room_invites (
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,

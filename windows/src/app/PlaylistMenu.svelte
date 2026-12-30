@@ -24,6 +24,8 @@
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
   import { player } from '../player/player.svelte'
+  import { roomLive, type RoomBatchTarget } from '../lib/rooms/room-live.svelte'
+  import { canEditQueue } from '../lib/rooms/room-core'
   import { setBuilder } from '../player/blend/set-builder.svelte'
   import { router } from './router.svelte'
   import { pop, rise } from '../lib/motion'
@@ -140,6 +142,29 @@
         if (done) toast.show(done)
       })
       .catch((e) => { if (epoch === importScopeEpoch() && scopeToken === importStamp()) toast.show(errorText(e)) })
+  }
+
+  const queueLabel = $derived(roomLive.inActiveRoom && roomLive.room
+    ? canEditQueue(roomLive.room, roomLive.me) ? t('В очередь комнаты') : t('Предложить в комнату')
+    : t('В очередь'))
+
+  function queuePlaylist(kind: 'fav' | 'own' | 'service') {
+    // Capture before the async playlist lookup. A room switch cannot fall
+    // through into a local player queue or send to a different room.
+    const target: RoomBatchTarget | null = roomLive.inActiveRoom ? roomLive.batchTarget() : null
+    if (target && (!target.valid() || !roomLive.batchProtocol)) {
+      playlistMenu.close()
+      return toast.show(!roomLive.batchProtocol ? t('Чтобы использовать это действие, нужно обновить Sonar.') : t('Очередь изменилась. Проверь её перед отправкой.'))
+    }
+    const add = async (rows: Track[]) => {
+      if (target) return roomLive.submitPlaylistBatch(rows, target)
+      if (roomLive.inActiveRoom) return toast.show(t('Очередь изменилась. Проверь её перед отправкой.'))
+      await player.addToQueue(rows, false)
+      toast.show(t('Треки добавлены в очередь'))
+    }
+    if (kind === 'fav') return withPlayableFav(add)
+    if (kind === 'own') return withPlayableOwn((rows, pl) => add(playlistRows(rows, pl.id)))
+    return withTracks(add)
   }
 
   /** Очистить Любимые — два вопроса подряд, во втором «Да» доступна через 3 секунды. */
@@ -395,8 +420,8 @@
         {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
         {@render item('waveform', t('Собрать сет'), () => withPlayableFav((list) => setBuilder.start(list, t('Любимые'))))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withPlayableFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {#if !roomLive.inActiveRoom}{@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}{/if}
+        {@render item('queue', queueLabel, () => queuePlaylist('fav'))}
         <hr />
         {@render repairEntry()}
         {@render item('stack', t('Найти дубли'), () => {
@@ -454,8 +479,8 @@
         {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
         {@render item('waveform', t('Собрать сет'), () => withPlayableOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), false), t('Треки добавлены в очередь')))}
+        {#if !roomLive.inActiveRoom}{@render item('playNext', t('Следующими'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), true), t('Треки будут играть следующими')))}{/if}
+        {@render item('queue', queueLabel, () => queuePlaylist('own'))}
         <hr />
         {@render repairEntry()}
         {@render item('heart', t('Лайкнуть все треки'), () =>
@@ -554,8 +579,8 @@
         {@render item('shuffle', t('Слушать вперемешку'), () => withTracks((list, pl) => player.playShuffled(list, ctx, pl.title)))}
         {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title)))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withTracks((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {#if !roomLive.inActiveRoom}{@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}{/if}
+        {@render item('queue', queueLabel, () => queuePlaylist('service'))}
         <hr />
         {@render item('addCircle', t('В мои плейлисты'), () => withTracks((list, pl, scopeToken) => saveToMine({ name: pl.title, tracks: list, source: pl.ref, scopeToken })))}
         {@render item('copy', t('Копировать название'), copyTitle)}

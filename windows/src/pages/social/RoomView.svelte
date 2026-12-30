@@ -55,7 +55,9 @@
   onMount(() => {
     mounted = true
     const id = setInterval(() => (now = serverNow()), 500)
-    return () => { mounted = false; clearInterval(id) }
+    void roomLive.refreshProposals()
+    const proposalTimer = setInterval(() => void roomLive.refreshProposals(), 5000)
+    return () => { mounted = false; clearInterval(id); clearInterval(proposalTimer) }
   })
 
   const current = $derived(byRef.get(room.queue[room.pos]?.ref ?? ''))
@@ -415,6 +417,32 @@
           <Icon name="plus" size={14} />{editQueue ? t('Добавить, что играет у меня') : t('Предложить, что играет у меня')}
         </button>
       </div>
+      {#if roomLive.batchProtocol && roomLive.personalBatch?.refs.length}
+        <button class="pill press" disabled={roomLive.batchBusy || roomLive.batchRetry} onclick={() => roomLive.submitPersonalBatch()}>
+          <Icon name="queue" size={14} />{editQueue ? t('Добавить мою очередь') : t('Предложить мою очередь')} · {tracksText(roomLive.personalBatch.refs.length)}
+        </button>
+      {/if}
+      {#if roomLive.batchRetry}
+        <button class="pill press" disabled={roomLive.batchBusy} onclick={() => roomLive.retryBatch()}>{t('Повторить отправку очереди')}</button>
+      {/if}
+      {#if host && roomLive.proposals.length}
+        <ul class="suggest">
+          {#each roomLive.proposals as proposal (proposal.id)}
+            <li>
+              <span class="tt">
+                <b>{t('{name} предлагает', { name: nameOf(proposal.by) })} · {tracksText(proposal.count)}</b>
+                <small>{proposal.refs.slice(0, 3).map(ref => byRef.get(ref)?.title ?? ref).join(' · ')}</small>
+                <details>
+                  <summary>{t('Вся очередь')}</summary>
+                  <ol class="proposal-refs">{#each proposal.refs as ref, index (index)}<li>{byRef.get(ref)?.title ?? ref}</li>{/each}</ol>
+                </details>
+              </span>
+              <button class="pill press" disabled={roomLive.batchBusy} onclick={() => roomLive.resolveBatch(proposal, true)}>{t('В очередь')}</button>
+              <button class="icon press" disabled={roomLive.batchBusy} aria-label={t('Не надо')} title={t('Не надо')} onclick={() => roomLive.resolveBatch(proposal, false)}><Icon name="x" size={14} /></button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if suggestions.length}
         <ul class="suggest">
           {#each suggestions as s (s.by + s.ref)}
@@ -521,6 +549,8 @@
   }
   .sent :global(svg) { flex: none; color: var(--accent); }
   .invite ul,
+  .proposal-refs { max-height: 12rem; overflow-y: auto; margin: .4rem 0; padding-left: 1.4rem; }
+  .suggest .proposal-refs li { display: list-item; padding: 2px 0; }
   .suggest {
     list-style: none;
     margin: 0 0 10px;
