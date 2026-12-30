@@ -1,4 +1,8 @@
 <script lang="ts">
+  import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
+  import { appleFileSource } from '../lib/apple-playlist-file'
+  import CatalogExternalCard from '../components/CatalogExternalCard.svelte'
+  import { catalogExternalLink, appleCollectionUrl } from '../lib/catalog-external'
   // Перенос плейлиста по ссылке (NEXT_PROMPT этап 5): Spotify, YouTube Music, Яндекс, SoundCloud
   // или Apple Music → каждому треку пара в подключённых сервисах (сверка резервного сервиса, этап 4).
   // Строки появляются каскадом и оживают по мере поиска (событие `import:progress`), сверху —
@@ -13,7 +17,7 @@
   import Icon from '../components/Icon.svelte'
   import SourceIcon from '../components/SourceIcon.svelte'
   import type { Track } from '../lib/api'
-  import { errorText } from '../lib/api'
+  import { api, errorText } from '../lib/api'
   import { saveImportReport } from '../lib/export-save'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
@@ -30,8 +34,11 @@
   import { t, tn } from '../lib/i18n.svelte'
 
   const link = router.param ?? ''
-  void importJob.start(link)
+  const external = catalogExternalLink(link)
+  if (!external) void importJob.start(link)
 
+  const appleURL=appleCollectionUrl(link)
+  const appleEntry=appleFileSource(link) || !!appleURL
   const job = importJob
   const head = $derived(job.state.head)
   const summary = $derived(job.summary)
@@ -128,7 +135,9 @@
   {/if}
 {/snippet}
 
-{#if job.recovered}
+{#if external}
+  <CatalogExternalCard link={external} />
+{:else if job.recovered}
   <section class="sum">
     <strong>{job.recovered.head.title}</strong>
     <p>{t('Сохранён предыдущий список. Продолжить с места остановки?')}</p>
@@ -140,6 +149,11 @@
   </section>
 {:else if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
+  {#if appleEntry}
+    <ApplePlaylistFile />
+    {#if appleURL}<button class="btn playlist-btn ghost press" disabled={offline.on}
+      onclick={()=>api.openUrl(appleURL!).catch(e=>toast.show(errorText(e)))}><Icon name="externalLink" size={16}/> {t('Открыть в {service}',{service:'Apple Music'})}</button>{/if}
+  {/if}
   <div class="retry"><button class="btn playlist-btn press" disabled={offline.on} onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
   <div class="card skel-card" aria-label={t('Читаю список треков…')}>
@@ -152,6 +166,7 @@
     <Cover url={head.cover_url} size={120} radius="var(--radius-l)" />
     <div class="info">
       <span class="kind"><SourceIcon service={head.service} size={14} /> {serviceName(head.service)} · {head.album ? t('Альбом') : t('Плейлист')}</span>
+      {#if head.service === APPLE_MUSIC && !appleFileSource(head.source)}<small>{t('Из Apple Music переносится список. Для прослушивания Sonar ищет версии в твоих сервисах.')}</small>{/if}
       <h1 class="selectable" title={head.title}>{head.title}</h1>
       <small>{head.owner ? `${head.owner} · ` : ''}{tracksText(head.total)}</small>
     </div>
@@ -167,7 +182,10 @@
         <span class="muted">{summary.missing.length} {tn(summary.missing.length, ['трек не нашёлся', 'трека не нашлись', 'треков не нашлись'])}</span>
       {/if}
     </div>
-    <div class="bar"><span style:width="{progressShare(summary, unread) * 100}%" class:done={!job.running && summary.done && !unread}></span></div>
+    <div class="bar"><span style:width="{progressShare(summary, unread) * 100}%" class:done={!job.running && summary.done && !unread && !head.partial}></span></div>
+    {#if head.partial && !unread}
+      <p class="hint" role="status">{t('Каталог вернул только часть списка. Точное число оставшихся треков неизвестно.')}</p>
+    {/if}
     {#if unread}
       <p class="hint">{t('Удалось прочитать {read} из {total} ({service}).', { read: summary.total, total: head.total, service: serviceName(head.service) })}</p>
     {/if}

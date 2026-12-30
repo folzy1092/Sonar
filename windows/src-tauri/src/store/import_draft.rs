@@ -93,7 +93,7 @@ mod tests {
       let mut store = Store::open(&path).unwrap();
       store.import_checkpoint("A", Checkpoint::Begin {
         id: "draft".into(), link: "scpl:1".into(),
-        head: ImportHead { service:"sc".into(), album:false, title:"Импорт".into(), owner:"".into(),
+        head: ImportHead { partial:false, service:"sc".into(), album:false, title:"Импорт".into(), owner:"".into(),
           cover_url:None, total:135, source:"scpl:1".into() },
         tracks:(0..135).map(|i| stub_track(&format!("sc:{}", i % 100))).collect(),
       }).unwrap();
@@ -137,7 +137,7 @@ mod tests {
     let mut s = Store::open(&path).unwrap();
     let begin = |id:&str,n:usize| Checkpoint::Begin {
       id:id.into(), link:"scpl:1".into(),
-      head:ImportHead { service:"sc".into(),album:false,title:"Импорт".into(),owner:"".into(),
+      head:ImportHead { partial:false, service:"sc".into(),album:false,title:"Импорт".into(),owner:"".into(),
         cover_url:None,total:n as u32,source:"scpl:1".into() },
       tracks:(0..n).map(|i|stub_track(&format!("sc:{}",i%7))).collect(),
     };

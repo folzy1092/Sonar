@@ -7,7 +7,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
-import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -39,7 +38,7 @@ fun LibraryTab(
     val connected = LibraryServices.anyConnected(status)
     val key = "$owner:${LibraryServices.reloadKey(status)}"
     val state = loaded.forKey(key)
-    val backend = remember { CoreImportBackend(SonarApp.music) }
+    val backend = remember(owner) { SonarApp.playlistImportBackend(SonarApp.account.user?.id) }
 
     LaunchedEffect(key, connected, env.active) {
         if (connected && env.active) services.playlists.reload(key)

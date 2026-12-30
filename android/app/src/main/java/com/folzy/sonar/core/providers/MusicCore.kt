@@ -486,7 +486,7 @@ class MusicCore(
             ?: throw ServiceError("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса")
         return when (link) {
             is ServiceLink.Ref -> resolveRef(link.ref)
-            is ServiceLink.Apple -> throw ServiceError("Apple Music: перенос плейлиста по ссылке пока только на ПК")
+            is ServiceLink.Catalog -> throw ServiceError(com.folzy.sonar.core.importer.CATALOG_GUIDE)
             is ServiceLink.SoundCloudUrl -> resolveSoundCloud(link.url)
         }
     }

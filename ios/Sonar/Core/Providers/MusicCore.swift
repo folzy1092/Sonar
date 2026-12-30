@@ -588,7 +588,7 @@ actor MusicCore {
             default: return .playlist(try await playlist(ref).head)
             }
         case .apple:
-            throw ServiceError(message: "Apple Music: перенос плейлиста по ссылке пока только на ПК")
+            throw ServiceError(message: "Перенести можно только плейлист или альбом")
         case let .soundCloud(short):
             let url = try await expandedSoundCloud(short)
             let json = try await withPublicSoundCloud { try await $0.resolve(url) }

@@ -214,6 +214,23 @@ private struct SearchSession: View {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty {
                         savedList
                         historyList
+                    } else if !localOnly, let external = ExternalCatalogLink.parse(query) {
+                        VStack(alignment: .leading, spacing: Sp.s3) {
+                            if external.collectionKey != nil {
+                                Text(t("Перенос Apple Music доступен при настроенном каталоге Sonar."))
+                                    .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                                AccentCapsuleButton(icon: .transfer, title: t("Проверить и перенести")) {
+                                    guard ownsSearch, !localOnly else { return }
+                                    importRequest = ImportRequest(link: external.url)
+                                }
+                            } else {
+                                HintCard(icon: .info, text: t(external.provider == .apple ? "Перенести можно только плейлист или альбом" : AppleCatalogImport.unavailable))
+                            }
+                            if let url = URL(string: external.url) {
+                                Link(t("Открыть в {service}", ["service": t(external.provider.name)]), destination: url)
+                                    .foregroundStyle(Theme.text)
+                            }
+                        }.padding(.top, Sp.s3)
                     } else if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
                         ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
                     } else if let error {
@@ -761,6 +778,7 @@ private struct SearchSession: View {
         guard !text.isEmpty else { return }
         let revision = offline.revision
         let local = offline.isOn || onlineRevision != revision
+        if !local, ExternalCatalogLink.parse(text) != nil { loading = false; return }
         let service = source
         let category = kind
         let wantsMore = category != .tracks

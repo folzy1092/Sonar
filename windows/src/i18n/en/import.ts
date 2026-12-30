@@ -1,6 +1,27 @@
 // Импорт плейлиста по ссылке (этап 5 NEXT_PROMPT): pages/ImportPage, всплывашка в Медиатеке, ссылка в
-// поиске; ошибки Rust services/import.rs, import_link.rs, providers/apple.rs.
+// поиске; ошибки Rust services/import.rs, import_link.rs, import_apple_catalog.rs.
 export default {
+  'Можно выбрать файл максимум со 100 плейлистами.': 'Choose a file with at most 100 playlists.',
+  'В файле нет пользовательских плейлистов с треками.': 'There are no user playlists with tracks in this file.',
+  'Проверить доступность': 'Check availability',
+  'Выбрать XML из Apple Music или iTunes': 'Choose an Apple Music or iTunes XML file',
+  'Файл остается на устройстве. После подтверждения Sonar ищет совпадения по названиям и исполнителям.': 'The file stays on this device. After you confirm, Sonar searches for matching titles and artists.',
+  'Найти совпадения': 'Find matches',
+  'Нет треков с названием и исполнителем.': 'No tracks have both a title and an artist.',
+  'Выбери XML плейлиста еще раз.': 'Select the playlist XML file again.',
+  'Нужен XML плейлиста из Apple Music или iTunes.': 'Choose a playlist XML exported by Apple Music or iTunes.',
+  'Файл превышает лимит: 2 МБ или 2000 треков.': 'File limit: 2 MiB and 2,000 tracks.',
+  'В медиатеке несколько копий этого списка Apple Music. Они оставлены без изменений.': 'Your library has multiple copies of this Apple Music list. None have been changed.',
+  'Войди в Sonar, чтобы перенести список из Apple Music.': 'Sign in to Sonar to import a list from Apple Music.',
+  'Сервер Sonar пока не подключен к каталогу Apple Music. Сохраненные плейлисты доступны.': 'The Sonar server is not connected to the Apple Music catalog. Saved playlists are still available.',
+  'Не удалось подтвердить список из Apple Music. Импорт не выполнен.': 'Could not verify the Apple Music list. Nothing was imported.',
+  'Слишком много запросов к каталогу. Попробуй позже.': 'Too many catalog requests. Try again later.',
+  'Каталог вернул только часть списка. Точное число оставшихся треков неизвестно.': 'The catalog returned only part of the list. The number of remaining tracks is unknown.',
+  'Это отдельная песня. Для переноса списка нужна ссылка на альбом или плейлист.': 'This is a song. Use an album or playlist link to import a collection.',
+  'ВК Музыка': 'VK Music',
+  'Импорт и воспроизведение из этого сервиса в Sonar пока недоступны.': 'Sonar does not currently support importing or playing music from this service.',
+  'Открыть в {service}': 'Open in {service}',
+  'Из Apple Music переносится список. Для прослушивания Sonar ищет версии в твоих сервисах.': 'Only the list is imported from Apple Music. Sonar finds versions in your services for playback.',
   'Оставить повторы из источника': 'Keep source repeats',
   'Убрать повторы из источника': 'Skip source repeats',
   'Для разных треков выбрана одна версия. Проверь совпадение.': 'Different tracks share one match. Check the selection.',

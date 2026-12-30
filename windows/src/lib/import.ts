@@ -20,6 +20,7 @@ export interface ImportHead {
   cover_url: string | null
   /** Известный размер источника, не меньше количества прочитанных строк. */
   total: number
+  partial?: boolean
   /** ref плейлиста/альбома сервиса или адрес страницы Apple Music. */
   source: string
 }
@@ -40,7 +41,7 @@ export function isCollectionLink(link: string): boolean {
   const host = url.hostname.replace(/^(www|m)\./, '')
   const parts = url.pathname.split('/').filter(Boolean)
   // как `apple()` в providers/links.rs: /<страна>/playlist|album/<имя>/<id>; артист и библиотека — не набор
-  if (host === 'music.apple.com') return (parts[1] === 'playlist' || parts[1] === 'album') && !!parts[3]
+  if (host === 'music.apple.com') return !(parts[1] === 'album' && url.searchParams.has('i')) && (parts[1] === 'playlist' || parts[1] === 'album') && !!parts[3]
   if (host.endsWith('soundcloud.com')) return parts.indexOf('sets') >= 1 && parts.indexOf('sets') < parts.length - 1
   if (host.startsWith('music.yandex.')) {
     if (parts[0] === 'album') return !parts.includes('track')

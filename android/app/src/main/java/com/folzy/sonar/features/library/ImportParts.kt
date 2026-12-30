@@ -48,14 +48,14 @@ private const val MISSING_ALPHA = 0.6f
 
 @Composable
 fun ImportHeader(head: ImportHead, modifier: Modifier = Modifier) {
-    val info = ServiceRegistry.info(head.service)
+    val provider = head.service?.let { ServiceRegistry.info(it).name } ?: head.catalog?.label.orEmpty()
     val kind = if (head.album) t("Альбом") else t("Плейлист")
     Row(modifier.padding(top = Sp.s5), horizontalArrangement = Arrangement.spacedBy(Sp.s4), verticalAlignment = Alignment.CenterVertically) {
         CoverImage(head.coverUrl, HeadCover, HeadRadius)
         Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
-                ServiceBadge(head.service, SourceBadge)
-                Text("${t(info.name)} · $kind", style = TypeScale.meta.style(FontWeight.SemiBold), color = Theme.textSecondary, maxLines = 1)
+                head.service?.let { ServiceBadge(it, SourceBadge) }
+                Text("${t(provider)} · $kind", style = TypeScale.meta.style(FontWeight.SemiBold), color = Theme.textSecondary, maxLines = 1)
             }
             Text(
                 text = head.title,
@@ -64,6 +64,8 @@ fun ImportHeader(head: ImportHead, modifier: Modifier = Modifier) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!head.complete) Text(t("Каталог показал только часть списка. Сохранятся только найденные треки."),
+                style = TypeScale.small.style(), color = Theme.textSecondary)
             val owner = head.owner.takeIf { it.isNotEmpty() }
             Text(
                 text = listOfNotNull(owner, tracksCount(head.total)).joinToString(" · "),

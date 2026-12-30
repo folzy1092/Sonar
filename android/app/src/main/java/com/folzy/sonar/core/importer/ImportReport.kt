@@ -5,6 +5,10 @@ import com.folzy.sonar.core.model.Track
 /** Один и тот же отбор используется в отчёте, в экранном предпросмотре и при создании плейлиста. */
 internal data class ImportRows(val tracks: List<Track>, val repeats: Map<Int, Int>, val ambiguous: Set<Int>)
 
+/** Локальный XML — порядок пользователя, включая повторные вхождения. Остальные импорты не меняем. */
+internal fun ImportHead?.defaultKeepRepeats(): Boolean =
+    this?.source?.startsWith(ApplePlaylistFile.MARKER + ":") == true
+
 internal fun ImportState.rows(keepRepeats: Boolean = false): ImportRows {
     val first = HashMap<String, Int>()
     val tracks = ArrayList<Track>()

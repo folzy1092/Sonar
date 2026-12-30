@@ -70,6 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import com.folzy.sonar.core.providers.CatalogLink
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
+import com.folzy.sonar.features.account.openExternal
+import com.folzy.sonar.ui.components.ListenCapsule
 import com.folzy.sonar.R
 import com.folzy.sonar.features.settings.LibrarySwipeRow
 import com.folzy.sonar.features.settings.ListContext
@@ -116,10 +122,14 @@ fun SearchScreen(
     onOpenArtist: (Artist) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenServices: () -> Unit,
+    onImportCatalog: (String) -> Unit,
     onPlay: (tracks: List<Track>, index: Int) -> Unit,
     onNext: (Track) -> Unit,
 ) {
     val state = controller.state.collectAsState().value
+    val context = LocalContext.current
+    val isCatalog = remember(state.query) { CatalogLink.onCatalogHost(state.query) }
+    val catalog = remember(state.query) { CatalogLink.parse(state.query.trim()) }
     val key = state.viewKey()
     val listState = remember(controller, key) { LazyListState(controller.position.index, controller.position.offset) }
     val selected = remember(controller, key) { mutableStateOf(controller.position.selected) }
@@ -155,13 +165,36 @@ fun SearchScreen(
                 onFocus = { focused = it },
                 modifier = Modifier.weight(1f),
             )
-            CircleButton(if (state.filters.active) R.drawable.ic_filter_fill else R.drawable.ic_filter,
+            if (!isCatalog) CircleButton(if (state.filters.active) R.drawable.ic_filter_fill else R.drawable.ic_filter,
                 t("Фильтры поиска"), onClick = { focus.clearFocus(); options = true })
-            if (!state.offline) CircleButton(
+            if (!state.offline && !isCatalog) CircleButton(
                 icon = serviceIcon(state.service),
                 contentDescription = t("Искать в: {service}", mapOf("service" to t(state.service.info.name))),
                 onClick = controller::cycleService,
             )
+        }
+        if (isCatalog) {
+            Column(SideGutter.padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                if (catalog == null) {
+                    HintCard(R.drawable.ic_link, t("Это не ссылка на плейлист или альбом"))
+                } else {
+                    Text(t(catalog.brand.label), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
+                    HintCard(R.drawable.ic_link, if (catalog.importable) t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.") else t(CATALOG_EXTERNAL))
+                    if (state.offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
+                    ListenCapsule(if (catalog.importable) t("Проверить и перенести") else t("Открыть в {service}", mapOf("service" to t(catalog.brand.label))),
+                        if (catalog.importable) R.drawable.ic_transfer else R.drawable.ic_external_link,
+                        onClick = {
+                            if (controller.current(state) && !OfflineFlag.isOn && !state.offline) {
+                                focus.clearFocus()
+                                if (catalog.importable) onImportCatalog(catalog.url) else openExternal(context, catalog.url)
+                            }
+                        }, modifier = Modifier.fillMaxWidth(), enabled = !state.offline)
+                    if (catalog.importable) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
+                        modifier = Modifier.pressable(role = androidx.compose.ui.semantics.Role.Button, enabled = !state.offline,
+                            onClick = { if (controller.current(state) && !OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
+                }
+            }
+            return@Column
         }
         val suggestion = if (focused) controller.suggestion(state.query) else null
         if (suggestion != null) {

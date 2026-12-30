@@ -5,6 +5,8 @@ import { api, errorText, onImportProgress, type Playlist, type Track, type Impor
 import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
 import { offline } from './offline.svelte'
+import { catalogExternalLink } from './catalog-external'
+import { appleFileSource, type FileSource } from './apple-playlist-file'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
 import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importSelection, newJobId, type ImportState } from './import'
@@ -119,7 +121,7 @@ class ImportJob {
     this.running = true
     this.retryError = null
     try {
-      const [head,tracks] = await api.importRefresh(this.link,this.owner)
+      const [head,tracks] = appleFileSource(this.link) ? [draft.head,draft.tracks] : await api.importRefresh(this.link,this.owner)
       if (epoch !== this.revision) return
       const { state, changed } = restoreImport(draft,head,tracks)
       this.state = state
@@ -136,8 +138,22 @@ class ImportJob {
     await this.resume()
   }
 
+  startAppleFile({head,tracks}:FileSource, stamp:string) {
+    if (!appleFileSource(head.source) || !stamp || stamp!==settings.verifiedProfileStamp() || offline.on) return false
+    this.reset()
+    this.owner=stamp
+    this.keepRepeats=true // preserve exported occurrences unless the listener opts out
+    this.link=head.source
+    this.state={head,tracks,steps:tracks.map(()=>null)}
+    // A user selected a playlist and consented to matching, not to saving or uploading the file.
+    this.beginDraft()
+    void this.resume()
+    return true
+  }
+
   /** Начать импорт `link`; тот же, что уже открыт, — ничего не делать. */
   async start(link: string, force = false) {
+    if (catalogExternalLink(link)) return // External-only card: no reads, drafts or requests.
     if (!force && link === this.link && !this.error) return
     this.stop()
     this.draftEpoch++
@@ -150,7 +166,7 @@ class ImportJob {
     this.capped = null
     this.recovered = null
     this.review = null
-    this.keepRepeats = false
+    this.keepRepeats = appleFileSource(link)
     this.changed = this.checkpointError = false
     this.draftId = ''
     if (!force && api.importCheckpoint && this.owner) {
@@ -166,6 +182,7 @@ class ImportJob {
         this.checkpointError = true
       }
     }
+    if (appleFileSource(link)) {this.error=t('Выбери XML плейлиста еще раз.');return}
     await this.run(link, false)
   }
 
@@ -364,6 +381,10 @@ export const importJob = new ImportJob()
 bindImportScope(() => { importJob.reset(); router.forgetImports() })
 
 /** Открыть экран импорта по ссылке (или ref плейлиста / альбома сервиса) — при смене страницы читаем заново. */
+export function openAppleFile(source:FileSource, stamp:string) {
+  if (importJob.startAppleFile(source,stamp)) router.go('import',source.head.source)
+}
+
 export function openImport(link: string) {
   // У текущего маршрута не будет повторного монтирования страницы.
   if (router.page === 'import' && router.param === link && importJob.link === link) return

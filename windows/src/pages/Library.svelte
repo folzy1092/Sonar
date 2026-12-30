@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { appleCollectionUrl } from '../lib/catalog-external'
+  import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
   import { hscroll } from '../lib/hscroll'
@@ -585,16 +587,19 @@
     </form>
   {/if}
   {#if linking}
-    <form class="create link-form" onsubmit={(e) => (e.preventDefault(), openLink())} in:pop={{ y: 8 }} out:pop={{ y: 8 }}>
+    <div class="create link-form" in:pop={{ y: 8 }} out:pop={{ y: 8 }}>
+    <form class="link-fields" onsubmit={(e) => (e.preventDefault(), openLink())}>
       <b>{t('Перенести по ссылке')}</b>
       <small>{t('Плейлист или альбом Spotify, YouTube Music, Яндекса, SoundCloud или Apple Music — Sonar найдёт треки в твоих сервисах.')}</small>
       <!-- svelte-ignore a11y_autofocus -->
       <input placeholder="https://…" bind:value={linkText} autofocus spellcheck="false" onkeydown={(e) => e.key === 'Escape' && (linking = false)} />
       <div class="btns">
         <button type="button" class="ghost" onclick={() => (linking = false)}>{t('Отмена')}</button>
-        <button type="submit" class="primary" disabled={!linkOk}>{t('Перенести')}</button>
+        <button type="submit" class="primary" disabled={!linkOk}>{appleCollectionUrl(linkText) ? t('Проверить доступность') : t('Перенести')}</button>
       </div>
     </form>
+    <ApplePlaylistFile />
+    </div>
   {/if}
   <div class="actions">
     <button class:on={creating} disabled={writing} aria-label={t('Создать плейлист')} title={t('Создать плейлист')} onclick={() => ((creating = !creating), (linking = false))}><NavIcon name="add" size={18} /></button>
@@ -793,6 +798,7 @@
   .create b {
     font-size: calc(14px * var(--fs, 1));
   }
+  .link-fields { display: contents; }
   .link-form {
     width: 320px;
   }

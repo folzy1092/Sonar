@@ -3,7 +3,7 @@
 use super::{LOCAL_USER, Store, new_id, now_ms};
 use crate::providers::Track;
 use anyhow::{Result, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use std::collections::HashSet;
 
 pub(crate) const STALE_IMPORT: &str = "Аккаунт изменился. Начни перенос заново.";
@@ -72,10 +72,7 @@ impl Store {
       ensure!(plan.stamp == stamp, "import_changed");
       Some(plan)
     } else { None };
-    let existing: Option<String> = tx.query_row(
-      "SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
-      params![LOCAL_USER, source], |r| r.get(0),
-    ).optional()?;
+    let existing=super::import_history::find_copy(&tx,source)?;
     if save_only && let Some(id) = existing.as_ref() {
       tx.commit()?;
       return Ok(id.clone());
@@ -135,6 +132,16 @@ mod tests {
   use super::*;
   use super::super::stub_track;
 
+  #[test]
+  fn localized_apple_links_preserve_legacy_copies_and_do_not_mix_storefronts() {
+    let mut store=Store::memory().unwrap();
+    let first=store.import_tracks("a","a",Some("https://music.apple.com/gb/album/old/42"),"Original",&[stub_track("sc:1")]).unwrap();
+    let canonical="https://music.apple.com/gb/album/-/42";
+    let next=store.import_tracks("a","a",Some(canonical),"Renamed",&[stub_track("sc:2")]).unwrap();
+    assert_eq!(first,next); assert_eq!(store.playlist(&first).unwrap().unwrap().track_count,2);
+    let us=store.import_tracks("a","a",Some("https://music.apple.com/us/album/old/42"),"Other",&[stub_track("sc:1")]).unwrap();
+    assert_ne!(first,us);
+  }
   #[test]
   fn shared_or_unknown_collaboration_never_removes_copy_or_advances_revision() {
     let mut store = Store::memory().unwrap();

@@ -30,7 +30,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
 """)
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
                  "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
-                 "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
+                 "Providers/Matching", "Providers/Links", "Import/AppleCatalogImport", "Import/ApplePlaylistFile", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistItemIDs",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
@@ -78,6 +78,7 @@ struct ListeningSession: Equatable, Sendable {
     static let current = Self()
 }
 struct RemoteLibraryScope: Equatable {
+    let owner = "test"
     static func capture(soundCloud: Bool) -> Self? { Self() }
     func isCurrent() -> Bool { true }
 }
@@ -114,6 +115,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
     support = (tests / "TestSupport.swift").read_text()
     (suite / "TestSupport.swift").write_text(support.split("/// Сервисы без сети:")[0])
     shutil.copyfile(tests / "CoreTextTests.swift", suite / "CoreTextTests.swift")
+    shutil.copyfile(tests / "ApplePlaylistFileTests.swift", suite / "ApplePlaylistFileTests.swift")
     sync = (tests / "PlaylistSyncTests.swift").read_text()
     (suite / "PlaylistSyncTests.swift").write_text(
         sync.replace(section(sync, "        let library = LibraryStore", "        if playlists {"),
@@ -128,8 +130,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
     shutil.copyfile(ios.parent / "docs/fixtures/import-versions.tsv", fixture.with_name("import-versions.tsv"))
     original = (tests / "PlaylistImportTests.swift").read_text()
     (suite / "PlaylistImportTests.swift").write_text(
-        original.split("    func testAppleMusicIsRefused")[0] +
-        section(original, "    func testTargetOfLinks", "    func testAccountChangeForgetsDraft") + "}\n")
+        original.split("    func testAccountChangeForgetsDraft")[0] + "}\n")
 
 
 if __name__ == "__main__":

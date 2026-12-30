@@ -91,15 +91,17 @@ final class CoreTextTests: XCTestCase {
         let pl = "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb"
         XCTAssertEqual(ServiceLink.parse("\(pl)?l=ru"), .apple(pl))
         let al = "https://music.apple.com/ru/album/housewife/6822497770"
-        XCTAssertEqual(ServiceLink.parse("\(al)?i=6822497774"), .apple(al))
+        XCTAssertEqual(ServiceLink.parse(al), .apple(al))
+        XCTAssertNil(ServiceLink.parse("\(al)?i=6822497774"), "Ссылка на песню не должна импортировать весь альбом")
         XCTAssertNil(ServiceLink.parse("https://music.apple.com/us/artist/tate-mcrae/1446365464"))
         XCTAssertNil(ServiceLink.parse("https://music.apple.com/library/playlist/p.abc"))
     }
 
-    func testVKLinksAreNotRecognized() {
+    func testVKRecognitionDoesNotActivateNativePlayback() {
         // VK убран (2026-11-25): его ссылки — не музыка Sonar
         XCTAssertNil(ServiceLink.parse("https://vk.com/music/playlist/-2000123_456_ab12cd"))
-        XCTAssertFalse(ServiceLink.looksLikeLink("vk.com/music/playlist/1_2"))
+        XCTAssertTrue(ServiceLink.looksLikeLink("vk.com/music/playlist/1_2"))
+        XCTAssertNil(ServiceLink.parse("vk.com/music/playlist/1_2"), "Ссылка не является воспроизводимым VK ref")
     }
 
     func testLinkDetection() {

@@ -3,7 +3,7 @@
 //! YouTube / YouTube Music и Apple Music → что это.
 //! Яндекс, Spotify и YouTube разбираются по адресу; SoundCloud — через `resolve` его API (адрес —
 //! имя пользователя и трека, id в нём нет), короткие `on.soundcloud.com` раскрываются переходом;
-//! Apple Music своего сервиса в Sonar не имеет — его страница читается только для импорта.
+//! Apple Music — только перенос метаданных через сервер Sonar, не источник воспроизведения.
 
 use url::Url;
 
@@ -14,7 +14,7 @@ pub enum Link {
   Ref(String),
   /// Ссылка SoundCloud — узнать, что за ней, можно только у API (`resolve`).
   SoundCloud(String),
-  /// Плейлист или альбом Apple Music (адрес без параметров) — читается страницей (`apple.rs`).
+  /// Плейлист или альбом Apple Music (адрес без параметров) — официальный каталог Apple.
   Apple(String),
 }
 
@@ -52,7 +52,7 @@ pub fn parse(raw: &str) -> Option<Link> {
   match host.as_str() {
     "open.spotify.com" | "play.spotify.com" => spotify(&parts),
     "youtube.com" | "music.youtube.com" | "youtu.be" => youtube(&host, &parts, &url),
-    "music.apple.com" => apple(&parts).then(|| Link::Apple(without_query(&url))),
+    "music.apple.com" => (apple(&parts) && !(parts.get(1)==Some(&"album") && url.query_pairs().any(|(key,_)|key=="i"))).then(|| Link::Apple(without_query(&url))),
     _ => None,
   }
 }
@@ -251,9 +251,11 @@ mod tests {
     let pl = "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb";
     assert_eq!(parse(&format!("{pl}?l=ru")), Some(Link::Apple(pl.into())));
     let al = "https://music.apple.com/ru/album/housewife/6822497770";
-    assert_eq!(parse(&format!("{al}?i=6822497774")), Some(Link::Apple(al.into())));
+    assert_eq!(parse(al), Some(Link::Apple(al.into())));
+    assert_eq!(parse(&format!("{al}?i=6822497774")), None);
     assert_eq!(parse("https://music.apple.com/us/artist/tate-mcrae/1446365464"), None);
     assert_eq!(parse("https://music.apple.com/library/playlist/p.abc"), None);
+    assert_eq!(parse("https://music.apple.com/us/album/sample/123?i=456"), None);
   }
 
   #[test]

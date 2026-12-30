@@ -14,6 +14,11 @@ final class PlaylistImportTests: XCTestCase {
         var playlists: [String: (head: ServicePlaylist, tracks: [Track])] = [:]
         var albums: [String: (album: Album, tracks: [Track])] = [:]
         var resolved: LinkItem?
+        var external: ImportSource?
+        func catalog(_ link: ExternalCatalogLink) async throws -> ImportSource {
+            guard let external, link.provider == .apple else { throw ServiceError(message: "unexpected catalog") }
+            return external
+        }
         /// Выдача поиска по сервису; сервис из `failing` отвечает ошибкой.
         var results: [ServiceID: [Track]] = [:]
         var failing: Set<ServiceID> = []
@@ -130,18 +135,121 @@ final class PlaylistImportTests: XCTestCase {
         }
     }
 
-    func testAppleMusicIsRefused() async {
-        let link = "https://music.apple.com/ru/playlist/chill/pl.abc123"
-        XCTAssertEqual(PlaylistImport.target(link), .apple)
+    func testAppleUsesAuthenticatedMetadataAndMatchesOnlyPlayableRefs() async throws {
+        let url = "https://music.apple.com/ru/playlist/chill/pl.abc123"
+        let link = try XCTUnwrap(ExternalCatalogLink.parse(url + "?utm_source=test"))
+        let fake = FakeAPI()
+        fake.on("GET /catalog/capabilities", 200, #"{"providers":{"apple":{"playlist_import":true}}}"#)
+        let row = #"{"id":"42","title":"Test song","artist":"Test artist","duration_ms":200000,"cover_url":"https://example.org/private","url":"https://example.org/preview"}"#
+        fake.on("POST /catalog/import", 200, """
+        {"provider":"apple","source":"\(url)","album":false,"title":"Test","owner":"A","total":3,"complete":false,"tracks":[\(row),\(row)]}
+        """)
+        let client = APIClient(base: URL(string: "https://sonar.invalid/api")!, token: "fixture", fetch: fake.fetch)
+        let source = try await AppleCatalogImport.read(link, client: client)
+        XCTAssertEqual(fake.body("POST /catalog/import")?["url"].string, url)
+        XCTAssertEqual(fake.requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+        XCTAssertEqual(fake.requests.first?.url?.host, "sonar.invalid")
+        XCTAssertEqual(fake.requests.last?.timeoutInterval, 45)
+        XCTAssertEqual(source.head.catalog, .apple)
+        XCTAssertEqual(source.head.source, "https://music.apple.com/ru/playlist/-/pl.abc123")
+        XCTAssertNil(source.head.service)
+        XCTAssertEqual(source.head.partial, true)
+        XCTAssertNil(source.tracks.first?.coverURL)
+        XCTAssertNil(source.tracks.first?.url)
+        XCTAssertEqual(source.tracks.map(\.available), [false, false])
+        XCTAssertEqual(source.tracks.map(\.ref), ["catalog:apple:42", "catalog:apple:42"])
+        let stub = Stub()
+        stub.external = source
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [makeTrack("am:42", "Test artist", title: "Test song"),
+                             makeTrack("sc:9", "Test artist", title: "Test song"),
+                             makeTrack("ym:1", "Test artist", title: "Test song")]
+        let events = await collect(PlaylistImport.events(url, backend: stub))
+        let mapped = steps(events)
+        XCTAssertEqual(mapped.map(\.status), [.found, .found])
+        XCTAssertEqual(mapped.compactMap { $0.track?.ref }, ["ym:1", "ym:1"])
+        var state = ImportState.empty
+        for event in events { state.apply(event) }
+        XCTAssertEqual(PlaylistImport.importTracks(state).map(\.ref), ["ym:1"])
+        XCTAssertEqual(PlaylistImport.unreadCount(state), 1)
+    }
+
+    func testAppleRejectsMissingSessionAndMismatchedSourceWithoutLegacyFallback() async throws {
+        let link = try XCTUnwrap(ExternalCatalogLink.parse("https://music.apple.com/us/album/demo/42"))
+        let fake = FakeAPI()
+        fake.on("GET /catalog/capabilities", 200, #"{"providers":{"apple":{"playlist_import":true}}}"#)
+        let client = APIClient(base: URL(string: "https://sonar.invalid/api")!, fetch: fake.fetch)
         do {
-            _ = try await PlaylistImport.source(link, backend: Stub())
-            XCTFail("Apple Music на iPhone не читается")
-        } catch {
-            XCTAssertEqual(error.localizedDescription, PlaylistImport.appleRefusal)
+            _ = try await AppleCatalogImport.read(link, client: client)
+            XCTFail("No anonymous import")
+        } catch { XCTAssertEqual(error.localizedDescription, AppleCatalogImport.login) }
+        XCTAssertTrue(fake.requests.isEmpty)
+        fake.on("POST /catalog/import", 200, #"{"provider":"apple","source":"https://music.apple.com/us/album/wrong/43","title":"X","owner":"","album":true,"total":0,"complete":true,"tracks":[]}"#)
+        do {
+            _ = try await AppleCatalogImport.read(link, client: client.with(token: "fixture"))
+            XCTFail("Wrong collection")
+        } catch { XCTAssertEqual(error.localizedDescription, AppleCatalogImport.invalid) }
+        let expired = FakeAPI()
+        expired.on("GET /catalog/capabilities", 200, #"{"providers":{"apple":{"playlist_import":true}}}"#)
+        expired.on("POST /catalog/import", 401, #"{"error":{"code":"auth_required","message":"expired"}}"#)
+        do {
+            _ = try await AppleCatalogImport.read(link, client: APIClient(base: client.base, token: "fixture", fetch: expired.fetch))
+            XCTFail("Expired session")
+        } catch { XCTAssertEqual(error.localizedDescription, AppleCatalogImport.login) }
+    }
+
+    func testAppleCatalogUnavailableAndInvalidPartialResponse() async throws {
+        let link = try XCTUnwrap(ExternalCatalogLink.parse("https://music.apple.com/gb/album/example/42"))
+        let fake = FakeAPI()
+        fake.on("GET /catalog/capabilities", 200, #"{"providers":{"apple":{"playlist_import":true}}}"#)
+        fake.on("POST /catalog/import", 503, #"{"error":{"code":"catalog_unavailable","message":"unavailable"}}"#)
+        let client = APIClient(base: URL(string: "https://sonar.invalid/api")!, token: "fixture", fetch: fake.fetch)
+        do {
+            _ = try await AppleCatalogImport.read(link, client: client)
+            XCTFail("No fallback to scraping or playback")
+        } catch { XCTAssertEqual(error.localizedDescription, "Каталог Apple Music недоступен на сервере Sonar") }
+        XCTAssertEqual(fake.count("GET /catalog/capabilities"), 1)
+        XCTAssertEqual(fake.count("POST /catalog/import"), 1)
+        let bad = AppleCatalogImport.Collection(provider: "apple", source: link.url, album: true, title: "Test", owner: "",
+                                               cover_url: nil, total: 14, complete: true, tracks: [])
+        XCTAssertThrowsError(try AppleCatalogImport.convert(bad, expected: link))
+        let unknown = AppleCatalogImport.Collection(provider: "apple", source: link.url, album: true, title: "Test", owner: "",
+                                                    cover_url: nil, total: 0, complete: false, tracks: [])
+        XCTAssertEqual(try AppleCatalogImport.convert(unknown, expected: link).head.partial, true)
+        let closed = FakeAPI()
+        closed.on("GET /catalog/capabilities", 200, #"{"providers":{"apple":{"playlist_import":false}}}"#)
+        do {
+            _ = try await AppleCatalogImport.read(link, client: APIClient(base: client.base, token: "fixture", fetch: closed.fetch))
+            XCTFail("Closed gate means no import request")
+        } catch { XCTAssertEqual(error.localizedDescription, AppleCatalogImport.appleUnavailable) }
+        XCTAssertEqual(closed.count("POST /catalog/import"), 0)
+    }
+
+    func testExternalOnlyLinksAreCanonicalAndNeverStartImport() async throws {
+        let links = [
+            ("https://www.deezer.com/fr/playlist/42?utm=abc#hello", "https://www.deezer.com/playlist/42"),
+            ("https://m.vk.com/music/album/-30_77", "https://vk.com/music/album/-30_77"),
+            ("https://vk.com/music?z=audio_playlist-30_77", "https://vk.com/music/playlist/-30_77"),
+            ("https://vk.com/music/track/1_2", "https://vk.com/audio1_2")
+        ]
+        let album = "https://music.apple.com/gb/album/sample/123"
+        XCTAssertEqual(PlaylistImport.target(album + "?i=456"), .notCollection)
+        XCTAssertEqual(ExternalCatalogLink.parse(album + "?i=456&l=ru")?.url, album + "?i=456")
+        XCTAssertTrue(PlaylistImport.sameSource(album, "https://music.apple.com/gb/album/другое/123"))
+        XCTAssertFalse(PlaylistImport.sameSource(album, "https://music.apple.com/us/album/sample/123"))
+        for (raw, canonical) in links {
+            XCTAssertEqual(ExternalCatalogLink.parse(raw)?.url, canonical)
+            let events = await collect(PlaylistImport.events(raw, backend: Stub()))
+            XCTAssertEqual(events, [.failed(AppleCatalogImport.unavailable)])
         }
-        // строка есть в словарях (пять языков)
-        for lang in [Lang.en, .uk, .es, .de, .pl] {
-            XCTAssertNotEqual(I18n.translate(PlaylistImport.appleRefusal, lang: lang), PlaylistImport.appleRefusal, "\(lang)")
+        for raw in ["https://music.apple.com.evil.test/us/album/x/42", "http://music.apple.com/us/album/x/42",
+                    "https://music.apple.com:443/us/album/x/42", "https://user@music.apple.com/us/album/x/42",
+                    "https://music.apple.com/us/album/a%2Fb/42", "https://music.apple.com/us/album/a%3Fb/42",
+                    "https://music.apple.com/us/album/%2E%2E/42", "https://www.deezer.com/album/%34%32",
+                    "https://deezer.com.evil.test/album/42", "https://www.deezer.com@fake.invalid/playlist/1",
+                    "https://vk.com/music/playlist/1_2?access_key=hidden", "https://vk.com/music/playlist/-3_1_extra",
+                    "https://vk.com/music/playlist/1_2#key", "https://music.vk.com/music/playlist/1_2"] {
+            XCTAssertNil(ExternalCatalogLink.parse(raw), raw)
         }
     }
 

@@ -113,6 +113,26 @@ class ImportSession(
     val link: StateFlow<String> = linkFlow.asStateFlow()
     val input = MutableStateFlow("")
     val name = MutableStateFlow("")
+    internal class XmlChoice(val entries: List<com.folzy.sonar.core.importer.ImportSource>) {
+        val result = kotlinx.coroutines.CompletableDeferred<com.folzy.sonar.core.importer.ImportSource>()
+    }
+    private val pendingXml = MutableStateFlow<XmlChoice?>(null)
+    internal val xmlChoice = pendingXml.asStateFlow()
+
+    internal suspend fun chooseXml(entries: List<com.folzy.sonar.core.importer.ImportSource>): com.folzy.sonar.core.importer.ImportSource {
+        if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Import superseded")
+        entries.singleOrNull()?.let { return it }
+        val choice = XmlChoice(entries)
+        pendingXml.value = choice
+        return try { choice.result.await() } finally { pendingXml.compareAndSet(choice, null) }
+    }
+
+    internal fun chooseXml(choice: XmlChoice, index: Int) {
+        if (isCurrent() && pendingXml.value === choice && !com.folzy.sonar.core.net.OfflineFlag.isOn)
+            choice.entries.getOrNull(index)?.let { choice.result.complete(it) }
+    }
+
+    private var fileRevision: Int? = null
     private var pendingReport: Pair<Int, ImportState>? = null
     private val draft = MutableStateFlow<ImportState?>(null)
     internal val recoverable = draft.asStateFlow()
@@ -149,6 +169,25 @@ class ImportSession(
         }
     }
 
+    /** A system picker result may arrive after changing profiles or starting another import. */
+    internal fun requestFile(): Boolean {
+        if (!isCurrent() || importer.progress.value.running) return false
+        fileRevision = importer.revision
+        return true
+    }
+
+    internal fun pickedFile(read: (suspend () -> com.folzy.sonar.core.importer.ImportSource)?) {
+        val revision = fileRevision
+        fileRevision = null
+        if (read == null || revision != importer.revision || !isCurrent()) return
+        checkpoint?.clear()
+        draft.value = null
+        pendingReport = null
+        name.value = ""
+        linkFlow.value = com.folzy.sonar.core.importer.ApplePlaylistFile.MARKER
+        importer.startFile(read)
+    }
+
     fun start(raw: String) {
         val next = raw.trim()
         if (!isCurrent() || next.isEmpty()) return
@@ -182,6 +221,7 @@ class ImportSession(
         importer.reset()
         linkFlow.value = ""
         input.value = ""
+        fileRevision = null
         name.value = ""
     }
 }

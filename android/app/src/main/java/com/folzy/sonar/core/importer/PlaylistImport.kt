@@ -8,6 +8,8 @@ import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.CatalogBrand
+import com.folzy.sonar.core.providers.CatalogLink
 import com.folzy.sonar.core.providers.AlbumPage
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.LinkItem
@@ -48,12 +50,12 @@ import kotlinx.serialization.Serializable
 //
 // Повторный перенос того же источника — как на iPhone: всегда новый плейлист (`store.create` с `sourceRef`), в старый
 // ничего не дописывается. Плитка «Перенести» в списке сервиса для уже перенесённого плейлиста скрыта (✓ «Уже в Sonar»).
-// Apple Music: страницу плейлиста читает только ПК — отказ строкой, как на iPhone.
+// Apple Music supplies matching metadata only; the import never creates a playback account.
 
 /** Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`). */
 @Serializable
 data class ImportHead(
-    val service: ServiceID,
+    val service: ServiceID?,
     val album: Boolean,
     val title: String,
     val owner: String,
@@ -62,6 +64,8 @@ data class ImportHead(
     val total: Int,
     /** ref плейлиста или альбома сервиса — `sourceRef` нового плейлиста. */
     val source: String,
+    val catalog: CatalogBrand? = null,
+    val complete: Boolean = true,
 )
 
 /** Прочитанный источник: шапка и треки по порядку. */
@@ -152,6 +156,8 @@ sealed interface ImportSaved {
 
 /** Где искать пары и откуда читать источник. В приложении — [CoreImportBackend] (`MusicCore`), в тестах — заглушка. */
 interface ImportBackend {
+    suspend fun catalog(link: CatalogLink): ImportSource = throw ServiceError(CATALOG_UNAVAILABLE)
+
     /** Ссылка SoundCloud → что за ней (адрес — имя, а не id, узнать можно только у API). */
     suspend fun resolve(raw: String): LinkItem
 
@@ -173,8 +179,6 @@ object PlaylistImport {
     /** Сколько найденных треков сверять на каждый запрос (`SEARCH_LIMIT` в `services/fallback.rs`). */
     const val SEARCH_LIMIT = 8
 
-    /** Отказ для ссылок Apple Music (есть только на ПК). */
-    const val APPLE_REFUSAL = "Apple Music: перенос плейлиста по ссылке пока только на ПК"
     const val NOT_A_LINK = "Это не ссылка на плейлист или альбом"
     const val ONLY_COLLECTIONS = "Перенести можно только плейлист или альбом"
     const val EMPTY_PLAYLIST = "Плейлист пуст"
@@ -189,8 +193,7 @@ object PlaylistImport {
         /** Ссылка SoundCloud: плейлист это или альбом, скажет API. */
         data class SoundCloud(val url: String) : Target
 
-        /** Apple Music: на телефоне не читается. */
-        data object Apple : Target
+        data class Catalog(val link: CatalogLink) : Target
 
         /** Не ссылка музыкального сервиса. */
         data object NotLink : Target
@@ -204,7 +207,7 @@ object PlaylistImport {
         if (ServiceRegistry.parse(text)?.kind?.let(::isCollection) == true) return Target.Collection(text)
         return when (val link = ServiceLink.parse(text)) {
             null -> Target.NotLink
-            is ServiceLink.Apple -> Target.Apple
+            is ServiceLink.Catalog -> Target.Catalog(link.item)
             is ServiceLink.Ref ->
                 if (ServiceRegistry.parse(link.ref)?.kind?.let(::isCollection) == true) Target.Collection(link.ref) else Target.NotCollection
             is ServiceLink.SoundCloudUrl -> Target.SoundCloud(text)
@@ -221,7 +224,7 @@ object PlaylistImport {
     suspend fun source(raw: String, backend: ImportBackend): ImportSource = when (val target = target(raw)) {
         Target.NotLink -> throw ServiceError(NOT_A_LINK)
         Target.NotCollection -> throw ServiceError(ONLY_COLLECTIONS)
-        Target.Apple -> throw ServiceError(APPLE_REFUSAL)
+        is Target.Catalog -> if (target.link.importable) backend.catalog(target.link) else throw ServiceError(CATALOG_EXTERNAL)
         is Target.Collection -> collection(target.ref, backend)
         is Target.SoundCloud -> when (val item = backend.resolve(target.url)) {
             is LinkItem.FoundPlaylist -> collection(item.playlist.ref, backend)
@@ -262,9 +265,10 @@ object PlaylistImport {
         backend: ImportBackend,
         parallel: Int = PARALLEL,
         journal: Journal = Journal.None,
+        readFile: (suspend () -> ImportSource)? = null,
     ): Flow<ImportEvent> = channelFlow {
         try {
-            val source = source(raw, backend)
+            val source = readFile?.invoke() ?: source(raw, backend)
             send(ImportEvent.Head(source.head, source.tracks))
             val order = backend.order()
             matchAll(source.tracks, order, backend, parallel, journal) { send(ImportEvent.Step(it)) }
@@ -457,6 +461,7 @@ class PlaylistImporter(
             return call().also { checkOwner() }
         }
 
+        override suspend fun catalog(link: CatalogLink) = guarded { backend.catalog(link) }
         override suspend fun resolve(raw: String) = guarded { backend.resolve(raw) }
         override suspend fun playlist(ref: String) = guarded { backend.playlist(ref) }
         override suspend fun album(ref: String) = guarded { backend.album(ref) }
@@ -467,6 +472,13 @@ class PlaylistImporter(
     /** Новый перенос; прежний останавливается. */
     fun start(raw: String) {
         if (isCurrent()) run(ImportProgress(), retry = false) { PlaylistImport.events(raw, it, parallel, journal) }
+    }
+
+    /** The system file grant exists only for this explicit selection. Never re-open it after an account switch. */
+    internal fun startFile(read: suspend () -> ImportSource) {
+        if (isCurrent()) run(ImportProgress(), retry = false) { b ->
+            PlaylistImport.events(ApplePlaylistFile.MARKER, b, parallel, journal, readFile = read)
+        }
     }
 
     /** После перезапуска проверяем источник заново до возобновления поиска. */
@@ -657,7 +669,9 @@ suspend fun MusicCore.importOrder(): List<ServiceID> {
 }
 
 /** Источник и поиск переноса — настоящие сервисы телефона (`MusicCore`, их клиенты ходят через `Http.client`). */
-class CoreImportBackend(private val core: MusicCore) : ImportBackend {
+class CoreImportBackend(private val core: MusicCore, private val readCatalog: suspend (CatalogLink) -> ImportSource) : ImportBackend {
+    override suspend fun catalog(link: CatalogLink): ImportSource = readCatalog(link)
+
     override suspend fun resolve(raw: String): LinkItem = core.resolveLink(raw)
 
     override suspend fun playlist(ref: String): PlaylistContents = core.playlist(ref)

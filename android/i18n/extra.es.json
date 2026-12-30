@@ -638,5 +638,22 @@
  "Без скругления": "Sin redondear",
  "Скруглённый": "Redondeado",
  "По безлимитному Wi-Fi сохранять MP3 и FLAC после 90 % трека, если сервис разрешает. Без повторной загрузки.": "Con wifi sin límite, guardar MP3 y FLAC tras escuchar el 90 % del tema si el servicio lo permite. Sin volver a descargarlo.",
- "Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети": "Sonar no se conecta a Internet y solo muestra las descargas y la caché temporal. Para itinerancia o conexiones débiles."
+ "Sonar не выходит в интернет и показывает только скачанные треки и временный кэш. Для роуминга и слабой сети": "Sonar no se conecta a Internet y solo muestra las descargas y la caché temporal. Para itinerancia o conexiones débiles.",
+ "Для импорта войди в аккаунт Sonar.": "Inicia sesión en Sonar para importar.",
+ "Импорт этого каталога сейчас недоступен.": "La importación de este catálogo no está disponible.",
+ "Каталог вернул некорректный список.": "El catálogo devolvió una lista no válida.",
+ "Ссылка открывается в сервисе. Импорт и воспроизведение в Sonar недоступны.": "El enlace se abre en el servicio. No se puede importar ni reproducir en Sonar.",
+ "Открой Медиатеку → Перенести по ссылке.": "Ve a Biblioteca → Importar por enlace.",
+ "Каталог показал только часть списка. Сохранятся только найденные треки.": "El catálogo solo mostró parte de la lista. Solo se guardarán las pistas encontradas.",
+ "Из Apple Music переносится список. Треки ищутся в подключенных сервисах.": "Se importa la lista de Apple Music. Las pistas se buscan en tus servicios conectados.",
+ "Открыть в {service}": "Abrir en {service}",
+ "VK Музыка": "VK Music",
+ "Выбрать XML из Apple Music или iTunes": "Elegir un XML de Apple Music o iTunes",
+ "Файл останется на устройстве. Для поиска совпадений будут использованы названия и исполнители.": "El archivo se queda en este dispositivo. Para buscar coincidencias se usarán los títulos y artistas.",
+ "Выбери XML одного плейлиста из Apple Music или iTunes.": "Elige un XML de una sola lista de Apple Music o iTunes.",
+ "Предел файла: 2 МБ и 2000 треков.": "Límite del archivo: 2 MB y 2000 pistas.",
+ "Выбери XML с плейлистом из Apple Music или iTunes.": "Elige un XML con una playlist de Apple Music o iTunes.",
+ "Выбери плейлист для переноса": "Elige la lista que quieras importar",
+ "Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.": "Para importar el enlace necesitas iniciar sesión en Sonar y que el servidor tenga acceso al catálogo de Apple Music. Si no, elige un XML o abre Apple Music.",
+ "Проверить и перенести": "Comprobar e importar"
 }

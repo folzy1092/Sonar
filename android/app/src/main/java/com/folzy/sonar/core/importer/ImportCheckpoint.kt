@@ -80,7 +80,7 @@ class ImportCheckpoint(directory: File, profile: String) {
     fun record(progress: ImportProgress) {
         val state = progress.state
         if (progress.saved != null) return clear()
-        if (state.head == null) return
+        if (state.head == null || state.head.source.startsWith(ApplePlaylistFile.MARKER + ":")) return
         val boundary = state.completedPrefix()
         if (progress.running && boundary == lastBoundary && lastHead === state.head) return
         lastHead = state.head
@@ -129,11 +129,17 @@ class ImportCheckpoint(directory: File, profile: String) {
         val state = snapshot.state
         val head = state.head ?: return@withContext null
         if (snapshot.version != 1 || state.steps.size != state.tracks.size ||
-            PlaylistImport.target(head.source) !is PlaylistImport.Target.Collection ||
+            !validSource(head) ||
             state.steps.withIndex().any { (i, step) -> step != null && step.index != i } ||
             state.choices.any { (i, track) -> state.steps.getOrNull(i) == null || !track.available || !ImportMatcher.keepsOwn(track.ref) }
         ) return@withContext null
         state.atPageBoundary()
+    }
+
+    private fun validSource(head: ImportHead): Boolean = when (val target = PlaylistImport.target(head.source)) {
+        is PlaylistImport.Target.Collection -> head.service != null && head.catalog == null
+        is PlaylistImport.Target.Catalog -> target.link.importable && head.service == null && head.catalog == target.link.brand
+        else -> false
     }
 
     private companion object {

@@ -99,7 +99,7 @@ extension ImportState {
     /// страницы до первого различия можно использовать без повторной сверки.
     func resuming(_ source: ImportSource) -> (state: Self, changed: Bool) {
         var fresh = Self.empty.applying(.head(source.head, source.tracks))
-        guard head?.source == source.head.source else { return (fresh, true) }
+        guard let old = head?.source, PlaylistImport.sameSource(old, source.head.source) else { return (fresh, true) }
         func same(_ a: Track, _ b: Track) -> Bool {
             a.ref == b.ref && a.artist == b.artist && a.title == b.title && a.durationMs == b.durationMs &&
                 a.artists == b.artists && a.explicit == b.explicit && a.available == b.available

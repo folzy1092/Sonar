@@ -1413,6 +1413,14 @@ class SonarApp : Application() {
 
         val music: MusicCore get() = instance.musicCore
 
+        /** Account-scoped metadata import; callers receive neither credentials nor a network client. */
+        internal fun playlistImportBackend(ownerId: String?) =
+            com.folzy.sonar.core.importer.CoreImportBackend(music) { link ->
+                com.folzy.sonar.core.importer.importAppleCatalog(link, instance.apiClient) {
+                    ownerId?.let(instance.sessionVault::tokenFor)
+                }
+            }
+
         /** Медиатека: Любимые, 👎, «Играть из», звук и настроение треков. */
         val library: LibraryStore get() = instance.library
 

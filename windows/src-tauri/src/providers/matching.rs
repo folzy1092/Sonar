@@ -117,7 +117,8 @@ impl Wanted {
   }
 
   pub fn for_import(t: &Track) -> Self {
-    Self { import_explicit: Some(t.explicit), ..Self::from_track(t) }
+    // Catalog metadata does not carry an explicit/clean flag: false in Track is not proof of a clean edit.
+    Self { import_explicit: if t.ref_.starts_with("am:") || t.ref_.starts_with("catalog:apple-file:") {None} else {Some(t.explicit)}, ..Self::from_track(t) }
   }
 
   /// Запросы к поиску сервиса по порядку (не больше двух).

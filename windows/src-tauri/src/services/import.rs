@@ -9,7 +9,6 @@
 
 use super::fallback::{can_back_up, candidates};
 use super::{Core, PlaylistPage};
-use crate::providers::apple;
 use crate::providers::links::{parse, Link};
 use crate::providers::matching::Wanted;
 use crate::providers::registry::{parse_ref, RefKind, ServiceId};
@@ -24,8 +23,6 @@ use std::sync::{LazyLock, Mutex};
 
 /// Сколько треков ищется одновременно: быстрее, но без лишней нагрузки на поиск сервисов.
 const PARALLEL: usize = 4;
-/// Сервис источника — для значка на экране импорта (Apple Music нет в реестре).
-const APPLE: &str = "am";
 
 // Отмена синхронной командой может обогнать запуск асинхронной команды Tauri.
 // Очередь таких сигналов ограничена отдельно, активные запуски из неё не вытесняются.
@@ -85,6 +82,9 @@ pub struct ImportHead {
   pub cover_url: Option<String>,
   /// Размер из заголовка, не меньше числа прочитанных строк. Ноль в заголовке может означать неизвестный размер.
   pub total: u32,
+  /// True even if upstream does not know how many rows remain. Absent in older saved drafts.
+  #[serde(default,skip_serializing_if="std::ops::Not::not")]
+  pub partial: bool,
   /// ref плейлиста или альбома сервиса либо адрес страницы Apple Music — `source_ref` нового плейлиста.
   pub source: String,
 }
@@ -100,7 +100,7 @@ impl ImportSource {
   fn playlist(service: String, source: &str, page: PlaylistPage) -> Self {
     let PlaylistPage { playlist, tracks } = page;
     let head = ImportHead {
-      service,
+      partial:false, service,
       source: source.to_owned(),
       album: false,
       title: playlist.title,
@@ -114,7 +114,7 @@ impl ImportSource {
   fn album(service: String, source: &str, page: AlbumPage) -> Self {
     let AlbumPage { album, tracks } = page;
     let head = ImportHead {
-      service,
+      partial:false, service,
       source: source.to_owned(),
       album: true,
       title: album.title,
@@ -179,7 +179,7 @@ impl Core {
     let pl_ref = match collection {
       Some(r) => r,
       None => match parse(raw).ok_or_else(|| anyhow!("Это не ссылка на плейлист или альбом"))? {
-        Link::Apple(url) => return self.apple_source(&url).await,
+        Link::Apple(_) => bail!(crate::import_apple_catalog::SIGN_IN),
         Link::Ref(r) => r,
         Link::SoundCloud(_) => match self.resolve_link(raw).await? {
           super::LinkItem::Playlist { playlist } => playlist.ref_,
@@ -189,20 +189,6 @@ impl Core {
       },
     };
     self.collection_source(&pl_ref).await
-  }
-
-  pub(super) async fn apple_source(&self, url: &str) -> Result<ImportSource> {
-    let p = apple::fetch(&self.http(), url).await?;
-    let head = ImportHead {
-      service: APPLE.into(),
-      album: p.album,
-      title: p.title,
-      owner: p.owner,
-      cover_url: p.cover_url,
-      total: p.track_count.max(p.tracks.len() as u32),
-      source: url.to_owned(),
-    };
-    Ok(ImportSource { head, tracks: p.tracks })
   }
 
   /// Плейлист или альбом сервиса по ref.
@@ -403,11 +389,9 @@ mod tests {
     assert!(e.contains("только плейлист или альбом"));
   }
 
-  #[tokio::test]
-  async fn apple_head_counts_whole_playlist() {
-    let p = apple::parse_page(include_str!("../providers/fixtures/apple-playlist.html")).unwrap();
-    assert!(p.track_count as usize > p.tracks.len());
-    // Apple-трек ищется во всех сервисах порядка: своего сервиса у него нет
-    assert_eq!(own_service(&p.tracks[0].ref_), None);
+  #[test]
+  fn apple_metadata_is_not_a_playback_provider() {
+    assert_eq!(own_service("am:12345"),None);
+    assert!(!keeps_own("am:12345"));
   }
 }

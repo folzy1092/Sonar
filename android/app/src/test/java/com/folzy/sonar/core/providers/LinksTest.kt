@@ -49,7 +49,7 @@ class LinksTest {
         )
         assertNull(ServiceLink.parse("https://soundcloud.com/"))
         assertEquals(
-            ServiceLink.Apple("https://music.apple.com/ru/playlist/name/pl.123"),
+            ServiceLink.Catalog(CatalogLink(CatalogBrand.Apple, "playlist", "https://music.apple.com/ru/playlist/name/pl.123")),
             ServiceLink.parse("https://music.apple.com/ru/playlist/name/pl.123?l=en"),
         )
         assertNull(ServiceLink.parse("https://music.apple.com/ru/artist/x"))

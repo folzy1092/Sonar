@@ -217,7 +217,7 @@ class SearchController(
         job?.cancel()
         val s = mutable.value
         val text = s.query.trim()
-        if (text.isEmpty()) {
+        if (text.isEmpty() || com.folzy.sonar.core.providers.CatalogLink.onCatalogHost(text)) {
             mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = null) }
             return
         }

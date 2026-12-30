@@ -32,6 +32,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.folzy.sonar.core.importer.ApplePlaylistFile
+import com.folzy.sonar.core.model.ServiceError
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
@@ -44,8 +50,12 @@ import com.folzy.sonar.core.importer.ImportPage
 import com.folzy.sonar.core.importer.ImportSelection
 import com.folzy.sonar.core.importer.ImportStatus
 import com.folzy.sonar.core.importer.PlaylistImport
+import com.folzy.sonar.core.importer.defaultKeepRepeats
 import com.folzy.sonar.core.importer.rows
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.CatalogLink
+import com.folzy.sonar.features.account.openExternal
+import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.PlaylistCopySize
@@ -75,9 +85,26 @@ fun ImportScreen(
     onSearch: (query: String) -> Unit,
 ) {
     val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null || uri.scheme != "content" || OfflineFlag.isOn) session.pickedFile(null)
+        else session.pickedFile {
+            val choices = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use(ApplePlaylistFile::read) ?: throw ServiceError(ApplePlaylistFile.INVALID)
+                } catch (_: java.io.IOException) { throw ServiceError(ApplePlaylistFile.INVALID) }
+                catch (_: SecurityException) { throw ServiceError(ApplePlaylistFile.INVALID) }
+            }
+            session.chooseXml(choices)
+        }
+    }
+    fun pickFile() {
+        if (!OfflineFlag.isOn && session.requestFile())
+            picker.launch(arrayOf("application/xml", "text/xml", "application/x-plist", "application/octet-stream"))
+    }
     val progress = session.importer.progress.collectAsState().value
     val link by session.link.collectAsState()
     val previous by session.recoverable.collectAsState()
+    val fileChoices by session.xmlChoice.collectAsState()
     val screen = ImportLogic.state(link, progress)
     val input by session.input.collectAsState()
     val name by session.name.collectAsState()
@@ -85,7 +112,9 @@ fun ImportScreen(
     val offline by OfflineFlag.state.collectAsState()
     var sourceOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
     var missingOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
-    var keepRepeats by remember(session, link, progress.state.head) { mutableStateOf(false) }
+    var keepRepeats by remember(session, link, progress.state.head) {
+        mutableStateOf(progress.state.head.defaultKeepRepeats())
+    }
     val rows = remember(progress.state, progress.running, keepRepeats) {
         if (progress.running) null else progress.state.rows(keepRepeats)
     }
@@ -159,7 +188,7 @@ fun ImportScreen(
             ImportScreenState.Ask -> item(key = "ask") {
                 val draft = previous
                 if (draft == null) {
-                    AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                    AskLink(input, { session.input.value = it }, { session.start(input) }, { pickFile() }, Modifier.padding(horizontal = PageGutter))
                 } else {
                     Column(Modifier.padding(horizontal = PageGutter, vertical = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
                         Text(draft.head?.title.orEmpty(), style = TypeScale.sub.style(), color = Theme.text)
@@ -176,11 +205,34 @@ fun ImportScreen(
                     }
                 }
             }
-            ImportScreenState.Reading -> item(key = "reading") {
-                Reading({ session.cancel(progress.activeRun) }, Modifier.padding(horizontal = PageGutter))
+            ImportScreenState.Reading -> {
+                val choices = fileChoices
+                if (choices == null) item(key = "reading") {
+                    Reading({ session.cancel(progress.activeRun) }, Modifier.padding(horizontal = PageGutter))
+                } else {
+                    item(key = "xml-title") {
+                        Text(t("Выбери плейлист для переноса"), style = TypeScale.sub.style(FontWeight.SemiBold),
+                            color = Theme.text, modifier = Modifier.padding(PageGutter))
+                    }
+                    items(choices.entries.size, key = { "xml:$it" }) { index ->
+                        val head = choices.entries[index].head
+                        Text("${head.title} · ${com.folzy.sonar.ui.format.tracksCount(head.total)}",
+                            style = TypeScale.body.style(), color = Theme.text,
+                            modifier = Modifier.fillMaxWidth().pressable(role = Role.Button, enabled = !offline,
+                                onClick = { session.chooseXml(choices, index) }).padding(horizontal = PageGutter, vertical = Sp.s3))
+                    }
+                }
             }
             is ImportScreenState.Failed -> item(key = "failed") {
-                Failed(screen.message, { session.start(link) }, Modifier.padding(horizontal = PageGutter))
+                Failed(screen.message, { if (link == ApplePlaylistFile.MARKER) pickFile() else session.start(link) }, Modifier.padding(horizontal = PageGutter))
+                val original = CatalogLink.parse(link)
+                if (original?.importable == true) Column(Modifier.padding(horizontal = PageGutter), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                    Text(t("Выбрать XML из Apple Music или iTunes"), color = Theme.accent,
+                        modifier = Modifier.pressable(role = Role.Button, enabled = !offline, onClick = { pickFile() }).padding(vertical = Sp.s2))
+                    Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
+                        modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
+                            onClick = { if (!OfflineFlag.isOn) openExternal(context, original.url) }).padding(vertical = Sp.s2))
+                }
             }
             is ImportScreenState.Loaded -> loaded(
                 screen = screen,
@@ -233,13 +285,21 @@ fun ImportScreen(
 }
 
 @Composable
-private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, modifier: Modifier = Modifier) {
+private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, onFile: () -> Unit, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val ok = ServiceLink.looksLikeLink(input)
+    val context = LocalContext.current
+    val offline by OfflineFlag.state.collectAsState()
+    val catalog = remember(input) { CatalogLink.parse(input.trim()) }
+    val external = catalog?.takeUnless { it.importable }
+    val ok = !offline && external == null && ServiceLink.looksLikeLink(input)
     Column(modifier.padding(top = Sp.s5), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
         Text(
-            text = t("Каждому треку — пара в подключённых сервисах"),
+            text = when {
+                external != null -> t(CATALOG_EXTERNAL)
+                catalog != null -> t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.")
+                else -> t("Каждому треку — пара в подключённых сервисах")
+            },
             style = TypeScale.small.style(),
             color = Theme.textSecondary,
         )
@@ -249,9 +309,24 @@ private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, 
             placeholder = "https://…",
             keyboardType = KeyboardType.Uri,
             focusRequester = focus,
-            onGo = { if (ok) onGo() },
+            onGo = { if (ok && !OfflineFlag.isOn) onGo() },
         )
-        ListenCapsule(t("Перенести"), R.drawable.ic_transfer, onClick = onGo, modifier = Modifier.fillMaxWidth(), enabled = ok)
+        if (external != null) {
+            ListenCapsule(t("Открыть в {service}", mapOf("service" to t(external.brand.label))), R.drawable.ic_external_link,
+                onClick = { if (!OfflineFlag.isOn) openExternal(context, external.url) }, modifier = Modifier.fillMaxWidth(), enabled = !offline)
+        } else {
+            if (offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
+            ListenCapsule(if (catalog?.importable == true) t("Проверить и перенести") else t("Перенести"), R.drawable.ic_transfer, onClick = { if (!OfflineFlag.isOn) onGo() },
+                modifier = Modifier.fillMaxWidth(), enabled = ok)
+        }
+        if (catalog?.importable == true) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")),
+            color = Theme.accent, modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
+                onClick = { if (!OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
+        Text(t("Выбрать XML из Apple Music или iTunes"), style = TypeScale.body.style(FontWeight.SemiBold),
+            color = if (offline) Theme.textSecondary else Theme.accent,
+            modifier = Modifier.pressable(role = Role.Button, enabled = !offline, onClick = onFile).padding(vertical = Sp.s2))
+        Text(t("Файл останется на устройстве. Для поиска совпадений будут использованы названия и исполнители."),
+            style = TypeScale.small.style(), color = Theme.textSecondary)
     }
 }
 

@@ -17,12 +17,12 @@ sealed interface ServiceLink {
     data class SoundCloudUrl(val url: String) : ServiceLink
 
     /** Плейлист или альбом Apple Music (адрес без параметров): своего сервиса нет, только перенос. */
-    data class Apple(val url: String) : ServiceLink
+    data class Catalog(val item: CatalogLink) : ServiceLink
 
     companion object {
         /** Хосты, по которым строка поиска узнаёт ссылку без `https://` (как `LINK_HOSTS` на ПК). */
         val HOSTS: List<String> =
-            listOf("soundcloud.com/", "music.yandex.", "open.spotify.com/", "youtube.com/", "youtu.be/", "music.apple.com/")
+            listOf("soundcloud.com/", "music.yandex.", "open.spotify.com/", "youtube.com/", "youtu.be/", "music.apple.com/", "deezer.com/", "vk.com/")
 
         private const val SPOTIFY_ID_LENGTH = 22
         private const val VIDEO_ID_LENGTH = 11
@@ -57,6 +57,7 @@ sealed interface ServiceLink {
         fun parse(input: String): ServiceLink? {
             val raw = input.trim()
             if (raw.isEmpty() || raw.any { it.isWhitespace() }) return null
+            CatalogLink.parse(raw)?.let { return Catalog(it) }
             if (raw.startsWith("spotify:")) return spotifyUri(raw.removePrefix("spotify:"))
             val url = (if (raw.contains("://")) raw else "https://$raw").toHttpUrlOrNull() ?: return null
             var host = url.host
@@ -70,10 +71,6 @@ sealed interface ServiceLink {
             return when (host) {
                 "open.spotify.com", "play.spotify.com" -> spotify(parts)
                 "youtube.com", "music.youtube.com", "youtu.be" -> youtube(host, parts, url)
-                "music.apple.com" -> {
-                    val ok = parts.size >= 4 && parts[1] in listOf("playlist", "album") && parts[3].isNotEmpty()
-                    if (ok) Apple(clean(url)) else null
-                }
                 else -> if (host.startsWith("music.yandex.")) yandex(parts) else null
             }
         }

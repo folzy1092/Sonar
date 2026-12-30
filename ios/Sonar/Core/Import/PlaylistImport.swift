@@ -8,12 +8,9 @@ import Foundation
 // Прогресс — `AsyncStream<ImportEvent>`: сначала шапка и треки источника, потом шаг на каждый трек (в любом порядке,
 // по `parallel` сразу), в конце `finished`. Остановка — отмена задачи, которая читает поток (`onTermination`).
 //
-// Чего нет на iPhone: Apple Music (страницу плейлиста читает только ПК, `providers/apple.rs`) — отказ строкой
-// «Apple Music: перенос плейлиста по ссылке пока только на ПК», запись в docs/PLATFORMS.md.
-
-/// Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`; Apple Music на iPhone нет).
+/// A catalogue-only source has no playable ServiceID. Older checkpoints retain their service value.
 struct ImportHead: Codable, Sendable, Equatable {
-    var service: ServiceID
+    var service: ServiceID?
     var album: Bool
     var title: String
     var owner: String
@@ -22,6 +19,8 @@ struct ImportHead: Codable, Sendable, Equatable {
     var total: Int
     /// ref плейлиста или альбома сервиса — `sourceRef` нового плейлиста.
     var source: String
+    var catalog: ExternalCatalogLink.Provider? = nil
+    var partial: Bool? = nil
 }
 
 /// Прочитанный источник: шапка и треки по порядку.
@@ -198,6 +197,8 @@ struct ImportReport: Sendable {
 /// Где искать пары и откуда читать источник. В приложении — `CoreImportBackend` (MusicCore), в тестах — заглушка.
 protocol ImportBackend: Sendable {
     /// Ссылка SoundCloud → что за ней (адрес — имя, а не id, узнать можно только у API).
+    func scoped(to owner: String) -> any ImportBackend
+    func catalog(_ link: ExternalCatalogLink) async throws -> ImportSource
     func resolve(_ raw: String) async throws -> LinkItem
     func playlist(_ ref: String) async throws -> (head: ServicePlaylist, tracks: [Track])
     func album(_ ref: String) async throws -> (album: Album, tracks: [Track])
@@ -207,14 +208,15 @@ protocol ImportBackend: Sendable {
     func search(_ query: String, in service: ServiceID) async throws -> [Track]
 }
 
+extension ImportBackend {
+    func scoped(to owner: String) -> any ImportBackend { self }
+}
+
 enum PlaylistImport {
     /// Сколько треков ищется одновременно: быстрее, но без лишней нагрузки на поиск сервисов.
     static let parallel = 4
     /// Сколько найденных треков сверять на каждый запрос (`SEARCH_LIMIT` в `services/fallback.rs`).
     static let searchLimit = 8
-    /// Отказ для ссылок Apple Music (есть только на ПК); строка есть в словарях.
-    static let appleRefusal = "Apple Music: перенос плейлиста по ссылке пока только на ПК"
-
     // MARK: - Что за ссылка
 
     /// Куда ведёт введённая строка (порт `import_source` до похода в сеть).
@@ -223,8 +225,8 @@ enum PlaylistImport {
         case collection(String)
         /// Ссылка SoundCloud: плейлист это или альбом, скажет API.
         case soundCloud(String)
-        /// Apple Music: на iPhone не читается.
-        case apple
+        /// Public catalogue / external-only link; not a native player.
+        case external(ExternalCatalogLink)
         /// Не ссылка музыкального сервиса.
         case notLink
         /// Ссылка на трек или исполнителя.
@@ -234,16 +236,27 @@ enum PlaylistImport {
     nonisolated static func target(_ raw: String) -> Target {
         let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let parsed = ServiceRegistry.parse(ref: raw), isCollection(parsed.kind) { return .collection(raw) }
+        if let external = ExternalCatalogLink.parse(raw) {
+            return external.provider == .apple && external.kind == "track" ? .notCollection : .external(external)
+        }
         guard let link = ServiceLink.parse(raw) else { return .notLink }
         switch link {
         case .apple:
-            return .apple
+            return .notCollection // handled above
         case let .ref(ref):
             guard let parsed = ServiceRegistry.parse(ref: ref), isCollection(parsed.kind) else { return .notCollection }
             return .collection(ref)
         case .soundCloud:
             return .soundCloud(raw)
         }
+    }
+
+    nonisolated static func sameSource(_ left: String, _ right: String) -> Bool {
+        if let key = ExternalCatalogLink.parse(left)?.collectionKey {
+            return ExternalCatalogLink.parse(right)?.collectionKey == key
+        }
+        if case let .collection(ref) = target(left) { return target(right) == .collection(ref) }
+        return left == right
     }
 
     private nonisolated static func isCollection(_ kind: RefKind) -> Bool {
@@ -259,8 +272,9 @@ enum PlaylistImport {
             throw ServiceError(message: "Это не ссылка на плейлист или альбом")
         case .notCollection:
             throw ServiceError(message: "Перенести можно только плейлист или альбом")
-        case .apple:
-            throw ServiceError(message: appleRefusal)
+        case let .external(link):
+            guard link.provider == .apple else { throw ServiceError(message: AppleCatalogImport.unavailable) }
+            return try await backend.catalog(link)
         case let .collection(ref):
             return try await collection(ref, backend: backend)
         case .soundCloud:
@@ -300,6 +314,10 @@ enum PlaylistImport {
         events(.link(raw), backend: backend, parallel: parallel)
     }
 
+    nonisolated static func events(_ source: ImportSource, backend: any ImportBackend, parallel: Int = PlaylistImport.parallel) -> AsyncStream<ImportEvent> {
+        events(.snapshot(source), backend: backend, parallel: parallel)
+    }
+
     /// Повтор не перечитывает меняющийся плейлист. Отправляем только номера строк его первого снимка.
     nonisolated static func retry(_ mode: ImportRetry, state: ImportState, backend: any ImportBackend) -> AsyncStream<ImportEvent>? {
         let indices = state.steps.indices.filter { index in
@@ -313,6 +331,7 @@ enum PlaylistImport {
     private enum Work: Sendable {
         case link(String)
         case rows([Track], [Int])
+        case snapshot(ImportSource)
     }
 
     private nonisolated static func events(_ work: Work, backend: any ImportBackend, parallel: Int) -> AsyncStream<ImportEvent> {
@@ -327,6 +346,11 @@ enum PlaylistImport {
                         guard !Task.isCancelled else { return continuation.finish() }
                         continuation.yield(.head(source.head, source.tracks))
                         tracks = source.tracks
+                        indices = nil
+                    case let .snapshot(snapshot):
+                        guard !Task.isCancelled else { return continuation.finish() }
+                        continuation.yield(.head(snapshot.head, snapshot.tracks))
+                        tracks = snapshot.tracks
                         indices = nil
                     case let .rows(snapshot, selected):
                         tracks = snapshot
@@ -418,6 +442,22 @@ extension MusicCore {
 
 /// Источник и поиск импорта — настоящие сервисы телефона (`MusicCore`, их клиенты ходят через `Net.configuration`).
 struct CoreImportBackend: ImportBackend {
+    var expectedOwner: String? = nil
+    func scoped(to owner: String) -> any ImportBackend { Self(expectedOwner: owner) }
+
+    @MainActor func catalog(_ link: ExternalCatalogLink) async throws -> ImportSource {
+        guard !OfflineFlag.isOn else { throw ServiceError(message: "Нет доступа к сети: включён офлайн-режим") }
+        let scope = RemoteLibraryScope.ownerKey
+        guard expectedOwner == nil || expectedOwner == scope else { throw CancellationError() }
+        let account = AccountStore.shared
+        guard account.signedIn, let base = account.apiBaseURL, let token = account.sessionToken else {
+            throw ServiceError(message: AppleCatalogImport.login)
+        }
+        let result = try await AppleCatalogImport.read(link, client: APIClient(base: base, token: token))
+        guard scope == RemoteLibraryScope.ownerKey, !OfflineFlag.isOn else { throw CancellationError() }
+        return result
+    }
+
     func resolve(_ raw: String) async throws -> LinkItem {
         try await MusicCore.shared.resolveLink(raw)
     }
@@ -430,12 +470,19 @@ struct CoreImportBackend: ImportBackend {
         try await MusicCore.shared.album(ref)
     }
 
-    func order() async -> [ServiceID] {
-        await MusicCore.shared.importOrder()
+    @MainActor func order() async -> [ServiceID] {
+        guard !OfflineFlag.isOn, !Task.isCancelled,
+              expectedOwner == nil || expectedOwner == RemoteLibraryScope.ownerKey else { return [] }
+        return await MusicCore.shared.importOrder()
     }
 
-    func search(_ query: String, in service: ServiceID) async throws -> [Track] {
+    @MainActor func search(_ query: String, in service: ServiceID) async throws -> [Track] {
+        guard !OfflineFlag.isOn, !Task.isCancelled,
+              expectedOwner == nil || expectedOwner == RemoteLibraryScope.ownerKey else { throw CancellationError() }
         guard let target = Service(id: service) else { return [] }
-        return try await MusicCore.shared.search(query, in: target, limit: PlaylistImport.searchLimit)
+        let tracks = try await MusicCore.shared.search(query, in: target, limit: PlaylistImport.searchLimit)
+        guard !OfflineFlag.isOn, !Task.isCancelled,
+              expectedOwner == nil || expectedOwner == RemoteLibraryScope.ownerKey else { throw CancellationError() }
+        return tracks
     }
 }

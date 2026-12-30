@@ -19,7 +19,8 @@ LARGER = (
 # in JSON (quotes, slashes, newlines), plus bounded envelope metadata.
 REPORT_LOG_MAX = 2 * 1024 * 1024
 REPORT_BODY_MAX = 2 * REPORT_LOG_MAX + 16 * 1024
-EXACT = {PREFIX + "/community/eq-presets": 1024, PREFIX + "/reports": REPORT_BODY_MAX}
+EXACT = {PREFIX + "/community/eq-presets": 1024, PREFIX + "/reports": REPORT_BODY_MAX,
+         PREFIX + "/catalog/import": 16 * 1024, PREFIX + "/catalog/search": 4 * 1024}
 SKIP_SUFFIX = "/support/uploads"
 
 

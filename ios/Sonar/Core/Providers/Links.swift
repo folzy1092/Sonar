@@ -14,7 +14,7 @@ enum ServiceLink: Equatable, Sendable {
     case apple(String)
 
     /// Хосты, по которым строка поиска узнаёт ссылку без `https://` (как `LINK_HOSTS` на ПК).
-    static let hosts = ["soundcloud.com/", "music.yandex.", "open.spotify.com/", "youtube.com/", "youtu.be/", "music.apple.com/"]
+    static let hosts = ["soundcloud.com/", "music.yandex.", "open.spotify.com/", "youtube.com/", "youtu.be/", "music.apple.com/", "deezer.com/", "vk.com/"]
 
     /// Похоже ли на ссылку (как `looksLikeLink` в строке поиска Windows).
     static func looksLikeLink(_ text: String) -> Bool {
@@ -63,10 +63,8 @@ enum ServiceLink: Equatable, Sendable {
         case "open.spotify.com", "play.spotify.com": return spotify(parts)
         case "youtube.com", "music.youtube.com", "youtu.be": return youtube(host: host, parts: parts, query: components.queryItems ?? [])
         case "music.apple.com":
-            guard parts.count >= 4, ["playlist", "album"].contains(parts[1]), !parts[3].isEmpty else { return nil }
-            components.query = nil
-            components.fragment = nil
-            return components.string.map { .apple($0) }
+            guard let external = ExternalCatalogLink.parse(raw), external.provider == .apple, external.kind != "track" else { return nil }
+            return .apple(external.url)
         default: break
         }
         guard host.hasPrefix("music.yandex.") else { return nil }
@@ -158,6 +156,95 @@ enum ServiceLink: Equatable, Sendable {
             return .ref("yta:\(parts[1])")
         default:
             return nil
+        }
+    }
+}
+
+/// A user-pasted catalogue URL, never a playable source or an authenticated provider.
+struct ExternalCatalogLink: Equatable, Sendable {
+    enum Provider: String, Codable, Sendable {
+        case apple, deezer, vk
+        var name: String {
+            switch self { case .apple: "Apple Music"; case .deezer: "Deezer"; case .vk: "VK Музыка" }
+        }
+    }
+    let provider: Provider
+    let url: String
+    let kind: String
+
+    var collectionSource: String? {
+        guard collectionKey != nil, let parts = URL(string: url)?.pathComponents else { return nil }
+        return "https://music.apple.com/\(parts[1])/\(kind)/-/\(parts[4])"
+    }
+
+    var collectionKey: String? {
+        guard provider == .apple, kind != "track", let parts = URL(string: url)?.pathComponents,
+              parts.count == 5 else { return nil }
+        return "apple:" + parts[1] + ":" + kind + ":" + parts[4]
+    }
+
+    static func parse(_ raw: String) -> Self? {
+        let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, raw.utf8.count <= 2048,
+              !raw.contains(where: { $0.isWhitespace || $0.isNewline }),
+              !raw.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
+              !raw.contains("\\") else { return nil }
+        let text = raw.contains("://") ? raw : "https://" + raw
+        guard let c = URLComponents(string: text), c.scheme?.lowercased() == "https",
+              let host = c.host?.lowercased(), c.user == nil, c.password == nil, c.port == nil,
+              let schemeEnd = text.range(of: "://")?.upperBound,
+              let authority = text[schemeEnd...].split(separator: "/", maxSplits: 1).first,
+              authority.lowercased() == host else { return nil }
+        let rawPath = c.percentEncodedPath
+        let path = rawPath.hasSuffix("/") ? String(rawPath.dropLast()) : rawPath
+        guard path.hasPrefix("/"), !path.contains("//") else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        func matches(_ s: String, _ pattern: String) -> Bool {
+            s.range(of: "^(?:" + pattern + ")$", options: .regularExpression) != nil
+        }
+        switch host {
+        case "music.apple.com":
+            guard parts.count == 4, matches(parts[0], "[A-Za-z]{2}"),
+                  let slug = parts[2].removingPercentEncoding, !slug.isEmpty, ![".", ".."].contains(slug),
+                  !slug.contains(where: { "/\\?#".contains($0) }),
+                  !slug.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
+                  parts[2].utf8.count <= 1024 else { return nil }
+            let kind = parts[1], id = parts[3]
+            guard (kind == "album" && matches(id, "[0-9]{1,24}")) ||
+                  (kind == "playlist" && matches(id, #"pl\.[a-zA-Z0-9._-]{1,160}"#)) else { return nil }
+            let canonical = "https://music.apple.com/\(parts[0].lowercased())/\(kind)/\(parts[2])/\(id)"
+            let selectors = (c.queryItems ?? []).filter { $0.name.lowercased() == "i" }
+            if !selectors.isEmpty {
+                guard kind == "album", selectors.count == 1, let song = selectors[0].value,
+                      matches(song, "[0-9]{1,24}") else { return nil }
+                return Self(provider: .apple, url: canonical + "?i=" + song, kind: "track")
+            }
+            return Self(provider: .apple, url: canonical, kind: kind)
+        case "deezer.com", "www.deezer.com":
+            guard parts.count == 2 || (parts.count == 3 && matches(parts[0], "[A-Za-z]{2}(?:-[A-Za-z]{2})?")),
+                  let id = parts.last, matches(id, "[1-9][0-9]{0,18}"), Int64(id) != nil else { return nil }
+            let kind = parts[parts.count - 2].lowercased()
+            guard ["album", "artist", "playlist", "track"].contains(kind) else { return nil }
+            return Self(provider: .deezer, url: "https://www.deezer.com/\(kind)/\(id)", kind: kind)
+        case "vk.com", "m.vk.com", "www.vk.com":
+            guard raw.utf8.count <= 400, c.fragment == nil, !text.contains("%") || c.query != nil else { return nil }
+            let kind: String, pair: String
+            if c.query != nil {
+                guard matches(path, "/(?:music|(?:id|club|public|audios)-?[1-9][0-9]{0,18})?") || path.isEmpty,
+                      let items = c.queryItems, items.count == 1, items[0].name == "z",
+                      let value = items[0].value, value.hasPrefix("audio_playlist") else { return nil }
+                kind = "playlist"; pair = String(value.dropFirst("audio_playlist".count))
+            } else if parts.count == 3 && parts[0] == "music" && ["track", "playlist", "album"].contains(parts[1]) {
+                kind = parts[1]; pair = parts[2]
+            } else if parts.count == 1 && parts[0].hasPrefix("audio") {
+                kind = "track"; pair = String(parts[0].dropFirst(5))
+            } else { return nil }
+            let ids = pair.split(separator: "_")
+            guard matches(pair, "-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}"), ids.count == 2,
+                  let owner = Int64(ids[0]), owner != Int64.min, Int64(ids[1]) != nil else { return nil }
+            let target = kind == "track" ? "/audio\(pair)" : "/music/\(kind)/\(pair)"
+            return Self(provider: .vk, url: "https://vk.com" + target, kind: kind)
+        default: return nil
         }
     }
 }

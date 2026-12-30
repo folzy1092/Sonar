@@ -7,6 +7,7 @@ import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
+import com.folzy.sonar.core.providers.CatalogLink
 import com.folzy.sonar.core.providers.LinkItem
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -75,7 +76,8 @@ class PlaylistImportTest {
 
     @Test
     fun appleTrackArtistAndGarbageAreNotCollections() {
-        assertEquals(PlaylistImport.Target.Apple, PlaylistImport.target("https://music.apple.com/ru/playlist/x/pl.123"))
+        val apple = "https://music.apple.com/ru/playlist/x/pl.123"
+        assertEquals(PlaylistImport.Target.Catalog(CatalogLink.parse(apple)!!), PlaylistImport.target(apple))
         // ссылка на трек или исполнителя — ссылка, но не на плейлист
         assertEquals(PlaylistImport.Target.NotCollection, PlaylistImport.target("https://music.yandex.ru/album/1/track/5"))
         assertEquals(PlaylistImport.Target.NotCollection, PlaylistImport.target("https://music.yandex.ru/artist/5"))
@@ -133,7 +135,7 @@ class PlaylistImportTest {
         assertEquals(PlaylistImport.NOT_A_LINK, failure("привет"))
         assertEquals(PlaylistImport.ONLY_COLLECTIONS, failure("https://music.yandex.ru/album/1/track/5"))
         assertEquals(PlaylistImport.NOT_A_LINK, failure("ym:5"))
-        assertEquals(PlaylistImport.APPLE_REFUSAL, failure("https://music.apple.com/ru/playlist/x/pl.123"))
+        assertEquals(CATALOG_UNAVAILABLE, failure("https://music.apple.com/ru/playlist/x/pl.123"))
         val track = FakeImportBackend(resolved = LinkItem.FoundTrack(soundCloud(1)))
         assertEquals(
             PlaylistImport.ONLY_COLLECTIONS,

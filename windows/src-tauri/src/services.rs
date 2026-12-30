@@ -1148,7 +1148,7 @@ impl Core {
           RefKind::Track => bail!("{}: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом", svc.name),
         }
       }
-      Link::Apple(url) => Ok(LinkItem::Import { head: self.apple_source(&url).await?.head }),
+      Link::Apple(_) => bail!(crate::import_apple_catalog::SIGN_IN),
       Link::SoundCloud(url) => {
         let http = &self.http();
         // короткая on.soundcloud.com: `/resolve` отвечает на неё 404 («удалено»), сначала раскрываем переходом

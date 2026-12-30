@@ -1,0 +1,65 @@
+// These are verified *link formats*, not connected accounts or streaming sources.
+// Rebuild links from validated IDs. Opening belongs to an explicit user gesture.
+export type CatalogExternal = { service: 'Deezer' | 'ВК Музыка' | 'Apple Music'; url: string }
+const ID = '[1-9][0-9]{0,18}'
+const pair = new RegExp('^(-?' + ID + ')_(' + ID + ')$')
+const max = '9223372036854775807'
+const validId = (id: string) => {
+  const part = id.startsWith('-') ? id.slice(1) : id
+  return part.length < max.length || (part.length === max.length && part <= max)
+}
+
+export function catalogExternalLink(raw: string): CatalogExternal | null {
+  const s = raw.trim()
+  if (!s || s.length > 2048 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(s)) return null
+  // Match the literal authority and path. URL normalisation must not silently accept
+  // credentials, explicit ports, dot-segments, encoded separators or redirects.
+  const a = /^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|song)\/([^/?#]+)\/([0-9]{1,24})\/?(?:\?([^#]*))?(?:#.*)?$/i.exec(s)
+  if (a) {
+    // One song selected on its album page is not the whole album. Strip all tracking.
+    const params = new URLSearchParams(a[5]), ids = params.getAll('i')
+    if (a[2].toLowerCase() === 'song' || (ids.length === 1 && /^[0-9]{1,24}$/.test(ids[0]))) {
+      let slug: string
+      try { slug = decodeURIComponent(a[3]) } catch { return null }
+      if (!slug || slug === '.' || slug === '..' || /[/?#\\\u0000-\u001f\u007f]/.test(slug)) return null
+      const base = 'https://music.apple.com/' + a[1].toLowerCase() + '/' + a[2].toLowerCase() + '/' + encodeURIComponent(slug) + '/' + a[4]
+      return {service:'Apple Music', url:base + (a[2].toLowerCase() === 'album' ? '?i=' + ids[0] : '')}
+    }
+  }
+  const d = /^https:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(track|album|artist|playlist)\/([1-9][0-9]{0,18})\/?(?:[?#][\x21-\x7e]*)?$/i.exec(s)
+  if (d && validId(d[2])) return { service: 'Deezer', url: 'https://www.deezer.com/' + d[1].toLowerCase() + '/' + d[2] }
+  const v = /^https:\/\/(?:(?:www|m)\.)?vk\.com(\/[^#]*)$/i.exec(s)
+  if (!v || s.length > 400) return null
+  const p = v[1]
+  const path = /^\/music\/(playlist|album|track)\/([^/?]+)\/?$/.exec(p)
+  const audio = /^\/audio([^/?]+)\/?$/.exec(p)
+  const old = /^\/(?:music|(?:id|club|public|audios)-?[1-9][0-9]{0,18})?\/?\?z=audio_playlist([^&#?]+)$/.exec(p)
+  const kind = path?.[1] ?? (old ? 'playlist' : 'track')
+  const ids = pair.exec(path?.[2] ?? audio?.[1] ?? old?.[1] ?? '')
+  if (!ids || !validId(ids[1]) || !validId(ids[2])) return null
+  return { service: 'ВК Музыка', url: 'https://vk.com/' + (kind === 'track' ? 'audio' : 'music/' + kind + '/') + ids[0] }
+}
+
+/** An album/playlist on Apple's exact official host. Only canonicalized URLs may reach the external opener. */
+export function appleCollectionUrl(raw:string):string|null {
+  const match=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/([^/?#]+)\/([^/?#]+)\/?(?:\?([^#]*))?(?:#.*)?$/i.exec(raw.trim())
+  if(!match || raw.length>2048 || /[\u0000-\u0020\u007f\\]/.test(raw))return null
+  const [,store,k,slug,id,query]=match, kind=k.toLowerCase()
+  if(!(kind==='album'?/^[0-9]{1,24}$/:/^pl\.[A-Za-z0-9_.-]{1,160}$/).test(id) || new URLSearchParams(query).has('i')) return null
+  let label:string
+  try {label=decodeURIComponent(slug)}catch{return null}
+  if(!label || label==='.' || label==='..' || /[/?#\\\u0000-\u001f\u007f]/.test(label))return null
+  return 'https://music.apple.com/'+store.toLowerCase()+'/'+kind+'/'+encodeURIComponent(label)+'/'+id
+}
+
+/** Match a pre-existing, localized Apple import draft without looking up tracks or touching files. */
+export function sameCatalogSource(a: string, b: string): boolean {
+  if (a === b) return true
+  const identity = (raw:string) => {
+    const m=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/[^/?#]+\/([^/?#]+)\/?$/.exec(raw)
+    if (!m || !(m[2] === 'album' ? /^[0-9]{1,24}$/ : /^pl\.[A-Za-z0-9_.-]{1,160}$/).test(m[3])) return null
+    return m[1] + '/' + m[2] + '/' + m[3]
+  }
+  const key=identity(a)
+  return key !== null && key === identity(b)
+}

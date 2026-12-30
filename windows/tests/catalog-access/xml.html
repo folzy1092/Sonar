@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><main></main>
+<script type="module">
+import { mount } from 'svelte'
+import { api } from '/src/lib/api.ts'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { router } from '/src/app/router.svelte.ts'
+import { importJob } from '/src/lib/import.svelte.ts'
+import ApplePlaylistFile from '/src/components/ApplePlaylistFile.svelte'
+import * as xml from '/src/lib/apple-playlist-file.ts'
+import '/src/app.css'
+window.calls=[]
+api.allSettings=async()=>({'general.language':'en'})
+await settings.reload()
+settings.verifiedProfileStamp=()=>'synthetic-owner'
+api.importCheckpoint=async(_,op)=>{window.calls.push(['checkpoint',op]);return null}
+api.importRetry=async(job,owner,rows)=>{
+  window.calls.push(['match',owner,rows])
+  return rows.map(([index,row])=>({index,status:'found',track:{...row,ref:'sc:synthetic'+index,available:true}}))
+}
+window.fixture={xml,importJob,router}
+mount(ApplePlaylistFile,{target:document.querySelector('main')})
+</script>

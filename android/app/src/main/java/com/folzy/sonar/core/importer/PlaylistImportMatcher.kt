@@ -50,7 +50,7 @@ object ImportMatcher {
         val wanted = TrackMatch.from(track)
         for (service in services(track, order)) {
             try {
-                twin(wanted, service, backend)?.let { return ImportStep(index, ImportStatus.Found, it) }
+                twin(wanted, service, backend, knownExplicit = !(track.ref.startsWith("catalog:apple:") || track.ref.startsWith("catalog:apple-file:")))?.let { return ImportStep(index, ImportStatus.Found, it) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -61,10 +61,10 @@ object ImportMatcher {
     }
 
     /** Тот же трек в выдаче сервиса (не больше двух запросов, `TrackMatch.queries`). */
-    suspend fun twin(wanted: TrackMatch, service: ServiceID, backend: ImportBackend): Track? {
+    suspend fun twin(wanted: TrackMatch, service: ServiceID, backend: ImportBackend, knownExplicit: Boolean = true): Track? {
         for (query in wanted.queries) {
             // Сначала убираем отличающиеся издания. Иначе первый равный балл скрывает правильную запись.
-            val found = backend.search(query, service).filter { it.explicit == wanted.explicit && keepsOwn(it.ref) }
+            val found = backend.search(query, service).filter { (!knownExplicit || it.explicit == wanted.explicit) && ownService(it.ref) == service && keepsOwn(it.ref) }
             wanted.best(found, reuploads = service == ServiceID.Sc)?.let { return it }
         }
         return null

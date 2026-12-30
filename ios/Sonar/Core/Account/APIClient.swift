@@ -41,6 +41,7 @@ struct APIClient: Sendable {
     let base: URL
     var token: String?
     var fetch: Fetch
+    var requestTimeout: TimeInterval = 15
 
     init(base: URL, token: String? = nil, fetch: Fetch? = nil) {
         self.base = base
@@ -135,7 +136,7 @@ struct APIClient: Sendable {
         guard let url = components?.url else { throw APIError(status: 0, code: "bad_url", message: "Неверный адрес сервера") }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 15
+        request.timeoutInterval = requestTimeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }

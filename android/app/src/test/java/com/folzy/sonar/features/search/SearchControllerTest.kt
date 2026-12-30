@@ -73,6 +73,19 @@ class SearchControllerTest {
     private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null, override var saved: List<SavedSearch> = emptyList()) : SearchStore
 
     @Test
+    fun catalogPasteAndUnsupportedPrivateLinksNeverBecomeProviderSearches() = runTest {
+        val backend = FakeBackend()
+        val search = SearchController(backgroundScope, backend, MemoryStore(), MutableStateFlow(both))
+        for (link in listOf("https://music.apple.com/us/album/demo/22?i=4", "https://deezer.com/album/43",
+            "https://vk.com/music/playlist/-1_2?access_key=private")) {
+            search.setQuery(link, immediately = true)
+            search.submit()
+            runCurrent()
+            assertTrue(backend.calls.isEmpty()); assertTrue(search.state.value.history.isEmpty())
+        }
+    }
+
+    @Test
     fun savedFiltersAndPositionSurviveReturnButNeverFollowAnotherQueryOrOwner() = runTest {
         val backend = FakeBackend()
         val store = MemoryStore()

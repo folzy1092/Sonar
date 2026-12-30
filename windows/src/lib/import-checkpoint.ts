@@ -1,3 +1,4 @@
+import { sameCatalogSource } from './catalog-external'
 import type { Track } from './api'
 import { IMPORT_PAGE, type ImportHead, type ImportState, type ImportStep } from './import'
 
@@ -22,7 +23,7 @@ export function restoreImport(draft: Draft, head: ImportHead, tracks: Track[]) {
   // С первой изменившейся страницы пересчитываем весь хвост, даже при совпадении отдельных ref.
   // Готовая страница за незавершённой тоже остаётся на диске, но в план не попадает.
   let boundary = 0
-  if (head.source === draft.head.source) {
+  if (sameCatalogSource(head.source,draft.head.source)) {
     while (boundary < tracks.length) {
       const end = Math.min(tracks.length, boundary + IMPORT_PAGE)
       if (end !== Math.min(draft.tracks.length, boundary + IMPORT_PAGE)) break
@@ -47,7 +48,7 @@ export function restoreImport(draft: Draft, head: ImportHead, tracks: Track[]) {
       boundary = end
     }
   }
-  const changed = head.source !== draft.head.source || draft.tracks.length !== tracks.length ||
+  const changed = !sameCatalogSource(head.source,draft.head.source) || draft.tracks.length !== tracks.length ||
     head.total !== draft.head.total || tracks.some((track, i) => !same(track, draft.tracks[i]))
   const state: ImportState = { head, tracks, steps, manual }
   return { state, changed }

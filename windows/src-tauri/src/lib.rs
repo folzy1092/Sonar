@@ -30,6 +30,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod import_apple_catalog;
 mod recommendation_copy;
 mod installed_build_access;
 mod launch_marker;

@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><main></main>
+<script type="module">
+import { mount } from 'svelte'
+import { api } from '/src/lib/api.ts'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { router } from '/src/app/router.svelte.ts'
+import SearchLink from '/src/pages/SearchLink.svelte'
+import ImportPage from '/src/pages/ImportPage.svelte'
+import '/src/app.css'
+const params = new URLSearchParams(location.search), url = params.get('url')
+window.calls = []
+api.allSettings = async () => ({'general.language':'en'})
+await settings.reload()
+api.openUrl = async link => { window.calls.push(['open',link]) }
+api.resolveLink = async link => { window.calls.push(['resolve',link]); throw Error('unexpected resolve') }
+api.importLink = async link => { window.calls.push(['import',link]); throw Error('unexpected import') }
+const search=params.get('via') === 'search'
+if (!search) router.go('import',url)
+mount(search ? SearchLink : ImportPage, {target:document.querySelector('main'),props:search?{url}:{}})
+</script>

@@ -29,10 +29,30 @@ pub struct Undone {
   pub deleted: bool,
 }
 
-pub fn preview(db:&Connection, source:&str, tracks:&[Track], keep_repeats:bool) -> Result<ImportPreview> {
-  let playlist:Option<String> = db.query_row(
-    "SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
+/// Keep old playlist IDs, edits and item order. Never silently choose between two legacy copies.
+/// Try exact references first, preserving the prior behavior of all non-Apple sources.
+pub(super) fn find_copy(db:&Connection, source:Option<&str>) -> Result<Option<String>> {
+  let Some(source)=source else {return Ok(None)};
+  let exact=db.query_row("SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
     params![LOCAL_USER,source],|r|r.get(0)).optional()?;
+  if exact.is_some(){return Ok(exact)}
+  let Some(key)=crate::import_apple_catalog::identity(source) else {return Ok(None)};
+  // Only live local library rows with this storefront, type and final ID can be legacy copies.
+  let glob=format!("https://music.apple.com/{}/{}/*/{}",key.0,key.1,key.2);
+  let mut q=db.prepare("SELECT id,source_ref FROM playlists WHERE user_id=?1 AND deleted=0 AND collab_json IS NULL AND (source_ref GLOB ?2 OR source_ref GLOB (?2||'/'))")?;
+  let mut rows=q.query(params![LOCAL_USER,glob])?;
+  let mut found=None;
+  while let Some(row)=rows.next()? {
+    let candidate:String=row.get(1)?;
+    if crate::import_apple_catalog::identity(&candidate).as_ref()!=Some(&key) {continue}
+    anyhow::ensure!(found.is_none(),"В медиатеке несколько копий этого списка Apple Music. Они оставлены без изменений.");
+    found=Some(row.get(0)?);
+  }
+  Ok(found)
+}
+
+pub fn preview(db:&Connection, source:&str, tracks:&[Track], keep_repeats:bool) -> Result<ImportPreview> {
+  let playlist=find_copy(db,Some(source))?;
   let mut seen = HashSet::new();
   let mut hash = Sha256::new();
   hash.update(serde_json::to_vec(&(source,&playlist,keep_repeats))?);

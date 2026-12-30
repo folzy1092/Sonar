@@ -739,6 +739,16 @@ pub(crate) async fn scoped_request(
   profile_request(core, db, method, path, body, true, &stamp).await
 }
 
+/// Preserve typed errors (catalog unavailable vs signed-out vs network) without exposing a Sonar session
+/// or accepting a caller-supplied HTTP path/origin. Re-check ownership when reading the session.
+pub(crate) async fn apple_catalog_import(core:&Core,db:&Mutex<Store>,url:&str,expected:&str) -> Result<Value,CallError> {
+  let stamp=PROFILE_REVIEWS.with_expected_owner(expected,|_|Ok(ProfileAuthStamp {
+    namespace:base(db), generation:SESSION_CACHE.state().generation,
+  })).map_err(|_|CallError::Other("Сессия сменилась — повтори".into()))?;
+  request_at(core,db,reqwest::Method::POST,"catalog/import",Some(json!({"url":url})),true,
+    Duration::from_secs(40),Some(&stamp)).await
+}
+
 // До обновления сервера только поле device.platform требует старого значения.
 // Запрашиваем возможности ДО отправки формы. Повторять вход с паролем нельзя.
 #[cfg(any(target_os = "macos", test))]

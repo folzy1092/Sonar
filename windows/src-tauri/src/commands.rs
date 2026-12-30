@@ -1411,11 +1411,17 @@ pub struct WaveRequest {
 #[tauri::command]
 pub async fn resolve_link(core: State<'_, Arc<Core>>, db: State<'_, Db>, url: String, scope_token: Option<String>) -> Res<crate::services::LinkItem> {
   crate::offline::guard()?;
-  // ответа нет 20 с — честная ошибка вместо вечной загрузки
+  // Официальный каталог может догружать несколько страниц; остальные провайдеры ждём до 20 с.
   let token = search_scope(scope_token.as_deref())?;
-  let item = tokio::time::timeout(std::time::Duration::from_secs(20), core.resolve_link(&url))
+  let apple = matches!(crate::providers::links::parse(&url),Some(crate::providers::links::Link::Apple(_)));
+  let item = tokio::time::timeout(std::time::Duration::from_secs(if apple { 45 } else { 20 }), async {
+    if apple {
+      crate::import_apple_catalog::source(&core,&db,&url,&token).await
+        .map(|s| crate::services::LinkItem::Import { head:s.head })
+    } else { core.resolve_link(&url).await }
+  })
     .await
-    .map_err(|_| "Сервис не ответил за 20 секунд — попробуй ещё раз".to_string())?
+    .map_err(|_| if apple { "Сервис не ответил — попробуй ещё раз" } else { "Сервис не ответил за 20 секунд — попробуй ещё раз" }.to_owned())?
     .map_err(err)?;
   search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
     if let crate::services::LinkItem::Track { track } = &item {

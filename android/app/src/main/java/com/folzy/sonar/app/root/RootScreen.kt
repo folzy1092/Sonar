@@ -83,7 +83,6 @@ import com.folzy.sonar.core.home.ReleaseLink
 import com.folzy.sonar.core.home.ReleaseLinkInbox
 import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.importer.ImportCheckpoint
 import com.folzy.sonar.core.onboarding.OnboardingCore
 import com.folzy.sonar.core.providers.myPlaylists
@@ -670,6 +669,10 @@ private fun RootContent(
                         onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
                         onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                         onOpenServices = { nav.push(tab, Route.Services) },
+                        onImportCatalog = { url ->
+                            nav.push(tab, Route.Import)
+                            serviceLists.import(nav.stacks.top(tab).id).start(url)
+                        },
                         onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
                         onNext = player::playNext,
                     )
@@ -996,7 +999,7 @@ private fun rememberServiceLists(profile: String): ServiceListsCache {
     val context = LocalContext.current.applicationContext
     return remember(profile) {
         ServiceListsCache(
-            scope, CoreImportBackend(SonarApp.music),
+            scope, SonarApp.playlistImportBackend(SonarApp.account.user?.id),
             currentOwner = { SonarApp.account.ownerGeneration.value },
             checkpoint = ImportCheckpoint(context.noBackupFilesDir, profile),
         ) {

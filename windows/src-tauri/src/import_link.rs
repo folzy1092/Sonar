@@ -39,14 +39,14 @@ pub struct ImportResult {
 /// Прочитать источник по ссылке (или ref) и подобрать пары. `job` — id задачи из интерфейса:
 /// по нему фильтруются события и работает `import_cancel`.
 #[tauri::command]
-pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, link: String, job: String, scope_token: String) -> Result<ImportResult, String> {
+pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, link: String, job: String, scope_token: String) -> Result<ImportResult, String> {
   crate::offline::guard()?;
   check_scope(&scope_token)?;
   let run = ImportRun::begin(&job).map_err(|e| e.to_string())?;
   let source = tokio::select! {
     biased;
     _ = run.wait() => return Err("Поиск остановлен".into()),
-    result = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link)) =>
+    result = tokio::time::timeout(READ_TIMEOUT, crate::import_apple_catalog::source(&core, &db, &link, &scope_token)) =>
       result.map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())?
         .map_err(|e| e.to_string())?,
   };
@@ -328,11 +328,11 @@ pub fn import_checkpoint(db: State<'_, Db>, scope_token: String,
 
 /// Перепроверка перед продолжением не запускает новый поиск по готовым строкам.
 #[tauri::command]
-pub async fn import_refresh(core: State<'_, Arc<Core>>, link: String, scope_token: String)
+pub async fn import_refresh(core: State<'_, Arc<Core>>, db: State<'_, Db>, link: String, scope_token: String)
   -> Result<(ImportHead, Vec<Track>),String> {
   crate::offline::guard()?;
   check_scope(&scope_token)?;
-  let source = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link)).await
+  let source = tokio::time::timeout(READ_TIMEOUT, crate::import_apple_catalog::source(&core, &db, &link, &scope_token)).await
     .map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())?
     .map_err(|e| e.to_string())?;
   check_scope(&scope_token)?;

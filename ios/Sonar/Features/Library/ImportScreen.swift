@@ -53,11 +53,12 @@ final class ImportModel {
 
     /// Есть что показать при входе без ссылки: идёт импорт или готов несохранённый.
     var hasLiveImport: Bool {
-        sourceScope?.isCurrent() == true && (running || (state.head != nil && savedID == nil && error == nil))
+        sourceScope?.isCurrent() == true && (running || !fileChoices.isEmpty || (state.head != nil && savedID == nil && error == nil))
     }
 
     private(set) var pending: ImportState?
     private(set) var sourceChanged = false
+    private(set) var fileChoices: [ImportSource] = []
     @ObservationIgnored private let checkpoint: @MainActor () -> ImportCheckpoint?
     @ObservationIgnored private var journal: ImportCheckpoint?
     @ObservationIgnored private var snapshotID = UUID()
@@ -83,7 +84,7 @@ final class ImportModel {
         guard !Task.isCancelled, owner == accountEpoch, run == runID,
               file?.folder == checkpoint()?.folder else { return }
         if let saved, let head = saved.head,
-           requested == nil || PlaylistImport.target(requested ?? "") == .collection(head.source),
+           requested == nil || PlaylistImport.sameSource(requested ?? "", head.source),
            let scope = RemoteLibraryScope.capture(soundCloud: head.service == .sc) {
             reset()
             journal = file
@@ -104,13 +105,20 @@ final class ImportModel {
         error = nil
         task = Task { [weak self, backend] in
             do {
-                let source = try await PlaylistImport.source(head.source, backend: backend)
+                let source: ImportSource
+                if ApplePlaylistFile.isSource(head.source) {
+                    // A local file was chosen explicitly earlier; restore only its sanitized metadata snapshot.
+                    source = ImportSource(head: head, tracks: saved.tracks)
+                } else {
+                    source = try await PlaylistImport.source(head.source, backend: backend.scoped(to: scope.owner))
+                }
                 guard !Task.isCancelled, let self, self.runID == run else { return }
                 guard scope.isCurrent(), self.journal?.folder == self.checkpoint()?.folder else { self.reset(); return }
                 let restored = saved.resuming(source)
                 self.pending = nil
                 self.sourceChanged = restored.changed
                 self.state = restored.state
+                if ApplePlaylistFile.isSource(head.source) { self.keepRepeats = true }
                 self.beginSnapshot()
                 self.finish()
                 self.retry(.unchecked, run: run)
@@ -164,12 +172,55 @@ final class ImportModel {
         guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
         sourceScope = scope
         journal = checkpoint()
-        consume(PlaylistImport.events(link, backend: backend), scope: scope)
+        consume(PlaylistImport.events(link, backend: backend.scoped(to: scope.owner)), scope: scope)
+    }
+
+    /// The system picker grants access to one file. Read only on a background task and
+    /// retain a memory-only preview; never put the original file or its path in the journal.
+    func readFile(_ url: URL, scope: RemoteLibraryScope, run: UUID) {
+        guard run == runID, scope.isCurrent(), !OfflineFlag.isOn else { return }
+        reset()
+        sourceScope = scope
+        link = ApplePlaylistFile.sourceMarker
+        let readingRun = runID
+        running = true
+        task = Task { [weak self] in
+            let reader = Task.detached(priority: .userInitiated) { try ApplePlaylistFile.read(url) }
+            do {
+                let sources = try await withTaskCancellationHandler {
+                    try await reader.value
+                } onCancel: { reader.cancel() }
+                guard !Task.isCancelled, let self, self.runID == readingRun else { return }
+                guard scope.isCurrent(), !OfflineFlag.isOn else { self.reset(); return }
+                self.fileChoices = sources
+                self.running = false
+                self.task = nil
+            } catch {
+                guard !Task.isCancelled, let self, self.runID == readingRun else { return }
+                guard scope.isCurrent() else { self.reset(); return }
+                self.error = error.localizedDescription
+                self.running = false
+                self.task = nil
+            }
+        }
+    }
+
+    /// Search only after a deliberate choice of playlist. Matched rows use the normal importer.
+    func matchFile(_ index: Int, run: UUID) {
+        guard run == runID, !running, !OfflineFlag.isOn, fileChoices.indices.contains(index),
+              let scope = sourceScope, scope.isCurrent() else { return }
+        let source = fileChoices[index]
+        reset()
+        sourceScope = scope
+        link = source.head.source
+        keepRepeats = true
+        journal = checkpoint() // only the normalized rows, never raw XML, private attributes or paths
+        consume(PlaylistImport.events(source, backend: backend.scoped(to: scope.owner)), scope: scope)
     }
 
     func retry(_ mode: ImportRetry, run: UUID) {
         guard run == runID, !running, hasLiveImport, !OfflineFlag.isOn, let scope = sourceScope,
-              let events = PlaylistImport.retry(mode, state: state, backend: backend) else { return }
+              let events = PlaylistImport.retry(mode, state: state, backend: backend.scoped(to: scope.owner)) else { return }
         runID = UUID()
         consume(events, scope: scope)
     }
@@ -222,6 +273,7 @@ final class ImportModel {
         journal = nil
         pending = nil
         sourceChanged = false
+        fileChoices = []
         committed = 0
         updatedPages.removeAll()
         link = ""
@@ -345,6 +397,9 @@ struct ImportScreen: View {
     @State private var undo: ImportUndo?
     @State private var exporting = false
     @State private var document: ImportCSV?
+    @State private var choosingFile = false
+    @State private var pickerRun: UUID?
+    @State private var pickerScope: RemoteLibraryScope?
     @FocusState private var inputFocused: Bool
 
     private var summary: ImportSummary { model.summary }
@@ -359,8 +414,17 @@ struct ImportScreen: View {
                     ask
                 } else if let error = model.error {
                     failed(error)
+                } else if !model.fileChoices.isEmpty {
+                    fileSelection
                 } else if let head = model.state.head {
                     header(head)
+                    if head.partial == true {
+                        if head.total > model.state.tracks.count {
+                            HintCard(icon: .info, text: t("Каталог вернул неполный список. Доступно треков: {n} из {total}.", ["n": String(model.state.tracks.count), "total": String(head.total)]))
+                        } else {
+                            HintCard(icon: .info, text: t("Список неполный. Получено треков: {n}; всего неизвестно.", ["n": String(model.state.tracks.count)]))
+                        }
+                    }
                     summaryBlock
                     if model.sourceChanged {
                         Text(t("Источник изменился. Проверь список перед импортом."))
@@ -398,6 +462,15 @@ struct ImportScreen: View {
             document = nil
             if case .failure = result { router.say(t("Не удалось сохранить файл")) }
         }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.xml, .propertyList], allowsMultipleSelection: false) { result in
+            guard accountEpoch == model.accountEpoch, let run = pickerRun, let scope = pickerScope,
+                  run == model.runID, scope.isCurrent() else { return }
+            pickerRun = nil
+            pickerScope = nil
+            if case let .success(urls) = result, let url = urls.first {
+                model.readFile(url, scope: scope, run: run)
+            }
+        }
         .task {
             guard accountEpoch == model.accountEpoch else { return }
             await model.prepare(link)
@@ -423,7 +496,12 @@ struct ImportScreen: View {
                 AccentCapsuleButton(icon: .transfer, title: t("Продолжить импорт")) { model.resume(run: run) }
                 SecondaryButton(title: t("Начать заново")) {
                     guard accountEpoch == model.accountEpoch, run == model.runID else { return }
-                    model.start(head.source)
+                    if ApplePlaylistFile.isSource(head.source) {
+                        model.discard()
+                        pickFile()
+                    } else {
+                        model.start(head.source)
+                    }
                 }
             }
         }
@@ -482,8 +560,49 @@ struct ImportScreen: View {
             AccentCapsuleButton(icon: .transfer, title: t("Перенести")) { go() }
                 .disabled(!inputOK)
                 .opacity(inputOK ? 1 : 0.5)
+            SecondaryButton(title: t("Импортировать XML из Apple Music")) { pickFile() }
+                .disabled(OfflineMode.shared.isOn)
+            Text(t("Файл остается на устройстве. После выбора плейлиста названия и исполнители используются для поиска в доступных сервисах."))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.textSecondary)
         }
         .padding(.top, Sp.s5)
+    }
+
+    private func pickFile() {
+        guard accountEpoch == model.accountEpoch, !OfflineMode.shared.isOn,
+              let scope = RemoteLibraryScope.capture(soundCloud: false) else { return }
+        inputFocused = false
+        pickerRun = model.runID
+        pickerScope = scope
+        choosingFile = true
+    }
+
+    private var fileSelection: some View {
+        let run = model.runID
+        return VStack(alignment: .leading, spacing: Sp.s3) {
+            Text(t("Выбери плейлист для переноса")).sonarFont(.sub)
+                .foregroundStyle(Theme.text)
+            ForEach(Array(model.fileChoices.enumerated()), id: \.offset) { index, source in
+                Button {
+                    model.matchFile(index, run: run)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.head.title).sonarFont(.body, weight: .semibold)
+                                .foregroundStyle(Theme.text)
+                            Text(tracksCount(source.head.total)).sonarFont(.meta)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer()
+                        SonarIcon(.transfer, size: 22).foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(Sp.s3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(PressableStyle()).disabled(OfflineMode.shared.isOn)
+            }
+        }
+        .padding(.top, Sp.s4)
     }
 
     private func go() {
@@ -509,7 +628,22 @@ struct ImportScreen: View {
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
             HintCard(icon: .info, text: t(message))
-            AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
+            if let link = ExternalCatalogLink.parse(model.link),
+               let url = URL(string: link.url) {
+                if link.collectionKey != nil {
+                    AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
+                    SecondaryButton(title: t("Импортировать XML из Apple Music")) { pickFile() }
+                        .disabled(OfflineMode.shared.isOn)
+                    Text(t("Файл остается на устройстве. После выбора плейлиста названия и исполнители используются для поиска в доступных сервисах."))
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+                Link(t("Открыть в {service}", ["service": t(link.provider.name)]), destination: url)
+                    .foregroundStyle(Theme.text)
+            } else if ApplePlaylistFile.isSource(model.link) {
+                AccentCapsuleButton(icon: .transfer, title: t("Импортировать XML из Apple Music")) { pickFile() }
+            } else {
+                AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
+            }
         }
         .padding(.top, Sp.s5)
     }
@@ -521,8 +655,8 @@ struct ImportScreen: View {
             CoverImage(url: head.coverURL, cornerRadius: 16).frame(width: 96, height: 96)
             VStack(alignment: .leading, spacing: Sp.s1) {
                 HStack(spacing: 6) {
-                    ServiceBadge(id: head.service, size: 20)
-                    Text(t(ServiceRegistry.info(head.service).name) + " · " + (head.album ? t("Альбом") : t("Плейлист")))
+                    if let service = head.service { ServiceBadge(id: service, size: 20) }
+                    Text((head.service.map { t(ServiceRegistry.info($0).name) } ?? head.catalog.map { t($0.name) } ?? t("Каталог")) + " · " + (head.album ? t("Альбом") : t("Плейлист")))
                         .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
@@ -531,7 +665,7 @@ struct ImportScreen: View {
                     .sonarFont(.sub, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(2)
-                Text((head.owner.isEmpty ? "" : head.owner + " · ") + tracksCount(head.total))
+                Text((head.owner.isEmpty ? "" : head.owner + " · ") + tracksCount(head.total) + (head.partial == true && head.total == model.state.tracks.count ? " · " + t("неполный список") : ""))
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
@@ -542,7 +676,10 @@ struct ImportScreen: View {
     }
 
     private var foundText: String {
-        tn(summary.matched, "Нашёлся {n} из {total}", "Нашлось {n} из {total}", "Нашлось {n} из {total}")
+        if model.state.head?.partial == true {
+            return t("Нашлось {n} в полученной части списка", ["n": String(summary.matched)])
+        }
+        return tn(summary.matched, "Нашёлся {n} из {total}", "Нашлось {n} из {total}", "Нашлось {n} из {total}")
             .replacingOccurrences(of: "{n}", with: String(summary.matched))
             .replacingOccurrences(of: "{total}", with: String(summary.total))
     }
