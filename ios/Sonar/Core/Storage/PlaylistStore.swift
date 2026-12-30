@@ -181,11 +181,14 @@ final class PlaylistStore {
     }
 
     @ObservationIgnored private let file: URL
+    @ObservationIgnored private let listeningSession: @MainActor () -> ListeningSession
     @ObservationIgnored private let playlistLimit: @MainActor () -> Int?
     /// Часы — тесты подставляют свои.
     @ObservationIgnored var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
-    init(file: URL? = nil, playlistLimit: @escaping @MainActor () -> Int? = { SonarDeep.myPlaylistLimit }) {
+    init(file: URL? = nil, listeningSession: @escaping @MainActor () -> ListeningSession = { .current },
+         playlistLimit: @escaping @MainActor () -> Int? = { SonarDeep.myPlaylistLimit }) {
+        self.listeningSession = listeningSession
         self.playlistLimit = playlistLimit
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -247,6 +250,7 @@ final class PlaylistStore {
     @discardableResult
     func create(name: String, tracks: [Track] = [], sourceRef: String? = nil,
                 preserveOccurrences: Bool = false, importRun: UUID? = nil, canCommit: @MainActor () -> Bool = { true }) -> String? {
+        let importSession = importRun.map { _ in listeningSession() }
         guard let clean = PlaylistMath.cleanName(name) else { return nil }
         // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — до 5 своих; имеющиеся не трогаем
         guard SonarDeep.roomForPlaylist(count: playlists.count) else { return nil }
@@ -257,10 +261,13 @@ final class PlaylistStore {
         let playlist = SonarPlaylist(id: id, name: clean, tracks: list, hidden: false, sourceRef: sourceRef,
                                      createdAt: stamp, updatedAt: stamp)
         if let importRun {
-            guard !degraded, let sourceRef, let owner = ImportReceipt.currentOwner else { return nil }
+            guard !degraded, let sourceRef, let session = importSession,
+                  let owner = ImportReceipt.ownerKey(session.owner) else { return nil }
             var receipts = imports
             receipts[id] = ImportReceipt(run: importRun, owner: owner, source: sourceRef, playlist: playlist)
-            return commitImport([playlist] + playlists, receipts, canCommit: canCommit) ? id : nil
+            return commitImport([playlist] + playlists, receipts, canCommit: {
+                canCommit() && session == self.listeningSession()
+            }) ? id : nil
         }
         // Последняя проверка владельца импорта непосредственно перед изменением списка.
         // Вставка, атомарная запись и уведомление синка синхронны на главном акторе.
@@ -288,7 +295,7 @@ final class PlaylistStore {
     }
 
     func importUndo(_ id: String) -> ImportUndo? {
-        guard !degraded, let receipt = imports[id], receipt.owner == ImportReceipt.currentOwner,
+        guard !degraded, let receipt = imports[id], receipt.owner == ImportReceipt.ownerKey(listeningSession().owner),
               let list = playlist(id), list.owner == nil, !list.isCollab,
               list.createdAt == receipt.created, list.sourceRef == receipt.source else { return nil }
         return ImportUndo(receipt: receipt, playlist: list)
@@ -296,6 +303,7 @@ final class PlaylistStore {
 
     /// После подтверждения сверяем и сам запуск, и версию показанного списка.
     func undoImport(_ plan: ImportUndo) -> Bool {
+        let session = listeningSession()
         let id = plan.playlist.id
         guard importUndo(id) == plan, let index = playlists.firstIndex(where: { $0.id == id }) else { return false }
         var next = playlists
@@ -312,7 +320,9 @@ final class PlaylistStore {
             next[index].updatedAt = now()
             next[index].sourceRef = nil
         }
-        guard commitImport(next, receipts, canCommit: { self.importUndo(id) == plan }) else { return false }
+        guard commitImport(next, receipts, canCommit: {
+            self.importUndo(id) == plan && session == self.listeningSession()
+        }) else { return false }
         if delete { ListShareLive.shared.forget(id) } else { ListShareLive.shared.edited(id) }
         return true
     }
@@ -419,12 +429,12 @@ final class PlaylistStore {
               !plan.indexes.elementsEqual(current.tracks.indices) else { return nil }
         let list = plan.indexes.map { current.tracks[$0] }
         let order = plan.indexes == plan.indexes.sorted() ? nil : plan.indexes
-        let owner = ListeningSession.current
+        let owner = listeningSession()
         edit(id, removing: plan.removedIndices, order: order) { $0.tracks = list }
         guard plan.removedCount > 0, let after = playlist(id) else { return nil }
         // Возвращаем весь результат одного нажатия ✓, включая перестановку. Внешняя правка отменяет Undo.
         return { [weak self] in
-            guard let self, owner == .current, let live = self.playlist(id),
+            guard let self, owner == self.listeningSession(), let live = self.playlist(id),
                   live.createdAt == after.createdAt, live.tracks == after.tracks,
                   PlaylistItemIDs.keys(live) == PlaylistItemIDs.keys(after) else { return 0 }
             let original = Dictionary(uniqueKeysWithValues: PlaylistItemIDs.keys(current).enumerated().map { ($0.offset, $0.element) })
@@ -562,10 +572,11 @@ final class PlaylistStore {
     func applySynced(upsert: [SonarPlaylist], remove: Set<String> = [], conflicts: [SonarPlaylist] = []) -> Bool {
         guard !upsert.isEmpty || !remove.isEmpty || !conflicts.isEmpty else { return true }
         guard !degraded else { return false }
-        let session = ListeningSession.current
+        let session = listeningSession()
         var backups: [PlaylistBackup] = []
         var receipts = imports
-        let owner = ImportReceipt.currentOwner
+        let owner = ImportReceipt.ownerKey(session.owner)
+        var missingConflictOwner = false
         let stamp = now()
         for id in remove {
             receipts[id] = nil
@@ -594,17 +605,21 @@ final class PlaylistStore {
             }
         }
         for remote in conflicts {
-            guard let owner, let current = playlist(remote.id), current.owner == nil, !current.isCollab,
+            guard let current = playlist(remote.id), current.owner == nil, !current.isCollab,
                   remote.owner == nil, !remote.isCollab, remote.createdAt == current.createdAt,
                   !PlaylistBackup.same(current, remote) else { continue }
-            backups.append(.init(remote, owner: owner, kind: .conflict, savedAt: stamp))
+            if let owner { backups.append(.init(remote, owner: owner, kind: .conflict, savedAt: stamp)) }
+            else { missingConflictOwner = true }
         }
         let versions = addingVersions(backups)
-        guard session == .current else { return false }
-        guard list != playlists || versions != history || receipts != imports else {
+        guard session == listeningSession() else { return false }
+        guard list != playlists || versions != history || receipts != imports || missingConflictOwner else {
             ListShareLive.shared.flushPending()
             return true
         }
+        // Do not advance the sync cursor while an unknown owner would lose an existing
+        // version, conflict copy or import receipt. A genuine no-op is still accepted.
+        guard owner != nil else { return false }
         let snapshot = Snapshot(playlists: list, albums: albums, artists: artists, imports: receipts, versions: versions)
         guard write(snapshot) else { return false }
         history = versions

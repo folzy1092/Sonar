@@ -588,6 +588,38 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(stub.searches.count, PlaylistImport.parallel + 2 * 12)
     }
 
+    func testImportReceiptRejectsUnverifiedAndCommitSessionSwitch() throws {
+        let folder = tempDirectory(), file = folder.appendingPathComponent("collections.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var session = fixtureListeningSession(.unverified)
+        let store = PlaylistStore(file: file, listeningSession: { session })
+        var sync = 0
+        store.onChange = { sync += 1 }
+        let tracks = [makeTrack("sc:1", "A")]
+        let source = "scpl:1"
+        XCTAssertNil(store.create(name: "Import", tracks: tracks, sourceRef: source, importRun: UUID()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(store.playlists.isEmpty)
+        XCTAssertEqual(sync, 0)
+        session = fixtureListeningSession(epoch: 1)
+        XCTAssertNil(store.create(name: "Import", tracks: tracks, sourceRef: source, importRun: UUID()) {
+            session = fixtureListeningSession(.account(String(repeating: "a", count: 64)), epoch: 2)
+            return true
+        })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(store.playlists.isEmpty)
+        XCTAssertEqual(sync, 0)
+        session = fixtureListeningSession(epoch: 3)
+        let id = try XCTUnwrap(store.create(name: "Import", tracks: tracks, sourceRef: source, importRun: UUID()))
+        let plan = try XCTUnwrap(store.importUndo(id))
+        let original = try Data(contentsOf: file)
+        session = fixtureListeningSession(.unverified, epoch: 4)
+        XCTAssertNil(store.importUndo(id))
+        XCTAssertFalse(store.undoImport(plan))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(sync, 1)
+    }
+
     func testRestoreOnlyWholePagesThenUseFreshSourceOrder() async throws {
         let file = ImportCheckpoint(folder: tempDirectory())
         defer { file.remove() }
@@ -620,7 +652,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(recovered.state.tracks, fresh)
         XCTAssertEqual(recovered.report.tracks, Array(own.reversed()) + [fresh.last!])
         XCTAssertEqual(recovered.report.repeats[own.count], own.count - 1)
-        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let store = guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
         let id = try XCTUnwrap(recovered.create(name: "", in: store))
         XCTAssertEqual(store.playlist(id)?.tracks, recovered.report.tracks)
         let empty = await file.load()
@@ -752,7 +784,7 @@ final class PlaylistImportTests: XCTestCase {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: url)
+        let store = guestPlaylistStore(file: url)
         let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
         let id = try XCTUnwrap(store.create(name: "Set", tracks: [a, b, a], sourceRef: "scpl:1",
                                            preserveOccurrences: true, importRun: UUID()))
@@ -760,7 +792,7 @@ final class PlaylistImportTests: XCTestCase {
         var changed = a
         changed.title = "Изменённый повтор"
         store.applyEditedTracks([a, b, changed], in: id)
-        let restored = PlaylistStore(file: url)
+        let restored = guestPlaylistStore(file: url)
         let plan = try XCTUnwrap(restored.importUndo(id))
         XCTAssertEqual(plan.conflicts, [changed])
         XCTAssertTrue(restored.undoImport(plan))
@@ -773,7 +805,7 @@ final class PlaylistImportTests: XCTestCase {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: url)
+        let store = guestPlaylistStore(file: url)
         let stub = Stub()
         let link = "scpl:1"
         let tracks = (0..<6).map { makeTrack("sc:\($0)", "A") }
@@ -797,7 +829,7 @@ final class PlaylistImportTests: XCTestCase {
         edit[3].title = "Моя правка"
         edit.swapAt(4, 5)
         store.applyEditedTracks(edit, in: first)
-        let restored = PlaylistStore(file: url)
+        let restored = guestPlaylistStore(file: url)
         let plan = try XCTUnwrap(restored.importUndo(first))
         XCTAssertFalse(plan.deletePlaylist)
         XCTAssertEqual(plan.conflicts, [tracks[1], edit[3], tracks[4], tracks[3]])
@@ -817,12 +849,12 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertTrue(clean.deletePlaylist)
         XCTAssertTrue(restored.undoImport(clean))
         XCTAssertEqual(changes, 2)
-        XCTAssertEqual(PlaylistStore(file: url).playlists, [result])
+        XCTAssertEqual(guestPlaylistStore(file: url).playlists, [result])
     }
 
     func testUndoFailsClosedOnChangedSyncAndKeepsEditedCopy() throws {
         let url = tempDirectory().appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: url)
+        let store = guestPlaylistStore(file: url)
         let tracks = [makeTrack("sc:1", "A"), makeTrack("sc:2", "B")]
         let id = try XCTUnwrap(store.create(name: "Перенос", tracks: tracks, sourceRef: "scpl:1", importRun: UUID()))
         let stale = try XCTUnwrap(store.importUndo(id))
@@ -842,7 +874,7 @@ final class PlaylistImportTests: XCTestCase {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: url)
+        let store = guestPlaylistStore(file: url)
         let id = try XCTUnwrap(store.create(name: "Перенос", tracks: [makeTrack("sc:1", "A")],
                                             sourceRef: "scpl:1", importRun: UUID()))
         let request = try XCTUnwrap(store.importUndo(id))
@@ -887,11 +919,11 @@ final class PlaylistImportTests: XCTestCase {
         let directory = tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: file)
+        let store = guestPlaylistStore(file: file)
         let id = try XCTUnwrap(model.create(name: "", in: store))
         model.chooseVersion(nil, at: 0, run: model.runID)
         XCTAssertEqual(model.state.manual[0], edited, "готовый плейлист уже не меняем")
-        XCTAssertEqual(PlaylistStore(file: file).playlist(id)?.tracks, [edited])
+        XCTAssertEqual(guestPlaylistStore(file: file).playlist(id)?.tracks, [edited])
     }
 
     func testModelSavesFoundTracksAsNewPlaylist() async {
@@ -907,7 +939,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.error)
         XCTAssertEqual(PlaylistImport.summary(model.state).matched, 2)
 
-        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let store = guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
         let id = model.create(name: "  ", in: store)
         XCTAssertNotNil(id)
         let saved = id.flatMap { store.playlist($0) }
@@ -925,7 +957,7 @@ final class PlaylistImportTests: XCTestCase {
         let model = ImportModel(backend: stub)
         model.start("sppl:abc")
         while model.running { try? await Task.sleep(for: .milliseconds(10)) }
-        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let store = guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
         XCTAssertNil(model.create(name: "x", in: store), "ни один трек не нашёлся — плейлиста нет")
         XCTAssertTrue(store.playlists.isEmpty)
         model.start("ympl:1:2")
@@ -970,7 +1002,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.error)
         XCTAssertNotNil(model.state.head)
 
-        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let store = guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
         XCTAssertNotNil(model.create(name: "", in: store))
         XCTAssertFalse(model.hasLiveImport, "сохранённый больше не «живой»")
         model.start("scpl:1")
@@ -1001,7 +1033,7 @@ final class PlaylistImportTests: XCTestCase {
         stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "Old")])
         stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [makeTrack("sc:2", "New")])
         let file = tempDirectory().appendingPathComponent("collections.json")
-        let store = PlaylistStore(file: file)
+        let store = guestPlaylistStore(file: file)
         let keptID = try XCTUnwrap(store.create(name: "До импорта"))
         let before = try Data(contentsOf: file)
         var changes = 0
@@ -1021,7 +1053,7 @@ final class PlaylistImportTests: XCTestCase {
         model.start("scpl:2")
         while model.running { await Task.yield() }
         let created = try XCTUnwrap(model.create(name: "Новый", in: store))
-        let restored = PlaylistStore(file: file)
+        let restored = guestPlaylistStore(file: file)
         XCTAssertEqual(restored.playlists.map(\.id), [created, keptID])
         XCTAssertEqual(restored.playlist(created)?.tracks.map(\.ref), ["sc:2"])
         XCTAssertEqual(changes, 1)
@@ -1032,7 +1064,7 @@ final class PlaylistImportTests: XCTestCase {
             let folder = tempDirectory()
             let catalog = folder.appendingPathComponent("playlists.json")
             let listening = folder.appendingPathComponent("listening.json")
-            let library = PlaylistStore(file: catalog)
+            let library = guestPlaylistStore(file: catalog)
             let history = PlayHistory(file: listening)
             let before = history.taste(liked: [])
             let suite = "search-switch-\(UUID())"
@@ -1098,7 +1130,7 @@ final class PlaylistImportTests: XCTestCase {
                 XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:2"])
                 XCTAssertEqual(try Data(contentsOf: catalog), bytes)
             }
-            XCTAssertEqual(PlaylistStore(file: catalog).playlist(id)?.tracks.map(\.ref), ["sc:2"])
+            XCTAssertEqual(guestPlaylistStore(file: catalog).playlist(id)?.tracks.map(\.ref), ["sc:2"])
             XCTAssertEqual(SearchHistory(defaults: defaults) { active }.items(owner: active.owner), ["Own"])
             XCTAssertTrue(history.recent.isEmpty)
             XCTAssertEqual(PlayHistory(file: listening).taste(liked: []), before)

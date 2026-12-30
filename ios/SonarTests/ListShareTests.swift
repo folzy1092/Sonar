@@ -138,7 +138,7 @@ final class ListShareTests: XCTestCase {
     /// Плейлист удалён на другом устройстве (синк `remove`) — живая ссылка про него забывается.
     @MainActor
     func testSyncedRemoveForgetsSharedPlaylist() {
-        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let store = guestPlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
         let playlist = SonarPlaylist(id: "pl_live_forget", name: "Тест", tracks: [], hidden: false, sourceRef: nil,
                                      createdAt: 1, updatedAt: 1)
         store.applySynced(upsert: [playlist])

@@ -9,9 +9,10 @@ private final class Phone {
     var clock: Int64 = 1_800_000_000_000
     private(set) var engine: SyncEngine!
 
-    init(_ id: String, dir: URL = tempDirectory(), playlists: Bool = true) {
+    init(_ id: String, dir: URL = tempDirectory(), playlists: Bool = true,
+         listeningSession: @escaping @MainActor () -> ListeningSession = { fixtureListeningSession() }) {
         self.dir = dir
-        store = PlaylistStore(file: dir.appendingPathComponent("collections.json"))
+        store = PlaylistStore(file: dir.appendingPathComponent("collections.json"), listeningSession: listeningSession)
         store.now = { [unowned self] in Int(self.clock) }
         let now = { [unowned self] in self.clock }
         let library = LibraryStore(file: dir.appendingPathComponent("library.json"))
@@ -551,6 +552,59 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(backup.list.versionKeys?.last, key)
         let reopened = Phone("pending", dir: phone.dir)
         XCTAssertEqual(reopened.store.playlist(id), local)
+    }
+
+    func testUnverifiedSessionCannotMutateOrAdvanceSyncCursor() async throws {
+        var session = fixtureListeningSession()
+        let phone = Phone("unverified", listeningSession: { session })
+        defer { try? FileManager.default.removeItem(at: phone.dir) }
+        let server = MemorySyncServer()
+        let id = try XCTUnwrap(phone.store.create(name: "Original", tracks: [makeTrack("sc:1", "A")]))
+        try await phone.sync(server)
+        let before = phone.engine.journal
+        let original = try XCTUnwrap(phone.store.playlist(id))
+        let file = phone.dir.appendingPathComponent("collections.json")
+        let bytes = try Data(contentsOf: file)
+        var remote = original
+        remote.name = "Remote"
+        guard case var .object(header)? = before.value("playlist", id) else { return XCTFail() }
+        header["name"] = .string(remote.name)
+        let changes = [SyncChange(type: "playlist", key: id, value: .object(header), rev: before.pulledRev + 1)]
+        session = fixtureListeningSession(.unverified, epoch: 1)
+        XCTAssertFalse(phone.store.applySynced(upsert: [remote]))
+        XCTAssertFalse(phone.store.applySynced(upsert: [], remove: [id]))
+        XCTAssertFalse(phone.store.applySynced(upsert: [], conflicts: [remote]))
+        XCTAssertTrue(phone.store.applySynced(upsert: [original])) // genuine no-op is still safe
+        XCTAssertTrue(phone.store.applySynced(upsert: [], remove: ["missing"]))
+        XCTAssertEqual(phone.engine.apply(changes), 0)
+        XCTAssertEqual(phone.engine.journal, before)
+        XCTAssertEqual(phone.store.playlist(id), original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        session = fixtureListeningSession(epoch: 2)
+        XCTAssertGreaterThan(phone.engine.apply(changes), 0)
+        XCTAssertEqual(phone.store.playlist(id)?.name, remote.name)
+        let saved = try JSONDecoder().decode(StoredCollections.self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved.versions.first?.owner, "guest")
+        XCTAssertEqual(saved.versions.first?.list.name, original.name)
+    }
+
+    func testSyncSessionSwitchBeforeWritePreservesOriginal() throws {
+        var session = fixtureListeningSession()
+        let phone = Phone("switch", listeningSession: { session })
+        defer { try? FileManager.default.removeItem(at: phone.dir) }
+        let id = try XCTUnwrap(phone.store.create(name: "Original", tracks: [makeTrack("sc:1", "A")]))
+        let original = try XCTUnwrap(phone.store.playlist(id))
+        let file = phone.dir.appendingPathComponent("collections.json")
+        let bytes = try Data(contentsOf: file)
+        var remote = original
+        remote.name = "Remote"
+        phone.store.now = {
+            session = fixtureListeningSession(.account(String(repeating: "a", count: 64)), epoch: 1)
+            return 10
+        }
+        XCTAssertFalse(phone.store.applySynced(upsert: [remote]))
+        XCTAssertEqual(phone.store.playlist(id), original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
     }
 
     func testLegacyCopiesSurviveRestartEditAndRemoteRemoval() throws {
