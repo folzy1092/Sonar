@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, LinkPreviewOptions, Message
 from .. import builds
 from ..accounts import User
 from ..posts import Draft
-from ..releases import NOTES_MAX, PLATFORMS, ReleaseError, check_url, parse_targets, version_from_url
+from ..releases import NOTES_MAX, PLATFORMS, ReleaseError, check_installer_url, parse_targets, version_from_url
 from . import screens as S
 from .emoji import e, h
 from .h_base import Ctx, Post, RelAdd, router, say
@@ -28,13 +28,24 @@ def versions_screen(ctx: Ctx, user: User, tg_id: int):
 def published(ctx: Ctx, platform: str):
     """Что у платформы выпущено: (закреплённый релиз | None, выпущенная на сайте сборка | None). Единственное место,
     где решается «есть ли что скачать»: им пользуются «Управление версиями», «Шаблон Sonar» и кнопки поста."""
-    rel = ctx.releases.current(platform, None) if ctx.releases else None
-    return rel, builds.current(ctx.accounts.con, platform, "release")
+    rel = ctx.releases.current_public(platform) if ctx.releases else None
+    build = builds.current(ctx.accounts.con, platform, "release")
+    if platform == "macos" and rel is not None:
+        try:
+            check_installer_url(platform, rel.url)
+        except ReleaseError:
+            rel = None
+        if build is None:
+            rel = None
+    return rel, build
 
 
 def published_url(ctx: Ctx, platform: str) -> str | None:
-    """Ссылка «Скачать»: закреплённый релиз, иначе файл выпущенной сборки на сайте, иначе None (ссылка дала бы 404)."""
+    """Только публичная ссылка поста: закрепленная для всех или файл публичной сборки; Mac требует DMG."""
     rel, build = published(ctx, platform)
+    if platform == "macos":
+        # Нельзя использовать общий URL обновления вместо установщика.
+        return rel.url if rel else None
     if rel:
         return rel.url
     return S.download_url(ctx.settings, platform) if build is not None else None
@@ -106,9 +117,9 @@ async def rel_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
 # ---- пост в канал: только владелец ----
 
 def preset_url(ctx: Ctx, platform: str) -> str | None:
-    """Ссылка для кнопки поста. У Windows и iPhone без выпуска — ссылка из настроек; у Android без сборки — None."""
+    """Windows/iPhone сохраняют общие ссылки; Android/Mac только при публичной выдаче."""
     url = published_url(ctx, platform)
-    if url or platform == "android":
+    if url or platform in ("android", "macos"):
         return url
     return S.download_url(ctx.settings, platform)
 
@@ -185,7 +196,8 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if action == "preset" and arg in PLATFORMS:
         url = preset_url(ctx, arg)
         if url is None:
-            await q.answer(f"Сборки {PLATFORMS[arg]} ещё нет", show_alert=True)
+            hint = " — нужна выпущенная сборка и закрепленный DMG для всех" if arg == "macos" else ""
+            await q.answer(f"Сборки {PLATFORMS[arg]} ещё нет{hint}", show_alert=True)
             return await save_and_show()
         try:
             d.add(PLATFORMS[arg], url)
@@ -193,8 +205,16 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
             await q.answer(err.text, show_alert=True)
         return await save_and_show()
     if action == "template":
+        ordered = ("windows", "macos", "android", "ios")
+        urls = {p: published_url(ctx, p) for p in ordered}
+        missing = [PLATFORMS[p] for p in ordered if not urls[p]]
+        if missing:
+            hint = " Для Mac выпусти сборку и закрепи DMG для всех." if "Mac" in missing else ""
+            await q.answer("Нет публичной ссылки: " + ", ".join(missing)
+                           + ". Черновик сохранен." + hint, show_alert=True)
+            return await save_and_show()
         try:
-            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"), published_url(ctx, "android"))
+            d.set_template(*(urls[p] for p in ordered))
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
         return await save_and_show()
@@ -307,11 +327,11 @@ async def send_alert(ctx: Ctx, q: CallbackQuery, rel) -> None:
 async def rel_url(msg: Message, state: FSMContext, ctx: Ctx):
     if not ctx.is_owner(msg.from_user.id):
         return
+    d = await state.get_data()
     try:
-        url = check_url(msg.text)
+        url = check_installer_url(d["platform"], msg.text)
     except ReleaseError as err:
         return await say(ctx, msg.chat.id, f"{e('cancel')} {err.text}")
-    d = await state.get_data()
     await state.update_data(url=url)
     await state.set_state(RelAdd.version)
     await ctx.shower.send(msg.chat.id, S.rel_ask_version(d["platform"], version_from_url(url)))

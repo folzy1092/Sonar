@@ -21,6 +21,7 @@ def _latest_release() -> dict | None:
 # Здесь только ссылки на установщики. Пакеты обновления macOS в меню скачивания не попадают.
 VERSION_PLATFORMS = ("windows", "ios", "android")
 _VERSION_BUTTONS = {p: BUILD_PLATFORMS[p] for p in VERSION_PLATFORMS}
+_REL_ADMIN_BUTTONS = {**_VERSION_BUTTONS, "macos": ("Mac", "logo_apple")}
 VERSION_NOTES_SHOWN = 1000
 ITEM_NOTES_SHOWN = 3300   # заметки в карточке версии: вместе с остальными строками должны влезть в 4096 знаков Telegram
 URL_SHOWN = 300           # ссылка в карточке версии (в БД лежит целиком)
@@ -80,11 +81,13 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
     «релиз»). Общую ссылку показываем, только если по ней есть сборка, иначе — «нет сборки» (ссылка дала бы 404)."""
     published = published or {}
     rows = []
-    for key in VERSION_PLATFORMS:
+    for key in _REL_ADMIN_BUTTONS:
         name = PLATFORMS[key]
         r = current.get(key)
         if r:
             rest = f"{h(r.version)} · {_audience(r)}"
+        elif key == "macos":
+            rest = "нет закрепленного DMG"
         elif published.get(key) is not None:
             rest = f"общая ссылка ({h(download_url(s, key))})"
         else:
@@ -94,9 +97,10 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
         html=f"{e('versions')} <b>Управление версиями</b>\n"
         + quote("\n".join(rows), "Сейчас у всех")
         + quote("Закрепи проверенную сборку ссылкой — её увидят в «Версии» и «Скачать». Можно показать только "
-                "списку аккаунтов (тестерам) или скрыть от кого-то; алерт — сообщение всем, кому версия видна."),
-        kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in _VERSION_BUTTONS.items()],
-            [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in _VERSION_BUTTONS.items()],
+                "списку аккаунтов (тестерам) или скрыть от кого-то; алерт — сообщение всем, кому версия видна. "
+                "Mac: закрепи проверенную публичную ссылку на DMG после выпуска сборки. Образ используется в шаблоне поста."),
+        kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in _REL_ADMIN_BUTTONS.items()],
+            [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in _REL_ADMIN_BUTTONS.items()],
             [Btn("Пост в канал", "sent", "post:new")],
             [back("versions")]],
     )
@@ -104,7 +108,9 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
 
 def rel_ask_url(platform: str) -> Screen:
     return Screen(html=f"{e('versions')} <b>Новая версия · {PLATFORMS[platform]}</b>\n"
-                  + quote("Пришли ссылку на сборку: прямую на файл (.exe / .ipa / .apk) или на страницу релиза GitHub."),
+                  + quote("Пришли проверенную публичную HTTPS-ссылку на DMG для ручной установки на Mac."
+                          if platform == "macos" else
+                          "Пришли ссылку на сборку: прямую на файл (.exe / .ipa / .apk) или на страницу релиза GitHub."),
                   kb=[[Btn("Отмена", "cancel", "rel:admin")]])
 
 
@@ -245,8 +251,8 @@ def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
         + quote(f"Подвал со ссылками в тексте «бот · сайт · Sonar Chat · Баг или идея»: <b>{footer}</b>.\n"
                 f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
         kb=[[Btn("+ Своя кнопка", "success", "post:add")],
-            [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ iPhone", "logo_apple", "post:preset:ios"),
-             Btn("+ Android", "logo_android", "post:preset:android")],
+            [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ Mac", "logo_apple", "post:preset:macos")],
+            [Btn("+ Android", "logo_android", "post:preset:android"), Btn("+ iPhone", "logo_apple", "post:preset:ios")],
             presets,
             [Btn(f"В ряд: {d.per_row}", "refresh", "post:row"), Btn("Убрать последнюю", "revoke", "post:pop")],
             [Btn("Подвал: вкл" if d.footer else "Подвал: выкл", "info", "post:footer")],

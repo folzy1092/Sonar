@@ -12,8 +12,10 @@ from sonar.bot import screens as S
 from sonar.config import Settings
 from sonar.db import connect
 from sonar.posts import Draft
+from sonar.releases import Releases
 
 CHAT = "https://t.me/sonarchat"
+DMG = "https://downloads.example.test/Sonar.dmg"
 
 
 class Shower:
@@ -69,15 +71,27 @@ class Query:
             self.alerts.append(text)
 
 
-def ctx(chat_url=CHAT, con=None, android_build=False):
-    """`android_build` — в базе выпущена сборка Android (канал «релиз»): без неё кнопки Android в посте нет."""
+def ctx(chat_url=CHAT, con=None, android_build=False, macos_build=False, macos_installer=False, standard_builds=False):
+    """Фикстуры каналов локальны: DMG на фиктивном хосте, готовый публичный APK в памяти."""
     con = con or connect(":memory:")
     if android_build:
         con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
                     " published_by) VALUES ('android', 'release', 'android-build-1', '0.1.0', '{}', 'f', 1, 'x', 1000,"
                     " 'folzy')")
+    if macos_build:
+        con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
+                    " published_by) VALUES ('macos', 'release', 'macos-v1.2.0+1', '1.2.0+1', '{}', 'f', 1, 'x', 1000,"
+                    " 'folzy')")
+    if standard_builds:
+        for platform, tag, version in (("windows", "windows-v1.2.0+1", "1.2.0+1"), ("ios", "ios-build-1", "1.2.0")):
+            con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
+                        " published_by) VALUES (?, 'release', ?, ?, '{}', 'f', 1, 'x', 1000, 'folzy')",
+                        (platform, tag, version))
+    rels = Releases(con)
+    if macos_installer:
+        rels.add("macos", "1.2.0", DMG)
     s = Settings(owner_tg_id=1, chat_url=chat_url)
-    return SimpleNamespace(settings=s, shower=Shower(), bot=Bot(), bot_username="SonarMusicApp", releases=None,
+    return SimpleNamespace(settings=s, shower=Shower(), bot=Bot(), bot_username="SonarMusicApp", releases=rels,
                            accounts=SimpleNamespace(con=con), is_owner=lambda tg: tg == 1)
 
 
@@ -263,23 +277,62 @@ def test_only_owner_in_private_forces_fresh_status():
 # ---- шаблон и подвал поста ----
 
 def test_template_sets_download_buttons_and_turns_on_footer():
-    d, _ = run_post(ctx(android_build=True), "template", Draft(chat_id=1, message_id=2))
-    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone", "Android"]]
-    assert d.footer is True                      # чат, бот, сайт — ссылками в тексте поста, не кнопками
+    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "Mac"], ["Android", "iPhone"]]
+    assert d.footer is True and q.alerts == []
+    markup = H.post_markup(d).inline_keyboard
+    assert [[b.text for b in row] for row in markup] == [["Windows", "Mac"], ["Android", "iPhone"]]
+    assert [[b.url for b in row] for row in markup] == [
+        [c.settings.download_url, DMG], ["https://try-sonar.ru/downloads/release/Sonar.apk", c.settings.download_url_ios]]
+    assert all(not b.callback_data for row in markup for b in row)
+    # Both preview and publish use the same send_post markup (all traffic mocked).
+    asyncio.run(H.send_post(c, 1, d))
+    asyncio.run(H.send_post(c, "@fixture", d))
+    assert c.bot.copied[0][2]["reply_markup"] == c.bot.copied[1][2]["reply_markup"]
 
 
-def test_template_without_android_build_has_two_buttons():
-    d, q = run_post(ctx(), "template", Draft(chat_id=1, message_id=2))
-    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"]]
-    assert d.footer is True and q.alerts == []   # тихо: шаблон просто без Android, не ошибка
+def test_template_without_mac_or_android_keeps_old_draft():
+    old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
+    for c, missing in ((ctx(standard_builds=True), "Mac, Android"), (ctx(android_build=True, standard_builds=True), "Mac"),
+                       (ctx(macos_build=True, macos_installer=True, standard_builds=True), "Android"),
+                       (ctx(android_build=True, macos_build=True, standard_builds=True), "Mac"),
+                       (ctx(android_build=True, macos_installer=True, standard_builds=True), "Mac"),
+                       (ctx(android_build=True, macos_build=True, macos_installer=True), "Windows, iPhone")):
+        d, q = run_post(c, "template", old)
+        assert d == old and missing in q.alerts[0]
+        assert c.bot.copied == [] and c.bot.sent == []
 
 
 def test_template_replaces_old_buttons_and_resets_row_width():
     old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
-    d, _ = run_post(ctx(android_build=True), "template", old)
-    assert len(d.buttons) == 3 and d.per_row == 3
-    d, _ = run_post(ctx(), "template", old)
-    assert len(d.buttons) == 2 and d.per_row == 2
+    d, _ = run_post(ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True), "template", old)
+    assert len(d.buttons) == 4 and d.per_row == 2
+
+
+def test_public_post_never_uses_restricted_mac_or_android_release():
+    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    rels = c.releases
+    android = "https://downloads.example.test/public.apk"
+    rels.add("android", "1", android)
+    for platform, path in (("macos", "private.dmg"), ("android", "private.apk")):
+        rels.add(platform, "2", f"https://downloads.example.test/only-{path}", audience="only", targets=["l:foo"])
+        rels.add(platform, "3", f"https://downloads.example.test/except-{path}", audience="except", targets=["l:foo"])
+    d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
+    assert q.alerts == [] and d.buttons[1][1] == DMG and d.buttons[2][1] == android
+    assert "private" not in repr(d.buttons)
+    c = ctx(android_build=True, macos_build=True, standard_builds=True)
+    c.releases.add("macos", "3", DMG, audience="except", targets=["l:foo"])
+    d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
+    assert not d.buttons and "Mac" in q.alerts[0]
+
+
+def test_mac_dev_or_beta_build_cannot_enable_public_post():
+    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    for channel in ("dev", "beta"):
+        c.accounts.con.execute("UPDATE builds SET channel=? WHERE platform='macos'", (channel,))
+        d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
+        assert not d.buttons and "Mac" in q.alerts[0]
 
 
 def test_no_chat_button_preset():
@@ -289,12 +342,13 @@ def test_no_chat_button_preset():
     assert "+ Чат" not in labels and "Шаблон Sonar" in labels
 
 
-def test_template_and_android_preset_handlers():
-    d, _ = run_post(ctx(android_build=True), "template", Draft(chat_id=1, message_id=2))
-    assert [b[0] for b in d.buttons] == ["Windows", "iPhone", "Android"] and d.footer is True
-    assert d.buttons[2][1].endswith("/downloads/release/Sonar.apk")
+def test_android_and_mac_preset_handlers():
     d, q = run_post(ctx(android_build=True), "preset:android", Draft(chat_id=1, message_id=2))
     assert d.buttons == [["Android", "https://try-sonar.ru/downloads/release/Sonar.apk"]] and q.alerts == []
+    d, q = run_post(ctx(macos_build=True, macos_installer=True), "preset:macos", Draft(chat_id=1, message_id=2))
+    assert d.buttons == [["Mac", DMG]] and q.alerts == []
+    d, q = run_post(ctx(macos_build=True), "preset:macos", Draft(chat_id=1, message_id=2))
+    assert not d.buttons and "Mac" in q.alerts[0]
 
 
 def test_android_preset_without_build_alerts_and_adds_no_button():

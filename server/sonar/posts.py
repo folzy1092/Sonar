@@ -1,13 +1,13 @@
 """Посты в канал от имени бота (BOT.md §2.6д): владелец присылает боту сообщение (текст, фото, видео — как
 есть, с форматированием), собирает кнопки-ссылки кнопками бота и публикует копию в канал (`@SonarUpdates`).
-Кнопки — свой текст и ссылка; готовые: «Windows» / «iPhone» на проверенные версии (releases.py); по сколько
+Кнопки — свой текст и ссылка; готовые: «Windows» / «Mac» / «Android» / «iPhone» на проверенные версии (releases.py); по сколько
 в ряд — 1, 2 или 3. Чистая логика — здесь, экраны — bot/screens.py, шаги — bot/handlers.py.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .releases import ReleaseError, check_url
+from .releases import ReleaseError, check_installer_url, check_url
 
 MAX_BUTTONS = 12
 MAX_TEXT = 40
@@ -47,14 +47,13 @@ class Draft:
             raise ReleaseError(f"Не больше {MAX_BUTTONS} кнопок")
         self.buttons.append([text[:MAX_TEXT], check_url(url)])
 
-    def set_template(self, windows_url: str, ios_url: str, android_url: str | None = None) -> None:
-        """«Шаблон Sonar»: кнопки «Windows · iPhone · Android» (без `android_url` — только первые две) и подвал со
-        ссылками в тексте (бот, сайт, чат, «Баг или идея»); прежние кнопки заменяются. Чат — ссылкой в тексте поста,
-        не кнопкой (решение владельца 2026-12-06)."""
-        self.buttons = [["Windows", check_url(windows_url)], ["iPhone", check_url(ios_url)]]
-        if android_url is not None:
-            self.buttons.append(["Android", check_url(android_url)])
-        self.per_row = len(self.buttons)
+    def set_template(self, windows_url: str, macos_url: str, android_url: str, ios_url: str) -> None:
+        """Полный шаблон: Windows | Mac, Android | iPhone. Любая неверная ссылка сохраняет старый черновик."""
+        self.buttons = [
+            ["Windows", check_url(windows_url)], ["Mac", check_installer_url("macos", macos_url)],
+            ["Android", check_url(android_url)], ["iPhone", check_url(ios_url)],
+        ]
+        self.per_row = 2
         self.footer = True
 
     def pop(self) -> None:

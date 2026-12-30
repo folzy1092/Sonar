@@ -140,7 +140,7 @@ def test_rel_admin_shows_general_link_only_when_build_is_published(rels):
 def test_rel_admin_without_published_info_never_invents_a_link():
     s = Settings()
     screen = S.rel_admin({"windows": None, "ios": None, "android": None}, s)
-    assert _admin_rows(screen) == {"Windows": "нет сборки", "iOS": "нет сборки", "Android": "нет сборки"}
+    assert _admin_rows(screen) == {"Windows": "нет сборки", "iOS": "нет сборки", "Android": "нет сборки", "macOS": "нет закрепленного DMG"}
     assert "downloads/release" not in screen.html
 
 
@@ -155,23 +155,48 @@ def test_rel_admin_screen_reads_published_builds_from_db(con, rels):
     assert rows["Windows"] == rows["iOS"] == "нет сборки"
     rels.add("windows", "", WIN)
     assert _admin_rows(H.rel_admin_screen(ctx))["Windows"].startswith("windows-v0.1.42")
+    rels.add("windows", "restricted", WIN, audience="except", targets=["l:foo"])
+    assert _admin_rows(H.rel_admin_screen(ctx))["Windows"].startswith("windows-v0.1.42")
+    rels.add("macos", "1.2.0", "https://downloads.example.test/Sonar.dmg")
+    assert _admin_rows(H.rel_admin_screen(ctx))["macOS"] == "нет закрепленного DMG"
 
 
-def test_post_template_has_android_button():
+def test_post_template_fixed_four_platform_order():
     from sonar.posts import Draft
     apk = "https://try-sonar.ru/downloads/release/Sonar.apk"
+    dmg = "https://downloads.example.test/Sonar.dmg"
     d = Draft(chat_id=1, message_id=5, buttons=[["x", WIN]])
-    d.set_template(WIN, IPA, apk)
-    assert d.buttons == [["Windows", WIN], ["iPhone", IPA], ["Android", apk]]
-    assert d.footer is True and [len(r) for r in d.rows()] == [3]
+    d.set_template(WIN, dmg, apk, IPA)
+    assert d.buttons == [["Windows", WIN], ["Mac", dmg], ["Android", apk], ["iPhone", IPA]]
+    assert d.footer is True and [len(r) for r in d.rows()] == [2, 2]
     assert Draft.of(d.dump()) == d
-    old = Draft()
-    old.set_template(WIN, IPA)                                           # старый вызов без Android не ломается
-    assert [b[0] for b in old.buttons] == ["Windows", "iPhone"] and old.per_row == 2
+    saved = d.dump()
+    with pytest.raises(ReleaseError):
+        d.set_template(WIN, "https://foo.test/Sonar.app.tar.gz", apk, IPA)
+    assert d.dump() == saved
     s = Settings()
-    builder = [b for row in S.post_builder(Draft(message_id=2), s.channel).kb for b in row]
-    android = [b for b in builder if b.cb == "post:preset:android"]
-    assert len(android) == 1 and android[0].text == "+ Android" and android[0].icon == "logo_android"
+    builder = S.post_builder(Draft(message_id=2), s.channel).kb
+    presets = [[b.text for b in row] for row in builder if row and row[0].cb.startswith("post:preset:")]
+    assert presets == [["+ Windows", "+ Mac"], ["+ Android", "+ iPhone"]]
+
+
+def test_mac_release_owner_only_dmg_link_and_public_lookup(rels):
+    dmg = "https://downloads.example.test/Sonar.dmg"
+    r = rels.add("macos", "1.2.0", dmg)
+    assert r.platform_name == "Mac"
+    for audience in ("only", "except"):
+        rels.add("macos", audience, dmg.replace(".dmg", "-private.dmg"), audience=audience, targets=["l:test"])
+    assert rels.current_public("macos").id == r.id
+    rels.set_active(r.id, False)
+    assert rels.current_public("macos") is None
+    with pytest.raises(ReleaseError):
+        rels.add("macos", "1.2.0", "https://downloads.example.test/Sonar.app.tar.gz")
+    # Mac has an owner-only explicit link management path, not an installer in ordinary versions.
+    controls = S.rel_admin({"macos": r}, Settings())
+    assert any(b.cb == "rel:new:macos" for row in controls.kb for b in row)
+    assert any(b.cb == "rel:list:macos" for row in controls.kb for b in row)
+    assert "DMG" in S.rel_ask_url("macos").html
+    assert all(b.text != "Mac" for row in S.versions(Settings()).kb for b in row)
 
 
 def test_post_draft_rows_and_presets():

@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from urllib.parse import unquote, urlsplit
 from dataclasses import dataclass, field
 
 from .accounts import User
 from .db import now_ms
 
-PLATFORMS = {"windows": "Windows", "ios": "iPhone", "android": "Android"}
+PLATFORMS = {"windows": "Windows", "ios": "iPhone", "android": "Android", "macos": "Mac"}
 AUDIENCES = {"all": "Всем", "only": "Только списку", "except": "Всем, кроме списка"}
 NOTES_MAX = 4000   # «Что нового» версии: пост целиком, лимит сообщения Telegram — 4096
 
@@ -74,6 +75,19 @@ def check_url(text: str) -> str:
     url = text.strip()
     if not URL_RE.match(url):
         raise ReleaseError("Нужна ссылка https://… на сборку или страницу релиза")
+    return url
+
+
+def check_installer_url(platform: str, text: str) -> str:
+    """Mac — явная ссылка владельца на установочный DMG, а не пакет обновления."""
+    url = check_url(text)
+    if platform == "macos":
+        try:
+            path = unquote(urlsplit(url).path).lower()
+        except ValueError:
+            raise ReleaseError("Нужна публичная HTTPS-ссылка на DMG для Mac") from None
+        if not path.endswith(".dmg"):
+            raise ReleaseError("Нужна публичная HTTPS-ссылка на DMG для Mac, не архив обновления")
     return url
 
 
@@ -138,7 +152,7 @@ class Releases:
             raise ReleaseError("Неизвестная аудитория")
         if audience != "all" and not targets:
             raise ReleaseError("Список аккаунтов пуст")
-        url = check_url(url)
+        url = check_installer_url(platform, url)
         version = version.strip() or version_from_url(url) or "без номера"
         cur = self.con.execute(
             "INSERT INTO releases (platform, version, url, notes, audience, targets, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -162,6 +176,12 @@ class Releases:
             if visible_to(rel, user):
                 return rel
         return None
+
+    def current_public(self, platform: str) -> Release | None:
+        """Открытый пост в Telegram не учитывает ограничения по аккаунтам."""
+        return Release.of(self.con.execute(
+            "SELECT * FROM releases WHERE platform=? AND active=1 AND audience='all' "
+            "ORDER BY created_at DESC, id DESC LIMIT 1", (platform,)).fetchone())
 
     def set_active(self, rid: int, active: bool) -> Release | None:
         self.con.execute("UPDATE releases SET active = ? WHERE id = ?", (int(active), rid))
