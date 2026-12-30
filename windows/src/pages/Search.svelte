@@ -203,7 +203,9 @@
         }
         return
       }
-      void searchFiles(q, my)
+      // A selected provider in comparison mode means that provider only. Local
+      // alternatives remain available by explicitly choosing All or offline search.
+      if (!compareVersions || src === 'all') void searchFiles(q, my)
       const order = src === 'all' ? searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')) : [src]
       // For versions, don't ask for artist/album/playlist suggestions or resolve preferred twins.
       jobs = compareVersions ? requests(order).filter(job => job.kind === 'tracks') : requests(order)

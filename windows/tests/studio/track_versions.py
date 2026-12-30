@@ -39,7 +39,9 @@ with sync_playwright() as pw:
     expect(p.locator('[data-search-key="track:ym:marked"]')).to_be_visible()
     assert p.evaluate('(before)=>audit.read.slice(before).filter(([kind])=>kind==="search").every(([,q,src])=>q==="Синтетика Пример"&&src==="ym")', before)
     expect(p.locator('[data-search-key="track:sc:unknown"]')).to_have_count(0)
+    expect(p.locator('[data-search-key="track:local:99"]')).to_have_count(0)
     p.locator('.sources .all').click()
+    expect(p.locator('[data-search-key="track:local:99"]')).to_be_visible()
     expect(p.get_by_role('note')).to_contain_text('Без неё версия может быть как оригинальной, так и отредактированной')
     for id, service in [('sc:fixture','SoundCloud'),('ym:fixture','Яндекс Музыка'),('sc:unknown','SoundCloud'),('yt:fixture','YouTube Music'),('ym:marked','Яндекс Музыка')]:
         candidate = p.locator('[data-search-key="track:'+id+'"]')

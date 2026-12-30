@@ -29,6 +29,7 @@
     album:null,cover_url:null,url:null,explicit:false})
   const files = [song('local:1','Аврора (Live)'),song('local:2','Аврора'),song('local:3','Привіт'),song('local:4','Hello')]
   const items = Array.from({length:30},(_,i)=>song('sc:'+(i+1),'Дорога '+(i+1)))
+  if (query.has('versions')) files.push(song('local:99','Пример'))
   if (query.has('edges')) {
     files.splice(0, files.length)
     for (const prefix of ['Ёж', 'С'.repeat(122)]) {
