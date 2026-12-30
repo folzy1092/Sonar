@@ -28,6 +28,8 @@ export interface CapsuleInput {
   stale: readonly DuoTrack[]
   /** Новые треки соседей по карте (или похожих исполнителей), которые ещё не играли. */
   near: readonly DuoTrack[]
+  /** Optional preference only among already eligible discoveries; the rest still fill scarce slots. */
+  preferNear?: ReadonlySet<string>
   /** Медиатека и история — для случайного. */
   pool: readonly DuoTrack[]
   /** Имена с «Никогда». */
@@ -43,7 +45,9 @@ export function dailyCapsule(input: CapsuleInput): CapsuleItem[] {
   const ok = (t: DuoTrack) => !!t.ref && !never.has(duoKey(t.artist))
   const next = rng(fnv1a(capsuleSeed(input.day)))
   const stale = shuffled(input.stale.filter(ok).slice(0, CAPSULE_STALE_WINDOW), next)
-  const near = shuffled(input.near.filter(ok), next)
+  const shuffledNear = shuffled(input.near.filter(ok), next)
+  const near = input.preferNear ? [...shuffledNear.filter(t => input.preferNear!.has(t.ref)),
+    ...shuffledNear.filter(t => !input.preferNear!.has(t.ref))] : shuffledNear
   const pool = shuffled(input.pool.filter(ok), next)
 
   const out: CapsuleItem[] = []
@@ -74,4 +78,19 @@ export function dailyCapsule(input: CapsuleInput): CapsuleItem[] {
     if (out.length < end) break
   }
   return out
+}
+
+/** Try the novel discoveries, then blend them with the original eligible pool, finally keep the
+ * original capsule if alternatives would reduce its length or steal a familiar slot. */
+export function dailyCapsuleWithReserve(input: CapsuleInput, reserve: readonly DuoTrack[]): CapsuleItem[] {
+  const baseline = dailyCapsule(input)
+  if (!reserve.length || reserve === input.near) return baseline
+  const keepsSlots = (items: CapsuleItem[]) => items.length >= baseline.length && (['stale', 'random'] as const).every(slot =>
+    items.filter(x => x.slot === slot).length >= baseline.filter(x => x.slot === slot).length)
+  const novel = dailyCapsule({ ...input, near: reserve })
+  if (keepsSlots(novel)) return novel
+  const preferNear = new Set(reserve.map(t => t.ref))
+  const near = [...reserve, ...input.near.filter(t => !preferNear.has(t.ref))]
+  const filled = dailyCapsule({ ...input, near, preferNear })
+  return keepsSlots(filled) ? filled : baseline
 }

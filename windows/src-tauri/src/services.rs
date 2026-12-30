@@ -209,6 +209,11 @@ fn status<C>(s: &Option<Stored<C>>) -> ServiceStatus {
   }
 }
 
+/// Reject the preview payload rather than returning a playable URL.
+fn yandex_preview_unavailable() -> anyhow::Error {
+  unavailable("Яндекс Музыка: полный трек недоступен")
+}
+
 impl Core {
   /// HTTP-клиент Sonar. В офлайне — клиент без пула: старое keep-alive соединение не переиспользуется,
   /// а новое не пускают ворота `net` (`docs/OFFLINE.md` §5.2).
@@ -1258,12 +1263,12 @@ impl Core {
 
   /// Ссылка на поток для `sc:123` / `ym:456` (`/file`, `/hls`, предзагрузка). `fresh` — не брать из
   /// кэша (ссылка протухла). Трек сейчас играет с резервного сервиса (`resolve_playable`) — поток
-  /// замены; свой сервис отдаёт только отрывок — отрывок.
+  /// замены; свой сервис отдаёт только отрывок — отрывок, кроме Яндекс Музыки.
   pub async fn resolve(&self, track_ref: &str, fresh: bool) -> Result<Source> {
     Ok(self.resolve_marked(track_ref, fresh).await?.0)
   }
 
-  /// Как `resolve`, но говорит, что это только отрывок (`true`): играть его можно, а класть в кэш под ref
+  /// Как `resolve`, но говорит, что это только разрешённый отрывок (`true`): играть его можно, а класть в кэш под ref
   /// трека — нет.
   pub async fn resolve_marked(&self, track_ref: &str, fresh: bool) -> Result<(Source, bool)> {
     let epoch = self.ym_generation();
@@ -1275,6 +1280,7 @@ impl Core {
     if alias.is_some() { return Ok((resolved?, false)); }
     match resolved {
       Ok(src) => Ok((src, false)),
+      Err(e) if selected.starts_with("ym:") && reason_of(&e) == Reason::Preview => Err(yandex_preview_unavailable()),
       Err(e) => preview_of(&e).map(|src| (src, true)).ok_or(e),
     }
   }
@@ -1686,14 +1692,19 @@ mod tests {
     let _ = std::fs::remove_dir_all(dir);
   }
 
-  /// Отрывок можно слушать, но в скачанное, в кэш и в сведение он не идёт: иначе 30 секунд лягут на диск
-  /// под именем целого трека.
+  /// Яндекс: ни воспроизведение маркированного отрывка, ни его загрузка под ref целого трека.
   #[tokio::test]
-  async fn preview_is_played_but_never_downloaded() {
+  async fn yandex_preview_is_not_played_or_downloaded() {
     let core = Core::new_empty();
     let src = Source::File { url: "https://example.invalid/preview.mp3".into(), quality: "отрывок".into() };
     core.stub_own("ym:1", src, true);
-    assert!(core.resolve("ym:1", false).await.is_ok());
+    let e = core.resolve("ym:1", false).await.unwrap_err();
+    assert_eq!(reason_of(&e), Reason::Unavailable);
+    assert!(preview_of(&e).is_none());
+    core.fallback.enabled.store(false, Ordering::Relaxed);
+    let e = core.resolve_playable("ym:1", None, false, None).await.unwrap_err();
+    assert_eq!(reason_of(&e), Reason::Unavailable);
+    assert!(preview_of(&e).is_none());
     let e = core.resolve_for_download("ym:1").await.unwrap_err();
     assert_eq!(reason_of(&e), Reason::Preview);
   }

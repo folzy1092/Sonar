@@ -49,6 +49,12 @@ class MusicCoreFallbackTest {
     @Volatile
     private var yandexHasTwin = true
 
+    @Volatile
+    private var yandexPreview = false
+
+    @Volatile
+    private var scHasTwin = false
+
     private val xml =
         "<?xml version=\"1.0\"?><download-info><host>s1.storage.yandex.net</host><path>/rmusic/abc</path><ts>0005f</ts><region>-1</region><s>deadbeef</s></download-info>"
     private val yandexLink = "https://s1.storage.yandex.net/get-mp3/95cd5ceba72fed3875fc62d06e9a219e/0005f/rmusic/abc"
@@ -83,10 +89,10 @@ class MusicCoreFallbackTest {
     private fun route(path: String): MockResponse = when (path) {
         "/v2/tracks/9" -> if (scTrackStatus == 200) reply(200, scJson()) else reply(scTrackStatus, "{}")
         "/v2/media/9" -> reply(200, """{"url": "https://cdn.example/9.m3u8"}""")
-        "/v2/search/tracks" -> reply(200, """{"collection": []}""")
+        "/v2/search/tracks" -> reply(200, """{"collection": [${if (scHasTwin) scJson() else ""}]}""")
         "/ym/search" -> reply(200, yandexSearch())
         "/ym/tracks/77/download-info" ->
-            reply(200, """{"result": [{"codec": "mp3", "bitrateInKbps": 320, "downloadInfoUrl": "${server.url("/dl")}"}]}""")
+            reply(200, """{"result": [{"codec": "mp3", "bitrateInKbps": 320, "preview": $yandexPreview, "downloadInfoUrl": "${server.url("/dl")}"}]}""")
         "/dl" -> reply(200, xml)
         else -> reply(404, "{}")
     }
@@ -182,6 +188,48 @@ class MusicCoreFallbackTest {
         assertTrue(played.preview && !played.playbackSource.original)
         assertNull(played.via)
         assertEquals(0, count("/ym/search"))
+    }
+
+    @Test
+    fun yandexOriginPreviewWithFallbackDisabledNeverResolvesMedia() = runBlocking<Unit> {
+        yandexPreview = true
+        val core = core()
+        core.configure(soundCloudViaYandex = false, fallback = FallbackSettings(enabled = false))
+        val error = assertFailsWith<Unplayable> { core.playable(song.copy(ref = "ym:77")) }
+        assertEquals(FallbackReason.Preview, error.reason)
+        assertNull(error.preview)
+        assertEquals(1, count("/ym/tracks/77/download-info"))
+        assertEquals(0, count("/dl"))
+    }
+
+    @Test
+    fun yandexPreviewWithEnabledFallbackCanPlayAuthorizedFullTwin() = runBlocking<Unit> {
+        yandexPreview = true
+        scHasTwin = true
+        val played = core().playable(song.copy(ref = "ym:77"))
+        assertEquals(ServiceID.Sc, played.via?.service)
+        assertEquals(FallbackReason.Preview, played.via?.reason)
+        assertTrue(!played.preview)
+        assertEquals(0, count("/dl"))
+    }
+
+    @Test
+    fun yandexPinWithPreviewOnlyTwinStillAllowsFullOwnSource() = runBlocking<Unit> {
+        yandexPreview = true
+        val played = core().playable(song, pin = ServiceID.Ym)
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160 · SoundCloud"), played.source)
+        assertNull(played.via)
+        assertTrue(!played.preview)
+        assertEquals(0, count("/dl"))
+    }
+
+    @Test
+    fun yandexPinDoesNotPlaySoundCloudSnippetWhenTwinIsPreview() = runBlocking<Unit> {
+        yandexPreview = true
+        scPolicy = "SNIP"
+        val error = assertFailsWith<Unplayable> { core().playable(song, pin = ServiceID.Ym) }
+        assertEquals(FallbackReason.Preview, error.reason)
+        assertEquals(0, count("/dl"))
     }
 
     @Test

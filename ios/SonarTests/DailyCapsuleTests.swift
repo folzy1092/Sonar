@@ -46,6 +46,30 @@ final class DailyCapsuleTests: XCTestCase {
         XCTAssertEqual(Set(a.map { $0.track.ref }).count, 15)
     }
 
+    func testNearSelectionPrefersNonLeadingDiscoveriesWithoutLosingSlots() {
+        let day = "2026-12-03"
+        func list(_ prefix: String, _ count: Int) -> [DuoTrack] {
+            (0..<count).map { DuoTrack(ref: "\(prefix):\($0)", title: "", artist: "\(prefix)\($0)", coverURL: nil, durationMs: 0) }
+        }
+        let stale = list("sc", 6), near = list("ym", 12), pool = list("yt", 3)
+        let baseline = DailyCapsule.pick(day: day, stale: stale, near: near, pool: pool, never: [])
+        let visible = Set(baseline.filter { $0.slot == .near }.prefix(DailyCapsule.visibleNearCount).map { $0.track.ref })
+        let ordered = near.filter { visible.contains($0.ref) } + near.filter { !visible.contains($0.ref) }
+        let avoid = Set(ordered.prefix(DailyCapsule.visibleNearCount).map(\.ref))
+        let before = DailyCapsule.pick(day: day, stale: stale, near: ordered, pool: pool, never: [])
+        XCTAssertEqual(before, baseline)
+        let diverse = DailyCapsule.pick(day: day, stale: stale, near: ordered, pool: pool, never: [], avoidNear: avoid)
+        XCTAssertEqual(before.filter { avoid.contains($0.track.ref) }.count, 4)
+        XCTAssertTrue(diverse.allSatisfy { !avoid.contains($0.track.ref) })
+        XCTAssertEqual(diverse.map(\.slot), before.map(\.slot))
+        XCTAssertEqual(diverse.count, 15)
+        XCTAssertEqual(Set(diverse.map { $0.track.ref }).count, 15)
+        XCTAssertEqual(diverse, DailyCapsule.pick(day: day, stale: stale, near: ordered, pool: pool, never: [], avoidNear: avoid))
+        let short = Array(ordered.prefix(2)), all = Set(short.map(\.ref))
+        XCTAssertEqual(DailyCapsule.pick(day: day, stale: stale, near: short, pool: pool, never: [], avoidNear: all),
+                       DailyCapsule.pick(day: day, stale: stale, near: short, pool: pool, never: []))
+    }
+
     func testStaleOrderSkipsRecentAndPutsNeverPlayedFirst() {
         let day = 86_400_000
         let now = 100 * day

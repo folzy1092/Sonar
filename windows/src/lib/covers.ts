@@ -38,7 +38,7 @@ export function coverKey(url: string): string {
 }
 
 /** Ключи, по которым обложка считается повтором уже показанной. */
-function keysOf(t: CoverSource, url: string): string[] {
+export function keysOf(t: CoverSource, url: string): string[] {
   const key = coverKey(url)
   const keys = [`u:${key}`]
   if (t.album?.ref) keys.push(`a:${t.album.ref}`)
@@ -47,18 +47,22 @@ function keysOf(t: CoverSource, url: string): string[] {
 }
 
 /** До `n` разных обложек по порядку списка. */
-export function distinctCovers(tracks: readonly CoverSource[], n = COLLAGE_SIZE): string[] {
+export function distinctCoverSources(tracks: readonly CoverSource[], n = COLLAGE_SIZE): CoverSource[] {
   const seen = new Set<string>()
-  const out: string[] = []
+  const out: CoverSource[] = []
   for (const t of tracks) {
     if (out.length >= n) break
     if (!t.cover_url) continue
     const keys = keysOf(t, t.cover_url)
     if (keys.some((k) => seen.has(k))) continue
     keys.forEach((k) => seen.add(k))
-    out.push(t.cover_url)
+    out.push(t)
   }
   return out
+}
+
+export function distinctCovers(tracks: readonly CoverSource[], n = COLLAGE_SIZE): string[] {
+  return distinctCoverSources(tracks, n).map(t => t.cover_url!)
 }
 
 /** Что рисовать: 4 разные — сетка, иначе одна первая обложка, или пусто. */

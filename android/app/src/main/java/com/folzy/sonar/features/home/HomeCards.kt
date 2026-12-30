@@ -70,13 +70,14 @@ fun MosaicCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     side: Dp = MosaicSide,
+    covers: List<String>? = null,
 ) {
     val grid = LocalTypeGrid.current.enabled
     Column(
         modifier.width(side).pressable(scale = 0.96f, onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        PlaylistCollage(Covers.collage(tracks), side, MosaicRadius, Modifier.padding(bottom = if (grid) Sp.s1 else Sp.s2))
+        PlaylistCollage(covers ?: Covers.collage(tracks), side, MosaicRadius, Modifier.padding(bottom = if (grid) Sp.s1 else Sp.s2))
         Text(
             text = title,
             style = if (grid) TypeScale.body.style(FontWeight.Bold) else TypeScale.sub.style(FontWeight.ExtraBold),

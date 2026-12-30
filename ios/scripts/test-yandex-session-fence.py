@@ -94,7 +94,11 @@ let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarge
                                     coverURL: nil, url: nil, explicit: false, available: true, plays: nil, tags: nil))
     }
     func youTubeStream(_ id: String, fresh: Bool) async throws -> StreamSource { throw CancellationError() }
-    func soundCloudStream(_ ref: String, id: String, fresh: Bool) async throws -> StreamSource { throw CancellationError() }
+    func soundCloudStream(_ ref: String, id: String, fresh: Bool) async throws -> StreamSource {
+        if id == "preview-fixture" { throw Unplayable(reason: .preview, message: "fixture snippet", preview: fixturePreview) }
+        throw CancellationError()
+    }
+    func disableFixtureFallback() { fallback.enabled = false }
     func seededCaches() {
         aliases = ["sc:1": [.ym: "ym:1", .yt: "yt:one"],
                    "ym:2": [.sc: "sc:2"], "sc:3": [.yt: "yt:two"]]
@@ -139,10 +143,12 @@ enum OfflineFlag { static let isOn = false }
 enum Spotify { static let needsFallback = "fixture" }
 struct Unplayable: Error {
     let reason: FallbackReason; let message: String
-    static func reason(of error: Error) -> FallbackReason { .failed }
-    static func preview(of error: Error) -> StreamSource? { nil }
+    var preview: StreamSource? = nil
+    static func reason(of error: Error) -> FallbackReason { (error as? Unplayable)?.reason ?? .failed }
+    static func preview(of error: Error) -> StreamSource? { (error as? Unplayable)?.preview }
 }
-enum FallbackReason: String, Sendable { case pinned, premium, failed, preferred }
+let fixturePreview = StreamSource.file(url: URL(string: "https://fixture.invalid/synthetic-snippet")!, quality: "fixture")
+enum FallbackReason: String, Sendable { case pinned, premium, failed, preferred, preview }
 enum CrashLog { static func note(_ text: String) {}; static func warn(_ text: String) {} }
 enum ServiceErrorText { static func isTemporary(_ error: Error) -> Bool { false } }
 struct AccountUser: Codable, Sendable { var id: String }
@@ -244,6 +250,9 @@ actor Fixture {
     func allowImmediateStream(_ key: String) { immediateStreams.insert(key) }
     func failStream(_ key: String) {
         streams.removeValue(forKey: key)?.resume(throwing: ServiceError(message: "fixture service failure"))
+    }
+    func failPreview(_ key: String) {
+        streams.removeValue(forKey: key)?.resume(throwing: Unplayable(reason: .preview, message: "fixture snippet", preview: fixturePreview))
     }
     func ready(_ kind: String, _ key: String) -> Bool {
         switch kind {
@@ -515,6 +524,21 @@ import XCTest
             let noStream = await core.noStream("ym:98")
             XCTAssertTrue(noStream)
         }
+    }
+
+    func testPreviewTerminalPolicyForYandexOriginAndPin() async throws {
+        let core = MusicCore()
+        await core.disableFixtureFallback()
+        let ordinary = try await core.playable(row("sc:preview-fixture"))
+        XCTAssertTrue(ordinary.preview)
+        do { _ = try await core.playable(row("sc:preview-fixture"), pin: .ym); XCTFail("Yandex pin played a snippet") }
+        catch let error as Unplayable { XCTAssertEqual(error.reason, .preview) }
+        try await login(core, "PreviewPolicy")
+        let pending = Task { try await core.playable(row("ym:preview-fixture")) }
+        try await wait("stream", "PreviewPolicy|preview-fixture")
+        await fixture.failPreview("PreviewPolicy|preview-fixture")
+        do { _ = try await pending.value; XCTFail("Yandex origin played a snippet") }
+        catch let error as Unplayable { XCTAssertEqual(error.reason, .preview) }
     }
 
     func testOrdinaryFailureStillRetriesWithinSameAccount() async throws {

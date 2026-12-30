@@ -207,6 +207,8 @@ suspend fun MusicCore.playable(
         }
     }
     return withYandexGeneration(sourceGeneration) {
+        // An ordinary SoundCloud snippet may still play; Yandex origin or pin must not.
+        if (from == ServiceID.Ym || pin == ServiceID.Ym) throw failure
         Unplayable.preview(failure)?.let { Playable(it, null, preview = true) } ?: throw failure
     }
 }

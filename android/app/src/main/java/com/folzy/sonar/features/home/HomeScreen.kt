@@ -76,6 +76,7 @@ import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.Covers
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.stats.RecapRef
@@ -584,6 +585,7 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
     val loading by feed.loading.collectAsState()
     val sourceFailed by feed.sourceFailed.collectAsState()
     val starters = rememberStarterShelves()
+    val covers = remember(capsule, forYou, discoveries) { Covers.shelfCollages(listOf(capsule, forYou, discoveries)) }
     val base = HomeLogic.mixes(capsule, forYou, discoveries, loading, sourceFailed)
     val content = if (starters.isNotEmpty() && base !is MixesContent.Cards) MixesContent.Cards(emptyList()) else base
     when (content) {
@@ -627,6 +629,7 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
                         subtitle = feed.subtitle(card.tracks),
                         tracks = card.tracks,
                         side = side,
+                        covers = covers[card.mix.ordinal],
                         onClick = {
                             if (card.mix == HomeMix.Capsule && onOpenCapsule != null) onOpenCapsule()
                             else player.play(card.tracks, 0, title)

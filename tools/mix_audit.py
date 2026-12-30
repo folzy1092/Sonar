@@ -32,7 +32,7 @@ REASONS = {
     "preview": {"preview"},
     "error": {"source_error", "stream_error", "decode_error", "unavailable", "unknown"},
 }
-MODES = {"own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus", "fresh"}
+MODES = {"own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus", "fresh", "seed"}
 # Жанр в v1 — произвольный текст. Сопоставляем только целую метку.
 GENRES = {
     "hip_hop": ("hip-hop", "hip hop", "hiphop", "rap", "рэп", "хип-хоп"),
@@ -101,7 +101,7 @@ def rows(stream, header):
             valid_date = False
         if not valid_date:
             raise ValueError("Ожидалась дата в формате YYYY-MM-DD")
-        if row["platform"] not in {"windows", "android", "ios"} or not row["app_version"]:
+        if row["platform"] not in {"windows", "android", "ios", "macos"} or not row["app_version"]:
             raise ValueError("Неизвестная платформа или пустая версия")
         # csv_cell на сервере экранирует ведущие + и - апострофом.
         version = row["app_version"]

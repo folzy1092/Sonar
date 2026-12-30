@@ -1,7 +1,7 @@
 import io
 import unittest
 
-from mix_audit import BLEND, MIX, android_summary, mix_summary, report
+from mix_audit import BLEND, MIX, MIX_V2, android_summary, blend_summary, mix_summary, report
 
 
 def stream(cols, *rows):
@@ -98,3 +98,37 @@ class SummaryTests(unittest.TestCase):
                          skip=3, finish=1, partial=1, repeat_track_rows=1, repeat_mode_rows=1))
         self.assertEqual(stats["blend_totals"]["rows"], 0)
         self.assertEqual(stats["mix"][1]["served"], 6)
+
+    def test_macos_v1_mix_and_blend_preserve_legacy_rules(self):
+        track = "2026-12-24,macos,1,track,seed,finish,120,,,sc,,,"
+        blend = "2026-12-24,macos,1,filter,8,0,,,,,0,,0"
+        result = report(stream(MIX, track, track), stream(BLEND, blend))
+        row, = result["mix"]
+        self.assertEqual((row["platform"], row["mode"], row["tracks"], row["repeat_track_rows"]),
+                         ("macos", "seed", 2, 1))
+        row, = result["blend"]
+        self.assertEqual((row["platform"], row["rows"], row["unrated"]), ("macos", 1, 1))
+        self.assertEqual(result["android"], [])
+        row, = blend_summary(stream(BLEND + ["b_clock_stall"], blend + ","))
+        self.assertEqual(row["clock_observed"], 0)
+        with self.assertRaises(ValueError):
+            list(blend_summary(stream(BLEND + ["b_clock_stall"], blend + ",1")))
+
+    def test_v2_seed_and_fresh_stay_separate_on_macos(self):
+        track = "2026-12-24,macos,1.2.0,track,seed,finish,120,,,sc,,,,2,10,1,"
+        seed = track + "a" * 32 + "," + "b" * 32 + ",natural_end"
+        fresh = track.replace(",seed,", ",fresh,") + "a" * 32 + "," + "c" * 32 + ",natural_end"
+        mode = "2026-12-24,macos,1.2.0,mode,seed,,,,,,2,0,1,2,10,1,," + "d" * 32 + ","
+        rows = list(mix_summary(stream(MIX_V2, mode, seed, seed, fresh)))
+        self.assertEqual([(r["mode"], r["tracks"], r["repeat_track_rows"]) for r in rows],
+                         [("fresh", 1, 0), ("seed", 1, 1)])
+        self.assertEqual(rows[1]["served"], 2)
+
+    def test_v2_unknown_mode_platform_and_missing_consent_still_rejected(self):
+        row = ("2026-12-24,windows,1.2.0,track,seed,finish,120,,,sc,,,,2,10,1,"
+               + "a" * 32 + "," + "b" * 32 + ",natural_end")
+        for bad in (row.replace(",seed,", ",other,"),
+                    row.replace(",windows,", ",linux,"),
+                    row.replace(",2,10,1,", ",2,10,0,")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(mix_summary(stream(MIX_V2, bad)))

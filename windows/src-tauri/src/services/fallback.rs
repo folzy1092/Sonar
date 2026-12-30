@@ -12,7 +12,7 @@
 //! Найденные пары живут в памяти ядра; изменения копятся в `Fallback::take_writes`, на диск
 //! (`track_alias`) их пишет команда `stream_url` — и когда замена нашлась, и когда нет.
 
-use super::{Core, Provider};
+use super::{yandex_preview_unavailable, Core, Provider};
 use crate::providers::matching::Wanted;
 use crate::providers::registry::{by_key, info, parse_ref, RefKind, ServiceId, REGISTRY};
 use crate::providers::unplayable::{is_network, may_fall_back, preview_of, reason_of, Reason};
@@ -371,8 +371,12 @@ impl Core {
         }
       }
     }
-    // замены нет: отрывок — лучше, чем ничего (как раньше), иначе — исходная ошибка
+    // Замены нет: явно маркированные отрывки Яндекса не воспроизводим.
+    // Для других сервисов прежнее правило сохранено.
     self.check_ym_generation(own_scope)?;
+    if reason == Reason::Preview && (from == ServiceId::Ym || pin == Some(ServiceId::Ym)) {
+      return Err(yandex_preview_unavailable());
+    }
     match preview_of(&err) {
       Some(src) => Ok(Played { preview: true, ..Played::own(src) }),
       None => Err(err),
@@ -592,6 +596,37 @@ mod route_tests {
     assert_eq!((via.from, via.service, via.ref_.as_str()), (ServiceId::Ym, ServiceId::Yt, "yt:3"));
     core.fallback.set_order(vec![ServiceId::Sc]);
     assert!(core.after_preview("sc:2", Some(&meta), "sc:2").await.is_err());
+  }
+
+  #[tokio::test]
+  async fn yandex_preview_uses_only_permitted_full_replacement() {
+    let core = Core::new_empty();
+    let clip = Source::File { url: "clip".into(), quality: "preview".into() };
+    let full = Source::File { url: "full".into(), quality: "AAC 160".into() };
+    let meta: Track = serde_json::from_value(serde_json::json!({
+      "ref":"ym:1", "title":"Synthetic", "artist":"Fixture", "artists":[], "duration_ms":180000,
+      "explicit":false, "available":true
+    })).unwrap();
+    core.stub_own("ym:1", clip.clone(), true);
+    core.stub_own("yt:2", full.clone(), false);
+    core.fallback.put("ym:1", ServiceId::Yt, Some("yt:2".into()));
+    core.fallback.set_order(vec![ServiceId::Yt]);
+    core.fallback.enabled.store(true, Ordering::Relaxed);
+    let result = core.resolve_playable("ym:1", Some(&meta), false, None).await.unwrap();
+    assert!(!result.preview);
+    assert_eq!(result.source, full);
+    assert_eq!(result.via.unwrap().ref_, "yt:2");
+    core.fallback.enabled.store(false, Ordering::Relaxed);
+    assert!(core.resolve_playable("ym:1", Some(&meta), false, None).await.is_err());
+    // Non-Yandex preview policies are unchanged.
+    core.stub_own("sc:3", clip.clone(), true);
+    let result = core.resolve_playable("sc:3", None, false, None).await.unwrap();
+    assert!(result.preview);
+    assert_eq!(result.source, clip);
+    // Selecting Yandex must not silently end at a marked snippet of another provider.
+    let err = core.resolve_playable("sc:3", None, false, Some(ServiceId::Ym)).await.unwrap_err();
+    assert_eq!(reason_of(&err), Reason::Unavailable);
+    assert!(preview_of(&err).is_none());
   }
 
   #[test]

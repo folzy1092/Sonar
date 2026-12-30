@@ -344,6 +344,7 @@ struct HomeView: View {
     @ViewBuilder
     private var mixes: some View {
         let capsuleTracks = capsule.tracks, forYou = feed.forYou, discoveries = feed.discoveries
+        let covers = Covers.shelfCollages([capsuleTracks, forYou, discoveries])
         if capsuleTracks.isEmpty, forYou.isEmpty, discoveries.isEmpty {
             if feed.loading {
                 HStack(spacing: tiles.gap) {
@@ -359,20 +360,20 @@ struct HomeView: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: tiles.gap) {
                     if !capsuleTracks.isEmpty {
-                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsuleTracks), tracks: capsuleTracks, tiles: tiles) {
+                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsuleTracks), tracks: capsuleTracks, tiles: tiles, covers: covers[0]) {
                             router.push(.homeMix(.capsule), on: .home, chrome: chrome)
                         }
                         .cascade(0)
                     }
                     if !forYou.isEmpty {
                         // как на ПК: карточка открывает подборку, «Слушать» — на её странице
-                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(forYou), tracks: forYou, tiles: tiles) {
+                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(forYou), tracks: forYou, tiles: tiles, covers: covers[1]) {
                             router.push(.homeMix(.forYou), on: .home, chrome: chrome)
                         }
                         .cascade(1)
                     }
                     if !discoveries.isEmpty {
-                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(discoveries), tracks: discoveries, tiles: tiles) {
+                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(discoveries), tracks: discoveries, tiles: tiles, covers: covers[2]) {
                             router.push(.homeMix(.discoveries), on: .home, chrome: chrome)
                         }
                         .cascade(2)
@@ -454,6 +455,7 @@ struct MosaicCard: View {
     let subtitle: String
     let tracks: [Track]
     var tiles = HomeTiles()
+    var covers: [String]? = nil
     let action: @MainActor () -> Void
 
     static let side: CGFloat = 158
@@ -461,7 +463,7 @@ struct MosaicCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                PlaylistCollage(covers: Covers.collage(tracks), cornerRadius: 18)
+                PlaylistCollage(covers: covers ?? Covers.collage(tracks), cornerRadius: 18)
                     .frame(width: tiles.side, height: tiles.side)
                     .padding(.bottom, tiles.largeType ? Sp.s1 : 8)
                 Text(title)

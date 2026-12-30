@@ -1,3 +1,5 @@
+import type { StreamUrl } from '../lib/api'
+
 // Обрезанный поток: сервис отдал только отрывок трека и не сказал об этом (без флага preview).
 // Узнаём по длине: метаданные трека говорят «4 минуты», а играет полминуты.
 
@@ -33,4 +35,23 @@ export function isShortStream(expectedMs: number, elementDurationMs: number): bo
 export function streamExtent(expectedMs: number, durationMs: number, preview: boolean): 'preview' | 'unknown' | 'full' {
   if (preview || isShortStream(expectedMs, durationMs)) return 'preview'
   return usable(durationMs) ? 'full' : 'unknown'
+}
+
+
+/** An analysis map is timed to the decoded audio, not the catalogue item.
+ * Small codec/container differences are normal; a different extent must not
+ * schedule an early DJ exit on the currently playing recording. */
+export function analysisMatchesPlaybackDuration(analysisMs: number, durationMs: number): boolean {
+  return usable(analysisMs) && usable(durationMs) &&
+    Math.abs(analysisMs - durationMs) <= Math.max(3000, Math.max(analysisMs, durationMs) * 0.05)
+}
+
+/** Provider provenance, not the catalogue card or the reason for an earlier fallback. */
+export function rejectYandexPreview(ref: string, stream: Pick<StreamUrl, 'signal' | 'via' | 'source' | 'preview'>,
+    expectedMs: number, measuredMs: number): boolean {
+  const actual = stream.signal?.service ?? stream.via?.service ?? ref.split(':')[0]
+  const yandex = actual === 'ym' || ref.startsWith('ym:') || stream.source === 'ym'
+  if (stream.preview && yandex) return true
+  // Do not infer the length from the queue position, the catalogue, or a partial buffer.
+  return actual === 'ym' && isShortStream(expectedMs, measuredMs)
 }

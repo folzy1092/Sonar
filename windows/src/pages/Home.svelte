@@ -9,6 +9,8 @@
   import Tile from '../components/Tile.svelte'
   import Shelf from '../components/Shelf.svelte'
   import MixCard from '../components/MixCard.svelte'
+  import { ShelfPixelHashes } from '../lib/pixel-collage.svelte'
+  import { shelfCollages } from '../lib/shelf-covers'
   import RecapInvite from '../components/RecapInvite.svelte'
   import FriendsNow from '../components/FriendsNow.svelte'
   import PinShelf from '../components/PinShelf.svelte'
@@ -74,6 +76,15 @@
       id === 'like' ? !!(mixes.seed || home.recent.length) : mixes.tracks(id).length > 0 || mixes.isLoading(id),
     ),
   )
+
+  const shelfTracks = $derived(forYou.map(id => mixes.tracks(id)))
+  const shelfHashes = new ShelfPixelHashes()
+  const shelfArt = $derived(shelfCollages(shelfTracks, url => shelfHashes.hashes[url] ?? null))
+  $effect(() => {
+    if (router.page !== 'home' || offline.on) return
+    shelfHashes.set(shelfTracks)
+    return () => shelfHashes.cancel()
+  })
 
   // Новая библиотека могла открыться, пока Главная оставалась на экране.
   // Не подписываемся на флаги ожидания самих запросов.
@@ -159,10 +170,11 @@
   <h2>{t('Для тебя')}</h2>
   {#if forYou.length}
     <Shelf wheel trapWheel key={forYou.length}>
-      {#each forYou as id (id)}
+      {#each forYou as id, i (id)}
         <MixCard
           title={mixes.title(id)}
-          tracks={mixes.tracks(id)}
+          tracks={shelfTracks[i]}
+          covers={shelfArt[i]}
           loading={mixes.isLoading(id)}
           hint={id === 'like' ? t('Выбери трек, соберу похожее') : t('Пока пусто. Слушай и лайкай')}
           icon={MIX_ICON[id]}

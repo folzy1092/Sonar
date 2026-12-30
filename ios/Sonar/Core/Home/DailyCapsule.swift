@@ -10,6 +10,8 @@ enum DailyCapsule {
     private static let groupSize = 5
     static let staleCount = 2
     static let nearCount = 2
+    /// Первые треки «Открытий» уже видны в соседней подборке.
+    static let visibleNearCount = 4
     static let randomCount = 1
     /// Из скольких самых давних любимых выбираем.
     static let staleWindow = 20
@@ -30,12 +32,17 @@ enum DailyCapsule {
 
     /// `stale` — Любимые, самые давно игравшие первыми; `near` — новое рядом со вкусом; `pool` — медиатека
     /// и история; `never` — имена с «Никогда».
-    static func pick(day: String, stale: [DuoTrack], near: [DuoTrack], pool: [DuoTrack], never: [String]) -> [Item] {
+    static func pick(day: String, stale: [DuoTrack], near: [DuoTrack], pool: [DuoTrack], never: [String],
+                     avoidNear: Set<String> = []) -> [Item] {
         let blocked = Set(never.map(DuoMix.key).filter { !$0.isEmpty })
         let ok = { (t: DuoTrack) in !t.ref.isEmpty && !blocked.contains(DuoMix.key(t.artist)) }
         let next = DuoMix.rng(DuoMix.fnv1a(seed(day)))
         let staleList = DuoMix.shuffled(Array(stale.filter(ok).prefix(staleWindow)), next)
-        let nearList = DuoMix.shuffled(near.filter(ok), next)
+        let shuffledNear = DuoMix.shuffled(near.filter(ok), next)
+        // Мягкий приоритет внутри той же доли: сохраняем дату, случайный
+        // порядок, правило разных артистов и возможность добора при нехватке.
+        let nearList = shuffledNear.filter { !avoidNear.contains($0.ref) }
+            + shuffledNear.filter { avoidNear.contains($0.ref) }
         let poolList = DuoMix.shuffled(pool.filter(ok), next)
 
         var out: [Item] = []
@@ -175,7 +182,8 @@ final class CapsuleStore {
         for t in stale + near + pool where byRef[t.ref] == nil { byRef[t.ref] = t }
 
         let items = DailyCapsule.pick(day: today, stale: stale.map(DuoTrack.init), near: near.map(DuoTrack.init),
-                                      pool: pool.map(DuoTrack.init), never: never)
+                                      pool: pool.map(DuoTrack.init), never: never,
+                                      avoidNear: Set(feed.discoveries.prefix(DailyCapsule.visibleNearCount).map(\.ref)))
         let next = Saved(day: today, tracks: items.compactMap { byRef[$0.track.ref] }, slots: items.map(\.slot))
         guard next.day != saved.day || next.tracks.map(\.ref) != saved.tracks.map(\.ref) else { return }
         saved = next

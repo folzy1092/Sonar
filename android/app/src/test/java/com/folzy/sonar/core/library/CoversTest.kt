@@ -62,6 +62,36 @@ class CoversTest {
     }
 
     @Test
+    fun shelfCollagesUseTheirOwnDifferentTracksAndOnlyDisplayedKeys() {
+        val shared = track("https://c/a-t500x500.jpg", album = "sc:album", ref = "sc:1")
+        val sameURL = track("https://c/a-large.jpg?v=2", ref = "ym:1")
+        val sameAlbum = track("https://c/other.jpg", album = "sc:album", ref = "sc:2")
+        val sameRef = track("https://c/alternate.jpg", ref = "sc:1")
+        val b = track("https://c/b.jpg", ref = "sc:3")
+        val c = track("https://c/c.jpg", ref = "sc:4")
+        val d = track("https://c/d.jpg", ref = "sc:5")
+        val rows = listOf(listOf(shared), listOf(sameURL, sameAlbum, sameRef, b, c), listOf(c, d))
+        val expected = listOf(listOf("https://c/a-t500x500.jpg"), listOf("https://c/b.jpg", "https://c/c.jpg", "https://c/a-large.jpg?v=2", "https://c/other.jpg"), listOf("https://c/d.jpg"))
+        assertEquals(expected, Covers.shelfCollages(rows))
+        assertEquals(expected, Covers.shelfCollages(rows))
+        assertEquals(listOf(listOf(shared.coverUrl!!), listOf(b.coverUrl!!), listOf(c.coverUrl!!)),
+            Covers.shelfCollages(listOf(listOf(shared), listOf(sameURL, b, c), listOf(c, d))))
+        assertEquals(listOf("ym:1", "sc:2", "sc:1", "sc:3", "sc:4"), rows[1].map { it.ref })
+        assertEquals(listOf(emptyList(), listOf(shared.coverUrl!!), listOf(sameURL.coverUrl!!)),
+            Covers.shelfCollages(listOf(emptyList(), listOf(shared), listOf(sameURL))))
+    }
+
+    @Test
+    fun shelfCollagesKeepFourDistinctWhenEnoughAlternatives() {
+        val first = (0 until 4).map { track("https://c/$it.jpg", ref = "sc:$it") }
+        val second = (4 until 8).map { track("https://c/$it.jpg", ref = "sc:$it") }
+        assertEquals(listOf(first.mapNotNull { it.coverUrl }, second.mapNotNull { it.coverUrl }),
+            Covers.shelfCollages(listOf(first, first + second)))
+        assertEquals(listOf(first.mapNotNull { it.coverUrl }, first.mapNotNull { it.coverUrl }),
+            Covers.shelfCollages(listOf(first, first)))
+    }
+
+    @Test
     fun twoOrThreeCollapseToFirstAndEmptyStaysEmpty() {
         val three = listOf("1", "2", "3").map { track("https://c/$it.jpg") }
         assertEquals(listOf("https://c/1.jpg"), Covers.collage(three))

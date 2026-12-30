@@ -5,6 +5,7 @@
 import type { TrackSound } from '../../lib/api'
 import { scheduleBlendTick } from './tick'
 import { GLIDE_MS, glideRate } from '../rate-glide'
+import { analysisMatchesPlaybackDuration } from '../truncated'
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
 import { type BlendCurves, curvesFor, tempoAt } from './curves'
@@ -30,6 +31,8 @@ export interface MediaLike {
 export interface BlendDeck {
   /** Секунды между запуском файла и появлением звука в графе. */
   startDelay?: number
+  /** Independent, live evidence for the mounted playback source. */
+  extent?(): { state: 'preview' | 'unknown' | 'full'; durationMs: number }
   el: MediaLike
   chain: ChainLike
 }
@@ -93,6 +96,8 @@ export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   /** Сведение отключено дистанционно (`remoteFlags`, docs/RELIABILITY_7.md п. 6): уже слышный B доигрывает, новый
    *  переход не начинается. Настройку пользователя это не меняет. Нет — «нет». */
   disabledRemotely?(): boolean
+  /** One safe diagnostic per rejected pair/extent; no stream URL or credentials. */
+  rejectedExtent?(track: T, deck: D, analysisMs: number, durationMs: number, state: string): void
 }
 
 /** Что контроллер сообщает журналу о событии: общая часть строки и участники перехода. */
@@ -282,6 +287,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private options: TransitionPlan[] = []
   /** Единственный явный seek «К переходу» может сохранить выбранный будущий план. */
   private previewPreference: { scope: string; key: string; generation: number; plan: TransitionPlan } | null = null
+  private rejectedExtentKey: string | null = null
   private token = 0
   private cancelTick: (() => void) | null = null
   /** Отложенные освобождения дек: новый преролл выполняет их сразу, чтобы старый таймер не убил свежий B. */
@@ -291,6 +297,17 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** Переход ведёт контроллер (плееру не надо делать кроссфейд)? Зовётся на каждом `timeupdate`. */
   consider(c: Consider<T, D>): boolean {
+    // The logical ref can resolve to a different file on playback or analysis.
+    // Never use a short cached map as the end of a much longer active deck.
+    if (c.enabled && c.b && c.durMs >= MIN_TRACK_MS && !this.live?.promoted) {
+      const p = this.pair
+      const anA = p?.deckA.el === c.deckA.el && p.a.ref === c.a.ref ? p.anA : this.host.analysis(c.a.ref)
+      if (anA && !this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) {
+        if (p && this.live) this.failStart(p, this.live, 'extent_A')
+        else if (p || this.preparing) this.drop()
+        return false
+      }
+    }
     if (this.started()) {
       // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
       if (!this.live?.promoted && c.b?.ref !== this.pair?.b.ref) {
@@ -326,6 +343,20 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!this.pair) return this.prepare(c, key, pairKey, settings, vocals?.timing, vocalsB?.timing)
     if (this.phase === 'planned' && this.prerollDue(c.posMs)) this.preroll()
     return true
+  }
+
+  private compatibleExtent(track: T, deck: D, analysis: BlendAnalysis, fallbackDuration?: number): boolean {
+    const source = deck.extent?.()
+    const durationMs = source?.durationMs ?? fallbackDuration
+    if (!source && durationMs === undefined) return true // host has no mounted-duration evidence
+    if ((!source || source.state === 'full') && analysisMatchesPlaybackDuration(analysis.durationMs, durationMs ?? 0)) return true
+    const state = source && source.state !== 'full' ? source.state : 'mismatch'
+    const key = JSON.stringify([track.ref, state, Math.round(analysis.durationMs), Math.round(durationMs ?? 0)])
+    if (key !== this.rejectedExtentKey) {
+      this.rejectedExtentKey = key
+      this.host.rejectedExtent?.(track, deck, analysis.durationMs, durationMs ?? 0, state)
+    }
+    return false
   }
 
   private revisionKey(intent: string, a: string, b: string, ratings: BlendSettings['ratings'],
@@ -401,6 +432,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   finishNow(): boolean {
     const live = this.live
     if (live?.promoted) return false
+    const p = this.pair
+    if (p && live?.deckB && !this.compatibleExtent(p.b, live.deckB, p.anB)) {
+      this.failStart(p, live, 'extent_B')
+      return false
+    }
     if (!live?.bPlaying || live.paused || live.bStart || !this.advancing(live, live.deckB!, this.host.now())) {
       this.cancel()
       return false
@@ -412,6 +448,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** Плеер грузит другой трек: переход бросить сразу, без хвостов (новый трек играет с чистой цепочки). */
   abort() {
+    this.rejectedExtentKey = null
     this.failed = null // a fresh playback must retry a transient preroll failure
     this.noPlan = null
     this.straightFallback = null
@@ -451,7 +488,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const b = c.b!
     const anA = this.host.analysis(c.a.ref)
     const anB = this.host.analysis(b.ref)
-    if (!anA || !anB) return false
+    if (!anA || !anB || !this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) return false
     this.preparing = key
     const token = this.token
     void Promise.all([
@@ -460,6 +497,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     ]).then(([soundB, binding]) => {
       if (token !== this.token || this.preparing !== key) return
       this.preparing = null
+      if (!this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) return
       const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA, vocalsB, binding?.current() ? binding : undefined)
       this.setPair(pair)
       if (pair) this.phase = 'planned'
@@ -685,6 +723,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       if (deck) this.host.release(deck)
       return
     }
+    if (deck && !this.compatibleExtent(p.b, deck, p.anB)) {
+      live.deckB = deck
+      this.emit(live, 'TRANSITION_PREROLL_COMPLETED', 'ok=0 reason=extent_B', { op: performance.now() - live.tr.prerollAt })
+      this.failStart(p, live, 'extent_B')
+      return
+    }
     if (!deck || live.bar > p.bStartBar) {
       // не успел к старту — обычный кроссфейд (§6.2)
       const reason = deck ? 'поздняя_загрузка' : 'загрузка_B_не_вышла'
@@ -731,6 +775,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!p || !live) return
     const now = this.host.now()
     if (live.settleFrom !== null) return this.settle(now)
+    if (!live.promoted && !this.compatibleExtent(p.a, p.deckA, p.anA)) return this.failStart(p, live, 'extent_A')
+    if (!live.promoted && live.deckB && !this.compatibleExtent(p.b, live.deckB, p.anB)) return this.failStart(p, live, 'extent_B')
     const secPerBar = this.advance(now)
     const deckB = live.deckB
     if (!deckB) return
@@ -1118,7 +1164,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** `tempo=128→120 kind=bass sync=1 bars=16` — как план выглядит в журнале. */
   private planInfo(p: Pair<T, D>): string {
     const { plan } = p
-    return `kind=${plan.kind} sync=${plan.sync ? 1 : 0} bars=${plan.bars} tempo=${Math.round(plan.tempoA)}→${Math.round(plan.tempoB)}`
+    return `analysisA_ms=${p.anA.durationMs} analysisB_ms=${p.anB.durationMs} kind=${plan.kind} sync=${plan.sync ? 1 : 0} bars=${plan.bars} tempo=${Math.round(plan.tempoA)}→${Math.round(plan.tempoB)}`
   }
 
   /** Строка в журнал перехода (docs/BLEND_DIAG.md): снимок обоих деков и общую часть дописывает хост. */

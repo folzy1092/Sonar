@@ -34,6 +34,8 @@ object DailyCapsule {
     private const val GROUP_SIZE = 5
     const val STALE_COUNT = 2
     const val NEAR_COUNT = 2
+    /** Первые треки «Открытий» уже видны в соседней подборке. */
+    const val VISIBLE_NEAR_COUNT = 4
     const val RANDOM_COUNT = 1
 
     /** Из скольких самых давних любимых выбираем. */
@@ -58,12 +60,16 @@ object DailyCapsule {
      * [stale] — Любимые, самые давно игравшие первыми; [near] — новое рядом со вкусом; [pool] — медиатека и история;
      * [never] — имена с «Никогда».
      */
-    fun pick(day: String, stale: List<Track>, near: List<Track>, pool: List<Track>, never: List<String>): List<Item> {
+    fun pick(day: String, stale: List<Track>, near: List<Track>, pool: List<Track>, never: List<String>,
+             avoidNear: Set<String> = emptySet()): List<Item> {
         val blocked = never.map(CapsuleRandom::key).filter { it.isNotEmpty() }.toSet()
         fun ok(track: Track) = track.ref.isNotEmpty() && CapsuleRandom.key(track.artist) !in blocked
         val next = CapsuleRandom.mulberry32(CapsuleRandom.fnv1a(seed(day)))
         val staleList = CapsuleRandom.shuffled(stale.filter(::ok).take(STALE_WINDOW), next)
-        val nearList = CapsuleRandom.shuffled(near.filter(::ok), next)
+        val shuffledNear = CapsuleRandom.shuffled(near.filter(::ok), next)
+        // Мягкий приоритет внутри той же доли: сохраняем дату, случайный
+        // порядок, правило разных артистов и возможность добора при нехватке.
+        val nearList = shuffledNear.filter { it.ref !in avoidNear } + shuffledNear.filter { it.ref in avoidNear }
         val poolList = CapsuleRandom.shuffled(pool.filter(::ok), next)
 
         val out = ArrayList<Item>()
@@ -251,7 +257,8 @@ class CapsuleStore(
         val blocked = never.map(CapsuleRandom::key).filter { it.isNotEmpty() }.toSet()
         fun eligible(t: Track) = t.available && !sources.isDisliked(t.ref) && CapsuleRandom.key(t.artist) !in blocked &&
             t.artists.none { CapsuleRandom.key(it.name) in blocked }
-        val near = sources.discoveries().filter { eligible(it) && !sources.isLiked(it.ref) }
+        val discoveries = sources.discoveries()
+        val near = discoveries.filter { eligible(it) && !sources.isLiked(it.ref) }
         val hadNear = saved.slots.contains(DailyCapsule.Slot.Near)
         val due = saved.day != today || saved.tracks.size < DailyCapsule.SIZE || (!hadNear && near.isNotEmpty()) ||
             saved.tracks.any { !eligible(it) }
@@ -260,7 +267,8 @@ class CapsuleStore(
         val liked = sources.liked().filter(::eligible)
         val stale = DailyCapsule.staleOrder(liked, sources.lastPlayed(), nowMs)
         val pool = liked + sources.recent().filter(::eligible)
-        val items = DailyCapsule.pick(today, stale, near, pool, never)
+        val items = DailyCapsule.pick(today, stale, near, pool, never,
+            avoidNear = discoveries.take(DailyCapsule.VISIBLE_NEAR_COUNT).map { it.ref }.toSet())
         if (!current()) return
         val next = Saved(today, items.map { it.track }, items.map { it.slot }, edits)
         if (next.day == saved.day && next.tracks.map { it.ref } == saved.tracks.map { it.ref }) return
