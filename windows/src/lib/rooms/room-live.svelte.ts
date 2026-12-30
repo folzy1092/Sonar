@@ -27,7 +27,8 @@ import { account } from '../account.svelte'
 import { offline } from '../offline.svelte'
 import { toast } from '../toast.svelte'
 import { t } from '../i18n.svelte'
-import { api, type Track } from '../api'
+import { api, type RoomTrackDisplay, type Track } from '../api'
+import { checkedRoomDisplay, localRoomTitle, ROOM_DISPLAY_CHUNK, roomYtRef } from './room-display'
 import { dmLive } from '../dm/dm-live.svelte'
 import type { DMMessage } from '../dm/dm-core'
 import { sendSeed, type RoomSeed } from './room-seed'
@@ -191,6 +192,8 @@ class RoomLive {
   limit = $state<RoomLimit>(DEFAULT_LIMIT)
   /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
   tracks = $state(new Map<string, Track>())
+  /** Public guest metadata is display-only, never passed to RoomPlayback/track(). */
+  displayTracks = $state(new Map<string, RoomTrackDisplay>())
   loaded = $state(false)
   /** Запрос списка упал — экран показывает причину, если она известна, а не вечное «Загружаю…». */
   loadFailed = $state(false)
@@ -224,6 +227,10 @@ class RoomLive {
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly liveBindings = new LiveBindings()
   private asking = new Set<string>()
+  private displayWanted = new Set<string>()
+  private displayAsked = new Set<string>()
+  private displayBusy = false
+  private displayFlight = 0
   private blendRequest: { room: string; rev: number } | null = null
   blendProtocol = $state(false)
   private get transportVersion() { return this.blendProtocol ? 3 : 2 }
@@ -299,6 +306,11 @@ class RoomLive {
     this.cancelClose()
     ++this.roomEpoch
     this.asking = new Set()
+    this.displayWanted = new Set()
+    this.displayAsked = new Set()
+    this.displayBusy = false
+    ++this.displayFlight
+    this.displayTracks = new Map()
     this.roomId = null
     this.joinIntent = undefined
     this.localPaused = false
@@ -504,8 +516,10 @@ class RoomLive {
   private adopt(room: Room) {
     this.room = room
     if (this.suggestions.length && !canEditQueue(room, this.me)) this.suggestions = []
+    this.trimDisplay()
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
+    this.requestDisplay(room.queue.slice(room.pos, room.pos + 2).map(q => q.ref))
     this.follow(room)
     this.scheduleAdvance()
   }
@@ -579,6 +593,7 @@ class RoomLive {
     const known = this.suggestions.some((s) => s.by === ev.by && s.ref === ev.ref)
     if (known) return
     this.suggestions = [...this.suggestions, { by: ev.by, ref: ev.ref }].slice(-SUGGESTIONS_MAX)
+    this.trimDisplay()
     void this.fillTracks([ev.ref])
     toast.show(t('{name} предлагает трек в комнату', { name: this.nameOf(ev.by) }), 2600, null, null, ev.by)
   }
@@ -594,6 +609,7 @@ class RoomLive {
     this.invited = this.invited.filter(name => name !== peer)
     this.inviting = this.inviting.filter(name => name !== peer)
     this.suggestions = this.suggestions.filter(s => s.by !== peer)
+    this.trimDisplay()
     this.invites = []
     this.deferred = []
     void this.load()
@@ -1118,6 +1134,7 @@ class RoomLive {
   resolveSuggestion(s: RoomSuggestion, toQueue: boolean) {
     this.suggestions = this.suggestions.filter((x) => x !== s)
     if (toQueue) this.op({ type: 'queue.add', ref: s.ref })
+    this.trimDisplay()
   }
 
   private nameOf(username: string): string {
@@ -1125,6 +1142,78 @@ class RoomLive {
   }
 
   // ——— треки очереди ———
+
+  private trimDisplay() {
+    // Long-running rooms can replace their queue indefinitely: retain only
+    // metadata and request bookkeeping for the current queue/suggestions.
+    const keep = new Set([...(this.room?.queue.map(q => q.ref) ?? []), ...this.suggestions.map(s => s.ref)])
+    const next = new Map([...this.displayTracks].filter(([ref]) => keep.has(ref)))
+    if (next.size !== this.displayTracks.size) this.displayTracks = next
+    for (const ref of this.displayWanted) if (!keep.has(ref)) this.displayWanted.delete(ref)
+    for (const ref of this.displayAsked) if (!keep.has(ref)) this.displayAsked.delete(ref)
+  }
+
+  private displayContains(ref: string) {
+    return !!this.room && this.room.id === this.roomId && this.owner === this.me && this.ownerSession === account.sessionGeneration &&
+      (this.room.queue.some(q => q.ref === ref) || this.suggestions.some(s => s.ref === ref))
+  }
+
+  /** Only request metadata for visible rows / current and next, never for a foreign ref. */
+  requestDisplay(refs: readonly string[]) {
+    if (!this.usable || !this.room) return
+    for (const ref of refs) {
+      if (roomYtRef(ref) && this.displayContains(ref) && !this.displayAsked.has(ref) && !this.displayTracks.has(ref)) this.displayWanted.add(ref)
+    }
+    this.pumpDisplay()
+  }
+
+  private pumpDisplay() {
+    if (this.displayBusy || !this.usable || !this.room) return
+    for (const ref of this.displayWanted) {
+      if (!this.displayContains(ref) || this.displayAsked.has(ref) || this.displayTracks.has(ref) || localRoomTitle(ref, this.tracks.get(ref))) this.displayWanted.delete(ref)
+    }
+    const batch = [...this.displayWanted].slice(0, ROOM_DISPLAY_CHUNK)
+    if (!batch.length) return
+    const current = this.currentRoom(), flight = ++this.displayFlight
+    for (const ref of batch) { this.displayWanted.delete(ref); this.displayAsked.add(ref) }
+    this.displayBusy = true
+    void (async () => {
+      // A local, bounded cache read is cheap and does not wait for the full
+      // room queue's normal playback hydration (which may have 1000 rows).
+      const cached = await api.cachedTracks(batch).catch(() => [] as Track[])
+      if (!current()) return
+      const found = new Map<string, RoomTrackDisplay>()
+      const add = (rows: readonly unknown[], requested: readonly string[]) => {
+        for (const row of rows) {
+          if (!row || typeof row !== 'object' || !('ref' in row) || typeof row.ref !== 'string' || !requested.includes(row.ref) || !this.displayContains(row.ref)) continue
+          const safe = checkedRoomDisplay(row.ref, row)
+          if (safe) found.set(safe.ref, safe)
+        }
+      }
+      if (Array.isArray(cached)) add(cached, batch)
+      const missing = batch.filter(ref => this.displayContains(ref) && !found.has(ref) && !localRoomTitle(ref, this.tracks.get(ref)))
+      if (missing.length) {
+        const rows = await api.roomTrackDisplay(missing).catch(() => [] as RoomTrackDisplay[])
+        if (!current()) return
+        if (Array.isArray(rows)) add(rows, missing)
+      }
+      const next = new Map(this.displayTracks)
+      for (const [ref, card] of found) if (this.displayContains(ref)) next.set(ref, card)
+      this.displayTracks = next
+    })().catch(() => {}).finally(() => {
+      if (flight !== this.displayFlight) return
+      this.displayBusy = false
+      if (!current()) {
+        // A temporary connection loss may leave the same room open. Let its
+        // next accepted snapshot retry this canceled batch, not a stale result.
+        for (const ref of batch) if (this.displayContains(ref)) {
+          this.displayAsked.delete(ref); this.displayWanted.add(ref)
+        }
+        return
+      }
+      this.pumpDisplay()
+    })
+  }
 
   /** Карточка трека: кэш, потом сервис. */
   async track(ref: string): Promise<Track | null> {

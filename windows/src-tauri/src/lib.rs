@@ -17,6 +17,7 @@ mod downloads;
 mod dupes;
 mod export;
 mod live;
+mod room_metadata;
 mod login;
 mod local;
 mod lyrics;
@@ -541,6 +542,7 @@ pub fn run() {
       live::live_connected,
       live::live_send,
       live::room_api,
+      room_metadata::room_track_display,
       commands::daypart_mix,
       commands::stats,
       commands::listening_page,
