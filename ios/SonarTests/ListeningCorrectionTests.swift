@@ -77,6 +77,50 @@ final class ListeningCorrectionTests: XCTestCase {
         XCTAssertEqual(log.rows[0].ms, 4000)
     }
 
+    func testRenderReadsDoNotLoadJournalAndUnknownCorrectionCannotReadCache() async throws {
+        let root = tempDirectory(), profile = Profile(), source = FakeSource()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var reads = 0
+        let log = PlayLog(file: root.appendingPathComponent("plays.json"), owner: { profile.owner }, readData: { url in
+            reads += 1
+            return try Data(contentsOf: url)
+        })
+        let library = LibraryStore(file: root.appendingPathComponent("library.json"))
+        let history = PlayHistory(file: root.appendingPathComponent("history.json"), owner: { profile.owner })
+        history.log = log
+        XCTAssertEqual(log.cachedRecommendationVersion, .unknown)
+        XCTAssertEqual(reads, 0)
+        let a = makeTrack("sc:1", "A", artistRef: "sca:1")
+        history.record(a)
+        source.similarByRef[a.ref] = [makeTrack("sc:2", "A")]
+        source.topByArtist["sca:1"] = [makeTrack("sc:3", "A")]
+        let home = HomeFeed(source: source, library: library, history: history, file: root.appendingPathComponent("home.json"), owner: { profile.owner })
+        let capsule = CapsuleStore(file: root.appendingPathComponent("capsule.json"), owner: { profile.owner }, journal: log)
+        await home.refresh()
+        capsule.refresh(library: library, feed: home, history: history, log: log)
+        XCTAssertFalse(home.forYou.isEmpty)
+        XCTAssertFalse(capsule.tracks.isEmpty)
+        let warmed = reads
+        for _ in 0..<1000 {
+            _ = home.forYou; _ = home.discoveries; _ = home.releases; _ = home.loading; _ = capsule.tracks
+        }
+        XCTAssertEqual(reads, warmed)
+        let other = ListeningOwner.account(String(repeating: "d", count: 64))
+        profile.owner = other
+        XCTAssertEqual(log.cachedRecommendationVersion, .unknown)
+        XCTAssertTrue(home.forYou.isEmpty && capsule.tracks.isEmpty)
+        XCTAssertEqual(reads, warmed, "rendering the new owner must not read its archive")
+        // A corrupt archive cannot be silently interpreted as an uncorrected journal.
+        let directory = try XCTUnwrap(other.directory(in: root))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("invalid".utf8).write(to: directory.appendingPathComponent("plays.json"))
+        await home.refresh()
+        capsule.refresh(library: library, feed: home, history: history, log: log)
+        XCTAssertEqual(log.cachedRecommendationVersion, .unknown)
+        XCTAssertTrue(home.forYou.isEmpty && capsule.tracks.isEmpty)
+        XCTAssertEqual(reads, warmed + 1)
+    }
+
     func testScopedFeedAndCapsuleRejectStaleRecommendationsAndLateResponse() async throws {
         let root = tempDirectory(), profile = Profile(), source = FakeSource()
         defer { try? FileManager.default.removeItem(at: root) }

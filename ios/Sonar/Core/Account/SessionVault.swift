@@ -3,8 +3,13 @@ import Foundation
 /// Где лежат секреты: на iPhone — Keychain (`KeychainSecrets`), в тестах — память.
 protocol SecretStore: Sendable {
     func string(_ account: String) -> String?
+    func has(_ account: String) -> Bool
     /// nil — удалить.
     func set(_ value: String?, _ account: String)
+}
+
+extension SecretStore {
+    func has(_ account: String) -> Bool { string(account) != nil }
 }
 
 /// Секреты в памяти — тесты и Linux.

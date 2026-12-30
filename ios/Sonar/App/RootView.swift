@@ -62,6 +62,7 @@ struct RootView: View {
         .onChange(of: checker.available?.isRequired) { _, _ in offerPersonalInstallIfPossible() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            account.refreshListeningIdentity()
             buildAccess.refresh()
             guard !offline.isOn else { return }
             Task {

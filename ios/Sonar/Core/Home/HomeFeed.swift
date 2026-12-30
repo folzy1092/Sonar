@@ -5,20 +5,27 @@ import Observation
 /// нет проверяемого владельца, поэтому не принимаем их за рекомендации нового входа.
 struct RecommendationScope: Equatable, Sendable {
     let session: ListeningSession?
-    let file: URL?
-    let version: UUID?
+    let source: URL
+    let owner: ListeningOwner?
+    let correction: PlayLog.RecommendationVersion
 
-    @MainActor init(name: String, file: URL?, owner: (() -> ListeningOwner)?, log: PlayLog?) {
-        let scoped = file == nil || owner != nil
-        let source = file ?? ListeningOwner.root.appendingPathComponent(name)
+    var version: UUID? {
+        if case .known(let version) = correction { return version }
+        return nil
+    }
+
+    // Only on explicit load/save. A new owner or unreadable journal hides prior data immediately.
+    var file: URL? {
+        guard case .known = correction else { return nil }
+        guard let owner else { return source }
+        return owner.directory(in: source.deletingLastPathComponent())?.appendingPathComponent(source.lastPathComponent)
+    }
+
+    @MainActor init(source: URL, scoped: Bool, owner: (() -> ListeningOwner)?, log: PlayLog?) {
         session = scoped ? .current : nil
-        version = log?.recommendationVersion
-        if scoped {
-            let active = owner?() ?? ListeningOwner.current
-            self.file = active.directory(in: source.deletingLastPathComponent())?.appendingPathComponent(source.lastPathComponent)
-        } else {
-            self.file = source
-        }
+        self.source = source
+        self.owner = scoped ? (owner?() ?? session?.owner) : nil
+        correction = log?.cachedRecommendationVersion ?? .known(nil)
     }
 }
 
@@ -88,7 +95,7 @@ final class HomeFeed {
     // Не сохраняем подборки стартовых артистов в общий файловый кэш: при смене аккаунта сразу видна обычная Главная.
     private var starterSnapshot: (key: String, snapshot: Snapshot)?
     var scope: RecommendationScope {
-        RecommendationScope(name: "home.json", file: file, owner: owner, log: history.log)
+        RecommendationScope(source: sourceFile, scoped: file == nil || owner != nil, owner: owner, log: history.log)
     }
     private var loaded: RecommendationScope?
     private var displayed: Snapshot {
@@ -101,6 +108,7 @@ final class HomeFeed {
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let history: PlayHistory
     @ObservationIgnored private let file: URL?
+    @ObservationIgnored private let sourceFile: URL
     @ObservationIgnored private let owner: (() -> ListeningOwner)?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let random: () -> Double
@@ -113,13 +121,18 @@ final class HomeFeed {
         self.library = library
         self.history = history
         self.file = file
+        self.sourceFile = file ?? ListeningOwner.root.appendingPathComponent("home.json")
         self.now = now
         self.random = random
         self.starter = starter
-        select(scope)
+        // Explicit files are used by standalone stores/tests; global production store defers I/O to its task.
+        if file != nil { selectCurrent() }
     }
 
-    func selectCurrent() { select(scope) }
+    func selectCurrent() {
+        history.log?.prepareRecommendationVersion()
+        select(scope)
+    }
 
     private func select(_ state: RecommendationScope) {
         guard loaded != state else { return }
@@ -136,8 +149,8 @@ final class HomeFeed {
     /// Обновить подборки. Без force — только если кэш старше 6 ч или пуст. Нет ни Любимых, ни истории —
     /// пустые ряды (не ошибка). Сеть не ответила совсем — остаётся старое.
     func refresh(force: Bool = false) async {
+        selectCurrent()
         let state = scope
-        select(state)
         guard state.file != nil, !loading else { return }
         let startKey = starter?.selectedKey
         let liked = library.liked

@@ -9,6 +9,10 @@ struct KeychainSecrets: SecretStore {
         Keychain.string(service: service, account: account)
     }
 
+    func has(_ account: String) -> Bool {
+        Keychain.has(service: service, account: account)
+    }
+
     func set(_ value: String?, _ account: String) {
         Keychain.set(value, service: service, account: account)
     }

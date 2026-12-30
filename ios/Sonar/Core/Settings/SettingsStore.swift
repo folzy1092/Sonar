@@ -80,7 +80,7 @@ final class SettingsStore {
     /// При первом запуске действуют умолчания. Нечитаемые настройки не подтверждают видимость комнаты.
     private(set) var roomVisibilityRevision: UInt64? = 0
     // Отмечаем и краткий уход с сервера A на B с последующим возвратом на A.
-    @ObservationIgnored private(set) var serverRevision: UInt64 = 0
+    private(set) var serverRevision: UInt64 = 0
     private func serverSetting(_ key: String) -> Bool {
         key == "server.enabled" || key == "server.url"
     }
@@ -232,8 +232,9 @@ final class SettingsStore {
                 saveOverrides(overrides.filter { $0.key != key && $0.key != alias })
             }
         }
-        if serverSetting(key), values[key] != value { serverRevision &+= 1 }
+        let changedServer = serverSetting(key) && values[key] != value
         values[localKey(key)] = value
+        if changedServer { serverRevision &+= 1 }
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
@@ -264,8 +265,8 @@ final class SettingsStore {
         if hasLocalProfile { saveOverrides(overrides.filter { profile.updates[$0.key] == nil }) }
         let changed = profile.updates.filter { value($0.key) != $0.value }
         guard !changed.isEmpty else { return true }
-        if changed.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         values.merge(changed) { _, next in next }
+        if changed.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         observeWaveSettings()
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
@@ -277,9 +278,10 @@ final class SettingsStore {
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
         clearProfile()
-        if values.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
+        let changedServer = values.keys.contains(where: { serverSetting($0) })
         if roomVisibilityRevision == nil { roomVisibilityRevision = 0 }
         values = [:]
+        if changedServer { serverRevision &+= 1 }
         observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)
     }
@@ -303,8 +305,8 @@ final class SettingsStore {
     /// Убрать значение (пришло удаление) — снова действует умолчание.
     func remove(_ key: String) {
         guard values[localKey(key)] != nil else { return }
-        if serverSetting(key) { serverRevision &+= 1 }
         values[localKey(key)] = nil
+        if serverSetting(key) { serverRevision &+= 1 }
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)

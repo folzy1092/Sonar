@@ -51,6 +51,61 @@ final class AccountStore {
     /// Каналы обновлений аккаунта для переключателя и выбора пути проверки: кэш /me, иначе профиль из связки.
     var buildChannels: [String]? { cachedBuildChannels ?? user?.buildChannels }
     private var smartPlaylistScopeKey: String?
+    // Only presence, never the token itself. Keychain access belongs at session boundaries, not in SwiftUI body.
+    private var listeningTokenPresence: Bool? // nil = inaccessible, not a guest
+    @ObservationIgnored private var listeningIdentity: (revision: UInt64, id: String?, confirmed: String?, owner: ListeningOwner)?
+    @ObservationIgnored private var listeningEndpoint: (revision: UInt64, base: URL?, enabled: Bool)?
+
+    private func readListeningTokenPresence() -> Bool? {
+        if vault.token != nil { return true }
+        return vault.secrets.has(SessionVault.tokenAccount) ? nil : false
+    }
+
+    private var listeningServer: (base: URL?, enabled: Bool) {
+        let revision = settings.serverRevision
+        if let cached = listeningEndpoint, cached.revision == revision { return (cached.base, cached.enabled) }
+        let base = apiBaseURL, enabled = settings.bool(Self.enabledKey) && base != nil
+        listeningEndpoint = (revision, base, enabled)
+        return (base, enabled)
+    }
+
+    var listeningOwner: ListeningOwner {
+        let presence = listeningTokenPresence, id = user?.id
+        guard presence == true, let id else {
+            return presence == false && id == nil ? .guest : .unverified
+        }
+        let revision = settings.serverRevision, confirmed = smartPlaylistScopeKey
+        if let cached = listeningIdentity, cached.revision == revision, cached.id == id, cached.confirmed == confirmed {
+            return cached.owner
+        }
+        let owner: ListeningOwner
+        if let base = listeningServer.base, let key = SmartPlaylistScope.accountKey(base: base, userID: id), key == confirmed {
+            owner = .account(key)
+        } else { owner = .unverified }
+        listeningIdentity = (revision, id, confirmed, owner)
+        return owner
+    }
+
+    var listeningSessionStamp: SessionStamp {
+        let endpoint = listeningServer
+        return SessionStamp(epoch: buildAccessSessionEpoch, serverRevision: settings.serverRevision, base: endpoint.base, enabled: endpoint.enabled)
+    }
+
+    /// Recheck an unavailable credential on foreground without letting an unreadable vault appear as a guest.
+    func refreshListeningIdentity() {
+        let presence = readListeningTokenPresence()
+        guard listeningTokenPresence != presence else { return }
+        let wasInaccessible = listeningTokenPresence == nil
+        listeningTokenPresence = presence
+        if wasInaccessible, presence == true, user == nil {
+            // First unlock after launch can make the original cached identity available again.
+            user = vault.user
+            smartPlaylistScopeKey = vault.smartPlaylistScopeKey
+        }
+        listeningIdentity = nil
+        buildAccessSessionEpoch &+= 1
+    }
+
     private(set) var devices: [AccountDevice] = []
     /// Код быстрой ссылки, открытой на этом устройстве (`sonar://auth/<code>`) — показать `ApproveLoginSheet`.
     var pendingApproval: String?
@@ -130,6 +185,7 @@ final class AccountStore {
         // без сессии кэш чужой (выход мог не дойти до конца) — не показываем
         cachedBuildChannels = vault.token == nil ? nil : BuildChannelsCache.load(self.channelDefaults)
         smartPlaylistScopeKey = vault.smartPlaylistScopeKey
+        listeningTokenPresence = readListeningTokenPresence()
     }
 
     /// Кэш каналов из удачного /me или входа: поля нет — кэш стирается (сервер решил «только релиз»).
@@ -328,6 +384,7 @@ final class AccountStore {
         loginLink = nil
         registration = nil
         vault.save(result)
+        listeningTokenPresence = readListeningTokenPresence()
         buildAccessSessionEpoch &+= 1
         bindSmartPlaylistScope(base: base, userID: result.user.id)
         banned = nil
@@ -351,6 +408,7 @@ final class AccountStore {
         loginLink = nil
         registration = nil
         vault.clear()
+        listeningTokenPresence = readListeningTokenPresence()
         buildAccessSessionEpoch &+= 1
         smartPlaylistScopeKey = nil
         user = nil
@@ -444,6 +502,7 @@ final class AccountStore {
             importModel.accountChanged()
             buildAccessSessionEpoch &+= 1
         }
+        listeningTokenPresence = true // authenticated /me confirmed the current vault token above
         user = me
         DeepAccess.shared.sync(me) // `/me` без `dev` или с неверной подписью — тест Free выключается
         vault.saveUser(me)
