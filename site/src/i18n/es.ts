@@ -2,9 +2,6 @@
 import type { Dict } from '.'
 
 const es: Dict = {
-  "Дождь на стекле": "Lluvia en el cristal",
-  "Свет уходит под мост": "Luces bajo el puente",
-  "Город плывёт назад": "La ciudad se aleja",
   "Пример без звука": "Ejemplo sin sonido",
   "Предыдущая строка": "Línea anterior",
   "Следующая строка": "Línea siguiente",

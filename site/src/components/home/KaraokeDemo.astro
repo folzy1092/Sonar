@@ -5,16 +5,16 @@ import Icon from '../Icon.astro'
 import Logo from '../Logo.astro'
 interface Props { lang: Lang }
 const { t } = useT(Astro.props.lang)
-// Собственный короткий текст для показа синхронизации.
-const lines = demoLines([t('Дождь на стекле'), t('Свет уходит под мост'), t('Город плывёт назад')])
+// Короткий фрагмент с реального экрана владельца: демонстрационные тайминги, без аудио.
+const lines = demoLines(['Они сейчас на нас спят,', 'будильник зазвонит'])
 ---
 <div class="lyric-player">
   <div class="record">
-    <Logo size={28}/><div><b>{t('Ночные маршруты')}</b><small>{t('Пример без звука')}</small></div>
+    <Logo size={28}/><div><b>ONDA ANDAR</b><small>{t('Пример без звука')}</small></div>
     <output aria-live="off"></output>
   </div>
   <div class="viewport">
-    <blockquote>
+    <blockquote lang="ru">
       {lines.map(words => <p>{words.map(w => <><span>{w.text}</span>{w.hasSpaceAfter ? ' ' : ''}</>)}</p>)}
     </blockquote>
   </div>
