@@ -5,6 +5,7 @@
 """
 from pathlib import Path
 import shutil
+import json
 import subprocess
 import tempfile
 
@@ -29,7 +30,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
-                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
+                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Storage/ListeningJSON", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/AppleCatalogImport", "Import/ApplePlaylistFile", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistItemIDs",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
@@ -46,7 +47,15 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     for name in ("PrivateSessionTests", "NowPushTests", "SearchFiltersTests"):
         shutil.copyfile(tests / f"{name}.swift", suite / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
+    # Preserve the implementation but keep the fixture's files wholly inside this
+    # temporary package, even when a developer runs it on a signed-in Mac.
+    archive = archive.replace(section(archive, "    static let root: URL = {", "\n\n    var historyFiles:"),
+        "    static let root = URL(fileURLWithPath: " + json.dumps(str(root / "listening-host")) + ")")
     (src / "ListeningArchive.swift").write_text(archive)
+    # Swift 6.0 cannot infer MainActor through Optional.map(methodReference) here.
+    # Keep the actual PlayLog operation (and actor) in the standalone host.
+    playlog = src / "PlayLog.swift"
+    playlog.write_text(playlog.read_text().replace("track.map(Self.mainArtist)", "track.map { Self.mainArtist($0) }"))
     fallback = (core / "Providers/Fallback.swift").read_text()
     provider = (core / "Providers/MusicCore.swift").read_text()
     (src / "Provider.swift").write_text("import Foundation\n" + section(provider, "enum LinkItem:", "\n}") + "\n}\n"
