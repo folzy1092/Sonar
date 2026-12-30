@@ -41,6 +41,7 @@ class TrackMenuLogicTest {
                 TrackMenuAction.PlayNext,
                 TrackMenuAction.GoToArtist,
                 TrackMenuAction.GoToAlbum,
+                TrackMenuAction.FindVersions,
                 TrackMenuAction.Download,
                 TrackMenuAction.Share,
                 TrackMenuAction.CopyLink,
@@ -124,7 +125,7 @@ class TrackMenuLogicTest {
     @Test
     fun downloadGoesAfterNavigationAndBeforeRemove() {
         val actions = TrackMenuLogic.actions(full, canRemove = true)
-        assertEquals(TrackMenuAction.GoToAlbum, actions[actions.indexOf(TrackMenuAction.Download) - 1])
+        assertEquals(TrackMenuAction.FindVersions, actions[actions.indexOf(TrackMenuAction.Download) - 1])
         assertEquals(TrackMenuAction.RemoveFromPlaylist, actions[actions.indexOf(TrackMenuAction.Download) + 1])
     }
 

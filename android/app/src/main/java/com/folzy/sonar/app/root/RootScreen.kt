@@ -513,6 +513,15 @@ private fun RootContent(
         // переход из меню полного плеера: сначала закрыть плеер, иначе экран откроется под ним
         onOpenArtist = { playerOpen = false; nav.push(tab, Route.Artist(it.ref, it.name)) },
         onOpenAlbum = { playerOpen = false; nav.push(tab, Route.Album(it.ref, it.title)) },
+        onFindVersions = { track ->
+            val started = search.findVersions(track)
+            if (started) {
+                playerOpen = false
+                nav.popToRoot(Tab.search)
+                chrome.select(Tab.search)
+            }
+            started
+        },
         onPlayNext = player::playNext,
         onAddToQueue = player::addToQueue,
         onOpenChanged = { menuOpen = it },

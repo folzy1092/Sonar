@@ -82,6 +82,7 @@ fun TrackMenuHost(
     playlists: PlaylistStore,
     onOpenArtist: (ArtistRef) -> Unit,
     onOpenAlbum: (AlbumRef) -> Unit,
+    onFindVersions: (Track) -> Boolean,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     /** Любой лист меню (меню трека, «В плейлист», таймер сна) открылся или закрылся: подсказки первого запуска на это молчат. */
@@ -225,6 +226,13 @@ fun TrackMenuHost(
             PlaybackService.commands.forwarder?.isActive != true && SonarApp.existingRooms?.room?.value == null &&
             !RoomContext.isRoom(PlaybackService.state.value.context) &&
             TrackMenuLogic.canSelectSource(track, SonarApp.removedTracks.refs.value)
+        val versionOffline by com.folzy.sonar.core.net.OfflineFlag.state.collectAsState()
+        val versionStatus by SonarApp.music.status.collectAsState()
+        val versionsUnavailable = when {
+            versionOffline -> t("Нет доступа к сети: включён офлайн-режим")
+            com.folzy.sonar.features.search.SearchSources.available(versionStatus).isEmpty() -> t("Подключи сервис")
+            else -> null
+        }
         TrackSheet(
             track = track,
             liked = track.ref in liked,
@@ -275,6 +283,13 @@ fun TrackMenuHost(
                 },
                 onOpenArtist = closing { TrackMenuLogic.artist(track)?.let(onOpenArtist) },
                 onOpenAlbum = closing { TrackMenuLogic.album(track)?.let(onOpenAlbum) },
+                versionsUnavailable = versionsUnavailable,
+                onFindVersions = {
+                    if (request === open && owner == open.owner && open.valid()) {
+                        if (SonarApp.account.ownerGeneration.value == owner && onFindVersions(track)) request = null
+                        else say(t("Не получилось"))
+                    } else say(t("Сессия сменилась — повтори"))
+                },
                 onDownload = closing {
                     downloads.download(track)
                     // в офлайне хранилище само скажет «Нет доступа к сети» — второй тост «Скачиваю» был бы враньём

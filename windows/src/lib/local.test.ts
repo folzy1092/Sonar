@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addFolder, hasArtist, isMissingLocal, playableQueue, removeFolder, servicesQuery } from './local'
+import { addFolder, hasArtist, isMissingLocal, playableQueue, removeFolder, servicesQuery, trackVersionsQuery } from './local'
 
 const track = (over: Partial<{ ref: string; title: string; artist: string; available: boolean }> = {}) => ({
   ref: 'local:' + 'a'.repeat(40),
@@ -94,5 +94,24 @@ describe('removeFolder', () => {
     const before = ['/a', '/b']
     expect(removeFolder(before, '/a')).toEqual(['/b'])
     expect(before).toEqual(['/a', '/b'])
+  })
+})
+
+describe('trackVersionsQuery', () => {
+  it('uses both metadata fields without guessing censorship', () => {
+    expect(trackVersionsQuery(track({artist:'  A ',title:' T (Clean) '}))).toBe('A T (Clean)')
+    expect(trackVersionsQuery(track({artist:'',title:'T'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:' '}))).toBeNull()
+  })
+  it('rejects links, control characters and oversized input without truncation', () => {
+    expect(trackVersionsQuery(track({artist:'A',title:'file:///private'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'spotify:track:1',title:'T'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'www.example.test'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'C:\\Music\\Private'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'music.apple.com/test'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'T\u0000'}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'x'.repeat(510)}))?.length).toBe(512)
+    expect(trackVersionsQuery(track({artist:'A',title:'x'.repeat(511)}))).toBeNull()
+    expect(trackVersionsQuery(track({artist:'A',title:'😌'.repeat(256)}))).toBeNull()
   })
 })

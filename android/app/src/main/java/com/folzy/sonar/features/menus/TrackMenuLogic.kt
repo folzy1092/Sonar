@@ -9,6 +9,7 @@ import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.share.ShareLinkCodec
 import com.folzy.sonar.core.share.ShareLinkKind
+import com.folzy.sonar.features.search.TrackVersionLookup
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
@@ -19,7 +20,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 // **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
 enum class TrackMenuAction {
-    Like, AddToPlaylist, AddToQueue, PlayNext, AudioQuality, Tempo, GoToArtist, GoToAlbum,
+    Like, AddToPlaylist, AddToQueue, PlayNext, AudioQuality, Tempo, GoToArtist, GoToAlbum, FindVersions,
     Download, SaveCover, Devices, Blend, SleepTimer, RemoveFromPlaylist, Share, CopyLink,
 }
 
@@ -55,6 +56,7 @@ object TrackMenuLogic {
         if (tempo) add(TrackMenuAction.Tempo)
         if (artist(track) != null) add(TrackMenuAction.GoToArtist)
         if (album(track) != null) add(TrackMenuAction.GoToAlbum)
+        if (TrackVersionLookup.query(track) != null) add(TrackMenuAction.FindVersions)
         if (ServiceRegistry.serviceOf(track.ref) != ServiceID.Local) add(TrackMenuAction.Download)
         if (coverAvailable) add(TrackMenuAction.SaveCover)
         if (devices) add(TrackMenuAction.Devices)

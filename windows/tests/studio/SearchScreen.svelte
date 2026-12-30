@@ -17,6 +17,7 @@
   import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   import { trackMenu } from '../../src/lib/menu.svelte'
+  import { removedTracks } from '../../src/lib/removed-tracks.svelte'
   const query = new URLSearchParams(location.search)
   theme.init()
   settings.verifiedProfileStamp = () => 'fixture'
@@ -42,6 +43,8 @@
   const resolved = []
   const additions = []
   const saved = []
+  const twinRequests = []
+  const versionQueue = []
   const cards = new Map()
   let scans = 0
   const held = []
@@ -72,9 +75,10 @@
     return { id:'fixture:'+name, name }
   }
   library.refreshPlaylists = async () => {}
-  api.preferredTwins = async () => ({})
+  api.preferredTwins = async (...args) => { twinRequests.push(args); return {} }
   api.searchMore = async (q,src) => {
     read.push(['more',q,src])
+    if (query.has('versions') && q.startsWith('Синтетика')) throw new Error('unexpected searchMore request')
     if (q === 'новый') throw new Error('fixture')
     if (q === 'артисты') return {
       artists: Array.from({length: 17}, (_, i) => ({name: 'Имя ' + i, ref: 'sca:' + (i+10), avatar_url: null})),
@@ -85,6 +89,12 @@
   }
   api.search = async (q,src) => {
     read.push(['search',q,src])
+    if (query.has('versions') && q.startsWith('Синтетика')) {
+      if (src === 'ym') return [song('ym:fixture','Пример (Clean)'), {...song('ym:marked','Пример'), explicit:true}]
+      if (src === 'sc') return [song('sc:fixture','Пример (Clean)'), song('sc:unknown','Пример'), song('sc:fixture','Пример (Clean)')]
+      if (src === 'yt') return [song('yt:fixture','Пример'),{...song('yt:unavailable','Пример (Remix)'),available:false}]
+      throw new Error('Spotify не подключён')
+    }
     if (query.has('edges')) return q.toLowerCase() === 'север' ? [song('sc:76','Север feat. X'),song('sc:76','Север')] : []
     if (q === 'смена') {
       if (src === 'sc' && ++sourceRequests > 1) return [song('sc:77','Новый источник')]
@@ -108,7 +118,7 @@
   player.order = [0]
   player.saveState = () => {}
   api.cacheTracks = async () => {}
-  player.playList = async (rows,i) => { play.push(rows[i].ref) }
+  player.playList = async (rows,i) => { play.push(rows[i].ref); if (query.has('versions')) versionQueue.push(rows.map(row=>row.ref)) }
   library.load = async () => {}
   offline.on = query.has('offline')
   offline.refs = new Set(files.map(t=>t.ref))
@@ -166,7 +176,8 @@
     },
     async complete() { finishImport(); await this.oldRead },
 
-    downloads, read, play, trackMenu, resolved, additions, saved,
+    downloads, read, play, trackMenu, resolved, additions, saved, twinRequests, versionQueue,
+    settings, search, router, removedTracks,
     get scans() { return scans },
     finish(ref) { cards.get('scpl:'+ref)?.() },
     // Для проверки больших библиотек. Виртуальные ответы без IPC и реальной сети.

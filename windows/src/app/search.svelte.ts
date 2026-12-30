@@ -2,7 +2,8 @@
 import { searchRoute } from './search-route'
 import { onImportScopeChange } from '../lib/import-scope'
 import { offline } from '../lib/offline.svelte'
-import type { Source } from '../lib/api'
+import type { Source, Track } from '../lib/api'
+import { trackVersionsQuery } from '../lib/local'
 
 export type { Source }
 /** 'all' — единый поиск по всем сервисам (lib/unified-search.ts). */
@@ -22,6 +23,7 @@ export interface SearchSnapshot {
   tab: typeof SEARCH_TABS[number]
   localOnly: boolean
   artist: string | null
+  versions: boolean
   place: SearchPosition | null
   openedListCode: string | null
 }
@@ -30,6 +32,7 @@ class SearchState {
   focusRequest = $state(0)
   private text = $state('')
   private local = $state(false)
+  versions = $state(false)
 
   constructor() {
     // Режим может поменяться и на другой странице. После этого прежний запрос
@@ -44,6 +47,7 @@ class SearchState {
   get query() { return this.text }
   set query(value: string) {
     this.text = value
+    this.versions = false
     this.local = !!value.trim() && offline.on
   }
   get localOnly() { return this.local || offline.on }
@@ -57,7 +61,13 @@ class SearchState {
   // Явный выбор трека, артиста или истории устанавливает query напрямую.
   edit(value: string) {
     if (this.text.trim() === value.trim() && this.local) this.text = value
-    else this.query = value
+    else {
+      // A user may remove an edition suffix or refine the version query here.
+      // Direct assignments (new track/artist/history contexts) reset the mode.
+      const comparing = this.versions
+      this.query = value
+      if (comparing && value.trim()) this.versions = true
+    }
   }
 
   submit(source = this.source) {
@@ -74,7 +84,7 @@ class SearchState {
 
   snapshot(): SearchSnapshot {
     return { text:this.query, source:this.source, tab:this.tab, localOnly:this.localOnly, artist:this.artistQuery,
-      place:this.last && {...this.last}, openedListCode:this.openedListCode }
+      place:this.last && {...this.last}, openedListCode:this.openedListCode, versions:this.versions }
   }
 
   restore(state: SearchSnapshot) {
@@ -82,6 +92,7 @@ class SearchState {
     this.source = state.source
     this.tab = state.tab
     this.artistQuery = state.artist
+    this.versions = state.versions
     this.last = state.place && {...state.place}
     this.openedListCode = state.openedListCode
   }
@@ -90,7 +101,7 @@ class SearchState {
 
   // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
   position(offline: boolean) {
-    const context = JSON.stringify([this.source, this.query, this.tab, offline])
+    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.versions])
     if (context !== this.last?.context) this.last = { context, top: 0, left: 0 }
     return this.last
   }
@@ -102,6 +113,20 @@ class SearchState {
     this.tab = 'Все'
     this.last = null
     this.openedListCode = null
+  }
+
+  /** Search actual catalog results, not an edition resolver. It never requests playback. */
+  forTrackVersions(track: Pick<Track, 'title' | 'artist'>): boolean {
+    const query = trackVersionsQuery(track)
+    if (!query || offline.on) return false
+    this.artistQuery = null
+    this.openedListCode = null
+    this.source = 'all'
+    this.tab = 'Треки'
+    this.query = query
+    this.versions = true
+    this.last = null
+    return true
   }
 
   forArtist(name: string) {

@@ -242,6 +242,17 @@ struct TrackSheet: View {
                                 showSource = true
                             }
                         }
+                        SheetMenuRow(icon: .search, title: t("Найти другие версии"),
+                                     subtitle: OfflineFlag.isOn ? t("Недоступно в офлайн-режиме") :
+                                        (SearchSeed.versionQuery(track) == nil ? t("Нет подходящих данных для поиска") : nil),
+                                     enabled: !OfflineFlag.isOn && SearchSeed.versionQuery(track) != nil &&
+                                        item.lookupOwner == RemoteLibraryScope.ownerKey) {
+                            guard permitted(), router.requestTrackVersions(item) else { return }
+                            dismiss()
+                            router.playerOpen = false
+                            router.popToRoot(.search)
+                            chrome.select(.search)
+                        }
                         if isCurrent {
                             if let source = engine.bookmarkSource {
                                 SheetMenuRow(icon: .pin, title: t("Закладки трека"),

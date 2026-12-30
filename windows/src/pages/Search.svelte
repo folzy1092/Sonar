@@ -33,6 +33,9 @@
   import { account } from '../lib/account.svelte'
   import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
+  import { toast } from '../lib/toast.svelte'
+  import { removedTracks } from '../lib/removed-tracks.svelte'
+  import { validVersionSearchText } from '../lib/local'
   import { matcher, orderMatches, trackFields } from '../lib/search-match'
   import { searchOfflineAsync, uniqueByRef } from '../lib/offline-core'
 
@@ -41,23 +44,26 @@
   /** Сколько треков показать в офлайн-поиске (docs/OFFLINE.md §8.3). */
   const OFFLINE_LIMIT = 100
   const tab = $derived(search.tab)
-  const artistLookup = $derived(search.query === search.artistQuery)
+  const versions = $derived(search.versions)
+  const invalidVersionQuery = $derived(versions && !validVersionSearchText(search.query.trim()))
+  const artistLookup = $derived(!versions && search.query === search.artistQuery)
   $effect(() => {
     if (!artistLookup && search.artistQuery !== null) search.artistQuery = null
   })
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
   const localOnly = $derived(search.localOnly)
-  const view = $derived(localOnly ? 'Треки' : tab)
+  const view = $derived(localOnly || versions ? 'Треки' : tab)
   const sourceName = $derived(search.source === 'all' ? t('подключённых сервисах') : t(byId(search.source)?.nameIn ?? 'Яндекс Музыке'))
 
   const categories = { Треки: 'tracks', Артисты: 'artists', Альбомы: 'albums', Плейлисты: 'playlists' } as const
   const kind = $derived(view === 'Все' ? null : categories[view])
   let more = $state.raw<SearchItems>(emptyItems())
+  let resultsIdentity = $state('')
   let picks = $state.raw<string[]>([])
   const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
   let localRows = $state.raw<Track[]>([])
   const tracks = $derived(more.tracks)
-  const groups = $derived(search.source === 'all' && !localOnly
+  const groups = $derived(search.source === 'all' && !localOnly && !versions
     ? recordingGroups(tracks, priority) : tracks.map(track => [track]))
   const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
 
@@ -93,6 +99,7 @@
     saved = null
     departure = null
     more = emptyItems()
+    resultsIdentity = ''
     localRows = []
     jobs = []
     picks = []
@@ -130,7 +137,7 @@
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
   // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
-  const listCode = $derived(artistLookup || localOnly ? null : listShareCode(search.query))
+  const listCode = $derived(versions || artistLookup || localOnly ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
       search.openedListCode = null
@@ -140,26 +147,28 @@
     search.openedListCode = listCode
     router.go('shared', listCode)
   })
-  const link = $derived(!artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
+  const link = $derived(!versions && !artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
-  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup]))
+  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup, versions]))
   $effect(() => {
     const key = identity
     const q = search.query.trim()
     const src = search.source
     const off = localOnly
+    const compareVersions = versions
     const scope = settings.verifiedProfileStamp()
     error = null
     departure = null
     const my = ++seq
     const cached = saved?.key === key ? saved : null
+    resultsIdentity = key
     saved = null
     picks = cached?.picks ?? []
     jobs = []
     localRows = []
     more = emptyItems()
     loading = false
-    if (!q || link || listCode) return
+    if (!q || link || listCode || invalidVersionQuery) return
     const current = () => my === seq && identity === key
     const scroller = chips?.closest('.scroll')
     if (cached) {
@@ -195,12 +204,13 @@
       }
       void searchFiles(q, my)
       const order = src === 'all' ? searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')) : [src]
-      jobs = requests(order)
+      // For versions, don't ask for artist/album/playlist suggestions or resolve preferred twins.
+      jobs = compareVersions ? requests(order).filter(job => job.kind === 'tracks') : requests(order)
       await Promise.all(jobs.map(job => fetchPage(job)))
       if (!current()) return
       loading = false
       const preferred = byId(settings.get('search.preferred'))?.id
-      if (src !== 'all' || !preferred || !jobs.some(job => job.src === preferred && job.kind === 'tracks' && !job.error)) return
+      if (compareVersions || src !== 'all' || !preferred || !jobs.some(job => job.src === preferred && job.kind === 'tracks' && !job.error)) return
       const candidates = upgradeCandidates(more.tracks, preferred)
       if (!candidates.length) return
       const twins = await api.preferredTwins(candidates, preferred, scope).catch(() => null)
@@ -305,6 +315,15 @@
     void player.playList(localHits, i, 'search')
   }
 
+  /** Deliberately play one catalog selection, never an adjacent version or a row from an old query. */
+  function playVersion(ref: string, key: string, local = false) {
+    if (!versions || identity !== key || resultsIdentity !== key || invalidVersionQuery || router.page !== 'search') return
+    const row = (local ? localHits : results).find(track => track.ref === ref)
+    if (!row || !row.available || removedTracks.refs.has(row.ref) || !offline.allows(row)) return toast.show(t('Этот трек недоступен'))
+    searchHistory.add({kind: 'track', query: search.query, ref: row.ref, title: row.title, subtitle: row.artist, cover_url: row.cover_url})
+    void player.playList([row], 0, 'search')
+  }
+
   function openServices() {
     settingsPanel.show('services')
   }
@@ -315,7 +334,12 @@
     <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (search.tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
       {#each short ? localHits.slice(0, 3) : localHits as lt, i (lt.ref)}
-        <TrackRow searchKey={'track:' + lt.ref} track={lt} onplay={() => playLocal(i)} />
+        {#if versions}
+          {@const key = identity}
+          <TrackRow searchKey={'track:' + lt.ref} track={lt} preview stat={t('Локальные файлы')} onplay={() => playVersion(lt.ref, key, true)} />
+        {:else}
+          <TrackRow searchKey={'track:' + lt.ref} track={lt} onplay={() => playLocal(i)} />
+        {/if}
       {/each}
     </div>
   {/if}
@@ -329,11 +353,14 @@
 {:else if !link && !localOnly}
   <div class="chips" bind:this={chips} use:indicator={{ key: tab, kind: 'pill' }}>
     {#each SEARCH_TABS as tb (tb)}
-      <button class="chip" class:on={tab === tb} onclick={() => (search.tab = tb)}>{t(tb)}</button>
+      <button class="chip" class:on={tab === tb} onclick={() => { if (tb !== 'Треки') search.versions = false; search.tab = tb }}>{t(tb)}</button>
     {/each}
   </div>
 {/if}
 
+{#if versions}
+  <p class="degraded" role="note">{t('E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной.')}<br>{t('При прослушивании действуют обычные настройки источника и резерва.')}</p>
+{/if}
 
 {#each failed as job}
   <p class="degraded" role="status">
@@ -344,7 +371,9 @@
   </p>
 {/each}
 
-{#if link}
+{#if invalidVersionQuery}
+  <EmptyState icon="search" title={t('Не получилось')} text={t('Укажи название и исполнителя без ссылок (до 512 символов).')} />
+{:else if link}
   <SearchLink url={link} />
 {:else if localOnly && !error && (!search.query.trim() || (!loading && !results.length))}
   <EmptyState
@@ -375,7 +404,12 @@
     <div class="list">
       {#each all ? results.slice(0, 5) : results as track, i (groups[i][0].ref)}
         {@const group = groups[i]}
-        <TrackRow searchKey={'track:' + track.ref} {track} index={i} onplay={() => playTrack(i)} />
+        {#if versions}
+          {@const key = identity}
+          <TrackRow searchKey={'track:' + track.ref} {track} index={i} preview stat={t(byId(serviceOf(track.ref))?.name ?? '')} onplay={() => playVersion(track.ref, key)} />
+        {:else}
+          <TrackRow searchKey={'track:' + track.ref} {track} index={i} onplay={() => playTrack(i)} />
+        {/if}
         {#if group.length > 1}
           <div class="variants">
             <SonarSelect label={group.length + ' ' + tn(group.length, ['источник', 'источника', 'источников'])}

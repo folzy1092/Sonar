@@ -36,6 +36,18 @@ export function servicesQuery(track: Pick<TrackLike, 'title' | 'artist'>): strin
   return `${track.artist} ${track.title}`.replace(/\s+/g, ' ').trim()
 }
 
+/** Поиск версий принимает только ограниченный текст: ни URI, ни адрес сервиса не резолвятся. */
+export function validVersionSearchText(query: string): boolean {
+  return !!query.trim() && query.length <= 512 &&
+    !/[\u0000-\u001f\u007f]|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:spotify|sonar):|\b[a-z]:[\\/]|\\\\|\bwww\.|(?:soundcloud\.com|music\.yandex\.|open\.spotify\.com|youtube\.com|youtu\.be|music\.apple\.com|deezer\.com|deezer\.page\.link|vk\.com|vk\.ru|vk\.cc|try-sonar\.ru)/i.test(query)
+}
+
+/** Поиск версий — только явные метаданные, не эвристика «clean/explicit». */
+export function trackVersionsQuery(track: Pick<TrackLike, 'title' | 'artist'>): string | null {
+  const query = servicesQuery(track)
+  return track.title.trim() && track.artist.trim() && validVersionSearchText(query) ? query : null
+}
+
 /** Исполнитель в строке: у файла без тегов он пустой — тогда пусто, а подпись даёт вызывающий. */
 export function hasArtist(track: Pick<TrackLike, 'artist'>): boolean {
   return track.artist.trim().length > 0

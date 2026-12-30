@@ -52,6 +52,14 @@ struct TrackMenuItem: Identifiable {
     let track: Track
     var remove: (@MainActor () -> Void)?
     var occurrence: PlaylistOccurrence?
+    let lookupOwner: String
+
+    @MainActor init(track: Track, remove: (@MainActor () -> Void)? = nil, occurrence: PlaylistOccurrence? = nil) {
+        self.track = track
+        self.remove = remove
+        self.occurrence = occurrence
+        lookupOwner = RemoteLibraryScope.ownerKey
+    }
 }
 
 /// Переходы и общие листы: у каждой вкладки свой стек (как в Shadow — вкладка помнит, где была), лист
@@ -71,6 +79,16 @@ final class Router {
     func requestSearch(_ query: String) {
         searchSeed = SearchSeed(text: query, owner: RemoteLibraryScope.ownerKey,
                                 offlineRevision: OfflineMode.shared.revision)
+    }
+
+    @discardableResult
+    func requestTrackVersions(_ item: TrackMenuItem) -> Bool {
+        guard let seed = SearchSeed.forVersions(item.track, originatingOwner: item.lookupOwner,
+                                               owner: RemoteLibraryScope.ownerKey,
+                                               offlineRevision: OfflineMode.shared.revision,
+                                               offline: OfflineFlag.isOn) else { return false }
+        searchSeed = seed
+        return true
     }
 
     func takeSearch(_ seed: SearchSeed) -> String? {

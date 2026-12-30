@@ -127,9 +127,9 @@ fun SearchScreen(
 ) {
     val state = controller.state.collectAsState().value
     val context = LocalContext.current
-    val isCatalog = remember(state.query) { CatalogLink.onCatalogHost(state.query) }
-    val catalog = remember(state.query) { CatalogLink.parse(state.query.trim()) }
-    val key = state.viewKey()
+    val isCatalog = remember(state.query, state.versionLookup) { !state.versionLookup && CatalogLink.onCatalogHost(state.query) }
+    val catalog = remember(state.query, isCatalog) { if (isCatalog) CatalogLink.parse(state.query.trim()) else null }
+    val key = state.viewKey() to state.versionLookup
     val listState = remember(controller, key) { LazyListState(controller.position.index, controller.position.offset) }
     val selected = remember(controller, key) { mutableStateOf(controller.position.selected) }
     val shown = rememberSearchMatching(state)
@@ -210,8 +210,12 @@ fun SearchScreen(
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
+            if (state.versionLookup) item(key = "versions-note") {
+                HintCard(R.drawable.ic_info, t("E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной."),
+                    SideGutter.padding(bottom = Sp.s2))
+            }
             body(state, shown, selected, swipes, controller, onOpenArtist, onOpenAlbum, onOpenServices,
-                { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following, onPlay) }, onNext, { focus.clearFocus() })
+                { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following && !state.versionLookup, onPlay) }, onNext, { focus.clearFocus() })
         }
     }
 }
@@ -367,7 +371,7 @@ private fun LazyListScope.body(
         SearchBody.Results -> results(
             shown.displayed, SearchActions(shown.original, selectedRow, swipes, onNext) { controller.current(state) },
             onPlay = { list, index ->
-                controller.openResult(state) {
+                controller.openTrackResult(state, list, index, { SonarApp.removedTracks.isMarked(it) }) {
                     dismissKeyboard()
                     onPlay(list, index)
                 }

@@ -70,6 +70,8 @@ data class SearchState(
     val offline: Boolean = false,
     val filters: SearchFilters = SearchFilters(),
     val saved: List<SavedSearch> = emptyList(),
+    /** Временный пользовательский поиск версий. Не сохраняется между перезапусками. */
+    val versionLookup: Boolean = false,
 ) {
     /** Сколько позиций есть в выбранной выдаче. */
     fun count(kind: SearchKind = this.kind): Int = when (kind) {
@@ -91,7 +93,7 @@ data class SearchState(
 
 /** Корню нужны лишь поля восстановления, не промежуточные выдачи, ошибки и анимации загрузки. */
 internal fun Flow<SearchState>.restoreFields(): Flow<Pair<String, Boolean>> =
-    map { it.query to it.offline }.distinctUntilChanged()
+    map { (if (it.versionLookup) "" else it.query) to it.offline }.distinctUntilChanged()
 
 /** История запросов: новые первыми, без повторов и пустых, не больше [LIMIT]; ссылки не запоминаем. */
 object SearchHistory {

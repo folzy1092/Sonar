@@ -16,7 +16,7 @@ test('activity and root do not observe full playback/search streams just to save
   const search = app.slice(app.indexOf('private fun rememberSearch('), app.indexOf('internal class ScrollOffsetConnection'));
   assert.doesNotMatch(search, /controller\.state\.collectAsState/);
   assert.match(search, /LaunchedEffect\(controller\) \{\s*controller\.state\.restoreFields\(\)\.collect/);
-  assert.match(file('features/search/SearchLogic.kt'), /map \{ it\.query to it\.offline \}\.distinctUntilChanged\(\)/);
+  assert.match(file('features/search/SearchLogic.kt'), /map \{ \(if \(it\.versionLookup\) "" else it\.query\) to it\.offline \}\.distinctUntilChanged\(\)/);
 });
 
 test('scroll anchor is private; animated chrome insets are read in padding measurement or draw, not root composition', () => {

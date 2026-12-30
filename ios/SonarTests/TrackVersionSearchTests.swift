@@ -1,0 +1,79 @@
+import XCTest
+@testable import Sonar
+
+final class TrackVersionSearchTests: XCTestCase {
+    private func track(_ ref: String = "sc:1", artist: String = "  Artist   A ", title: String = " Song  (Clean) ",
+                       explicit: Bool = false) -> Track {
+        var item = makeTrack(ref, artist, title: title)
+        item.explicit = explicit
+        return item
+    }
+
+    func testVersionRequestIsLiteralAndPreservesEditionMetadata() throws {
+        let candidate = track()
+        let seed = try XCTUnwrap(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|1",
+                                                       offlineRevision: 7, offline: false))
+        XCTAssertEqual(seed.text, "Artist A Song (Clean)")
+        XCTAssertTrue(seed.versionLookup)
+        XCTAssertEqual(candidate.ref, "sc:1")
+        XCTAssertFalse(candidate.explicit, "absence of the marker is not a classification of the recording")
+        var pending: SearchSeed? = seed
+        XCTAssertEqual(SearchSeed.consume(seed, pending: &pending, owner: "a|1", offlineRevision: 7), seed.text)
+        XCTAssertNil(pending)
+        let explicit = track(explicit: true)
+        XCTAssertEqual(SearchSeed.forVersions(explicit, originatingOwner: "a|1", owner: "a|1",
+                                              offlineRevision: 7, offline: false)?.text, seed.text)
+    }
+
+    func testRefusesStaleOwnerOfflineAndLinkDisguisedAsTitle() {
+        let candidate = track()
+        XCTAssertNil(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|2", offlineRevision: 7, offline: false))
+        XCTAssertNil(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|1", offlineRevision: 7, offline: true))
+        XCTAssertNil(SearchSeed.forVersions(track(artist: "", title: "https://example.invalid/a"), originatingOwner: "a",
+                                            owner: "a", offlineRevision: 0, offline: false))
+        XCTAssertNil(SearchSeed.forVersions(track(artist: "", title: "   "), originatingOwner: "a",
+                                            owner: "a", offlineRevision: 0, offline: false))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "", title: "Song")))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "Artist", title: "https://example.invalid/a")))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "Artist", title: "open.spotify.com/track/1")))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "Artist", title: String(repeating: "A", count: 513))))
+        XCTAssertNotNil(SearchSeed.versionQuery(track(artist: "A", title: String(repeating: "Z", count: 510))))
+        XCTAssertNil(SearchSeed.versionQuery(track(artist: "A", title: String(repeating: "🚀", count: 256))))
+        for query in ["Artist SONG SPOTIFY:track:1", "Artist Sonar:foo",
+                      "Artist x MUSIC.APPLE.COM/us/album/demo/42", "Artist https://www.deezer.com/album/42",
+                      "Artist VK.COM/music/album/-30_77", "Artist x\u{0} Song", "Artist x\u{85} Song"] {
+            XCTAssertFalse(SearchSeed.isVersionText(query), query)
+        }
+        XCTAssertTrue(SearchSeed.isVersionText("Artist A Song (Clean)"))
+        // The text-only gate must not break normal link parsing/import when the user explicitly exits the mode.
+        XCTAssertNotNil(ExternalCatalogLink.parse("https://music.apple.com/us/album/demo/42"))
+        XCTAssertNotNil(ExternalCatalogLink.parse("https://www.deezer.com/album/42"))
+    }
+
+    func testExplicitChoiceQueuesOnlyOneVersionWithoutChangingOrdinarySearch() throws {
+        let source = [track("sc:1"), track("ym:2"), track("yt:3")]
+        let chosen = try XCTUnwrap(SearchSeed.playbackSelection(source, at: 1, versionLookup: true))
+        XCTAssertEqual(chosen.tracks.map(\.ref), ["ym:2"])
+        XCTAssertEqual(chosen.at, 0)
+        let normal = try XCTUnwrap(SearchSeed.playbackSelection(source, at: 1, versionLookup: false))
+        XCTAssertEqual(normal.tracks, source)
+        XCTAssertEqual(normal.at, 1)
+        XCTAssertNil(SearchSeed.playbackSelection(source, at: 8, versionLookup: true))
+        var unavailable = source
+        unavailable[1].available = false
+        XCTAssertNil(SearchSeed.playbackSelection(unavailable, at: 1, versionLookup: true))
+        XCTAssertNotNil(SearchSeed.playbackSelection(unavailable, at: 1, versionLookup: false), "ordinary existing fallback behavior remains")
+    }
+
+    func testDoesNotReplaceAnyRowOrMislabelUnknownVersion() throws {
+        let seed = try XCTUnwrap(SearchSeed.forVersions(track(title: "Song"), originatingOwner: "a",
+                                                       owner: "a", offlineRevision: 7, offline: false))
+        let rows = [track("sc:1", title: "Song", explicit: false), track("ym:2", title: "Song", explicit: true)]
+        let result = try XCTUnwrap(seed.results(rows, more: nil, owner: "a", offlineRevision: 7))
+        XCTAssertEqual(Set(result.tracks.map(\.ref)), Set(rows.map(\.ref)))
+        XCTAssertEqual(result.tracks.first { $0.ref == "sc:1" }?.explicit, false)
+        XCTAssertEqual(result.tracks.first { $0.ref == "ym:2" }?.explicit, true)
+        XCTAssertNil(seed.results(rows, more: nil, owner: "a", offlineRevision: 8))
+        XCTAssertNil(seed.results(rows, more: nil, owner: "b", offlineRevision: 7))
+    }
+}

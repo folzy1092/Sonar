@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/actions', () => ({ action: vi.fn() }))
 import { Router } from './router.svelte'
 import { search } from './search.svelte'
+import { offline } from '../lib/offline.svelte'
+import { accountScopeChanged } from '../lib/library-scope'
 
-beforeEach(() => search.clear())
+beforeEach(() => { offline.on = false; search.clear() })
 
 describe('search history entries', () => {
   it('restores text, provider, category and occurrence on Back and Forward', () => {
@@ -37,5 +39,35 @@ describe('search history entries', () => {
     nav.back()
     expect(search.query).toBe('')
     expect(search.localOnly).toBe(false)
+  })
+})
+
+describe('other versions', () => {
+  it('uses the original metadata, selects all sources and keeps editions separate on return', () => {
+    search.source = 'ym'; search.forArtist('Another artist')
+    const nav = new Router()
+    expect(search.forTrackVersions({ artist: 'Synthetic Artist ', title: 'Track  (Clean)' })).toBe(true)
+    expect([search.query, search.tab, search.source, search.artistQuery, search.versions]).toEqual(
+      ['Synthetic Artist Track (Clean)', 'Треки', 'all', null, true])
+    nav.go('search'); nav.go('artist', 'sca:fixture'); search.query = 'unrelated';
+    expect(search.versions).toBe(false)
+    nav.back()
+    expect(search.versions).toBe(true)
+    expect(search.query).toBe('Synthetic Artist Track (Clean)')
+    search.edit('Synthetic Artist Track')
+    expect(search.versions).toBe(true)
+    search.query = 'ordinary'
+    expect(search.versions).toBe(false)
+  })
+
+  it('won’t start an online lookup offline or retain selection across accounts', () => {
+    offline.on = true
+    expect(search.forTrackVersions({ artist: 'A', title: 'T' })).toBe(false)
+    expect(search.query).toBe('')
+    offline.on = false
+    expect(search.forTrackVersions({ artist: 'A', title: '' })).toBe(false)
+    expect(search.forTrackVersions({ artist: 'A', title: 'T' })).toBe(true)
+    accountScopeChanged(true)
+    expect([search.query, search.versions]).toEqual(['', false])
   })
 })

@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.search
 
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.SearchResults
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
@@ -51,7 +52,7 @@ class SearchController(
     private val scope: CoroutineScope,
     private val backend: SearchBackend,
     private val store: SearchStore,
-    status: StateFlow<MusicCore.Status>,
+    private val status: StateFlow<MusicCore.Status>,
     private val debounceMs: Long = DEBOUNCE_MS,
     private val offline: StateFlow<Boolean> = MutableStateFlow(false),
     private val local: suspend (String) -> List<Track> = { emptyList() },
@@ -67,22 +68,23 @@ class SearchController(
         private set
 
     internal fun savePosition(shown: SearchState, value: SearchPosition) = withOwner {
-        if (shown.viewKey() == mutable.value.viewKey() && value.index >= 0 && value.offset >= 0) position = value
+        if (shown.viewKey() == mutable.value.viewKey() && shown.versionLookup == mutable.value.versionLookup && value.index >= 0 && value.offset >= 0) position = value
     }
 
     internal fun current(shown: SearchState): Boolean {
         var result = false
-        withOwner { result = shown === mutable.value && shown.offline == offline.value }
+        withOwner { result = shown === mutable.value && shown.offline == offline.value && hasVersionService(shown) }
         return result
     }
 
     fun applyFilters(shown: SearchState, filters: SearchFilters, service: Service, save: Boolean) = withOwner {
-        if (shown.viewKey() != mutable.value.viewKey() || shown.offline != offline.value || !filters.valid) return@withOwner
+        if (shown.viewKey() != mutable.value.viewKey() || shown.versionLookup != mutable.value.versionLookup || shown.offline != offline.value || !filters.valid) return@withOwner
         val now = mutable.value
         val kind = if (filters.active) SearchKind.Tracks else now.kind
         val request = SavedSearch(now.query.trim(), service, kind, now.offline, filters)
+        if (now.versionLookup && service !in SearchSources.available(status.value)) return@withOwner
         if (!now.offline && service != now.service && service !in now.available) return@withOwner
-        if (save && !request.valid) return@withOwner
+        if (save && (!request.valid || now.versionLookup && !TrackVersionLookup.isText(now.query))) return@withOwner
         val saved = if (save) (listOf(request) + now.saved).distinct() else now.saved
         if (save) store.saved = saved
         if (!now.offline) store.source = service
@@ -95,7 +97,7 @@ class SearchController(
         val now = mutable.value
         if (request !in now.saved || now.offline != offline.value || !request.available(now)) return@withOwner
         if (!now.offline) store.source = request.service
-        mutable.update { it.copy(query = request.query, kind = request.kind, filters = request.filters,
+        mutable.update { it.copy(query = request.query, kind = request.kind, filters = request.filters, versionLookup = false,
             service = if (now.offline) now.service else request.service) }
         search(immediately = true)
     }
@@ -121,20 +123,47 @@ class SearchController(
     /** Кандидаты только из истории текущего профиля. Замена — по явному нажатию. */
     fun suggestion(typed: String): Autocomplete.Suggestion? {
         var history: List<String>? = null
-        withOwner { if (!offline.value && !mutable.value.offline) history = mutable.value.history }
+        var versions = false
+        withOwner {
+            val now = mutable.value
+            if (!offline.value && !now.offline && (!now.versionLookup || TrackVersionLookup.isText(typed))) {
+                versions = now.versionLookup
+                history = now.history
+            }
+        }
         return Autocomplete.suggest(Autocomplete.candidates(emptyList(), history ?: return null, emptyList()), typed)
+            ?.takeIf { !versions || TrackVersionLookup.isText(it.full) }
+    }
+
+    /** Меню трека открывает поиск, но не запускает музыку и не заменяет запись. */
+    fun findVersions(track: Track): Boolean {
+        val query = TrackVersionLookup.query(track) ?: return false
+        var started = false
+        withOwner {
+            val now = mutable.value
+            val available = SearchSources.available(status.value)
+            if (offline.value || now.offline || available.isEmpty()) return@withOwner
+            mutable.update { it.copy(query = query, kind = SearchKind.Tracks, filters = SearchFilters(),
+                versionLookup = true, available = available, service = now.service.takeIf(available::contains) ?: available.first()) }
+            search(immediately = true)
+            started = true
+        }
+        return started
     }
 
     fun setQuery(text: String, immediately: Boolean = false) = withOwner {
-        if (offline.value != mutable.value.offline || text == mutable.value.query) return@withOwner
-        mutable.update { it.copy(query = text) }
+        val now = mutable.value
+        val versions = now.versionLookup && text.isNotBlank() && (!immediately || !TrackVersionLookup.isText(text))
+        if (offline.value != now.offline || text == now.query && versions == now.versionLookup) return@withOwner
+        mutable.update { it.copy(query = text, versionLookup = versions) }
         search(immediately)
     }
 
     /** Enter в поле: запомнить запрос и искать сразу. */
     fun submit() = withOwner {
         if (offline.value != mutable.value.offline) return@withOwner
-        remember(mutable.value.query)
+        val now = mutable.value
+        if (!now.versionLookup || TrackVersionLookup.isText(now.query)) remember(now.query)
         search(immediately = true)
     }
 
@@ -154,18 +183,30 @@ class SearchController(
     /** Кнопка сервиса: следующий подключённый по кругу. */
     fun cycleService() = withOwner {
         if (offline.value || mutable.value.offline) return@withOwner
-        val next = SearchSources.next(mutable.value.service, currentStatus)
+        val now = mutable.value
+        val latest = if (now.versionLookup) status.value else currentStatus
+        if (now.versionLookup && SearchSources.available(latest).isEmpty()) return@withOwner
+        val next = SearchSources.next(now.service, latest)
         chooseService(next)
     }
 
     /** Открыли результат (исполнитель, альбом) или нажали на трек — запрос стоит запомнить. */
-    fun openResult(shown: SearchState, action: () -> Unit) = withOwner {
-        if (shown.offline != offline.value || shown !== mutable.value || shown.body != SearchBody.Results) return@withOwner
+    fun openResult(shown: SearchState, action: () -> Unit) = commitResult(shown, { true }, action)
+
+    /** Выбранная версия должна ещё быть доступной; обычный поиск сохраняет прежнюю логику. */
+    fun openTrackResult(shown: SearchState, tracks: List<Track>, index: Int, removed: (String) -> Boolean, action: () -> Unit) =
+        commitResult(shown, {
+            !shown.versionLookup || tracks.getOrNull(index)?.let { it.available && it in shown.tracks && !removed(it.ref) } == true
+        }, action)
+
+    private fun commitResult(shown: SearchState, accept: () -> Boolean, action: () -> Unit) = withOwner {
+        if (shown.offline != offline.value || shown !== mutable.value || shown.body != SearchBody.Results || !hasVersionService(shown) || !accept()) return@withOwner
         saveHistory(SearchHistory.remember(shown.history, shown.query))
         action()
     }
 
     fun remember(text: String) = withOwner {
+        if (mutable.value.versionLookup && !TrackVersionLookup.isText(text)) return@withOwner
         val list = SearchHistory.remember(mutable.value.history, text)
         saveHistory(list)
     }
@@ -189,12 +230,16 @@ class SearchController(
         search(immediately = true)
     }
 
+    private fun hasVersionService(shown: SearchState): Boolean = !shown.versionLookup ||
+        (!offline.value && shown.service in SearchSources.available(status.value))
+
     private fun applyStatus(status: MusicCore.Status, search: Boolean) = withOwner {
         currentStatus = status
-        val picked = SearchSources.pick(store.source, status)
         val was = mutable.value
-        val changed = picked != was.service
-        mutable.update { it.copy(available = SearchSources.available(status), service = picked) }
+        val available = SearchSources.available(status)
+        val picked = if (was.versionLookup && was.service in available) was.service else SearchSources.pick(store.source, status)
+        val changed = picked != was.service || was.versionLookup && available != was.available
+        mutable.update { it.copy(available = available, service = picked) }
         if (changed && search && !was.offline && !offline.value) search(immediately = true)
     }
 
@@ -203,7 +248,8 @@ class SearchController(
         // По возвращении в сеть поисковая строка, введённая локально, не уходит сервису.
         mutable.update {
             it.copy(
-                filters = SearchFilters(), offline = localOnly, query = if (localOnly) it.query else "",
+                filters = SearchFilters(), offline = localOnly, query = if (localOnly && !it.versionLookup) it.query else "",
+                versionLookup = false,
                 kind = if (localOnly) SearchKind.Tracks else SearchKind.All,
                 tracks = emptyList(), more = SearchResults(), error = null, loading = false,
             )
@@ -217,7 +263,16 @@ class SearchController(
         job?.cancel()
         val s = mutable.value
         val text = s.query.trim()
-        if (text.isEmpty() || com.folzy.sonar.core.providers.CatalogLink.onCatalogHost(text)) {
+        if (text.isEmpty()) {
+            mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = null) }
+            return
+        }
+        if (s.versionLookup && (!hasVersionService(s) || !TrackVersionLookup.isText(text))) {
+            val reason = if (!hasVersionService(s)) t("Подключи сервис") else t("Введи название и исполнителя")
+            mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = reason) }
+            return
+        }
+        if (com.folzy.sonar.core.providers.CatalogLink.onCatalogHost(text)) {
             mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = null) }
             return
         }
@@ -226,7 +281,7 @@ class SearchController(
         mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = true, error = null) }
         job = scope.launch {
             if (!immediately) delay(debounceMs) else yield()
-            fun current() = revision == request && s.offline == offline.value
+            fun current() = revision == request && s.offline == offline.value && hasVersionService(s)
             var active = false
             withOwner { active = current() }
             if (!active) return@launch

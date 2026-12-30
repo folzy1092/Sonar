@@ -19,7 +19,7 @@
   import { windowsRoomText } from '../lib/rooms/windows-copy'
   import { search } from './search.svelte'
   import { byId, serviceOf } from '../lib/services'
-  import { isMissingLocal, servicesQuery } from '../lib/local'
+  import { isMissingLocal, servicesQuery, trackVersionsQuery } from '../lib/local'
   import { tick, untrack } from 'svelte'
   import { fly } from '../lib/motion'
   import { bindMenuLayout } from './track-menu-layout'
@@ -504,6 +504,11 @@
       {#if canPickSource}
         {@const tr = opened.track}
         {@render sub('source', 'headphones', t('Играть из'), () => openSources(tr))}
+      {/if}
+      {#if !offline.on && !isMissingLocal(opened.track) && trackVersionsQuery(opened.track)}
+        {@render item('search', t('Найти другие версии'), () => {
+          if (trackMenu.target === opened && search.forTrackVersions(opened.track)) router.go('search')
+        })}
       {/if}
       {#each opened.track.artists.filter((a, i, all) => a.ref && all.findIndex(b => b.ref === a.ref) === i).slice(0, 3) as a (a.ref)}
         {@render item('user', opened.track.artists.length > 1 ? a.name : t('Перейти к исполнителю'), () => openRef(a.ref))}

@@ -41,9 +41,9 @@ struct SearchView: View {
         var title: String { service?.title ?? ServiceRegistry.info(.sp).name }
 
         /// Следующий по кругу (SoundCloud → Яндекс → YouTube Music → Spotify); Spotify — только подключённый.
-        func next(spotifyConnected: Bool) -> Source {
+        func next(spotifyConnected: Bool, yandexConnected: Bool = true) -> Source {
             switch self {
-            case .soundcloud: .yandex
+            case .soundcloud: yandexConnected ? .yandex : .youtube
             case .yandex: .youtube
             case .youtube: spotifyConnected ? .spotify : .soundcloud
             case .spotify: .soundcloud
@@ -71,6 +71,7 @@ private struct SearchSession: View {
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
     @State private var query = ""
+    @State private var versionLookup = false
     /// Сеть разрешена только для явного ввода в текущем сеансе. Поднятие сети не отправляет старый текст.
     @State private var onlineRevision: UInt64?
     @State private var kind: Kind = .all
@@ -188,9 +189,10 @@ private struct SearchSession: View {
                         let revision = offline.revision
                         Task {
                             let connected = await SpotifyCore.shared.account != nil
+                            let yandexConnected = versionLookup ? await MusicCore.shared.canSearch(.ym) : true
                             guard ownsSearch, !offline.isOn, offline.revision == revision else { return }
                             onlineRevision = revision
-                            sourceRaw = source.next(spotifyConnected: connected).rawValue
+                            sourceRaw = source.next(spotifyConnected: connected, yandexConnected: yandexConnected).rawValue
                             router.say("Ищу в \(source.title)")
                         }
                     }
@@ -211,10 +213,15 @@ private struct SearchSession: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
+                    if versionLookup && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !localOnly {
+                        HintCard(icon: .info, text: t("E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной.") + " " +
+                                 t("Действуют обычные настройки источника."))
+                            .padding(.bottom, Sp.s3)
+                    }
                     if query.trimmingCharacters(in: .whitespaces).isEmpty {
                         savedList
                         historyList
-                    } else if !localOnly, let external = ExternalCatalogLink.parse(query) {
+                    } else if !versionLookup, !localOnly, let external = ExternalCatalogLink.parse(query) {
                         VStack(alignment: .leading, spacing: Sp.s3) {
                             if external.collectionKey != nil {
                                 Text(t("Перенос Apple Music доступен при настроенном каталоге Sonar."))
@@ -264,12 +271,18 @@ private struct SearchSession: View {
         // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
         .onChange(of: router.searchSeed, initial: true) { _, seed in
             guard let seed, ownsSearch, let text = router.takeSearch(seed) else { return }
+            versionLookup = seed.versionLookup
+            if seed.versionLookup {
+                filters = SearchFilters()
+                kind = .tracks
+            }
             enter(text, immediately: true)
         }
         .importSheet($importRequest)
         .onChange(of: sourceRaw) { search(immediately: true) }
         .onChange(of: kind) { search(immediately: true) }
         .onChange(of: offline.revision) {
+            if versionLookup { versionLookup = false; query = "" }
             if offline.isOn { kind = .all }
             search(immediately: true)
         }
@@ -555,7 +568,8 @@ private struct SearchSession: View {
     private func trackList(_ list: [SearchHit]) -> some View {
         let covers = list.map(\.track)
         return ForEach(Array(list.enumerated()), id: \.element.id) { index, hit in
-            TrackRow(track: hit.track, playing: engine.current?.ref == hit.track.ref, onMenu: {
+            TrackRow(track: hit.track, playing: engine.current?.ref == hit.track.ref,
+                     swipes: !versionLookup || hit.track.available, onMenu: {
                 select(hit, menu: true)
             }) {
                 select(hit, menu: false)
@@ -574,8 +588,13 @@ private struct SearchSession: View {
         selected = hit.id
         if menu { router.showMenu(hit.track) }
         else {
+            guard let selection = SearchSeed.playbackSelection(current.map(\.track), at: index,
+                                                               versionLookup: versionLookup) else {
+                router.say(t("Трек недоступен"))
+                return
+            }
             remember(query)
-            engine.play(current.map(\.track), at: index, context: t("Поиск"), tapped: true)
+            engine.play(selection.tracks, at: selection.at, context: t("Поиск"), tapped: true)
         }
     }
 
@@ -599,6 +618,7 @@ private struct SearchSession: View {
         }
         guard !focused, let hit = rows.first(where: { $0.id == selected }) else { return .ignored }
         if key.key == .return, key.modifiers.contains(.option) {
+            guard !versionLookup || hit.track.available else { router.say(t("Трек недоступен")); return .handled }
             engine.enqueue(hit.track, next: true)
             router.say(t("Сыграет следующим"))
         } else {
@@ -705,6 +725,7 @@ private struct SearchSession: View {
             router.say(t("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса"))
             return
         }
+        versionLookup = false
         enter(text, immediately: true)
         focused = false
     }
@@ -759,6 +780,7 @@ private struct SearchSession: View {
     private func enter(_ text: String, immediately: Bool = false) {
         guard ownsSearch, immediately || text != query else { return }
         onlineRevision = offline.isOn ? nil : offline.revision
+        if text.isEmpty { versionLookup = false }
         query = text
         search(immediately: immediately)
     }
@@ -778,17 +800,28 @@ private struct SearchSession: View {
         guard !text.isEmpty else { return }
         let revision = offline.revision
         let local = offline.isOn || onlineRevision != revision
-        if !local, ExternalCatalogLink.parse(text) != nil { loading = false; return }
+        if versionLookup && !SearchSeed.isVersionText(text) {
+            loading = false
+            error = t("Введи название и исполнителя")
+            return
+        }
+        if !versionLookup, !local, ExternalCatalogLink.parse(text) != nil { loading = false; return }
         let service = source
         let category = kind
+        let requestIsVersionLookup = versionLookup
         let wantsMore = category != .tracks
         let epoch = !local && (service == .soundcloud || isLink) ? MusicCore.shared.soundCloudSessionEpoch() : nil
+        @MainActor func currentRequest() -> Bool {
+            ownsSearch && !Task.isCancelled && revision == offline.revision && service == source && category == kind &&
+            text == query.trimmingCharacters(in: .whitespacesAndNewlines) && requestIsVersionLookup == versionLookup
+        }
         @MainActor func current() -> Bool {
-            ownsSearch && revision == offline.revision && service == source && category == kind &&
-            (epoch == nil || epoch == MusicCore.shared.soundCloudSessionEpoch())
+            currentRequest() && (epoch == nil || epoch == MusicCore.shared.soundCloudSessionEpoch())
         }
         task = Task {
-            defer { if ownsSearch { loading = false } }
+            // A provider session may become stale while this is still the active request.
+            // Suppress its results, but do not leave a permanent loading indicator behind.
+            defer { if currentRequest() { loading = false } }
             if !immediately { try? await Task.sleep(for: .milliseconds(local ? 160 : 350)) }
             guard current() else { return }
             if local {
@@ -802,6 +835,19 @@ private struct SearchSession: View {
                 return
             }
             do {
+                if requestIsVersionLookup {
+                    let available: Bool
+                    if let id = service.service?.id {
+                        available = await MusicCore.shared.canSearch(id)
+                    } else {
+                        available = await SpotifyCore.shared.account != nil
+                    }
+                    guard current() else { return }
+                    guard available else {
+                        self.error = t("Выбери доступный музыкальный сервис")
+                        return
+                    }
+                }
                 if ServiceLink.looksLikeLink(text) {
                     let item = try await MusicCore.shared.resolveLink(text)
                     guard current() else { return }

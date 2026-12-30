@@ -57,6 +57,8 @@ class TrackSheetActions(
     val onPlayNext: () -> Unit,
     val onOpenArtist: () -> Unit,
     val onOpenAlbum: () -> Unit,
+    val onFindVersions: () -> Unit,
+    val versionsUnavailable: String?,
     val onDownload: () -> Unit,
     val onRemoveDownload: () -> Unit,
     val onRemove: () -> Unit,
@@ -152,6 +154,12 @@ fun TrackSheet(
                         title = t("Открыть альбом"),
                         subtitle = TrackMenuLogic.album(track)?.title,
                         onClick = actions.onOpenAlbum,
+                    )
+                    TrackMenuAction.FindVersions -> SheetMenuRow(
+                        R.drawable.ic_search, t("Найти другие версии"), actions.onFindVersions,
+                        subtitle = actions.versionsUnavailable,
+                        enabled = actions.versionsUnavailable == null,
+                        subtitleLines = Int.MAX_VALUE,
                     )
                     TrackMenuAction.Download -> DownloadMenuRow(download, actions, storageLabel)
                     TrackMenuAction.SaveCover -> SheetMenuRow(
