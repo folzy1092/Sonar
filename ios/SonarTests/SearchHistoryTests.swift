@@ -70,4 +70,21 @@ final class SearchHistoryTests: XCTestCase {
         XCTAssertEqual(Array(items.prefix(3)), ["Жовтий\nдощ", "Песня 8", "Песня 24"])
         XCTAssertEqual(items.filter { $0 == "Песня 8" }.count, 1)
     }
+
+    @MainActor
+    func testMultilineHistoryPreservesTextButRejectsEmbeddedLinksAndControls() async throws {
+        let suite = "sonar.tests.search.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = SearchHistory(defaults: defaults) { ("owner", .guest) }
+        let text = "Первый\r\nВторой"
+        history.remember(text, owner: "owner")
+        let rejected = ["Песня\nhttps://music.apple.com/fixture", "Трек\r\nVK.COM", "Песня\nSoundCloud.com/a/b", "Песня\u{0000}текст"]
+        for query in rejected { history.remember(query, owner: "owner") }
+        XCTAssertEqual(history.items(owner: "owner"), [text])
+        defaults.set([text] + rejected, forKey: "search.history.v2.guest")
+        XCTAssertEqual(history.items(owner: "owner"), [text])
+        XCTAssertFalse(ServiceLink.isTextQuery(text))
+    }
+
 }

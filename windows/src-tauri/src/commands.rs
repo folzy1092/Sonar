@@ -172,10 +172,11 @@ pub async fn login_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db
 
 /// «Отмена» входа через браузер (Яндекс по коду).
 #[tauri::command]
-pub async fn cancel_login(core: State<'_, Arc<Core>>) {
+pub async fn cancel_login(core: State<'_, Arc<Core>>) -> Res<()> {
   crate::login::cancel();
   // The token may already be undergoing verification, outside the browser poller.
   core.begin_yandex_login().await;
+  Ok(())
 }
 
 #[tauri::command]
