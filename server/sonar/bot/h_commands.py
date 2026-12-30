@@ -6,7 +6,9 @@ import time
 from aiogram import F
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
+
+from ..companion import issue_hq_link
 
 from . import giveaway
 from . import screens as S
@@ -14,6 +16,30 @@ from .h_base import allow_group_reply, Ctx, home, report_gate, router
 from .h_link import start_link
 
 _start_group_last: dict[int, float] = {}   # chat_id → time.monotonic() последнего ответа /start в группе
+
+
+@router.message(F.chat.type == "private", F.text.lower().in_({"/славик", "/славик@sonarmusicapp", "/slavik", "/slavik@sonarmusicapp", "/hq"}))
+async def cmd_slavik(msg: Message, ctx: Ctx):
+    if (not msg.from_user or msg.chat.type != "private" or msg.chat.id != msg.from_user.id
+            or not ctx.is_owner(msg.from_user.id) or msg.forward_origin or msg.via_bot or msg.business_connection_id):
+        return
+    try:
+        url = issue_hq_link()
+    except OSError:
+        url = None
+    if not url:
+        await msg.answer("SlavaHQ сейчас недоступен.")
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Открыть SlavaHQ", url=url)]
+    ])
+    try:
+        await msg.answer("Одноразовый вход на 5 минут. Открывай в своём браузере. "
+                         "Он запомнит вход до выхода или очистки данных. Не делись ссылкой.",
+                         protect_content=True, reply_markup=keyboard)
+    except Exception:
+        # Never put the login link in Telegram error reports.
+        return
 
 
 @router.message(CommandStart(), F.chat.type != "private")

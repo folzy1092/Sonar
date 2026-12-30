@@ -1,9 +1,13 @@
 """Optional SlavaHQ service. Only a fixed prefix can reach its private Unix socket."""
 
 import asyncio
+import hashlib
 import logging
 import os
+import re
+import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -13,6 +17,41 @@ from starlette.responses import Response
 
 log = logging.getLogger(__name__)
 BASE = "/slavahq"
+REMEMBER = BASE + "/bridge/remember"
+COOKIE = "__Secure-SlavaHQ"
+
+
+def issue_hq_link():
+    home = os.getenv("SONAR_HOME")
+    if not home:
+        return None
+    directory = Path(home) / "slavahq"
+    if not (directory / "enabled").is_file() or not (directory / "state").is_dir():
+        return None
+    ticket = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    target = directory / "state" / "tg-login"
+    tmp = target.with_suffix("." + secrets.token_hex(8))
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+        stream.write(f"{time.time()+300} {digest}")
+    tmp.replace(target)
+    return "https://try-sonar.ru/slavahq/#tg=" + ticket
+
+
+def remember_headers(request, path, headers):
+    if path == REMEMBER and request.method == "POST":
+        value = request.cookies.get(COOKIE, "")
+        if re.fullmatch(r"[a-zA-Z0-9_-]{43}", value):
+            headers["Cookie"] = f"{COOKIE}={value}"
+
+
+def set_remember(response, path, value):
+    if path == REMEMBER and response.status_code == 200 and value:
+        if value == "clear" or re.fullmatch(r"[a-zA-Z0-9_-]{43}", value):
+            response.set_cookie(COOKIE, "" if value == "clear" else value,
+                                max_age=0 if value == "clear" else 31536000,
+                                path=REMEMBER, secure=True, httponly=True, samesite="strict")
+
 DISCOVERY = {
     "/.well-known/oauth-authorization-server/slavahq",
     "/.well-known/oauth-protected-resource/slavahq/mcp",
@@ -95,6 +134,7 @@ class Companion:
             if len(request.headers.getlist(field)) > 1:
                 return Response(status_code=400)
         headers = {k: v for k, v in request.headers.items() if k.lower() in IN_HEADERS}
+        remember_headers(request, path, headers)
         headers["Host"] = "try-sonar.ru"
         async with aiohttp.ClientSession(
             connector=aiohttp.UnixConnector(path=str(self.sock)),
@@ -121,7 +161,9 @@ class Companion:
                         "X-Robots-Tag": "noindex, nofollow",
                     }
                 )
-                return Response(data, status_code=upstream.status, headers=result)
+                response = Response(data, status_code=upstream.status, headers=result)
+                set_remember(response, path, upstream.headers.get("X-HQ-Remember"))
+                return response
 
 
 async def _supervise(directory):

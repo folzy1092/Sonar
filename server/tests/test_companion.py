@@ -5,6 +5,53 @@ from starlette.testclient import TestClient
 from sonar.companion import Companion, IN_HEADERS, OUT_HEADERS
 
 
+def test_telegram_owner_only(tmp_path, monkeypatch):
+    import asyncio
+    import hashlib
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sonar.bot.h_commands import cmd_slavik
+    monkeypatch.setenv("SONAR_HOME", str(tmp_path))
+    folder = tmp_path / "slavahq"
+    (folder / "state").mkdir(parents=True)
+    (folder / "enabled").touch()
+    ctx = SimpleNamespace(is_owner=lambda uid: uid == 88)
+    msg = SimpleNamespace(from_user=SimpleNamespace(id=77), chat=SimpleNamespace(id=77, type="private"),
+                          forward_origin=None, via_bot=None, business_connection_id=None, answer=AsyncMock())
+    asyncio.run(cmd_slavik(msg, ctx))
+    msg.from_user.id = msg.chat.id = 88
+    msg.chat.type = "group"
+    asyncio.run(cmd_slavik(msg, ctx))
+    msg.chat.type = "private"
+    msg.forward_origin = True
+    asyncio.run(cmd_slavik(msg, ctx))
+    msg.answer.assert_not_awaited()
+    msg.forward_origin = None
+    asyncio.run(cmd_slavik(msg, ctx))
+    args = msg.answer.await_args.kwargs
+    assert args["protect_content"]
+    link = args["reply_markup"].inline_keyboard[0][0].url
+    expires, digest = (folder / "state/tg-login").read_text().split()
+    assert 295 < float(expires) - time.time() <= 300
+    assert link.startswith("https://try-sonar.ru/slavahq/#tg=")
+    assert hashlib.sha256(link.split("#tg=")[1].encode()).hexdigest() == digest
+
+
+def test_scoped_remember_cookie():
+    from sonar.companion import REMEMBER, COOKIE, remember_headers, set_remember
+    from types import SimpleNamespace
+    request = SimpleNamespace(method="POST", cookies={COOKIE: "a"*43, "other": "private"})
+    headers = {}
+    remember_headers(request, "/slavahq/mcp", headers)
+    assert not headers
+    remember_headers(request, REMEMBER, headers)
+    assert headers == {"Cookie": COOKIE + "=" + "a"*43}
+    out = Response()
+    set_remember(out, REMEMBER, "b"*43)
+    assert all(x in out.headers["set-cookie"] for x in ["HttpOnly", "Secure", "SameSite=strict", "Path="+REMEMBER])
+
+
 def test_routes_fail_closed(tmp_path):
     async def sonar(request):
         return Response("sonar")
