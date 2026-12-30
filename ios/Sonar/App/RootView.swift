@@ -259,11 +259,10 @@ struct RootView: View {
             }
             .padding(.top, 6)
         }
-        .sheet(isPresented: $relogin.signingIn) {
+        .soundCloudLogin(isPresented: $relogin.signingIn) {
             SoundCloudLoginSheet(ignore: relogin.staleToken) { token in
                 relogin.connect(token: token, router: router)
             }
-            .presentationDragIndicator(.visible)
         }
         .background {
             GeometryReader { proxy in
