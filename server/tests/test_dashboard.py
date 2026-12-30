@@ -337,3 +337,19 @@ def test_dashboard_page_renders_new_panels(con):
 def test_live_window_matches_oauth_now():
     from sonar.now_playing import STALE_MS
     assert D.LIVE_MS == STALE_MS
+
+
+def test_gift_campaign_does_not_inflate_paid_forecast(con):
+    for uid in ("paid", "gift", "extended"):
+        user(con, uid)
+    subs.grant(con, "paid", "ping", 30, 100, now=NOW - 20 * DAY)
+    subs.grant(con, "extended", "ping", 30, 100, now=NOW - 40 * DAY)
+    first = D.forecast(con, NOW)
+    subs.grant(con, "gift", "ping", 30, 0, source="gift_campaign", now=NOW - DAY)
+    subs.grant(con, "extended", "ping", 30, 0, source="gift_campaign", now=NOW - 10 * DAY)
+    f = D.forecast(con, NOW)
+    assert f["active"] == 3 and f["expiring"] == 3
+    assert f["new_last"] == first["new_last"] and f["new_next"] == first["new_next"]
+    assert f["renewed"] == 0 and f["due"] == 0
+    assert f["revenue"] == round((0.5 + f["new_next"]) * 100)
+    assert D.subscriptions(con, D.shift(day_of(NOW), -29), day_of(NOW), NOW)["revenue"] == {"RUB": 100}

@@ -481,6 +481,47 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 CREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions(user_id, ends_at);
 CREATE INDEX IF NOT EXISTS subscriptions_created ON subscriptions(created_at);
 CREATE INDEX IF NOT EXISTS subscriptions_ends ON subscriptions(ends_at);
+-- Free gift campaigns (not paid discount promo_campaigns). One immutable grant per campaign/account.
+CREATE TABLE IF NOT EXISTS gift_campaigns (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL, title_key TEXT NOT NULL UNIQUE,
+  code TEXT UNIQUE,
+  days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 3660),
+  starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL CHECK(ends_at > starts_at),
+  audience TEXT NOT NULL CHECK(audience IN ('all','existing','new')),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','active','stopped','expired')),
+  created_at INTEGER NOT NULL, created_by TEXT NOT NULL,
+  activated_at INTEGER, activated_by TEXT,
+  stopped_at INTEGER, stopped_by TEXT,
+  backfill_complete INTEGER NOT NULL DEFAULT 0 CHECK(backfill_complete IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS gift_campaigns_window ON gift_campaigns(status,starts_at,ends_at);
+CREATE TABLE IF NOT EXISTS gift_campaign_launch_users (
+  campaign_id INTEGER NOT NULL REFERENCES gift_campaigns(id),
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY(campaign_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS gift_campaign_grants (
+  id INTEGER PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES gift_campaigns(id),
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  subscription_id INTEGER REFERENCES subscriptions(id) ON DELETE SET NULL,
+  plan TEXT NOT NULL, days INTEGER NOT NULL,
+  granted_at INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
+  UNIQUE(campaign_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS gift_campaign_grants_history ON gift_campaign_grants(campaign_id,id DESC);
+CREATE TABLE IF NOT EXISTS gift_campaign_notifications (
+  id INTEGER PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES gift_campaigns(id),
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  grant_id INTEGER NOT NULL UNIQUE REFERENCES gift_campaign_grants(id),
+  telegram_id INTEGER,
+  status TEXT NOT NULL CHECK(status IN ('pending','claimed','sent','unknown','skipped','failed')),
+  created_at INTEGER NOT NULL, claimed_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, error TEXT
+);
+CREATE INDEX IF NOT EXISTS gift_campaign_notifications_due ON gift_campaign_notifications(status,retry_at,id);
 -- Места в подписке (subs.py): владелец тарифа Echo/Pod/Fleet отдаёт Deep ещё 1–3 людям; у человека — одно место.
 CREATE TABLE IF NOT EXISTS sub_seats (
   member_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

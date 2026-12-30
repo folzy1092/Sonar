@@ -32,6 +32,7 @@ from .bot.support import Support
 from .bot.ui import Shower
 from .db import connect, now_ms
 from .logs import LogGroup
+from .gift_campaign_worker import campaign_loop
 from .report_fields import error_kind
 from .pay_notify import PayLog
 from .releases import Releases
@@ -352,6 +353,7 @@ async def main() -> Updater:
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))
+    gift_campaigns_task = asyncio.create_task(campaign_loop(con, bot))
     try:
         await logs.start_icons()
         await logs.event("▶️", "Бот запущен", lines=[f"пользователей: {ctx.accounts.users_count()}"])
@@ -370,6 +372,8 @@ async def main() -> Updater:
         expiry.cancel()
         pruning.cancel()
         deep_chat.cancel()
+        gift_campaigns_task.cancel()
+        await asyncio.gather(gift_campaigns_task, return_exceptions=True)
         web.cancel()
         if startup_notice is not None:
             startup_notice.cancel()

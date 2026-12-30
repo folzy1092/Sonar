@@ -56,7 +56,7 @@
         <tbody>{% for h in c.history %}
         <tr><td>{{ PLAN_NAMES.get(h.plan, h.plan) }}</td>
             <td class="num">{{ h.started_at | dt(False) }} — {{ h.ends_at | dt(False) }}</td>
-            <td class="sub">{{ 'новая' if h.kind == 'new' else 'продление' }} · {{ {'manual': 'вручную', 'pay': 'оплата', 'demo': 'демо'}.get(h.source, h.source) }}</td>
+            <td class="sub">{{ 'новая' if h.kind == 'new' else 'продление' }} · {{ {'manual': 'вручную', 'pay': 'оплата', 'demo': 'демо', 'gift_campaign': 'подарочная акция'}.get(h.source, h.source) }}</td>
             <td class="n">{{ h.amount | num }} ₽</td>
             <td class="sub">{{ h.note or '' }}</td></tr>
         {% endfor %}</tbody>

@@ -17,7 +17,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import bans, support_store
+from . import bans, gift_campaigns, support_store
 from .db import now_ms, tx
 
 LOGIN_RE = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -195,14 +195,16 @@ class Accounts:
             if not self.login_free(login):  # пока считался хэш, логин мог занять другой
                 raise AccountError("login_taken")
             n = self.con.execute("SELECT COALESCE(MAX(number), ?) + 1 AS n FROM users", (NUMBER_START - 1,)).fetchone()["n"]
+            created_at = now_ms()
             self.con.execute(
                 "INSERT INTO users (id, number, login, username, display_name, password_hash, tg_id, tg_username,"
                 " referral_code, referred_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (uid, n, login, login, login, password_hash, tg_id, tg_username, self._new_ref_code(),
-                 ref.id if ref else None, now_ms()),
+                 ref.id if ref else None, created_at),
             )
             # Registration alone admits the account; upgrading an existing database never shows old users a new offer.
             self.con.execute("INSERT INTO onboarding_artists (user_id) VALUES (?)", (uid,))
+            gift_campaigns.grant_for_registration_locked(self.con, uid, created_at)
         return self.by_id(uid)
 
     async def verify(self, login: str, password: str, tg_id: int | None = None, ip: str | None = None) -> User:
@@ -240,6 +242,8 @@ class Accounts:
             # Telegram может быть привязан только к одному аккаунту — отвязываем от прежнего.
             self.con.execute("UPDATE users SET tg_id = NULL WHERE tg_id = ? AND id != ?", (tg_id, user.id))
             self.con.execute("UPDATE users SET tg_id = ?, tg_username = ? WHERE id = ?", (tg_id, tg_username, user.id))
+            from .gift_campaign_worker import enqueue_registration_link_locked
+            enqueue_registration_link_locked(self.con, user.id, tg_id, now_ms())
         return self.by_id(user.id)
 
     def unlink_tg(self, user: User) -> None:

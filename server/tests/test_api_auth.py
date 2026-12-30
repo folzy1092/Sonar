@@ -322,3 +322,29 @@ def test_macos_device_and_upgrade_on_same_session(client, initial):
     assert client.put("/api/me/device", json={"device": mac}, headers=h).status_code == 200
     (device,) = client.get("/api/me/devices", headers=h).json()
     assert (device["id"], device["current"], device["platform"], device["os"]) == (mac["id"], True, "macos", mac["os"])
+
+
+def test_new_year_gift_visible_in_signed_me_without_payment(client, con):
+    from sonar import gift_campaigns, subs, subsign
+
+    now = now_ms()
+    cid = gift_campaigns.create_campaign(con, {
+        "title": "New Year test", "code": "TESTNY", "days": 30,
+        "starts_at": now - 1000, "ends_at": now + subs.DAY_MS, "audience": "all",
+    }, "test-owner", now=now)
+    gift_campaigns.activate(con, cid, "test-owner", now=now)
+    response = register(client, login="gifted")
+    uid = response["user"]["id"]
+    grant = con.execute("SELECT * FROM gift_campaign_grants WHERE user_id=?", (uid,)).fetchone()
+    assert grant["ends_at"] - grant["starts_at"] == 30 * subs.DAY_MS
+    for payload in (response["user"], client.get("/api/me", headers=bearer(response["session"])).json()):
+        sub = payload["subscription"]
+        assert sub["deep"] is True and sub["plan"] == "ping" and sub["until"] == grant["ends_at"]
+        assert subsign.verify(subsign.public_key(con), uid, sub)
+    second = client.post("/api/auth/login", json={"login": "gifted", "password": "secret-pass", "device": PHONE})
+    assert second.status_code == 200 and second.json()["user"]["subscription"]["until"] == grant["ends_at"]
+    duplicate = client.post("/api/auth/register", json={"login": "gifted", "password": "secret-pass", "device": PC})
+    assert duplicate.status_code == 409
+    assert con.execute("SELECT COUNT(*) FROM gift_campaign_grants").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger").fetchone()[0] == 0

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Подарочные акции{% endblock %}
+{% block main %}
+<div class="head">
+  <div><h1>{% if view == 'detail' %}{{ c.title }}{% elif view == 'form' %}Новая подарочная акция{% else %}Подарочные акции{% endif %}</h1>
+  <p>Автоматическая выдача Sonar Deep, отдельно от платежей и промокодов.</p></div>
+  {% if view == 'list' %}<a class="btn primary" href="{{ BASE }}/gift-campaigns/new">Создать черновик</a>
+  {% else %}<a class="btn ghost" href="{{ BASE }}/gift-campaigns">Все акции</a>{% endif %}
+</div>
+<div class="stack">
+{% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
+{% if view == 'list' %}
+<div class="panel">
+  <div class="row between"><h2>Sonar New Year 2027</h2><a class="btn" href="{{ BASE }}/gift-campaigns/new?preset=new-year-2027">Заполнить черновик</a></div>
+  <p>30 дней Deep существующим и новым пользователям, до 10 января включительно (МСК). Запуск подтверждается отдельно.</p>
+</div>
+{% if rows %}
+<div class="table-wrap"><table><thead><tr><th>Название</th><th>Срок подарка</th><th>Статус</th><th>Период (МСК)</th><th>Выдано</th></tr></thead><tbody>
+  {% for p in rows %}<tr><td><a href="{{ BASE }}/gift-campaigns/{{ p.id }}">{{ p.title }}</a></td><td>{{ p.days }} дн.</td><td><span class="tag {{ 'deep' if p.status == 'active' }}">{{ states.get(p.status, p.status) }}</span></td><td>{{ msk(p.starts_at) }} — {{ msk(p.ends_at) }}</td><td>{{ p.grant_count | num }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<div class="empty">Акций пока нет</div>{% endif %}
+{% elif view == 'form' %}
+<div class="panel">
+  <h2>Условия подарка</h2>
+  <p>Сохранение черновика не начисляет подписки и не отправляет сообщения пользователям.</p>
+  <form method="post" action="{{ BASE }}/gift-campaigns/new" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if values.preset == 'new-year-2027' %}<input type="hidden" name="preset" value="new-year-2027">{% endif %}
+    <div class="field"><label for="title">Название акции</label><input id="title" name="title" type="text" required maxlength="120" value="{{ values.title }}"></div>
+    <div class="field"><label for="days">Срок подписки, дней</label><input id="days" name="days" type="number" min="1" max="3660" step="1" required value="{{ values.days }}"></div>
+    <div class="field"><label for="starts">Начало выдачи (МСК)</label><input id="starts" name="starts_at" type="datetime-local" required value="{{ values.starts_at }}"></div>
+    <div class="field"><label for="ends">Окончание выдачи (МСК, не включая эту минуту)</label><input id="ends" name="ends_at" type="datetime-local" required value="{{ values.ends_at }}"></div>
+    <div class="field"><label for="audience">Аудитория</label><select id="audience" name="audience">{% for k, label in audiences.items() %}<option value="{{ k }}" {{ 'selected' if values.audience == k }}>{{ label }}</option>{% endfor %}</select></div>
+    <div class="row"><button class="btn primary">Сохранить черновик</button><a class="btn ghost" href="{{ BASE }}/gift-campaigns">Отмена</a></div>
+  </form>
+</div>
+{% else %}
+<div class="panel">
+  <h2>Условия <span class="tag {{ 'deep' if c.status == 'active' }}">{{ states.get(c.status, c.status) }}</span></h2>
+  <p>{{ audiences.get(c.audience, c.audience) }} · {{ c.days }} дн. Deep на аккаунт</p>
+  <p>Создана {{ msk(c.created_at) }} · {{ c.created_by }}. {% if c.activated_at %}Активирована {{ msk(c.activated_at) }} · {{ c.activated_by }}. {% endif %}{% if c.stopped_at %}Остановлена {{ msk(c.stopped_at) }} · {{ c.stopped_by }}.{% endif %}</p>
+  <p>Выдача: {{ msk(c.starts_at) }} — {{ msk(c.ends_at) }} МСК. Момент окончания не входит в период выдачи.</p>
+  <p>Аккаунтов, подходящих под условия сейчас (включая уже получивших подарок): <b>{{ preview.eligible_count | num }}</b> · Выдано: <b>{{ c.grant_count | num }}</b></p>
+  <p class="note">Учитываются все зарегистрированные аккаунты, соответствующие выбранной аудитории, включая заблокированные. Блокировки доступа не снимаются. Начисление один раз на аккаунт, действующая подписка продлевается. Подарок не влияет на баланс и платежные заказы. Новые подходящие аккаунты получат его автоматически. Уведомления отправляются через привязанный Telegram.</p>
+  {% if c.status == 'active' and not c.backfill_complete %}<p class="note">Массовая выдача еще выполняется.</p>{% endif %}
+  {% if c.status == 'draft' %}
+  <form method="post" action="{{ BASE }}/gift-campaigns/{{ c.id }}/activate" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="eligible_count" value="{{ preview.eligible_count }}">
+    <div class="field"><label for="activate"><input id="activate" type="checkbox" name="confirm" value="1" required> Подтверждаю выдачу {{ c.days }} дн. Deep указанной аудитории с {{ msk(c.starts_at) }} по {{ msk(c.ends_at) }} МСК. Сейчас подходит {{ preview.eligible_count | num }} аккаунтов.</label></div>
+    <div class="row"><button class="btn primary">Активировать акцию</button></div>
+  </form>
+  {% elif c.status in ('active', 'scheduled') %}
+  <form method="post" action="{{ BASE }}/gift-campaigns/{{ c.id }}/stop" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field"><label for="stop"><input id="stop" type="checkbox" name="confirm" value="1" required> Подтверждаю досрочную остановку. Новых начислений больше не будет, уже выданные подписки сохранятся. Возобновить эту акцию нельзя.</label></div>
+    <div class="row"><button class="btn">Остановить акцию</button></div>
+  </form>
+  {% endif %}
+</div>
+<div class="panel">
+  <h2>Журнал начислений</h2>
+  {% if history %}
+  <div class="table-wrap"><table><thead><tr><th>Аккаунт</th><th>Выдано (МСК)</th><th>Тариф / срок</th><th>Период подписки (МСК)</th><th>Уведомление</th></tr></thead><tbody>
+  {% for h in history %}<tr><td>{% if h.user_id %}<a href="{{ BASE }}/users/{{ h.user_id | urlencode }}">{{ account_names.get(h.user_id) or h.user_id }}</a>{% if account_names.get(h.user_id) %}<br><span class="mono muted">{{ h.user_id }}</span>{% endif %}{% else %}Удален{% endif %}</td><td>{{ msk(h.granted_at) }}</td><td>{{ PLAN_NAMES.get(h.plan, h.plan) }} / {{ h.days }} дн.</td><td>{{ msk(h.starts_at) }} — {{ msk(h.ends_at) }}</td><td>{{ notification_states.get(h.notification_state, h.notification_state or "—") }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if pages > 1 %}<div class="row">
+    {% if page > 1 %}<a class="btn ghost" href="{{ BASE }}/gift-campaigns/{{ c.id }}?page={{ page - 1 }}">Назад</a>{% endif %}
+    <span>Страница {{ page }} из {{ pages }}</span>
+    {% if page < pages %}<a class="btn ghost" href="{{ BASE }}/gift-campaigns/{{ c.id }}?page={{ page + 1 }}">Далее</a>{% endif %}
+  </div>{% endif %}
+  {% else %}<div class="empty">Начислений пока нет</div>{% endif %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

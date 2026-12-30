@@ -27,11 +27,11 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from .. import bans, build_access, build_pauses, builds, builds_view, lyrics, staff, subs, telemetry
-from ..db import now_ms
+from .. import bans, gift_campaigns, build_access, build_pauses, builds, builds_view, lyrics, staff, subs, telemetry
+from ..db import now_ms, tx
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
-from . import alarm, charts, dashboard, kassa, payments, prefs, promo_admin, user_io, users
+from . import alarm, gift_admin, charts, dashboard, kassa, payments, prefs, promo_admin, user_io, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 
 log = logging.getLogger("sonar.admin")
@@ -916,6 +916,105 @@ async def promo_action(request: Request, campaign_id: int, action: str):
     except promo_admin.PromoError as exc:
         return _promo_page(request, s, c, error=promo_admin.message(exc), status=400)
     return _go(request, f"/promotions/{campaign_id}", m="saved")
+
+
+# ---- Подарочные акции (отдельно от денежных промокодов) ----
+
+
+def _gift_page(request: Request, s: Session, campaign=None, *, values=None, error="", status=200):
+    con = _state(request).con
+    page = _int(request.query_params.get("page", "1"))
+    preview, rows, history, account_names = {}, [], [], {}
+    pages = 1
+    view = "list"
+    if values is not None:
+        view = "form"
+    elif campaign is not None:
+        view = "detail"
+        preview = gift_campaigns.preview(con, campaign["id"])
+        pages = max(1, (campaign["grant_count"] + gift_admin.PAGE - 1) // gift_admin.PAGE)
+        page = min(page, pages)
+        history = gift_campaigns.history(con, campaign["id"], limit=gift_admin.PAGE, offset=(page - 1) * gift_admin.PAGE)
+        ids = tuple(h["user_id"] for h in history if h["user_id"])
+        if ids:
+            account_names = {r["id"]: r["username"] or r["login"] for r in con.execute(
+                "SELECT id, username, login FROM users WHERE id IN (" + ",".join("?" for _ in ids) + ")", ids)}
+    else:
+        rows = gift_campaigns.list_campaigns(con)
+    response = _page(request, "gift_campaigns.html", s, status=status, nav="gifts", view=view,
+                     c=campaign, values=values, rows=rows, error=error, preview=preview, history=history,
+                     states=gift_admin.STATUSES, audiences=gift_admin.AUDIENCES,
+                     notification_states=gift_admin.NOTIFICATION_STATES, account_names=account_names,
+                     msk=gift_admin.display_date, page=page, pages=pages)
+    response.headers["Referrer-Policy"] = "same-origin"
+    return response
+
+
+@router.get("/gift-campaigns", response_class=HTMLResponse)
+async def gift_list(request: Request):
+    s = _guard(request, staff.OWNER)
+    return s if not isinstance(s, Session) else _gift_page(request, s)
+
+
+@router.get("/gift-campaigns/new", response_class=HTMLResponse)
+async def gift_new(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    return _gift_page(request, s, values=gift_admin.form_of(preset=request.query_params.get("preset") == "new-year-2027"))
+
+
+@router.post("/gift-campaigns/new")
+async def gift_create(request: Request):
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    try:
+        campaign_id = gift_admin.create(_state(request).con, form, s.admin.login)
+    except ValueError as exc:
+        return _gift_page(request, s, values=gift_admin.form_of(form), error=gift_admin.error_message(exc), status=400)
+    return _go(request, f"/gift-campaigns/{campaign_id}", m="saved")
+
+
+@router.get("/gift-campaigns/{campaign_id}", response_class=HTMLResponse)
+async def gift_detail(request: Request, campaign_id: int):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    c = gift_campaigns.get_campaign(_state(request).con, campaign_id) if 0 < campaign_id <= 2**63 - 1 else None
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    return _gift_page(request, s, c)
+
+
+@router.post("/gift-campaigns/{campaign_id}/{action}")
+async def gift_action(request: Request, campaign_id: int, action: str):
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    con = _state(request).con
+    c = gift_campaigns.get_campaign(con, campaign_id) if 0 < campaign_id <= 2**63 - 1 else None
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    try:
+        if action not in ("activate", "stop") or form.get("confirm") != "1":
+            raise gift_admin.FormError("Подтверди действие на странице акции.")
+        if action == "activate":
+            # Hold the same write transaction for count confirmation and activation.
+            # A second server process cannot register a new account between these steps.
+            with tx(con):
+                now = now_ms()
+                current = gift_campaigns.preview(con, campaign_id, now=now)["eligible_count"]
+                if form.get("eligible_count") != str(current):
+                    raise gift_admin.FormError("Число подходящих аккаунтов изменилось. Проверь актуальный результат и подтверди запуск заново.")
+                gift_campaigns.activate(con, campaign_id, s.admin.login, now=now)
+        else:
+            gift_campaigns.stop(con, campaign_id, s.admin.login)
+    except ValueError as exc:
+        return _gift_page(request, s, gift_campaigns.get_campaign(con, campaign_id), error=gift_admin.error_message(exc), status=400)
+    return _go(request, f"/gift-campaigns/{campaign_id}", m="saved")
 
 
 PAY_ACTIONS = ("check", "credit", "close", "refund", "close-test-review")

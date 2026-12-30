@@ -370,10 +370,12 @@ def renew_rate(con: sqlite3.Connection, now: int | None = None, window_days: int
     r = con.execute(
         "SELECT SUM(renewed) AS renewed, COUNT(*) AS due FROM ("
         " SELECT s.ends_at, EXISTS (SELECT 1 FROM subscriptions n WHERE n.user_id = s.user_id AND n.id != s.id"
-        "   AND n.started_at >= s.ends_at AND n.started_at <= s.ends_at + ?) AS renewed"
-        " FROM subscriptions s WHERE s.ends_at >= ? AND s.ends_at < ?)"
+        "   AND n.source != 'gift_campaign' AND n.started_at >= s.ends_at AND n.started_at <= s.ends_at + ?) AS renewed"
+        " FROM subscriptions s WHERE s.source != 'gift_campaign' AND s.ends_at >= ? AND s.ends_at < ?"
+        " AND NOT EXISTS (SELECT 1 FROM subscriptions g WHERE g.user_id=s.user_id AND g.source='gift_campaign'"
+        " AND g.ends_at > g.started_at AND g.started_at >= s.ends_at AND g.started_at <= s.ends_at + ?))"
         " WHERE renewed = 1 OR ends_at <= ?",
-        (grace, now - window_days * DAY_MS, now, now - grace)).fetchone()
+        (grace, now - window_days * DAY_MS, now, grace, now - grace)).fetchone()
     return r["renewed"] or 0, r["due"] or 0
 
 
@@ -388,7 +390,7 @@ def forecast(con: sqlite3.Connection, now: int | None = None, horizon_days: int 
     a = _one(con, "SELECT COUNT(DISTINCT user_id) FROM subscriptions WHERE started_at <= ? AND ends_at > ?", (now, now))
     e = expiring(con, horizon_days, now)
     span = horizon_days * DAY_MS
-    q = "SELECT COUNT(DISTINCT user_id) FROM subscriptions WHERE kind = 'new' AND created_at >= ? AND created_at < ?"
+    q = "SELECT COUNT(DISTINCT user_id) FROM subscriptions WHERE kind = 'new' AND source != 'gift_campaign' AND created_at >= ? AND created_at < ?"
     last, prev = _one(con, q, (now - span, now)), _one(con, q, (now - 2 * span, now - span))
     if a + last + prev == 0:
         return None
@@ -407,7 +409,12 @@ def forecast(con: sqlite3.Connection, now: int | None = None, horizon_days: int 
         estimate, low, high = est(rate, new_next), est(max(0.0, rate - 0.15), new_lo), est(min(1.0, rate + 0.15), new_hi)
     avg = con.execute("SELECT AVG(amount) AS a FROM subscriptions WHERE amount > 0 AND created_at >= ?",
                       (now - 90 * DAY_MS,)).fetchone()["a"]
-    paying = e * (rate if rate is not None else 0.5) + new_next
+    # Gift expiry is not a measured paid conversion; do not forecast revenue from it.
+    paid_expiring = _one(con, "SELECT COUNT(*) FROM (SELECT user_id, MAX(ends_at) AS e"
+                         " FROM subscriptions WHERE ends_at > ? GROUP BY user_id HAVING e <= ?) t"
+                         " WHERE NOT EXISTS (SELECT 1 FROM subscriptions g WHERE g.user_id=t.user_id"
+                         " AND g.ends_at=t.e AND g.ends_at > g.started_at AND g.source='gift_campaign')", (now, now + span))
+    paying = paid_expiring * (rate if rate is not None else 0.5) + new_next
     return {"active": a, "expiring": e, "renewed": renewed, "due": due,
             "renew_rate": round(rate * 100) if rate is not None else None, "new_last": last, "new_prev": prev,
             "new_next": new_next, "estimate": estimate, "low": low, "high": high, "horizon_days": horizon_days,
