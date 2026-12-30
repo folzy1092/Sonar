@@ -14,7 +14,7 @@ math = (root / "Features/Player/PlayerCompact.swift").read_text()
 queue = root / "Playback/Queue.swift"
 
 # Wiring assertions: the recognizer sits on the fixed viewport, not the moving card or the window.
-viewport = mini.split("    var body: some View", 1)[1].split("    private func snapshot", 1)[0]
+viewport = mini.split("    var body: some View", 1)[1].split("    private func pageCandidates", 1)[0]
 assert viewport.index(".modifier(MiniDragOffset(") < viewport.index(".frame(width: width, height: height, alignment: .leading)") < viewport.index(".gesture(")
 assert "MiniHorizontalPan(" in viewport and "DragGesture(" not in viewport
 assert ".onTapGesture(perform: open)" in mini
@@ -24,15 +24,21 @@ assert "case .cancelled, .failed: cancelled()" in mini
 assert "transaction.disablesAnimations = true" in mini
 assert "engine.position" not in mini.split("private struct MiniTrackCard:", 1)[1].split("private struct MiniProgressReadout", 1)[0]
 assert ".task(id: prefetch)" in mini
+assert ".opacity(page.slot == 0 || frozen != nil ? 1 : 0)" in viewport
+assert ".allowsHitTesting(frozen == nil && page.slot == 0)" in viewport
+assert ".accessibilityHidden(page.slot != 0)" in viewport
+assert "guard prefetch.keys.count > 1" in viewport
+assert "warmed = prefetch.keys" in viewport
+assert "engine.current" not in mini.split("    private func movePan",1)[1].split("    private func endPan",1)[0]
 
 def part(source, start, end):
     return source[source.index(start):source.index(end, source.index(start))]
 
 types = part(mini, "    private struct Page:", "    var body: some View")
-snapshot = part(mini, "    private func snapshot", "    private struct PrefetchInputs")
+snapshot = part(mini, "    private func pageCandidates", "    private struct PrefetchInputs")
 callbacks = part(mini, "    private func beginPan", "\n}\n\n/// Смещение")
 # Allow the harness to call entrypoints; all callback code is production code.
-callbacks = callbacks.replace("private func ", "func ").replace("} completion: {", "} completion: { [self] in").replace("func matchesCurrent(", "private func matchesCurrent(")
+callbacks = callbacks.replace("private func ", "func ").replace("} completion: {", "} completion: { [self] in").replace("func matchesCurrent(", "private func matchesCurrent(").replace("func dragOffset(", "private func dragOffset(")
 translation = part(mini, "@MainActor @Observable private final class MiniPageTranslation", "\nprivate struct MiniDragOffset")
 math = part(math, "enum CoverSwipe", "/// Тап по обложке")
 swift = """
@@ -64,7 +70,8 @@ final class Engine {
     let tracks = [Track(ref: "a"), Track(ref: "b"), Track(ref: "c"), Track(ref: "c"), Track(ref: "b")]
     var order = [0, 1, 2]
     var repeatMode = RepeatMode.off, inRoom = false
-    var current: Track? { order.indices.contains(pos) ? tracks[order[pos]] : nil }
+    var currentReads = 0
+    var current: Track? { currentReads += 1; return order.indices.contains(pos) ? tracks[order[pos]] : nil }
     var commands: [GestureAction] = []
     func neighbor(for action: GestureAction) -> Track? {
         let i = action == .next ? pos + 1 : action == .previous ? pos - 1 : -1
@@ -78,17 +85,26 @@ final class Engine {
 struct Transaction { var animation: Int?; var disablesAnimations = false }
 enum Animation { case easeOut(duration:Double) }
 enum Completion {case removed}
-func withTransaction(_ tx: Transaction, _ run: () -> Void) { precondition(tx.disablesAnimations && tx.animation == nil); run() }
+@MainActor var transactionCount = 0
+@MainActor func withTransaction(_ tx: Transaction, _ run: () -> Void) { transactionCount += 1; precondition(tx.disablesAnimations && tx.animation == nil); run() }
 """ + math + translation + """
 @MainActor final class Harness {
     let settings = SettingsStore(), engine = Engine(), transit: Transit? = Transit()
     var occluded = false, motionEnabled = true, touching = false, settling = false, ignoreUntilLift = false
     var generation = 0
     private var frozen: Snapshot?
+    private var warmed = [PageKey]()
     private let translation = MiniPageTranslation()
     var shift: CGFloat { get { translation.shift } set { translation.shift = newValue } }
     var completions: [() -> Void] = []
     var captured: Bool { frozen != nil }
+    func visibleIDs(warm: Bool = false) -> [String] {
+        let track = engine.current!
+        let pages = pageCandidates(track)
+        let keys = pages.map(\\.key)
+        if warm { warmed = keys }
+        return presentedPages(idle: pages[0], candidates: pages, keys: keys).map(\\.id)
+    }
     func withAnimation(_ a: Animation, completionCriteria: Completion, _ run: () -> Void, completion: @escaping () -> Void) {
         run(); completions.append(completion)
     }
@@ -96,6 +112,31 @@ func withTransaction(_ tx: Transaction, _ run: () -> Void) { precondition(tx.dis
 }
 @main struct Test {
     @MainActor static func main() {
+        let performance = Harness()
+        performance.beginPan(dx: -10, width: 360)
+        let reads = performance.engine.currentReads, transactions = transactionCount
+        for _ in 0..<120 { performance.movePan(dx: -10, width: 360) }
+        print("HOTPATH duplicate=120 currentReads=\\(performance.engine.currentReads-reads) transactions=\\(transactionCount-transactions)")
+        precondition(performance.engine.currentReads == reads && transactionCount == transactions)
+        for step in 1...120 { performance.movePan(dx: -10-Double(step), width: 360) }
+        precondition(performance.engine.currentReads == reads && transactionCount == transactions+120)
+        performance.cancelPan()
+        let warmed = Harness()
+        precondition(warmed.visibleIDs() == ["b"])
+        let before = warmed.visibleIDs(warm: true)
+        precondition(before.count == 3)
+        warmed.beginPan(dx: -10, width: 360)
+        precondition(warmed.visibleIDs() == before) // same cards already mounted, no insertion on first drag
+        warmed.endPan(dx: -160, dy: 0, velocity: 0, width: 360)
+        precondition(warmed.visibleIDs() == before) // frozen identity persists until release completes
+        warmed.completions.last?()
+        precondition(warmed.visibleIDs() == ["c"]) // new warm waits until stable idle, not during settle
+        warmed.occluded = true
+        precondition(warmed.visibleIDs(warm: true) == ["c"])
+        warmed.occluded = false
+        warmed.motionEnabled = false
+        precondition(warmed.visibleIDs(warm: true) == ["c"])
+        print("WARM pages 1→3 idle, identical page IDs on begin, one live card on settle/occluded/reduced")
         for width in [140.0, 360.0, 420.0] {
             precondition(MiniPageMotion.beginsHorizontally(dx: 10, dy: 2))
             precondition(!MiniPageMotion.beginsHorizontally(dx: 10, dy: 9))

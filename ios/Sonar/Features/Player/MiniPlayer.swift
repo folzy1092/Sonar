@@ -14,6 +14,7 @@ struct MiniPlayer: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var touching = false
     @State private var frozen: Snapshot?
+    @State private var warmed = [PageKey]()
     @State private var translation = MiniPageTranslation()
     private var shift: CGFloat {
         get { translation.shift }
@@ -32,6 +33,12 @@ struct MiniPlayer: View {
         let track: Track
         let slot: Int
         let occurrence: Int?
+        var key: PageKey { .init(id: id, slot: slot, occurrence: occurrence) }
+    }
+    private struct PageKey: Hashable {
+        let id: String
+        let slot: Int
+        let occurrence: Int?
     }
     private struct Snapshot {
         let position: Int
@@ -41,6 +48,7 @@ struct MiniPlayer: View {
         let pages: [Page] // сначала текущая; порядок/дубли не меняются, пока едет лента
         let left: GestureAction
         let right: GestureAction
+        let motion: Bool
 
         func neighbor(_ direction: SwipeDirection) -> Page? {
             pages.first { $0.slot == CoverCarousel.slot(direction) }
@@ -57,8 +65,12 @@ struct MiniPlayer: View {
                 let width = geo.size.width
                 let height = geo.size.height
                 let idle = Page(id: track.ref, track: track, slot: 0, occurrence: currentOccurrence)
-                let pages = motionEnabled ? (frozen?.pages ?? [idle]) : [idle]
-                let prefetch = prefetchInputs(track: track, width: width)
+                // Keep up to two inert neighboring cards mounted only after idle preparation.
+                // Their IDs match the freshly validated snapshot, so the first pan does not insert views.
+                let candidates = frozen == nil && !occluded && motionEnabled && width > 0
+                    ? pageCandidates(track) : [idle]
+                let prefetch = prefetchInputs(track: track, width: width, pages: candidates)
+                let pages = presentedPages(idle: idle, candidates: candidates, keys: prefetch.keys)
                 ZStack(alignment: .leading) {
                     ForEach(pages) { page in
                         MiniTrackCard(track: page.track, compact: compact, live: (frozen == nil || !motionEnabled) && page.slot == 0,
@@ -68,6 +80,7 @@ struct MiniPlayer: View {
                             .frame(width: width, height: height)
                             .allowsHitTesting(frozen == nil && page.slot == 0)
                             .accessibilityHidden(page.slot != 0)
+                            .opacity(page.slot == 0 || frozen != nil ? 1 : 0)
                             .offset(x: CGFloat(page.slot) * CoverCarousel.step(width: width))
                             .transition(.identity)
                     }
@@ -84,22 +97,31 @@ struct MiniPlayer: View {
                         cancelled: cancelPan
                     )
                 )
-                .onChange(of: motionEnabled) { _, _ in interrupt() }
-                .onChange(of: occluded) { _, hidden in if hidden { interrupt() } }
+                .onChange(of: motionEnabled) { _, enabled in
+                    if !enabled { warmed.removeAll() }
+                    interrupt()
+                }
+                .onChange(of: occluded) { _, hidden in
+                    if hidden { warmed.removeAll(); interrupt() }
+                }
                 .task(id: prefetch) {
                     // Не ставим новую задачу декодирования на каждый промежуточный размер при сворачивании панели.
-                    guard !prefetch.sources.isEmpty else { return }
+                    guard prefetch.keys.count > 1 else { return }
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled else { return }
                     // Готовим максимум две обложки до касания, штатный загрузчик сам ограничивает очередь.
-                    for px in prefetch.pixels { ImageLoader.shared.prefetch(prefetch.sources, px: px) }
+                    for px in prefetch.pixels where !prefetch.sources.isEmpty {
+                        ImageLoader.shared.prefetch(prefetch.sources, px: px)
+                    }
+                    // A task cancelled by an active gesture cannot publish warmed neighbors late.
+                    warmed = prefetch.keys
                 }
                 .onChange(of: textSize) { _, _ in interrupt() }
                 .onChange(of: width) { _, _ in interrupt() }
                 .onChange(of: engine.pos) { _, _ in queueChanged() }
                 .onChange(of: currentOccurrence) { _, _ in queueChanged() }
                 .onChange(of: track.ref) { _, _ in queueChanged() }
-                .onDisappear { touching = false; reset() }
+                .onDisappear { touching = false; warmed.removeAll(); reset() }
             }
             .onAppear { Haptics.preparePlayer() }
             .sheet(isPresented: $showSpeed) {
@@ -110,9 +132,12 @@ struct MiniPlayer: View {
         }
     }
 
-    private func snapshot(_ track: Track) -> Snapshot {
-        let left = Gestures.action(settings, .mini, .left)
-        let right = Gestures.action(settings, .mini, .right)
+    private func pageCandidates(_ track: Track) -> [Page] {
+        pageCandidates(track, left: Gestures.action(settings, .mini, .left),
+                       right: Gestures.action(settings, .mini, .right))
+    }
+
+    private func pageCandidates(_ track: Track, left: GestureAction, right: GestureAction) -> [Page] {
         var pages = [Page(id: track.ref, track: track, slot: 0, occurrence: currentOccurrence)]
         for (direction, action) in [(SwipeDirection.left, left), (.right, right)] {
             if let neighbor = engine.neighbor(for: action), let occurrence = neighborOccurrence(for: action) {
@@ -121,8 +146,22 @@ struct MiniPlayer: View {
                 pages.append(Page(id: id, track: neighbor, slot: slot, occurrence: occurrence))
             }
         }
+        return pages
+    }
+
+    private func presentedPages(idle: Page, candidates: [Page], keys: [PageKey]) -> [Page] {
+        guard motionEnabled else { return [idle] }
+        if let frozen { return frozen.pages }
+        guard !occluded, keys == warmed else { return [idle] }
+        return candidates
+    }
+
+    private func snapshot(_ track: Track) -> Snapshot {
+        let left = Gestures.action(settings, .mini, .left)
+        let right = Gestures.action(settings, .mini, .right)
         return Snapshot(position: engine.pos, queue: engine.roomQueueGeneration, selection: engine.timelineGeneration,
-                        readout: MiniReadout(track, engine), pages: pages, left: left, right: right)
+                        readout: MiniReadout(track, engine), pages: pageCandidates(track, left: left, right: right),
+                        left: left, right: right, motion: motionEnabled)
     }
 
     /// Индекс в tracks — именно вхождение в очереди; ref у повторяющихся записей один.
@@ -140,17 +179,19 @@ struct MiniPlayer: View {
     private struct PrefetchInputs: Hashable {
         let sources: [URL]
         let pixels: [Int]
+        let keys: [PageKey]
     }
 
-    private func prefetchInputs(track: Track, width: CGFloat) -> PrefetchInputs {
-        guard !occluded, motionEnabled else { return .init(sources: [], pixels: []) }
+    private func prefetchInputs(track: Track, width: CGFloat, pages: [Page]) -> PrefetchInputs {
+        guard pages.count > 1 else { return .init(sources: [], pixels: [], keys: []) }
+        let keys = pages.map(\.key)
         let style = MiniStyle.current(settings)
-        guard style.cover != .hidden || style.background == .cover else { return .init(sources: [], pixels: []) }
-        let gestures = [Gestures.action(settings, .mini, .left), Gestures.action(settings, .mini, .right)]
+        guard style.cover != .hidden || style.background == .cover else {
+            return .init(sources: [], pixels: [], keys: keys)
+        }
         var sources: [URL] = []
-        for action in gestures {
-            if let next = engine.neighbor(for: action), next.ref != track.ref,
-               let source = CoverImage.source(next.coverURL), !sources.contains(source) {
+        for page in pages where page.slot != 0 && page.track.ref != track.ref {
+            if let source = CoverImage.source(page.track.coverURL), !sources.contains(source) {
                 sources.append(source)
             }
         }
@@ -164,34 +205,41 @@ struct MiniPlayer: View {
             let px = CoverSize.neededPx(width, scale: displayScale)
             if !pixels.contains(px) { pixels.append(px) }
         }
-        return .init(sources: sources, pixels: pixels)
+        return .init(sources: sources, pixels: pixels, keys: keys)
     }
 
     private func beginPan(dx: CGFloat, width: CGFloat) {
-        guard !occluded, width > 0 else { return }
+        guard !occluded, width > 0, let current = engine.current else { return }
         transit?.cancel()
         if settling { reset() }
+        guard !ignoreUntilLift else { return }
         touching = true
-        movePan(dx: dx, width: width)
+        let frame = snapshot(current) // revalidate actual permission/occurrence at the start of the gesture
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            generation &+= 1
+            frozen = frame
+            if frame.motion {
+                let offset = dragOffset(dx: dx, width: width, frame: frame)
+                if shift != offset { shift = offset }
+            }
+        }
+    }
+
+    private func dragOffset(dx: CGFloat, width: CGFloat, frame: Snapshot) -> CGFloat {
+        let free = frame.neighbor(dx < 0 ? .left : .right) != nil
+        return MiniPageMotion.offset(dx: dx, width: width, free: free)
     }
 
     private func movePan(dx: CGFloat, width: CGFloat) {
-        guard touching, !ignoreUntilLift, !settling, width > 0, let current = engine.current else { return }
+        // Frozen pages already own the gesture. Do not query the live engine or preferences on each sample.
+        guard touching, !ignoreUntilLift, !settling, width > 0, let frame = frozen, frame.motion else { return }
+        let offset = dragOffset(dx: dx, width: width, frame: frame)
+        guard shift != offset else { return }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        // Положение пальца не должно попадать в анимацию темы, скролла или кнопки.
-        withTransaction(transaction) {
-            let frame: Snapshot
-            if let captured = frozen { frame = captured } else {
-                frame = snapshot(current)
-                generation &+= 1
-                frozen = frame
-            }
-            guard motionEnabled else { return }
-            let free = frame.neighbor(dx < 0 ? .left : .right) != nil
-            let offset = MiniPageMotion.offset(dx: dx, width: width, free: free)
-            if shift != offset { shift = offset }
-        }
+        withTransaction(transaction) { shift = offset }
     }
 
     private func endPan(dx: CGFloat, dy: CGFloat, velocity: CGFloat, width: CGFloat) {
