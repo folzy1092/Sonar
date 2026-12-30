@@ -105,7 +105,8 @@ class Onboarding {
   private startInput(): StartInput {
     return {
       signedIn: account.signedIn,
-      serverReachable: account.reachable,
+      // account_status reads local identity before filling server. Do not flash the welcome for a restored session.
+      serverEnabled: account.identityReady && !!account.server,
       isNewAccount: this.createdHere,
       connectedServices: this.connectedCount ?? 0,
       done: this.done && !this.replay,

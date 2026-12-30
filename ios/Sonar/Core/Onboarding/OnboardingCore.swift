@@ -23,8 +23,8 @@ enum OnboardingCore {
     struct StartInput: Sendable, Equatable {
         /// Человек вошёл в аккаунт Sonar.
         var signedIn: Bool
-        /// Сервер ответил на запуске. Нет — поток начнётся при следующем запуске.
-        var serverReachable: Bool
+        /// Сервер настроен и включён. Ответ /health не решает видимость входа.
+        var serverEnabled: Bool
         /// Аккаунт только что зарегистрирован в этом потоке.
         var isNewAccount: Bool
         /// Сколько сервисов подключено: локально или по `GET /services/credentials`.
@@ -38,7 +38,7 @@ enum OnboardingCore {
     /// С какого шага начинать (§3). `.hidden` — ничего не показывать.
     nonisolated static func startStep(_ input: StartInput) -> Step {
         if input.offline { return .hidden }
-        if !input.signedIn { return input.serverReachable ? .account : .hidden }
+        if !input.signedIn { return input.serverEnabled ? .account : .hidden }
         // пройдено на устройстве — только для старого аккаунта; новый аккаунт получает весь поток (§3)
         if input.done && !input.isNewAccount { return .hidden }
         guard input.connectedServices >= 1 else { return .service }

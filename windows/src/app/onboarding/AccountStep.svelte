@@ -32,6 +32,10 @@
     {:else}
       <h1>Sonar</h1>
     {/if}
+    {#if !account.reachable}
+      <p class="lead" role="status">{account.pinging || !account.checked ? t('Проверяю…') : account.connectionIssue}</p>
+      <button class="text" disabled={!account.checked || account.pinging} onclick={() => account.ping(true)}>{t('Повторить')}</button>
+    {/if}
     <div class="swap">
       {#if shown === null}
         <div class="welcome" in:xfade={{ duration: 200, delay: 120 }} out:xfade={{ duration: 120 }}>

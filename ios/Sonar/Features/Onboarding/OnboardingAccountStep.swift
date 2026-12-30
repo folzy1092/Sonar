@@ -10,6 +10,7 @@ struct OnboardingAccountStep: View {
     }
 
     @State private var page: Page = .welcome
+    @State private var retrying = false
     @State private var account = AccountStore.shared
     @Environment(OfflineMode.self) private var offline
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,6 +45,14 @@ struct OnboardingAccountStep: View {
             SonarField(active: true, playing: false, color: Theme.accent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityHidden(true)
+            ViewThatFits(in: .vertical) {
+                welcomeActions.fixedSize(horizontal: false, vertical: true)
+                ScrollView { welcomeActions }
+            }
+        }
+    }
+
+    private var welcomeActions: some View {
             VStack(spacing: 10) {
                 Text("Sonar")
                     .font(.system(size: 32, weight: .bold))
@@ -53,6 +62,7 @@ struct OnboardingAccountStep: View {
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.bottom, 14)
+                connectionStatus
                 PrimaryButton(title: t("Создать аккаунт")) { go(.register) }
                     .cascade(0)
                 SecondaryButton(title: t("Войти")) { go(.login) }
@@ -66,7 +76,6 @@ struct OnboardingAccountStep: View {
             .padding(.bottom, 20)
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
-        }
     }
 
     // MARK: формы
@@ -83,6 +92,7 @@ struct OnboardingAccountStep: View {
                         .sonarFont(.body)
                         .foregroundStyle(Theme.textSecondary)
                 }
+                connectionStatus
                 formBody
                 if !banned {
                     offlineLink
@@ -133,6 +143,34 @@ struct OnboardingAccountStep: View {
     // MARK: общее
 
     /// «Слушать офлайн без входа»: выход из потока, пока не вошёл; офлайн-режим сам прячет поток (правило в ядре).
+    @ViewBuilder private var connectionStatus: some View {
+        if !account.reachable {
+            HStack(spacing: 8) {
+                if retrying || account.healthChecking {
+                    Text(t("Проверяю…"))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                } else if account.healthChecked {
+                    Text(t(account.healthError ?? "Сервер Sonar сейчас недоступен. Войти можно, когда он ответит."))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Button(t("Повторить")) {
+                    retrying = true
+                    Task {
+                        await account.checkServer()
+                        retrying = false
+                    }
+                }
+                .sonarFont(.small, weight: .semibold)
+                .foregroundStyle(Theme.accent)
+                .disabled(retrying || account.healthChecking || offline.isOn)
+            }
+        }
+    }
+
     private var offlineLink: some View {
         textLink(t("Слушать офлайн без входа"), icon: nil) {
             Haptics.tap()

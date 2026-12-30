@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Первый запуск на iPhone (docs/ONBOARDING.md §2 шаги 1–2, этап Э4): поток вместо голых ворот входа. Встаёт поверх
-// приложения, когда сервер отвечает, а человек не вошёл (шаг 1), или когда вошёл, но ни одного сервиса нет (шаг 2).
+// приложения, когда сервер включён, а человек не вошёл (шаг 1), или когда вошёл, но ни одного сервиса нет (шаг 2).
 // Какой шаг и показывать ли вообще — решает только `OnboardingCore.startStep` через `OnboardingStore.step`; здесь — вид.
 // Подсказки (шаги `tipsOffer` / `tips`, Э5) здесь не рисуются: на них экран просто закрывается.
 // ПК: `windows/src/app/onboarding/Onboarding.svelte` — тот же смысл (три точки, «Проверяю входы…» с задержкой 0,4 с).
@@ -171,6 +171,7 @@ struct OnboardingPresenter: ViewModifier {
         content
             .fullScreenCover(isPresented: .constant(!offline.isOn && (showArtists || Self.isOpen(step, shown: shown)))) {
                 OnboardingView()
+                    .interactiveDismissDisabled()
             }
             .onChange(of: step, initial: true) { _, step in
                 switch step {
