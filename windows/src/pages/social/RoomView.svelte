@@ -70,6 +70,11 @@
   function card(ref: string) {
     return roomTrackCard(ref, byRef.get(ref), displayByRef.get(ref))
   }
+  // Proposal titles reuse already-authorized display data; never request provider metadata for a proposal.
+  function proposalTitle(ref: string) {
+    const info = card(ref)
+    return info.known ? info.title : [info.title, info.artist].filter(Boolean).join(' · ')
+  }
   // One observer for the whole queue: only visible rows request metadata, in batches.
   let displayObserver: IntersectionObserver | undefined
   const displayRows = new Map<Element, string>()
@@ -477,10 +482,10 @@
             <li>
               <span class="tt">
                 <b>{t('{name} предлагает', { name: nameOf(proposal.by) })} · {tracksText(proposal.count)}</b>
-                <small>{proposal.refs.slice(0, 3).map(ref => byRef.get(ref)?.title ?? ref).join(' · ')}</small>
+                <small>{proposal.refs.slice(0, 3).map(ref => proposalTitle(ref)).join(' · ')}</small>
                 <details>
                   <summary>{t('Вся очередь')}</summary>
-                  <ol class="proposal-refs">{#each proposal.refs as ref, index (index)}<li>{byRef.get(ref)?.title ?? ref}</li>{/each}</ol>
+                  <ol class="proposal-refs">{#each proposal.refs as ref, index (index)}<li>{proposalTitle(ref)}</li>{/each}</ol>
                 </details>
               </span>
               <button class="pill press" disabled={roomLive.batchBusy} onclick={() => roomLive.resolveBatch(proposal, true)}>{t('В очередь')}</button>
@@ -594,9 +599,9 @@
     overflow-wrap: anywhere;
   }
   .sent :global(svg) { flex: none; color: var(--accent); }
-  .invite ul,
   .proposal-refs { max-height: 12rem; overflow-y: auto; margin: .4rem 0; padding-left: 1.4rem; }
   .suggest .proposal-refs li { display: list-item; padding: 2px 0; }
+  .invite ul,
   .suggest {
     list-style: none;
     margin: 0 0 10px;

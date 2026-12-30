@@ -4,6 +4,7 @@ import RoomView from '../../pages/social/RoomView.svelte'
 import { DEFAULTS, settings } from '../settings.svelte'
 import { newRoom, type Room } from './room-core'
 import { roomLive } from './room-live.svelte'
+import type { Track } from '../api'
 
 function fixture() {
   const host = { username: 'mira', display_name: null, avatar_url: null }
@@ -12,10 +13,10 @@ function fixture() {
   return room
 }
 
-function page(room: Room, viewer: string) {
+function page(room: Room, viewer: string, byRef = new Map<string, Track>()) {
   const noop = () => {}
   return render(RoomView, { props: {
-    room, viewer, title: 'Комната', capacity: 4, names: new Map(), byRef: new Map(),
+    room, viewer, title: 'Комната', capacity: 4, names: new Map(), byRef,
     friends: [], inviting: [], invited: [], suggestions: [], localPaused: false,
     serverNow: () => 1000, onop: noop, onleave: noop, ontoggle: noop, onresync: noop,
     onsuggestion: noop, oninvite: async () => false,
@@ -114,4 +115,24 @@ it('действия возврата пульта переведены во в�
     expect(page(room, 'mira')).not.toContain('Забрать пульт')
     expect(page(room, 'guest')).not.toContain('Вернуть пульт хосту')
   }
+})
+
+it('хост видит читаемое предложение, не сырые ID, а гость не видит его совсем', () => {
+  const room = fixture()
+  const known = 'yt:fixture_001', unknown = 'yt:fixture_002'
+  const refs = [known, unknown]
+  const tracks = new Map<string, Track>([[known, { ref: known, title: 'Synthetic proposal title' } as Track]])
+  const old = roomLive.proposals
+  roomLive.proposals = [{ id: '0123456789abcdef0123456789abcdef', by: 'guest', count: refs.length, refs }]
+  try {
+    const host = page(room, 'mira', tracks)
+    expect(host).toContain('Synthetic proposal title')
+    expect(host).toContain('Неизвестный трек')
+    expect(host).toContain('YouTube Music')
+    expect(host).not.toContain(known)
+    expect(host).not.toContain(unknown)
+    const guest = page(room, 'guest', tracks)
+    expect(guest).not.toContain('Synthetic proposal title')
+    expect(guest).not.toContain(unknown)
+  } finally { roomLive.proposals = old }
 })
