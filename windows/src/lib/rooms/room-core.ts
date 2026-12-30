@@ -127,8 +127,8 @@ export function validSpeed(speed: unknown): speed is number {
 
 export const roomSpeed = (room: Pick<Room, 'speed'>) => validSpeed(room.speed) ? room.speed : 1
 
-/** Разрешена ли операция (без проверки аргументов — их проверяет `applyOp`). */
-export function can(room: Room, username: string, op: RoomOp['type']): boolean {
+/** Права операции; target сужает единственное исключение для возврата пульта. */
+export function can(room: Room, username: string, op: RoomOp['type'], target?: string): boolean {
   if (op === 'join') return !room.closed
   if (!isMember(room, username)) return false
   switch (op) {
@@ -155,6 +155,8 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
     case 'queue.editor.set':
       return supportsRoomChoices(room) && canManageRoles(room, username)
     case 'leader.set':
+      return canManageRoles(room, username) || (room.leader === username && username !== room.host
+        && target === room.host && isMember(room, room.host))
     case 'dj.set':
       return canManageRoles(room, username)
     case 'queue.clear':
@@ -196,7 +198,7 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
     return done(room, { members: [...room.members, freshMember(op.member)] })
   }
   if (!isMember(room, by)) return fail('not_member')
-  if (!can(room, by, op.type)) return fail('forbidden')
+  if (!can(room, by, op.type, op.type === 'leader.set' ? op.username : undefined)) return fail('forbidden')
 
   const at = (position_ms: number, playing = room.playing) => ({ anchor: { server_ts_ms: serverNow, position_ms: Math.max(0, position_ms) }, playing })
   /** Новый трек: начинается у всех через START_DELAY_MS, якорь — в будущем на нуле. */

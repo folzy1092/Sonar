@@ -17,7 +17,7 @@
   import { remoteFlags } from '../../lib/remote-flags.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
-  import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import { anchorPosition, can, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
   import { roomContext } from '../../lib/rooms/room-context'
   import { canResync } from '../../lib/rooms/room-playback'
   import { roomLive, type RoomAccess, shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
@@ -61,16 +61,18 @@
   const current = $derived(byRef.get(room.queue[room.pos]?.ref ?? ''))
   const duration = $derived(current?.duration_ms ?? 0)
   const position = $derived(Math.min(duration, anchorPosition(room, now)))
-  const host = $derived(room.host === viewer)
+  const host = $derived(!room.closed && canManageRoles(room, viewer))
   const playing = $derived(room.playing && !localPaused)
   const control = $derived(canControl(room, viewer))
   const resync = $derived(canResync(room, viewer, player.context !== roomContext(room.id)))
   const editQueue = $derived(canEditQueue(room, viewer))
-  const manage = $derived(canManageRoles(room, viewer))
+  const manage = $derived(host)
   const choices = $derived(supportsRoomChoices(room))
   const self = $derived(room.members.find(m => m.username === viewer))
   const next = $derived(choices ? room.queue[room.pos + 1] : undefined)
-  const nextDuration = $derived(next && byRef.get(next.ref)?.duration_ms)
+  // Сведение имеет свой серверный протокол, не зависит от полей голосования/готовности очереди.
+  const blendNext = $derived(room.queue[room.pos + 1])
+  const nextDuration = $derived(blendNext && byRef.get(blendNext.ref)?.duration_ms)
   const plan = $derived(room.blend)
   const blendIssue = $derived.by(() => {
     if (remoteFlags.off('blend')) return t('Сведение временно отключено. Ваша настройка сохранится.')
@@ -83,8 +85,8 @@
   })
   function offerBlend() {
     const a = room.queue[room.pos]?.entry_id
-    if (!host || !a || !next?.entry_id || !nextDuration || blendIssue || plan) return
-    roomLive.sendBlend(room, { type:'blend.offer', version:1, a, b:next.entry_id, a_end_ms:Math.round(duration),
+    if (!host || !a || !blendNext?.entry_id || !nextDuration || blendIssue || plan) return
+    roomLive.sendBlend(room, { type:'blend.offer', version:1, a, b:blendNext.entry_id, a_end_ms:Math.round(duration),
       b_end_ms:Math.round(nextDuration), b_in_ms:0, duration_ms:6000 })
   }
   const votes = $derived.by(() => {
@@ -251,7 +253,8 @@
           <button class="pill press" aria-pressed={self?.next_ready === false} class:on={self?.next_ready === false} onclick={() => answer(false)}>{t('Не могу слушать')}</button>
         </div>
         <p class="note">{t('Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.')}</p>
-        {#if roomLive.blendProtocol && (host || plan)}
+      {/if}
+      {#if roomLive.blendProtocol && !room.closed && self && (host || plan) && (blendNext?.entry_id || plan)}
           <div class="room-mix" role="group" aria-label={t('Сведение')}>
             {#if plan}
               <p class="note" role="status">
@@ -282,11 +285,11 @@
               </div>
             {/if}
           </div>
-        {/if}
       {/if}
       <ul use:cascade>
         {#each room.members as m (m.username)}
           {@const role = mainRole(room, m.username)}
+          {@const canPass = !room.closed && m.username !== room.leader && can(room, viewer, 'leader.set', m.username)}
           <li class:me={m.username === viewer} title={m.username === viewer ? t('это ты') : undefined}>
             <span class="ava">
               {#if m.avatar_url}<img src={offline.src(m.avatar_url)} alt="" />{:else}{nameOf(m.username).slice(0, 1).toUpperCase()}{/if}
@@ -304,12 +307,14 @@
                 <small class="role role-ready">{m.next_ready ? t('Готов слушать') : t('Не могу слушать')}</small>
               {/if}
             </span>
-            {#if manage && (m.username !== room.leader || m.username !== room.host)}
+            {#if canPass || (manage && m.username !== room.host)}
               <span class="mact">
-                {#if m.username !== room.leader}
-                  <button class="pill press" onclick={() => onop({ type: 'leader.set', username: m.username })}>{t('Отдать пульт')}</button>
+                {#if canPass}
+                  <button class="pill press" onclick={() => onop({ type: 'leader.set', username: m.username })}>
+                    {t(m.username === room.host ? (host ? 'Забрать пульт' : 'Вернуть пульт хосту') : 'Отдать пульт')}
+                  </button>
                 {/if}
-                {#if m.username !== room.host}
+                {#if manage && m.username !== room.host}
                   <button class="pill press" aria-pressed={room.djs.includes(m.username)} class:on={room.djs.includes(m.username)} onclick={() => onop({ type: 'dj.set', username: m.username, on: !room.djs.includes(m.username) })}>
                     {t('Диджей')}
                   </button>
