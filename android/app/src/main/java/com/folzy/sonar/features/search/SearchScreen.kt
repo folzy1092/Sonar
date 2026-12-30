@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.core.providers.CatalogLink
-import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
 import com.folzy.sonar.features.account.openExternal
 import com.folzy.sonar.ui.components.ListenCapsule
