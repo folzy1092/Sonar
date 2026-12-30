@@ -198,7 +198,7 @@ struct ServicesView: View {
                 soundCloudPending = await MusicCore.shared.soundCloudAccountRefreshPending()
             }
         }
-        .sheet(isPresented: $showSoundCloudLogin, onDismiss: {
+        .soundCloudLogin(isPresented: $showSoundCloudLogin, onDismiss: {
             FirstArtistsStore.shared.cancelServiceChange(soundCloudChange)
             soundCloudChange = nil
         }) {
@@ -209,7 +209,6 @@ struct ServicesView: View {
                 showSoundCloudLogin = false
                 connectSoundCloud(token: token, change: change)
             }
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showYouTubeLogin, onDismiss: {
             FirstArtistsStore.shared.cancelServiceChange(youTubeChange)

@@ -39,6 +39,17 @@ struct CookieLoginSheet: View {
     }
 }
 
+extension View {
+    /// При смене поля WebKit системный лист пересчитывал высоту вместе с экраном под ним
+    /// и блокировал ввод. В обоих сценариях входа прокруткой к полю управляет сам WebKit.
+    func soundCloudLogin<Login: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                      @ViewBuilder content: @escaping () -> Login) -> some View {
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
+            content().ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+    }
+}
+
 /// Вход в SoundCloud: cookie `oauth_token` с soundcloud.com.
 struct SoundCloudLoginSheet: View {
     /// Токен, который SoundCloud уже не принимает (вход заново по плашке).
@@ -49,8 +60,6 @@ struct SoundCloudLoginSheet: View {
         CookieLoginSheet(title: t("Вход в SoundCloud"), url: URL(string: "https://soundcloud.com/signin")!,
                          cookie: SoundCloudWebStore.cookie, domain: SoundCloudWebStore.domain,
                          store: SoundCloudWebStore.shared, ignore: ignore, done: done)
-            // WebKit сам прокручивает поле пароля над клавиатурой. Оставляем высоту листа стабильной.
-            .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }
 
@@ -81,24 +90,29 @@ private struct CookieLoginWebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(cookie: cookie, domain: domain, ignore: ignore, done: done) }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store ?? .nonPersistent()
         // Google / Apple / Facebook открывают вход всплывающим окном — разрешаем
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        let view = WKWebView(frame: .zero, configuration: config)
+        // Общий контейнер позволяет отключать ввод и доступность на нижней странице
+        // на время показа окна провайдера, сохраняя интерактивность его полей.
+        let host = UIView()
+        let view = WKWebView(frame: host.bounds, configuration: config)
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(view)
         // мобильный Safari: со «встроенным браузером» Google и Apple вход иногда не пускают
         view.customUserAgent = HTTP.browserAgent
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         context.coordinator.start(view)
         view.load(URLRequest(url: url))
-        return view
+        return host
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) {}
 
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         coordinator.stop()
     }
 
@@ -155,13 +169,17 @@ private struct CookieLoginWebView: UIViewRepresentable {
         /// window.open → своё окно поверх: та же конфигурация (общие cookie), закроется само по window.close.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            let child = WKWebView(frame: webView.bounds, configuration: configuration)
+            guard !finished, let view, let host = view.superview else { return nil }
+            let child = WKWebView(frame: host.bounds, configuration: configuration)
             child.customUserAgent = webView.customUserAgent
             child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             child.navigationDelegate = self
             child.uiDelegate = self
-            webView.addSubview(child)
+            view.endEditing(true)
+            view.accessibilityElementsHidden = true
+            view.isUserInteractionEnabled = false
             popup?.removeFromSuperview()
+            host.addSubview(child)
             popup = child
             return child
         }
@@ -170,6 +188,8 @@ private struct CookieLoginWebView: UIViewRepresentable {
             guard webView === popup else { return }
             webView.removeFromSuperview()
             popup = nil
+            view?.isUserInteractionEnabled = true
+            view?.accessibilityElementsHidden = false
             check()
         }
 
