@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,9 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,18 +33,16 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.PlayerAudioSheet
-import com.folzy.sonar.features.settings.LinkRow
-import com.folzy.sonar.features.settings.SettingsList
-import com.folzy.sonar.features.settings.audioRows
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Сведение в плеере: режим, вид перехода, ссылка на «Аудио», оценка и сет.
+// Переход в плеере: режим, оценка и план, вид сведения прямо в листе, сет.
 
 private const val RATE_BUTTON_DP = 40
 private const val RATE_ICON_DP = 18
@@ -64,7 +59,7 @@ fun BlendSheet(player: PlayerController, onDismiss: () -> Unit) {
 
 @Composable
 internal fun BlendSheetContent(player: PlayerController) {
-    var showAudio by remember { mutableStateOf(false) }
+    val (prefs, _) = rememberBlendPrefs()
     val blendOff = rememberBlendRemoteOff()
     val playback by player.state.collectAsState()
     val party by SonarApp.blendParty.title.collectAsState()
@@ -81,17 +76,15 @@ internal fun BlendSheetContent(player: PlayerController) {
         verticalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
         TransitionSection(quickPanel = true)
-        BlendCard {
-            LinkRow(R.drawable.ic_sliders, t("Аудио"), null, { showAudio = true })
-        }
         if (!blendOff && !locked) {
             if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
             if (rating.ask != null) RateRow(rating, player, remote)
+            if (prefs.mode == TransitionMode.BLEND || partyActive) {
+                NextBlendCard(player, remote)
+                InlineBlendKinds(enabled = !remote)
+            }
             PartyButton(player, partyActive, remote)
         }
-    }
-    if (showAudio) PlayerAudioSheet(onDismiss = { showAudio = false }) {
-        SettingsList(PaddingValues(bottom = Sp.s5), Modifier.navigationBarsPadding()) { audioRows() }
     }
 }
 

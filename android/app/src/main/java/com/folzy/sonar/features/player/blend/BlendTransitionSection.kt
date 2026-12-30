@@ -82,6 +82,6 @@ fun TransitionSection(quickPanel: Boolean = false) {
                 }
             }
         }
-        if (mode == TransitionMode.BLEND && (!quickPanel || !blendOff && !locked)) BlendSettingsCard()
+        if (mode == TransitionMode.BLEND && !quickPanel) BlendSettingsCard()
     }
 }

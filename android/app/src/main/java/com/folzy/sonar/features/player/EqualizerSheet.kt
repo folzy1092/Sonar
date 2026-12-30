@@ -8,9 +8,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -142,64 +144,66 @@ internal fun EqualizerContent() {
     // In the shorter player sheet even the presets/curve scroll away to make all 12 bands reachable.
     Column(
         Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(Sp.s4),
+        verticalArrangement = Arrangement.spacedBy(Sp.s2),
     ) {
-        Header(
-            enabled = enabled,
-            canReset = enabled && mix == null && !EqMath.isFlat(gains),
-            onToggle = {
-                mix?.let { preview -> prefs.profiles.finish(preview.token, false) }
-                prefs.setEqEnabled(it)
-            },
-            onReset = {
-                selectedCommunity = null
-                prefs.setEqGains(EqMath.flat)
-            },
-            modifier = Modifier.padding(horizontal = Sp.gutter),
-        )
-        Column(Modifier.padding(horizontal = Sp.gutter)) {
-            EqualizerCurve(curve, active, enabled, Modifier.fillMaxWidth())
-            val hz = if (curve.estimate) t("Расчёт для {rate} Гц", mapOf("rate" to curve.rate.toString()))
-                else t("{f} Гц", mapOf("f" to curve.rate.toString()))
-            val gain = t("{gain} дБ", mapOf("gain" to String.format(Locale.getDefault(), "%.1f", curve.headroom)))
-            Text(t("Нужный запас") + " " + gain + " · " + hz, style = TypeScale.small.style(), color = Theme.textSecondary)
-            if (curve.unavailable.isNotEmpty()) {
-                val muted = curve.unavailable.joinToString(", ") { EqMath.label(EqMath.frequencies[it]) }
-                Text(t("Недоступные полосы") + " · " + muted, style = TypeScale.small.style(), color = Theme.textSecondary)
+        Column(Modifier.padding(horizontal = Sp.s4).background(Theme.raised.copy(alpha = BANDS_ALPHA), RoundedCornerShape(BandsRadius)).padding(vertical = Sp.s2),
+            verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            Header(
+                enabled = enabled,
+                canReset = enabled && mix == null && !EqMath.isFlat(gains),
+                onToggle = {
+                    mix?.let { preview -> prefs.profiles.finish(preview.token, false) }
+                    prefs.setEqEnabled(it)
+                },
+                onReset = {
+                    selectedCommunity = null
+                    prefs.setEqGains(EqMath.flat)
+                },
+                modifier = Modifier.padding(horizontal = Sp.gutter),
+            )
+            Column(Modifier.padding(horizontal = Sp.gutter)) {
+                EqualizerCurve(curve, active, enabled, Modifier.fillMaxWidth())
+                val hz = if (curve.estimate) t("Расчёт для {rate} Гц", mapOf("rate" to curve.rate.toString()))
+                    else t("{f} Гц", mapOf("f" to curve.rate.toString()))
+                val gain = t("{gain} дБ", mapOf("gain" to String.format(Locale.getDefault(), "%.1f", curve.headroom)))
+                Text(t("Нужный запас") + " " + gain + " · " + hz, style = TypeScale.small.style(), color = Theme.textSecondary)
+                if (curve.unavailable.isNotEmpty()) {
+                    val muted = curve.unavailable.joinToString(", ") { EqMath.label(EqMath.frequencies[it]) }
+                    Text(t("Недоступные полосы") + " · " + muted, style = TypeScale.small.style(), color = Theme.textSecondary)
+                }
             }
-        }
-        val selected = selectedCommunity?.takeIf { it.gains == gains }
-        val label = selected?.name ?: current?.let { if (it.builtin) t(it.name) else it.name } ?: t("Свой")
-        EqualizerAudition(prefs, sound, shown)
-        EqProfileActions(prefs.profiles, shown, label, enabled)
-        CommunityPresets(
-            presets = fromCommunity,
-            selectedId = selected?.id,
-            enabled = enabled,
-            onOpen = { showCommunity = true },
-            onApply = { preset ->
-                if (owner != null) {
-                    SonarApp.account.withCurrentOwner(owner.generation) {
-                        if (SonarApp.account.user?.id == owner.accountId) {
-                            usePreset(preset.name, preset.gains)
-                            selectedCommunity = preset
+            val selected = selectedCommunity?.takeIf { it.gains == gains }
+            val label = selected?.name ?: current?.let { if (it.builtin) t(it.name) else it.name } ?: t("Свой")
+            EqProfileActions(prefs.profiles, shown, label, enabled)
+            EqualizerAudition(prefs, sound, shown)
+            CommunityPresets(
+                presets = fromCommunity,
+                selectedId = selected?.id,
+                enabled = enabled,
+                onOpen = { showCommunity = true },
+                onApply = { preset ->
+                    if (owner != null) {
+                        SonarApp.account.withCurrentOwner(owner.generation) {
+                            if (SonarApp.account.user?.id == owner.accountId) {
+                                usePreset(preset.name, preset.gains)
+                                selectedCommunity = preset
+                            }
                         }
                     }
-                }
-            },
-        )
-        Presets(
-            mine = mine,
-            current = current.takeIf { selected == null },
-            enabled = enabled,
-            onApply = {
-                selectedCommunity = null
-                usePreset(if (it in EqMath.presets) t(it.name) else it.name, it.gains)
-            },
-            onSave = { naming = true },
-            onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
-        )
-        HeadphoneControls(prefs, sound)
+                },
+            )
+            Presets(
+                mine = mine,
+                current = current.takeIf { selected == null },
+                enabled = enabled,
+                onApply = {
+                    selectedCommunity = null
+                    usePreset(if (it in EqMath.presets) t(it.name) else it.name, it.gains)
+                },
+                onSave = { naming = true },
+                onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
+            )
+        }
         Column(
             Modifier
                 .padding(horizontal = Sp.gutter)
@@ -221,6 +225,7 @@ internal fun EqualizerContent() {
                 },
             )
         }
+        HeadphoneControls(prefs, sound)
         if (!showCommunity && !naming) StereoCheckRow()
     }
     if (showCommunity) CommunityEqScreen(onDismiss = { showCommunity = false })
@@ -267,6 +272,7 @@ private fun Header(enabled: Boolean, canReset: Boolean, onToggle: (Boolean) -> U
 }
 
 /** Catalog navigation stays available even when the EQ itself is off. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommunityPresets(
     presets: List<CommunityEqSnapshot>,
@@ -275,15 +281,12 @@ private fun CommunityPresets(
     onOpen: () -> Unit,
     onApply: (CommunityEqSnapshot) -> Unit,
 ) {
-    Text(
-        t("Из сообщества"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold),
-        modifier = Modifier.padding(horizontal = Sp.gutter),
-    )
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter),
+        Modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Text(t("Из сообщества"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold), modifier = Modifier.weight(1f))
         Box(
             Modifier
                 .size(PlusSide)
@@ -294,6 +297,9 @@ private fun CommunityPresets(
         ) {
             Icon(painterResource(R.drawable.ic_plus), contentDescription = null, tint = Theme.text, modifier = Modifier.size(18.dp))
         }
+    }
+    if (presets.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         for (preset in presets) {
             key(preset.id) {
                 Box(Modifier.alpha(if (enabled) 1f else DISABLED_ALPHA)) {
@@ -305,6 +311,7 @@ private fun CommunityPresets(
 }
 
 /** Personal presets retain their existing key and name replacement; saving isn't the catalog button. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Presets(
     mine: List<EqMath.Preset>,
@@ -322,32 +329,34 @@ private fun Presets(
         Text(t("Мои"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold), modifier = Modifier.weight(1f))
         TextButton(onClick = onSave, enabled = enabled) { Text(t("Сохранить текущий")) }
     }
-    if (mine.isNotEmpty()) Row(
+    if (mine.isNotEmpty()) FlowRow(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = Sp.gutter)
             .alpha(if (enabled) 1f else DISABLED_ALPHA),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(Sp.s2),
     ) {
         for (preset in mine) {
             UserChip(preset, on = current?.builtin == false && current.name == preset.name, enabled, onApply, onDelete)
         }
     }
+    var allBuiltins by remember { mutableStateOf(false) }
     Text(
         t("Встроенные"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold),
         modifier = Modifier.padding(horizontal = Sp.gutter),
     )
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter)
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = Sp.gutter)
             .alpha(if (enabled) 1f else DISABLED_ALPHA),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(Sp.s2),
     ) {
-        for (preset in EqMath.presets) {
+        val presets = if (allBuiltins) EqMath.presets else (EqMath.presets.take(3) + EqMath.presets.filter { current?.builtin == true && current.name == it.name }).distinct()
+        for (preset in presets) {
             Chip(t(preset.name), on = current?.builtin == true && current.name == preset.name, enabled = enabled, onClick = { onApply(preset) })
         }
+        if (EqMath.presets.size > 3) Chip(t(if (allBuiltins) "Свернуть" else "Показать все"), false, true, { allBuiltins = !allBuiltins })
     }
 }
 
@@ -375,17 +384,17 @@ private fun UserChip(
 internal fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
     Box(
         Modifier
-            .height(Ctl.m)
+            .heightIn(min = Ctl.m)
             .pressable(scale = 0.94f, enabled = enabled, onLongClick = onLongClick, onClick = onClick)
             .background(if (on) Theme.accent else Theme.raised.copy(alpha = CHIP_ALPHA), CircleShape)
-            .padding(horizontal = Sp.s4),
+            .padding(horizontal = Sp.s3, vertical = Sp.s2),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = TypeScale.small.style(FontWeight.SemiBold),
             color = if (on) Theme.accentInk else Theme.text,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -399,6 +408,7 @@ private fun Bands(gains: List<Double>, response: EqCurve.Response, active: Int?,
             .padding(horizontal = Sp.s3 + 2.dp, vertical = Sp.s3 - 2.dp),
         verticalArrangement = Arrangement.spacedBy(Sp.s1),
     ) {
+        Text(t("Полосы эквалайзера"), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
         EqMath.frequencies.forEachIndexed { band, frequency ->
             val gain = gains.getOrElse(band) { 0.0 }
             val available = response.bands[band] != null

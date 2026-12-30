@@ -512,6 +512,21 @@ private fun NavHeader(settingsHeader: Boolean, title: String?, capsule: String?,
 
 @Composable
 private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp, settingsHeader: Boolean) {
+    if (settingsHeader && capsule != null && slot.content == null) {
+        Box(Modifier.fillMaxWidth().padding(top = statusBar + HeaderTop).height(HeaderHeight - HeaderTop).padding(horizontal = Sp.gutter)) {
+            Box(Modifier.matchParentSize().padding(start = 48.dp + Sp.s3),
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(Ctl.m).playerSurface(PlayerSurfaceRole.Mini, CircleShape))
+            }
+            Text(capsule, style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 48.dp + Sp.s3))
+            Box(Modifier.align(Alignment.CenterStart)) {
+                CircleButton(R.drawable.ic_back, t("навигация::Назад"), onBack, size = 48.dp, iconSize = 20.dp, chromeMaterial = true)
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()

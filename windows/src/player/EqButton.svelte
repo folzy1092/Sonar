@@ -82,8 +82,18 @@
     ].filter(Boolean).join(' · ')
   })
   const response = $derived(eq.response)
-  const curve = $derived(response ? Array.from(response.db,(db,i) =>
-    (i * 300 / (response.db.length - 1)).toFixed(1) + ',' + (24 - Math.max(-22,Math.min(22,db))).toFixed(1)).join(' ') : '')
+  // АЧХ реальных фильтров: сохраняем логарифмическую шкалу частот и весь диапазон суммарного усиления.
+  const chart = $derived.by(() => {
+    if (!response?.hz.length || response.hz.length < 2) return null
+    const lo = response.hz[0], hi = response.hz[response.hz.length - 1]
+    if (!(lo > 0 && hi > lo)) return null
+    const limit = Math.max(12, Math.ceil(Math.max(...Array.from(response.db, Math.abs)) / 6) * 6)
+    const x = (f: number) => 28 + 264 * Math.log(f / lo) / Math.log(hi / lo)
+    const y = (db: number) => 45 - 36 * db / limit
+    const curve = Array.from(response.db, (db, i) => x(response.hz[i]).toFixed(1) + ',' + y(db).toFixed(1)).join(' ')
+    const ticks = [32, 125, 500, 2000, 8000, 20000].filter(f => f >= lo && f <= hi)
+    return { limit, x, y, curve, ticks }
+  })
   $effect(() => {
     const meter = eq.monitor
     const revision = response
@@ -170,6 +180,8 @@
   }
 
   let bounds = $state({ down: false, room: 0, width: 340, inset: -8, gap: 10 })
+  // На узкой панели или с крупным шрифтом не сжимаем 12 подписей друг на друга.
+  const bandColumns = $derived(bounds.width - 30 >= 12 * Math.max(24, 25 * (settings.get('appearance.font_size') / 16)) ? 12 : 6)
   function place() {
     if (root) bounds = boundsFor(root, 340)
   }
@@ -426,7 +438,7 @@
             </div>
           </div>
         {:else}
-        <div class="bands">
+        <div class="bands" style:grid-template-columns="repeat({bandColumns}, minmax(0, 1fr))">
           {#each EQ_FREQS as f, i (f)}
             {@const g = eq.gains[i]}
             {@const unavailable = !!response && f >= response.rate / 2}
@@ -471,10 +483,19 @@
 
         {#if eq.enabled && response}
           <div class="response">
-            <svg viewBox="0 0 300 48" role="img" aria-label={t('Суммарная кривая эквалайзера')}>
-              <path d="M0 24H300" stroke="currentColor" opacity=".22" />
-              <polyline points={curve} stroke="currentColor" stroke-width="1.8" fill="none" />
-            </svg>
+            {#if chart}
+              <svg class="curve" viewBox="0 0 300 102" role="img" aria-label={t('Суммарная кривая эквалайзера')}>
+                {#each [chart.limit, 0, -chart.limit] as db}
+                  <path d="M28 {chart.y(db)}H292" stroke="currentColor" opacity={db === 0 ? '.35' : '.17'}
+                    stroke-dasharray={db === 0 ? undefined : '3 3'} />
+                  <text x="2" y={chart.y(db) + 3} fill="currentColor" opacity=".65" font-size="9">{fmt(db)}</text>
+                {/each}
+                <polyline points={chart.curve} stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+                {#each chart.ticks as f (f)}
+                  <text x={chart.x(f)} y="97" text-anchor="middle" fill="currentColor" opacity=".65" font-size="9">{freqLabel(f)}</text>
+                {/each}
+              </svg>
+            {/if}
             <small>{t('Нужный запас')} {(Math.ceil(response.peak * 10) / 10).toFixed(1)} {t('дБ')} · {t('Расчёт для {rate} Гц', { rate: response.rate })}</small>
             {#if EQ_FREQS.some(f => f >= response!.rate / 2)}
               <small>{t('Недоступные полосы')} · {EQ_FREQS.filter(f => f >= response!.rate / 2).map(freqLabel).join(', ')} {t('Гц')}</small>
@@ -512,7 +533,7 @@
   .profiles { overflow-wrap:anywhere; }
   .devices { display:flex; flex-wrap:wrap; gap:6px; }
   .devices button { flex:1 0 auto; max-width:100%; }
-  .response svg { width:100%; max-height:48px }
+  .response .curve { width:100%; max-height:108px; display:block; }
   .response small { font-size:calc(12px * var(--fs, 1)); color:var(--text-2) }
   .response .compare { margin-top:0 }
   .response .compare button { white-space:normal; height:auto; min-height:32px; padding:4px }
@@ -662,7 +683,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     margin-top: 10px;
   }
@@ -771,7 +792,7 @@
   }
   .bands {
     display: grid;
-    grid-template-columns: repeat(12, 1fr);
+    gap: 12px 0;
     margin-top: 14px;
   }
   .band {

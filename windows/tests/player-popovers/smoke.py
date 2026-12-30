@@ -15,6 +15,7 @@ with sync_playwright() as pw:
         opener.press('Space')
         expect(panel).to_be_visible()
         if menu == 'blend':
+            assert panel.get_by_text('Настройки → Аудио', exact=True).count() == 0
             mode = panel.get_by_role('group', name='Переход между треками')
             settings_panel = page.locator('#audio-settings')
             settings_mode = settings_panel.get_by_role('group', name='Переход между треками', include_hidden=True)
@@ -33,6 +34,7 @@ with sync_playwright() as pw:
             expect(mix).to_have_attribute('aria-pressed', 'true')
             assert page.evaluate("fixture.settings.get('audio.blend') && fixture.settings.get('audio.crossfade') === 12")
             kinds = panel.get_by_role('group', name='Вид сведения')
+            expect(kinds.get_by_role('button')).to_have_count(6)
             selected = kinds.get_by_role('button', name='Фильтр', exact=True)
             selected.press('Space')
             expect(selected).to_have_attribute('aria-pressed', 'true')
@@ -79,6 +81,72 @@ with sync_playwright() as pw:
         expect(panel).to_be_hidden()
         page.set_viewport_size({'width': 1280, 'height': 720})
         page.locator('#sound').evaluate("node => node.style.cssText='position:fixed; display:flex; right:12px; bottom:12px; gap:4px;'")
+
+    # The accepted plan belongs to both specific occurrences. Render actual future plan and invoke real commands.
+    page.evaluate('fixture.futurePlan()')
+    page.wait_for_function('fixture.player.blend.next !== null')
+    opened = page.locator('#sound button[aria-haspopup=dialog]').nth(0)
+    opened.click()
+    panel = page.locator('[data-local-menu=blend]')
+    card = panel.locator('[data-blend-upcoming]')
+    expect(card.get_by_text('Стеклянный берег', exact=True)).to_be_visible()
+    expect(card.get_by_text('Летний дождь', exact=True)).to_be_visible()
+    another = card.get_by_role('button', name='Другой момент')
+    preview = card.get_by_role('button', name='К переходу')
+    expect(another).to_be_enabled()
+    before = page.evaluate('fixture.player.blend.next.plan')
+    position = page.evaluate('fixture.player.positionMs')
+    another.click()
+    selected_plan = page.evaluate('fixture.player.blend.next.plan')
+    assert selected_plan != before and page.evaluate('fixture.player.positionMs') == position
+    target = page.evaluate('fixture.player.blend.next.bStartAMs - 8000')
+    expect(preview).to_be_enabled()
+    preview.click()
+    assert abs(page.evaluate('fixture.player.positionMs') - target) < .001
+    page.evaluate('fixture.replan()')
+    page.wait_for_function('fixture.player.blend.next !== null')
+    assert page.evaluate('fixture.player.blend.next.plan') == selected_plan
+    # Return to a distant future plan so these guards, not the preroll boundary, reject the commands.
+    page.evaluate('fixture.media.currentTime=30; fixture.player.positionMs=30000; fixture.player.blend.cancel(); fixture.replan()')
+    page.wait_for_function('fixture.player.blend.next !== null')
+    expect(another).to_be_enabled()
+    # Existing sleep, source extent and finishing-entry gates invalidate a previously shown action synchronously.
+    page.evaluate('window.selectedChoice = fixture.player.blend.next; window.selectedScope = fixture.player.blendPlanScope')
+    for lock, unlock in [
+        ('fixture.sleep.startEndOfTrack()', 'fixture.sleep.cancel()'),
+        ('fixture.media.duration = 20', 'fixture.media.duration = 122'),
+        ('fixture.player.finishingEntry = 100', 'fixture.player.finishingEntry = null'),
+        ('fixture.player.context = "room:fixture"', 'fixture.player.context = null'),
+        ('fixture.player.mediaPlayingHook = () => true', 'fixture.player.mediaPlayingHook = null'),
+    ]:
+        page.evaluate(lock)
+        assert page.evaluate('fixture.player.anotherBlendMoment(selectedChoice, selectedScope)') is False
+        page.evaluate(unlock)
+    # Change an identical ref at the next occurrence: old decision cannot be applied to this new entry.
+    page.evaluate('window.oldChoice = fixture.player.blend.next; window.oldScope = fixture.player.blendPlanScope; fixture.replaceOccurrence()')
+    expect(another).to_have_count(0)
+    assert page.evaluate('fixture.player.anotherBlendMoment(oldChoice, oldScope)') is False
+    page.keyboard.press('Escape')
+
+    # EQ's 12 real sliders and graph are present and readable at narrow / magnified layout.
+    page.evaluate('fixture.eqCurve()')
+    eq_opener = page.locator('#sound button[aria-haspopup=dialog]').nth(1)
+    eq_opener.click()
+    eq_panel = page.locator('[data-local-menu=eq]')
+    expect(eq_panel.locator('.curve')).to_be_visible()
+    expect(eq_panel.get_by_role('slider')).to_have_count(12)
+    for width, font in [(1280,16), (320,16), (1280,22), (320,22)]:
+        page.set_viewport_size({'width':width, 'height':720})
+        page.evaluate('n => fixture.settings.set("appearance.font_size", n)', font)
+        page.wait_for_function("""() => {
+            const panel=document.querySelector('[data-local-menu=eq]');
+            const bands=panel?.querySelector('.bands');
+            return !!bands && bands.scrollWidth <= bands.clientWidth + 1 &&
+                [...bands.querySelectorAll('.band')].every(e=>e.scrollWidth<=e.clientWidth+1);
+        }""")
+    page.keyboard.press('Escape')
+    page.evaluate('fixture.settings.set("appearance.font_size", 16)')
+    page.set_viewport_size({'width':1280,'height':720})
 
     page.evaluate("""fixture.homeServer.elsewhere = {state: {ref:'sc:42', track:{title:'Track', artist:'Artist'}}, updated_at: Date.now(), device: {platform:'ios'}}""")
     handoff = page.locator('.handoff')

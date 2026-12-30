@@ -69,8 +69,14 @@ quick_body = quick.split("var body: some View {", 1)[1].split("\n    }", 1)[0]
 assert "case .equalizer: EqualizerSheet(" in section and "case .blend: BlendSheet()" in section
 assert "AudioTransitionControls()" in page and "BlendSettingsCard()" in page
 assert "PlayerCard { AudioTransitionControls() }" in quick_body
-assert quick_body.index("AudioTransitionControls()") < quick_body.index("if mode == .blend") < quick_body.index("BlendSettingsCard()") < quick_body.index("audioSettingsLink")
-assert "if mode == .blend, !blendOff, !blendLocked" in quick_body
+details = quick.split("private var details: some View", 1)[1].split("// MARK: - Следующий переход", 1)[0]
+assert quick_body.index("AudioTransitionControls()") < quick_body.index("details")
+assert details.index("BlendRateRow()") < details.index("nextCard") < details.index("BlendSettingsCard(inline: true)") < details.index("partyButton")
+assert "audioSettingsLink" not in quick and "SettingsDestination(pane: .audio)" not in quick
+assert "if mode == .blend" in details and "if engine.blendOn { nextCard }" in details
+assert "case .blend: \"Переход\"" in section
+assert "ForEach(BlendPrefs.types" in kind and ".choiceSheet" in kind
+assert 'settings.set("audio.blend_type", .string(type.rawValue))' in kind
 assert "if !blendOff, !blendLocked {\n                    details" in quick_body
 assert all("ChoiceItem(id: TransitionMode." + mode + ".rawValue" in controls for mode in ("normal", "crossfade", "blend"))
 assert "disabled: blendOff || blendLocked" in controls
@@ -79,7 +85,7 @@ assert "BlendPrefs.applyMode(picked" in controls and 'settings.set("audio.blend"
 assert "if !next.blend, BlendPartyStore.shared.isActive { BlendPartyStore.shared.end() }" in controls
 assert 'settings.set("audio.blend_type", .string($0))' in kind
 assert "@State" not in controls and "AudioTransitionControls.mode(in: settings)" in quick and "AudioTransitionControls.mode(in: settings)" in page
-assert all(token in quick for token in ("partyButton", "logButton", "PlaybackRouteHint()", "BlendRateRow()", "SettingsDestination(pane: .audio)"))
+assert all(token in quick for token in ("partyButton", "logButton", "PlaybackRouteHint()", "BlendRateRow()", "chooseBlendMoment(selection)", "seekToBlendMoment(selection)"))
 print("Quick blend mode, character, lock and shared settings wiring checks passed")
 if "--source-only" in sys.argv:
     sys.exit(0)

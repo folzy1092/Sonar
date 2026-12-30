@@ -1514,6 +1514,46 @@ class ServiceDecksBlendTest {
     }
 
     @Test
+    fun futureMomentSnapshotEnablesRealActionsAndPreviewRetainsExactPlan() {
+        val r = rig()
+        r.seekMain(40.0)
+        r.run(0.5)
+        val snapshot = r.decks.snapshot()
+        val original = assertNotNull(snapshot.next)
+        assertTrue(snapshot.canChooseMoment)
+        assertTrue(snapshot.canPreview)
+        assertTrue(r.decks.another(original))
+        val selected = assertNotNull(r.decks.snapshot().next)
+        assertTrue(selected != original)
+        assertFalse(r.decks.another(original))
+        assertTrue(r.decks.preview(selected, r.main.durationMs) { target ->
+            r.seekMain(target / 1000.0)
+            r.decks.onSeek(target)
+        })
+        r.run(0.05)
+        assertEquals(selected.plan, assertNotNull(r.decks.snapshot().next).plan)
+        assertFalse(r.decks.snapshot().canPreview)
+    }
+
+    @Test
+    fun futureMomentRejectsStalePairAndDoesNotSaveDelayedSeekReservation() {
+        val r = rig()
+        r.seekMain(40.0)
+        r.run(0.5)
+        val selected = assertNotNull(r.decks.snapshot().next)
+        var target = -1L
+        assertTrue(r.decks.preview(selected, r.main.durationMs) { target = it })
+        r.host.index = 1
+        r.decks.onQueueChanged()
+        assertFalse(r.decks.preview(selected, r.main.durationMs) { error("stale command sought") })
+        assertFalse(r.decks.another(selected))
+        assertTrue(target >= 0)
+        r.decks.onSeek(target)
+        assertFalse(r.decks.snapshot().canChooseMoment)
+        assertFalse(r.decks.snapshot().canPreview)
+    }
+
+    @Test
     fun snapshotReflectsSettings() {
         val r = rig()
         val s = r.decks.snapshot()

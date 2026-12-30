@@ -42,6 +42,17 @@ import com.folzy.sonar.ui.theme.TypeScale
 private const val CHECK_SIDE_DP = 22
 private const val ICON_SIDE_DP = 24
 
+/** Quick controls stay inline; the separate Audio page retains its settings row. */
+@Composable
+internal fun InlineBlendKinds(enabled: Boolean) {
+    val (prefs, editor) = rememberBlendPrefs()
+    BlendCard {
+        BlendLabel(t("Вид сведения"))
+        BlendChoices(BlendPrefs.types, BlendScreensLogic::kindName,
+            { prefs.settings.type == it }, enabled = enabled) { editor.setType(it.raw) }
+    }
+}
+
 @Composable
 internal fun BlendSettingsCard() {
     val (prefs, editor) = rememberBlendPrefs()

@@ -1,12 +1,12 @@
 package com.folzy.sonar.features.player
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -30,10 +30,11 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileRow(content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter),
-        horizontalArrangement = Arrangement.spacedBy(Sp.s2)) { content() }
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) { content() }
 }
 
 @Composable
@@ -53,9 +54,10 @@ internal fun EqProfileActions(profiles: EqProfiles, shown: EqLayerState, name: S
     }
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         if (mix == null) {
+            Caption(t("Сейчас") + " · " + layer + " · " + name)
             ProfileRow {
-                Chip(t("Профили звука") + " · " + layer, expanded, true, { expanded = !expanded })
                 Chip(t("Сравнить пресеты"), false, enabled, { profiles.compare(name, shown) })
+                Chip(t("Профили звука"), expanded, true, { expanded = !expanded })
             }
             if (expanded) Profiles(profiles, shown)
         } else {

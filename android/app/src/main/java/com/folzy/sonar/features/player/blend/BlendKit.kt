@@ -68,6 +68,7 @@ internal fun <T> BlendChoices(
     values: List<T>,
     label: (T) -> String,
     isSelected: (T) -> Boolean,
+    enabled: Boolean = true,
     onPick: (T) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -77,7 +78,7 @@ internal fun <T> BlendChoices(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
                     for (value in row) {
                         val chosen = isSelected(value)
-                        BlendPill(label(value), chosen, Modifier.weight(1f).semantics { selected = chosen }, choice = true) {
+                        BlendPill(label(value), chosen, Modifier.weight(1f).semantics { selected = chosen }, enabled = enabled, choice = true) {
                             onPick(value)
                         }
                     }

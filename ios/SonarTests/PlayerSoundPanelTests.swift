@@ -50,9 +50,10 @@ final class PlayerSoundPanelTests: XCTestCase {
     func testLeftAndRightSectionsHaveNativeLabelsForEveryLanguage() {
         XCTAssertEqual(PlayerSoundSection.allCases, [.equalizer, .blend])
         let labels = PlayerSoundSection.allCases.map(\.title)
-        XCTAssertEqual(labels, ["Эквалайзер", "Сведение"])
+        XCTAssertEqual(labels, ["Эквалайзер", "Переход"])
         for lang in Lang.allCases where lang != .ru {
-            for key in ["Звук"] + labels {
+            for key in ["Звук", "Следующий переход", "Другой момент", "К переходу", "Полосы эквалайзера",
+                        "Выбор момента доступен до начала подготовки перехода во время воспроизведения."] + labels {
                 XCTAssertEqual(I18n.lookup(key, lang: lang)?.lang, lang, "\(key): \(lang)")
             }
         }

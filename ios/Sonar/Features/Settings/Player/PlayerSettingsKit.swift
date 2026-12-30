@@ -8,21 +8,34 @@ import UIKit
 /// Страница настроек: шапка остаётся сверху, прокручиваются только карточки.
 struct PlayerSettingsPage<Content: View>: View {
     let title: String
+    var centeredTitle = false
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
-                Text(title)
-                    .sonarFont(.sub, weight: .semibold)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background { GlassFill(shape: Capsule()) }
-                    .accessibilityAddTraits(.isHeader)
+            ZStack {
+                HStack(spacing: 12) {
+                    CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                    if centeredTitle {
+                        Capsule().fill(Color.clear)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .background { GlassFill(shape: Capsule()) }
+                            .accessibilityHidden(true)
+                    } else {
+                        titleLabel
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .background { GlassFill(shape: Capsule()) }
+                    }
+                }
+                if centeredTitle {
+                    titleLabel
+                        .padding(.horizontal, ListenCapsuleMetrics.circleSide + 12)
+                        .frame(maxWidth: .infinity)
+                        .allowsHitTesting(false)
+                }
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.top, 8)
@@ -38,6 +51,14 @@ struct PlayerSettingsPage<Content: View>: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var titleLabel: some View {
+        Text(title)
+            .sonarFont(.sub, weight: .semibold)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

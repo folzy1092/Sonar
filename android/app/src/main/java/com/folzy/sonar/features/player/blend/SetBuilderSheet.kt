@@ -152,7 +152,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                 BlendChoices(
                     BlendSetTime.lengths,
                     { t("{n} мин", mapOf("n" to it.toString())) },
-                    { it == state.minutes }, { if (state.session == store.state.value.session) store.setMinutes(it) },
+                    { it == state.minutes }, onPick = { if (state.session == store.state.value.session) store.setMinutes(it) },
                 )
                 BlendScreensLogic.cutNote(state.cut, SetBuilder.MAX_TRACKS)?.let {
                     Text(it, style = TypeScale.meta.style(), color = Theme.textTertiary)

@@ -4,7 +4,6 @@ import SwiftUI
 struct BlendSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
-    @State private var showAudioSettings = false
     /// «Отправить журнал сведения»: лог с телефона после кривого перехода (жалоба владельца 2026-12-07 — без него
     /// «лесенку» не поймать: окно отчёта появляется только после вылета).
     @State private var logSend: LogSend = .idle
@@ -16,13 +15,8 @@ struct BlendSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 10) {
                 PlayerCard { AudioTransitionControls() }
-                if mode == .blend, !blendOff, !blendLocked {
-                    BlendSettingsCard()
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-                audioSettingsLink
                 // Недоступное сведение поясняется в общем переключателе; обычный переход и
                 // кроссфейд остаются доступны. Сет и диагностика по-прежнему защищены.
                 if !blendOff, !blendLocked {
@@ -30,7 +24,7 @@ struct BlendSheet: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 22)
+            .padding(.top, 14)
             .padding(.bottom, 24)
             .animation(Motion.spring, value: mode)
             .animation(Motion.spring, value: engine.blendOn)
@@ -38,12 +32,7 @@ struct BlendSheet: View {
             .animation(Motion.spring, value: BlendRatings.shared.ask)
         }
         .scrollIndicators(.hidden)
-        .sheet(isPresented: $showAudioSettings) {
-            SettingsDestination(pane: .audio)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Theme.background)
-        }
+
     }
 
     /// Сведение отключено дистанционно: переключатель неактивен, сохранённая настройка не меняется.
@@ -58,6 +47,10 @@ struct BlendSheet: View {
             BlendRateRow()
                 .transition(.opacity.combined(with: .move(edge: .top)))
         }
+        if mode == .blend {
+            if engine.blendOn { nextCard }
+            BlendSettingsCard(inline: true)
+        }
         partyButton
         if engine.blendOn { logButton }
         // HLS играет мимо `AudioTap`: из перехода слышна только громкость (BLEND §13). Склеенный файл
@@ -69,10 +62,109 @@ struct BlendSheet: View {
         }
     }
 
-    private var audioSettingsLink: some View {
-        PlayerCard {
-            PlayerPickRow(title: t("Аудио"), value: "", icon: .sliders) { showAudioSettings = true }
+    // MARK: - Следующий переход
+
+    private var hub: BlendAnalysisHub { .shared }
+
+    private var nextCard: some View {
+        let a = engine.current, b = engine.upNext.first
+        let planned = engine.blend.next
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(t("Следующий переход"))
+                .sonarFont(.small, weight: .semibold)
+                .foregroundStyle(Theme.textSecondary)
+            if a == nil {
+                message("Ничего не играет")
+            } else if engine.repeatMode == .one {
+                message("Повтор трека: сведение не работает")
+            } else if let a, let b {
+                if let reason = engine.blend.plainTransitionHint(a.ref, b.ref) {
+                    message(reason)
+                } else if engine.blend.failedFor(a.ref, b.ref) {
+                    message("Нет подходящего момента, будет кроссфейд")
+                } else if let planned, planned.from == a.ref, planned.to == b.ref {
+                    planLines(planned, a: a, b: b)
+                    let selection = engine.manualBlendSelection(planned)
+                    let actions = engine.manualBlendActions(selection)
+                    HStack(spacing: 8) {
+                        momentButton("Другой момент", enabled: actions.another) {
+                            _ = engine.chooseBlendMoment(selection)
+                        }
+                        momentButton("К переходу", enabled: actions.preview) {
+                            engine.seekToBlendMoment(selection)
+                        }
+                    }
+                    if !actions.preview || !actions.another {
+                        Text(t(actions.preview ? "Других подходящих моментов нет." : "Выбор момента доступен до начала подготовки перехода во время воспроизведения."))
+                            .sonarFont(.meta)
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if hub.state(a.ref) == .failed || hub.state(b.ref) == .failed {
+                    message("Нет анализа, будет кроссфейд")
+                } else {
+                    message("Подбираю момент…")
+                }
+            } else {
+                message("Последний трек, перехода не будет")
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func message(_ key: String) -> some View {
+        Text(t(key))
+            .sonarFont(.small)
+            .foregroundStyle(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func planLines(_ next: BlendNext, a: Track, b: Track) -> some View {
+        let p = next.plan
+        let duration = next.durationMs.map { t("{n} с", ["n": ($0 / 1000).formatted(.number.precision(.fractionLength(1)))]) }
+        Text([t(BlendView.kindText(p.kind).name), p.sync ? t("бит в бит") : t("без бита"),
+              duration, t("момент {rank} из {total}", ["rank": "\(next.rank)", "total": "\(next.total)"])]
+            .compactMap { $0 }.joined(separator: " · "))
+            .sonarFont(.small, weight: .semibold)
+            .foregroundStyle(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+        let spanA = FullPlayerView.time(p.outMs / 1000) + "–" + FullPlayerView.time(p.endAMs / 1000)
+        let startB = t("с {time}", ["time": FullPlayerView.time(p.inMs / 1000)])
+        Text("\(a.title): \(spanA)\n\(b.title): \(startB)")
+            .sonarFont(.meta)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if let overlap = next.overlapMs, overlap > 0 {
+            Text(t("Звучат вместе") + ": " + t("{n} с", ["n": (overlap / 1000).formatted(.number.precision(.fractionLength(1)))]))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.text)
+        }
+        if p.tempoA > 0, p.tempoB > 0 {
+            Text(t("Темп треков") + ": \(Int(p.tempoA.rounded())) / \(Int(p.tempoB.rounded())) BPM")
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textSecondary)
+                .monospacedDigit()
+        }
+    }
+
+    private func momentButton(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(t(title))
+                .sonarFont(.small, weight: .semibold)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(Theme.text)
+                .background(Color.white.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(PressableStyle(scale: 0.94))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
     }
 
     // MARK: - Сет

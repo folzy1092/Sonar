@@ -6,7 +6,7 @@ enum PlayerSoundSection: CaseIterable {
     var title: String {
         switch self {
         case .equalizer: "Эквалайзер"
-        case .blend: "Сведение"
+        case .blend: "Переход"
         }
     }
 }

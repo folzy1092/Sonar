@@ -5091,6 +5091,66 @@ extension PlaybackEngine: BlendHost {
         LyricsStore.shared.blendVocals(ref, durationMs: durationMs)
     }
 
+    struct ManualBlendSelection: Equatable {
+        let next: BlendNext
+        let generation: Int
+        let scope: BlendManualScope
+        let session: ListeningSession
+    }
+
+    private var blendManualScope: BlendManualScope? {
+        guard order.indices.contains(pos), let next = QueueUpcomingSelection(queue: queueId, order: order, pos: pos, offset: 0) else { return nil }
+        return .init(queue: queueId, currentIndex: order[pos], nextIndex: next.trackIndex,
+                     loadGeneration: loadToken, queueRevision: tempoQueueRevision,
+                     rate: Double(effectiveRate), linked: pitchLinked)
+    }
+
+    func manualBlendSelection(_ expected: BlendNext) -> ManualBlendSelection? {
+        guard let scope = blendManualScope, blend.next == expected else { return nil }
+        return .init(next: expected, generation: blend.generation, scope: scope, session: .current)
+    }
+
+    /// Existing local deck only: the quick transition sheet cannot start a
+    /// renderer, seek a remote/room track, or act on a retired native item.
+    private func manualBlendDeck(for selection: ManualBlendSelection) -> (any BlendDeckControl)? {
+        let expected = selection.next
+        guard manualBlendSelection(expected) == selection,
+              blendOn, isPlaying, loadIntent.autoplay, !isLoading, !sessionActivation.interrupted,
+              !playbackBlocked, !holdsOfflineStop, !queueEnded, !playingPreview, provisionalItem == nil,
+              !inRoom, !RemoteControl.shared.isActive, !isRecapQueue, !recapHolding,
+              !fixedTempoActive, blendRate == nil,
+              loopMode != .one, lyricLoop == nil, sleep?.isEndOfTrack != true,
+              outgoing == nil, renderTail == nil, finishingPlaylistSlot == nil,
+              current?.ref == expected.from, upNext.first?.ref == expected.to else { return nil }
+        if let rendered {
+            guard !rendered.seeking, rendered.fresh, !rendered.isPaused,
+                  abs(rendered.actualRate - effectiveRate) < 0.001 else { return nil }
+            return rendered
+        }
+        guard outputSeekPending == nil, player.timeControlStatus == .playing,
+              abs(player.rate - effectiveRate) < 0.001,
+              let currentItem, player.currentItem === currentItem else { return nil }
+        return blendDecks[ObjectIdentifier(currentItem)]
+    }
+
+    func manualBlendActions(_ selection: ManualBlendSelection?) -> (another: Bool, preview: Bool) {
+        guard let selection, let deck = manualBlendDeck(for: selection) else { return (false, false) }
+        return (blend.canChooseMoment(selection.next, generation: selection.generation, deckA: deck, scope: selection.scope),
+                blend.previewAtMs(selection.next, generation: selection.generation, deckA: deck, scope: selection.scope) != nil)
+    }
+
+    @discardableResult
+    func chooseBlendMoment(_ selection: ManualBlendSelection?) -> Bool {
+        guard let selection, refreshPlaylistQueue(continuous: false), let deck = manualBlendDeck(for: selection) else { return false }
+        return blend.chooseMoment(selection.next, generation: selection.generation, deckA: deck, scope: selection.scope)
+    }
+
+    func seekToBlendMoment(_ selection: ManualBlendSelection?) {
+        guard let selection, refreshPlaylistQueue(continuous: false), let deck = manualBlendDeck(for: selection),
+              let ms = blend.rememberPreview(selection.next, generation: selection.generation, deckA: deck, scope: selection.scope) else { return }
+        seek(to: ms / 1000)
+    }
+
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.
     var queueTime: QueueTime {
         guard let current else { return .unknown }
@@ -5171,7 +5231,7 @@ extension PlaybackEngine: BlendHost {
             deckA: primary,
             posMs: seconds * 1000, durMs: duration * 1000,
             enabled: on && sleep?.isEndOfTrack != true && outgoing == nil,
-            rateA: Double(effectiveRate), linkedA: pitchLinked
+            rateA: Double(effectiveRate), linkedA: pitchLinked, manualScope: blendManualScope
         ))
     }
 
