@@ -139,6 +139,7 @@ bufferAheadMs itemStatus empty keepUp ranges fromMs toMs bins otherGraph crossEd
 firstMs lastMs valid invalid unknown quiet atten signal frames requested drops cadenceMs budgetMs sourceMs
 dspMs cadenceEndMs sourceCode firstMediaMs lastMediaMs programBlocks dipBlocks geomMask sourceFlags inputMaxDb outputMaxDb reduced omitted detail heard routeChannels systemMono routeSampleRateHz routeBufferUsec routeLatencyUsec
 channelMask layoutMask prePairs preRejected preLDb preRDb preCorrMilli preHotLMilli preHotRMilli postPairs postRejected postLDb postRDb postCorrMilli postHotLMilli postHotRMilli'''.split())
+RATE_PREWRITE_STATES = {'steady', 'transport_waiting', 'pcm_stale', 'route_settling', 'next_transition'}
 CONTROL_EVENTS = {'handoff','player.control','item.status','resolve.begin','resolve.ok','resolve.failed','ready.rejected',
                   'rate.result','rate.return','output.action','output.marker','output.outcome','session.volume',
                   'session.route','session.interruption.began','session.interruption.ended','session.media_lost',
@@ -170,6 +171,8 @@ def bounded_scalar(key, raw):
         return n if 0 <= n <= 1000 else None
     if key in {'actualMilli','goalMilli','temporaryMilli','previousMilli','fromMilli','requestedMilli','rateMilli'}:
         return n if -1 <= n <= 10000 else None
+    if key == 'readinessWaitMs':
+        return n if 0 <= n <= 86_400_000 else None
     if key in {'reason','geomMask','sourceFlags','channels','step'}:
         return n if -1 <= n <= 512 else None
     if key in {'firstMs','lastMs','fromMs','toMs','cadenceEndMs'}:
@@ -185,12 +188,13 @@ def view_control(p, event, f, elapsed):
     for k in ('rateMilli','previousMilli','actualMilli','goalMilli','temporaryMilli','systemVolumeMilli',
               'heard','marker','nowOp','markOp','sameItem','reason','shouldResume','state','channels',
               'bufferAheadMs','keepUp','itemStatus','empty','ranges','waitedMs','writeMs','step','protectedMute',
-              'requestedMilli','fromMilli','applied','forced','delayedPause','tailMediaMs'):
+              'requestedMilli','fromMilli','applied','forced','delayedPause','tailMediaMs','readinessWaitMs'):
         if (v := bounded_scalar(k,f.get(k))) is not None:
             row[k] = v
     for k, vocab in (('waiting',{'buffer_rate','minimize_stalls','no_item','none','other'}),('route', ROUTE_FAMILIES),
                      ('previous',ROUTE_FAMILIES),('action',{'seek','resume','pause','load','next','previous'}),
-                     ('source',{'local','file','hls'}),('phase',{'pcm_fresh','hls_transport','timeout','stopped'})):
+                     ('source',{'local','file','hls'}),('phase',{'pcm_fresh','hls_transport','timeout','stopped'}),
+                     ('preWrite',RATE_PREWRITE_STATES)):
         if k in f:
             row[k] = allowed(f[k], vocab)
     t.append(row)
@@ -396,7 +400,9 @@ def playback_row(ops, counters, match):
         p['issues'][group + (':' + why if 'error' in f else '')] += 1
     if event == 'rate.result':
         p['rate_result'] = {'phase': allowed(f.get('phase'), {'pcm_fresh', 'hls_transport', 'timeout', 'stopped'})}
-        for name in ('waitedMs', 'writeMs', 'fromMilli', 'requestedMilli', 'actualMilli'):
+        if 'preWrite' in f:
+            p['rate_result']['preWrite'] = allowed(f.get('preWrite'), RATE_PREWRITE_STATES)
+        for name in ('waitedMs', 'writeMs', 'fromMilli', 'requestedMilli', 'actualMilli', 'readinessWaitMs'):
             n = number(f.get(name))
             if n is not None and 0 <= n <= (86400000 if name.endswith('Ms') else 10000):
                 p['rate_result'][name] = n

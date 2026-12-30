@@ -166,7 +166,7 @@ private final class Player: BlendHost {
             now: { [unowned self] in self.now() },
             after: { [unowned self] sec, run in self.after(sec, run) },
             target: { [unowned self] in self.target })
-        back.onNote = { [unowned self] in self.notes.append($0) }
+        back.onNote = { @MainActor [unowned self] in self.notes.append($0) }
         let first = Deck(refs[0], clock: { [unowned self] in self.now() })
         decks.append(first)
         deck = first
@@ -386,8 +386,8 @@ private final class Bench {
                 return RateTimer { [weak self] in self?.timers[id] = nil }
             },
             target: { [unowned self] in self.goal })
-        back.onChange = { [unowned self] in self.changes += 1 }
-        back.onNote = { [unowned self] in self.notes.append($0) }
+        back.onChange = { @MainActor [unowned self] in self.changes += 1 }
+        back.onNote = { @MainActor [unowned self] in self.notes.append($0) }
         advance(0.5)
     }
 
@@ -414,24 +414,28 @@ private final class Bench {
 
 @MainActor
 final class BlendRateReturnTests: XCTestCase {
+    func testBoundedReturnReadiness() {
+        for (title, ok) in BlendReturnChecks.readiness() { XCTAssertTrue(ok, title) }
+    }
+
     func testCallbackDuringRateCommandIsNotEvidenceOfPostWritePCM() {
         let s = Bench(heard: 1.05)
         s.deck.pcmLost = true
         s.deck.callbackDuringWrite = true
         var results: [BlendRateReturn.Measurement] = []
-        s.back.onMeasurement = { results.append($0) }
+        s.back.onMeasurement = { @MainActor measurement in results.append(measurement) }
         s.ended()
         s.advance(4)
         XCTAssertEqual(results.map(\.phase), ["timeout"])
     }
 
     func testFreshFileRateReturnWritesTargetOnceWithoutMuting() {
-        for (goal, coefficient): (Float, Float) in [(1, 1.083), (1, 0.962), (1, 1.035), (0.85, 1.077), (2, 1.077)] {
+        for (goal, coefficient): (Float, Float) in [(1, 0.90), (1, 1.08), (1, 1.083), (1, 0.962), (1, 1.035), (0.85, 1.077), (2, 1.077)] {
             let from = goal * coefficient
             let s = Bench(heard: from, goal: goal)
             s.deck.writeStallSec = 0.12
             var measurements: [BlendRateReturn.Measurement] = []
-            s.back.onMeasurement = { measurements.append($0) }
+            s.back.onMeasurement = { @MainActor measurement in measurements.append(measurement) }
             s.ended()
             s.advance(1.7)
             XCTAssertTrue(s.deck.returnWrites.isEmpty, "handoff window must stay untouched")
@@ -462,7 +466,7 @@ final class BlendRateReturnTests: XCTestCase {
             s.deck.pcmLost = !hls
             s.advance(0.3)
             var samples: [BlendRateReturn.Measurement] = []
-            s.back.onMeasurement = { samples.append($0) }
+            s.back.onMeasurement = { @MainActor measurement in samples.append(measurement) }
             s.ended()
             s.advance(1.5)
             XCTAssertTrue(s.deck.returnWrites.isEmpty)
@@ -478,7 +482,7 @@ final class BlendRateReturnTests: XCTestCase {
         let s = Bench(heard: 1.077)
         s.deck.writeStallSec = 0.35
         var samples: [BlendRateReturn.Measurement] = []
-        s.back.onMeasurement = { samples.append($0) }
+        s.back.onMeasurement = { @MainActor measurement in samples.append(measurement) }
         s.ended()
         s.advance(3)
         XCTAssertEqual(samples.map(\.protectedMute), [false])
@@ -659,7 +663,7 @@ final class BlendRateReturnTests: XCTestCase {
     }
 
     func testManualRateDuringReturnCancelsIt() {
-        for wait in [1.0, BlendRateReturn.delaySec + 0.05] {
+        for wait in [1.0, BlendRateReturn.delaySec + 0.05, BlendRateReturn.delaySec + BlendRateReturn.readinessBudget + 0.05] {
             let s = Bench()
             s.deck.neverSteady = true
             s.ended()
@@ -668,14 +672,14 @@ final class BlendRateReturnTests: XCTestCase {
             s.deck.playerWrite(1.25)
             s.advance(3)
             XCTAssertEqual(s.deck.playingRate, 1.25)
-            XCTAssertEqual(s.deck.returnWrites, wait < BlendRateReturn.delaySec ? [] : [.back(1, audible: true)])
+            XCTAssertEqual(s.deck.returnWrites, wait < BlendRateReturn.delaySec + BlendRateReturn.readinessBudget ? [] : [.back(1, audible: true)])
             XCTAssertEqual(s.back.phase, .idle)
         }
     }
 
     /// Пауза до и после записи скорости не запускает дек повторно.
     func testPauseDuringReturnSettlesSilentlyAndStaysPaused() {
-        for wait in [1.0, BlendRateReturn.delaySec + 0.05] {
+        for wait in [1.0, BlendRateReturn.delaySec + 0.05, BlendRateReturn.delaySec + BlendRateReturn.readinessBudget + 0.05] {
             let s = Bench()
             s.deck.neverSteady = true
             s.ended()
@@ -684,7 +688,7 @@ final class BlendRateReturnTests: XCTestCase {
             s.back.settle()
             s.advance(3)
             XCTAssertTrue(s.deck.isPaused, "пауза не снимается")
-            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: wait >= BlendRateReturn.delaySec)])
+            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: wait >= BlendRateReturn.delaySec + BlendRateReturn.readinessBudget)])
             XCTAssertEqual(s.deck.playingRate, 1)
             XCTAssertNil(s.back.temporary)
         }
@@ -765,7 +769,7 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertEqual(s.deck.returnWrites.count, 1)
     }
 
-    func testUnsteadyTransportAndLatePCMOnlyAffectMeasurement() {
+    func testUnsteadyTransportAndLatePCMDeferAOneShotReturnWithinBudget() {
         for hls in [false, true] {
             for timeout in [false, true] {
                 let s = Bench()
@@ -775,7 +779,7 @@ final class BlendRateReturnTests: XCTestCase {
                 s.deck.writeStallSec = 0.5
                 s.ended()
                 s.advance(BlendRateReturn.delaySec + 0.2)
-                XCTAssertEqual(s.back.phase, .writing)
+                XCTAssertEqual(s.back.phase, timeout ? .waiting : .writing)
                 s.advance(1.5)
                 XCTAssertEqual(s.deck.cmds(after: 0.5), [.back(1, audible: true)])
                 XCTAssertEqual(s.back.phase, .idle)
@@ -794,8 +798,9 @@ final class BlendRateReturnTests: XCTestCase {
         s.advance(1)
         XCTAssertEqual(s.back.heard, 1.05)
         s.advance(BlendRateReturn.delaySec - 1)
-        XCTAssertEqual(s.back.phase, .writing)
-        s.advance(0.1)
+        XCTAssertEqual(s.back.phase, .waiting)
+        XCTAssertEqual(s.back.heard, 1.05)
+        s.advance(BlendRateReturn.readinessBudget + 0.05)
         XCTAssertEqual(s.back.heard, 1)
         s.advance(1)
         XCTAssertEqual(s.back.heard, 1)
@@ -859,8 +864,93 @@ final class BlendRateReturnTests: XCTestCase {
 
 @MainActor
 enum BlendReturnChecks {
-    static func run() throws -> [(String, Bool)] {
+    static func readiness() -> [(String, Bool)] {
         var checks: [(String, Bool)] = []
+        func check(_ name: String, _ ok: Bool) { checks.append((name, ok)) }
+        for heard: Float in [0.90, 1.08] {
+            let s = Bench(heard: heard)
+            var reports: [BlendRateReturn.Measurement] = []
+            s.back.onMeasurement = { @MainActor measurement in reports.append(measurement) }
+            s.ended()
+            s.advance(BlendRateReturn.delaySec)
+            check("ready \(heard) one write at original deadline",
+                  s.deck.returnWrites == [.back(1, audible: true)] && s.back.heard == 1)
+            s.advance(1)
+            check("ready \(heard) no mute, no retry",
+                  reports.count == 1 && reports.first?.readinessWaitMs == 0 &&
+                  reports.first?.protectedMute == false && reports.first?.preWriteState == "steady")
+        }
+        let noOp = Bench(heard: 1)
+        noOp.ended(); noOp.advance(4)
+        check("1× return remains a no-op", noOp.deck.returnWrites.isEmpty && noOp.back.phase == .idle)
+        for hls in [false, true] {
+            let s = Bench(heard: 1.08)
+            s.deck.tap = !hls
+            s.deck.neverSteady = true
+            var reports: [BlendRateReturn.Measurement] = []
+            s.back.onMeasurement = { @MainActor measurement in reports.append(measurement) }
+            s.ended(); s.advance(BlendRateReturn.delaySec + 0.10)
+            check("unsteady waits without writing hls=\(hls)", s.back.phase == .waiting && s.deck.returnWrites.isEmpty)
+            s.deck.neverSteady = false
+            s.advance(0.10)
+            check("recovered inside budget hls=\(hls)", s.deck.returnWrites == [.back(1, audible: true)])
+            s.advance(2)
+            check("recovered once with readiness trace hls=\(hls)",
+                  reports.count == 1 && (reports.first?.readinessWaitMs ?? 0) > 0 &&
+                  (reports.first?.readinessWaitMs ?? 999) <= 300 && reports.first?.preWriteState == "steady")
+        }
+        let missing = Bench(heard: 0.90)
+        missing.deck.pcmLost = true
+        var miss: [BlendRateReturn.Measurement] = []
+        missing.back.onMeasurement = { @MainActor measurement in miss.append(measurement) }
+        missing.ended(); missing.advance(BlendRateReturn.delaySec + 0.25)
+        check("stale PCM does not force early write", missing.deck.returnWrites.isEmpty)
+        missing.advance(0.10)
+        check("stale PCM bounded to one command", missing.deck.returnWrites == [.back(1, audible: true)])
+        missing.advance(2)
+        check("stale PCM timeout never retries",
+              miss.count == 1 && miss.first?.phase == "timeout" && miss.first?.preWriteState == "pcm_stale" &&
+              miss.first?.readinessWaitMs == 300 && missing.back.phase == .idle)
+        let route = Bench(heard: 1.08)
+        route.ended(); route.advance(BlendRateReturn.delaySec - 0.05)
+        route.back.routeChanged(); route.advance(0.10)
+        check("route stabilization waits despite fresh PCM", route.deck.returnWrites.isEmpty)
+        route.advance(0.20)
+        check("new route not a second rate command", route.deck.returnWrites == [.back(1, audible: true)])
+        let oldRoutePCM = Bench(heard: 0.90)
+        oldRoutePCM.ended(); oldRoutePCM.advance(BlendRateReturn.delaySec - 0.15)
+        oldRoutePCM.back.routeChanged(); oldRoutePCM.deck.pcmLost = true
+        oldRoutePCM.advance(0.15)
+        check("PCM from route boundary does not confirm new route", oldRoutePCM.deck.returnWrites.isEmpty)
+        oldRoutePCM.advance(0.35)
+        check("missing PCM after route bounded to one command", oldRoutePCM.deck.returnWrites == [.back(1, audible: true)])
+        let churn = Bench(heard: 1.08)
+        churn.ended(); churn.advance(BlendRateReturn.delaySec - 0.05)
+        for _ in 0..<6 { churn.back.routeChanged(); churn.advance(0.05) }
+        check("repeated route events do not write before budget", churn.deck.returnWrites.isEmpty)
+        churn.back.routeChanged(); churn.advance(0.10)
+        check("repeated route events cannot extend fixed budget", churn.deck.returnWrites == [.back(1, audible: true)])
+        for action in 0..<4 {
+            let s = Bench(heard: 0.90)
+            s.deck.neverSteady = true
+            s.ended(); s.advance(BlendRateReturn.delaySec + 0.05)
+            switch action {
+            case 0: s.back.cancel(); s.deck.playerWrite(1.25)
+            case 1: s.deck.current = false
+            case 2: s.deck.pause(); s.back.settle()
+            default: s.back.transitionStarting()
+            }
+            s.advance(3)
+            let expected: [Deck.Cmd] = action < 2 ? [] : [.back(1, audible: action == 3)]
+            check("wait owner cancellation/priority \(action)",
+                  s.deck.returnWrites == expected && s.back.phase == .idle &&
+                  (action != 0 || s.deck.playingRate == 1.25))
+        }
+        return checks
+    }
+
+    static func run() throws -> [(String, Bool)] {
+        var checks = readiness()
         let bpms = (0...60).map { [128.0, 125.0, 130.0][$0 % 3] }
         guard let fixed = BlendFixedTempoTarget(BlendFixtures.track("t0", bpm: 128), effectiveRate: 1) else { throw RigTimeout() }
         let own = Dictionary(uniqueKeysWithValues: bpms.indices.map { i in

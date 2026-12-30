@@ -56,6 +56,12 @@ final class BlendRateReturn {
 
     /// Как часто смотреть, пошёл ли свежий PCM после записи.
     static let pollSec = 0.02
+    // A native AVPlayer rate command can rebuild rendering. Give a transient wait
+    // or stale callback at the scheduled return a bounded chance to clear; never add
+    // additional rate writes, and never leave the track at the temporary rate indefinitely.
+    static let readinessBudget = 0.30
+    static let readyPCMAge = 0.15
+    static let routeQuietSec = 0.15
     static let pcmTimeout = 0.6
     static let hlsSettleSec = 0.3
     static let hlsTimeout = 1.2
@@ -81,6 +87,7 @@ final class BlendRateReturn {
     struct Measurement {
         let phase: String, waitedMs: Int, from: Float, requested: Float, actual: Float, step: Int
         let protectedMute: Bool, writeMs: Int
+        let preWriteState: String, readinessWaitMs: Int
     }
     var onMeasurement: (@MainActor (Measurement) -> Void)?
 
@@ -99,6 +106,9 @@ final class BlendRateReturn {
     private var from: Float = 1
     private var requested: Float = 1
     private var returnStartedAt = 0.0
+    private var routeChangedAt: Double?
+    private var preWriteState = "steady"
+    private var readinessWaitMs = 0
     /// `target` — цель на момент записи (скорость трека / сессии, «В темпе трека», комната): берётся заново на каждом шаге.
     init(now: @escaping @MainActor () -> Double,
          after: @escaping @MainActor (Double, @escaping @MainActor () -> Void) -> BlendTimer,
@@ -164,7 +174,7 @@ final class BlendRateReturn {
         guard phase == .held else { return }
         phase = .waiting
         returnStartedAt = now()
-        schedule(Self.delaySec) { [weak self] in self?.step() }
+        schedule(Self.delaySec) { [weak self] in self?.step(waitForReady: true) }
     }
 
     /// Начинается следующий переход (`hold(true)`): прошлый возврат не ждёт — шаг сейчас, пока B ещё тихо грузится.
@@ -195,9 +205,27 @@ final class BlendRateReturn {
         finish()
     }
 
+    /// Route changes can invalidate the most recent PCM without changing item ownership.
+    /// This is a short guard on a waiting return, never permission to start/rebind audio.
+    func routeChanged() {
+        guard phase == .held || phase == .waiting else { return }
+        routeChangedAt = now()
+    }
+
     // MARK: - шаги
 
-    private func step() {
+    private func readiness(_ deck: any RateReturnDeck) -> String {
+        let time = now()
+        if let routeChangedAt, time + 1e-9 < routeChangedAt + Self.routeQuietSec { return "route_settling" }
+        guard deck.isSteady else { return "transport_waiting" }
+        if deck.hasTap {
+            let pcm = deck.lastPCMAt
+            guard pcm > (routeChangedAt ?? 0), (0 ... Self.readyPCMAge).contains(time - pcm) else { return "pcm_stale" }
+        }
+        return "steady"
+    }
+
+    private func step(waitForReady: Bool = false) {
         guard let deck, deck.isCurrent else { return finish() }
         let goal = target()
         guard goal.isFinite, goal > 0 else { return finish() }
@@ -205,6 +233,22 @@ final class BlendRateReturn {
         if !deck.isPlaying {
             write(goal)
             return finish()
+        }
+        let state = readiness(deck)
+        if waitForReady {
+            let sinceDue = max(0, now() - returnStartedAt - Self.delaySec)
+            let left = Self.readinessBudget - sinceDue
+            if state != "steady", left > 1e-9 {
+                schedule(min(Self.pollSec, left)) { [weak self] in self?.step(waitForReady: true) }
+                return
+            }
+            readinessWaitMs = Int((sinceDue * 1000).rounded())
+            preWriteState = state
+        } else {
+            // Next Blend transition is already planned using the target rate of A.
+            // Do not defer to a stale quiet-window timer inside its handoff.
+            preWriteState = "next_transition"
+            readinessWaitMs = 0
         }
         beginMeasuredWrite(goal)
     }
@@ -250,12 +294,13 @@ final class BlendRateReturn {
         let source = !deck.isPlaying ? "stopped" : fresh ? (deck.hasTap ? "pcm_fresh" : "hls_transport") : "timeout"
         let measured = Measurement(phase: source, waitedMs: ms, from: from, requested: requested,
                                    actual: deck.playingRate, step: 1, protectedMute: false,
-                                   writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()))
+                                   writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()),
+                                   preWriteState: preWriteState, readinessWaitMs: readinessWaitMs)
         onMeasurement?(measured)
         let line = String(format: "%.3f→%.3f", Double(from), Double(requested))
         let missing = !fresh ? (deck.hasTap ? " (PCM не дождались)" : " (подтверждения не дождались)") : ""
         let window = deck.hasTap ? deck.rateCallbackNote ?? "tapSpanMs=unknown" : "tap=absent"
-        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=1 mute=0\(missing) · \(window)")
+        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=1 mute=0\(missing) · pre=\(preWriteState) wait_ms=\(readinessWaitMs) · \(window)")
         guard generation == currentGeneration else { return }
         finish()
     }
@@ -282,6 +327,7 @@ final class BlendRateReturn {
         generation += 1
         cancelTimer()
         deck = nil
+        routeChangedAt = nil
         phase = .idle
         if temporary != nil {
             temporary = nil

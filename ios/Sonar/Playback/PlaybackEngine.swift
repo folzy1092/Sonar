@@ -1349,7 +1349,8 @@ final class PlaybackEngine {
                   let item = self.currentItem, self.player.currentItem === item else { return }
             Journal.shared.trace(attempt, "rate.result", [.init("deck", self.active), .init("phase", tag: m.phase),
                 .init("waitedMs", m.waitedMs), .init("writeMs", m.writeMs), .init("protectedMute", m.protectedMute),
-                .init("step", m.step), .init("fromMilli", PlaybackTrace.rateMilli(m.from)),
+                .init("step", m.step), .init("preWrite", tag: m.preWriteState), .init("readinessWaitMs", m.readinessWaitMs),
+                .init("fromMilli", PlaybackTrace.rateMilli(m.from)),
                 .init("requestedMilli", PlaybackTrace.rateMilli(m.requested)), .init("actualMilli", PlaybackTrace.rateMilli(m.actual))])
         }
         r.onNote = { CrashLog.note($0) }
@@ -1472,6 +1473,7 @@ final class PlaybackEngine {
             MainActor.assumeIsolated {
                 guard let engine = self else { return }
                 let generation = engine.beginRouteChange(reason, previous: previous)
+                engine.rateReturn.routeChanged()
                 defer { engine.routeDidChange(generation) }
                 self?.invalidateMarkerRoute()
                 self?.equalizer.resetPreview()

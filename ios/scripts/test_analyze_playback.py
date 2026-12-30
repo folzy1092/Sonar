@@ -250,6 +250,16 @@ class PlaybackAnalysis(unittest.TestCase):
                                                 requestedMilli=1000, actualMilli=1000))
         self.assertNotIn('pcm.observed', p['first_ms'])
 
+    def test_rate_return_readiness_is_bounded_and_privacy_filtered(self):
+        p = report(play('rate.result', 'phase=pcm_fresh preWrite=route_settling readinessWaitMs=300'))['playback_ops'][0]
+        for where in (p['rate_result'], p['control_timeline'][0]):
+            self.assertEqual(where['preWrite'], 'route_settling')
+            self.assertEqual(where['readinessWaitMs'], 300)
+        p = report(play('rate.result', 'phase=timeout preWrite=SECRET readinessWaitMs=-1'))['playback_ops'][0]
+        for where in (p['rate_result'], p['control_timeline'][0]):
+            self.assertNotIn('SECRET', str(where))
+            self.assertNotIn('readinessWaitMs', where)
+
     def test_midnight_and_context_change_on_unkeyed_notes(self):
         start = blend('23:59:58.000', 'TRANSITION_STARTED', 2)
         promoted = blend('23:59:59.600', 'PROMOTE_COMPLETED', 1600)

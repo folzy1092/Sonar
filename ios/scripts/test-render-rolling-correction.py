@@ -52,7 +52,7 @@ enum BlendTrace { static func newId() -> String { "synthetic-trace" } }
     arrangement = declaration((tests / 'BlendPlannerTests.swift').read_text(), 'enum BlendArrangementChecks {')
     (tmp / 'Arrangement.swift').write_text('import Foundation\n' + fixture + '\n' + arrangement)
     # Те же стенды с ручными часами, что в XCTest. Ветка AVQueuePlayer проверяется отдельно.
-    for test, checks, end in [('BlendRateReturnTests', 'BlendReturnChecks', 'private final class Bench'),
+    for test, checks, end in [('BlendRateReturnTests', 'BlendReturnChecks', 'final class BlendRateReturnTests'),
                               ('BlendControllerTests', 'BlendTailChecks', 'final class BlendControllerTests')]:
         source = (tests / (test+'.swift')).read_text()
         rig = source[source.index('private let step ='):source.index(end)].rsplit('@MainActor',1)[0]
