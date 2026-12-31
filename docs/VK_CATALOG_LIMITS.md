@@ -23,3 +23,10 @@ Input source example is synthetic: `https://vk.com/music/playlist/-12_345`. A pl
 Result is `{provider,source,album,title,owner,cover_url,total,complete,tracks:[{id,title,artist,duration_ms,cover_url,url}]}`. Only known canonical external links appear. Arbitrary cover/media fields, cookies, tokens, access keys, and unrecognized URL parameters are discarded or rejected. Invalid input returns stable error codes, not the submitted URL.
 
 This module does not claim that external links are public, that all items exist, or that a user supplied list is an authoritative catalog. It does not configure OAuth, use old third-party application credentials, scrape pages, fetch protected music, retry CAPTCHA/rate limits, download files or modify the playback registry. Synthetic tests in `server/tests/test_catalog_vk.py`; no live VK API credentials, real accounts or production deployment were used.
+
+## Проверка 31 декабря
+
+- Документация переехала на `dev.vk.ru`. Страницы методов `audio`, `audio.search`, `audio.getPlaylists` и `audio.getPlaylistById` показывают «404, страница не найдена». Для сравнения, `users.get` открывается.
+- [Объект «Аудиозапись»](https://dev.vk.ru/ru/reference/objects/audio) описан, но это структура данных, а не разрешение на вызов.
+- `api.vk.com/method/audio.search` без токена отвечает ошибкой 15 `token required`. Метод существует, но это не подтверждает доступ для сторонних приложений. Токены чужих клиентов не использовались.
+- Официального пути к поиску и импорту по ссылке не найдено. Нужен письменный ответ VK о партнёрском доступе. До него остаются ссылки и локальный JSON.
