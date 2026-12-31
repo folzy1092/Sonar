@@ -197,7 +197,7 @@ fun SearchScreen(
                                 color = if (enabled) Theme.text else Theme.textSecondary, fontWeight = if (catalogSource == brand) FontWeight.SemiBold else FontWeight.Normal) },
                             leadingIcon = { Icon(painterResource(catalogIcon(brand)), null, tint = Theme.textSecondary, modifier = Modifier.size(22.dp)) },
                             enabled = enabled,
-                            modifier = Modifier.semantics { selected = catalogSource == brand },
+                            modifier = Modifier.semantics { this.selected = catalogSource == brand },
                             onClick = { sourceMenu = false; controller.selectCatalog(brand) },
                         )
                     }
