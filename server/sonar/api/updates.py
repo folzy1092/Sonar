@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -31,10 +32,10 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, ci_token, release_notes, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
+from .. import build_access, builds, ci_token, macos_installer, release_notes, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms, tx
 from .deps import bearer
@@ -665,7 +666,7 @@ async def installed_access(request: Request, platform: str, build: str, tag: str
 
 
 @builds_router.get("/builds/site")
-async def site_builds(request: Request, response: Response):
+async def site_builds(request: Request, response: Response, background_tasks: BackgroundTasks):
     """Версии для «Скачать» на сайте. Гость — только релизные сборки для всех (не отозванные, без аудитории и процента):
     отмеченные владельцем в админке и всегда текущая; новые сверху. Вошедшему на сайте с бетой или dev — сверху ещё текущая
     сборка каждого его канала (`channel`, `current: true`, ссылка с подписью для закрытой). `channels` — каналы зрителя
@@ -677,9 +678,22 @@ async def site_builds(request: Request, response: Response):
     for platform in builds.FALLBACK:
         own = [_site_item(request, b, True) for b in _viewer_channel_builds(request, platform)]
         body[platform] = own + [_site_item(request, b, is_current) for b, is_current in builds.site_builds(con, platform)]
+    # Manual installer only after verified backfill; never advertise the
+    # updater tarball, private audience, or an unverified/missing DMG.
+    installer = macos_installer.cached(con, request.app.state.settings.data_dir)
+    body["macos"] = []
+    if installer is None:
+        _schedule_macos_warm(request.app.state, background_tasks)
+    if installer is not None:
+        item = _site_item(request, installer.build, True)
+        item["url"] = f"{request.app.state.settings.site_url}/downloads/release/Sonar.dmg"
+        item["size"] = installer.size
+        body["macos"] = [item]
     body["channels"] = channels
     # ответ зависит от зрителя только если ему открыто больше релиза: иначе тело как у гостя
-    response.headers["Cache-Control"] = SITE_CACHE if channels == ["release"] else "private, no-store"
+    # An eligible but still warming Mac item must not be cached absent for five minutes.
+    pending_mac = installer is None and macos_installer.public_release(con, request.app.state.settings.data_dir) is not None
+    response.headers["Cache-Control"] = ("public, max-age=15" if pending_mac else SITE_CACHE) if channels == ["release"] else "private, no-store"
     return body
 
 
@@ -728,6 +742,94 @@ def _platform(name: str) -> str:
     if platform is None:
         raise ApiError(404, "not_found", "Нет такого файла")
     return platform
+
+
+MAC_INSTALLER_RETRY_S = 60
+MAC_INSTALLER_TIMEOUT_S = 90
+
+
+def _macos_key(st):
+    b = macos_installer.public_release(st.con, st.settings.data_dir)
+    pin = macos_installer.authorized_pin(st.con, b) if b is not None else None
+    return (b.tag, pin["sha256"]) if pin is not None else None
+
+
+def _macos_lock(st):
+    lock = getattr(st, "macos_installer_lock", None)
+    if lock is None:
+        lock = st.macos_installer_lock = asyncio.Lock()
+    return lock
+
+
+def _macos_cooling(st, key) -> bool:
+    failed = getattr(st, "macos_installer_failure", None)
+    return failed is not None and failed[0] == key and time.monotonic() < failed[1]
+
+
+async def _load_macos_installer(st):
+    # Fast cached requests never wait behind an upstream cache fill.
+    if ready := macos_installer.cached(st.con, st.settings.data_dir):
+        return ready
+    key = _macos_key(st)
+    if key is None:
+        return None
+    try:
+        # A single absolute budget covers waiting for the lock and the
+        # download. Timeout conversion happens here, where the attempted
+        # identity is available for the negative retry cooldown.
+        async with asyncio.timeout(MAC_INSTALLER_TIMEOUT_S):
+            async with _macos_lock(st):
+                if ready := macos_installer.cached(st.con, st.settings.data_dir):
+                    return ready
+                key = _macos_key(st)
+                if key is None:
+                    return None
+                if _macos_cooling(st, key):
+                    raise BuildError("github")
+                try:
+                    return await macos_installer.ensure(st.con, st.settings.data_dir, st.github)
+                except (BuildError, OSError, ValueError, TypeError):
+                    st.macos_installer_failure = (key, time.monotonic() + MAC_INSTALLER_RETRY_S)
+                    raise
+    except TimeoutError:
+        if key is not None:
+            st.macos_installer_failure = (key, time.monotonic() + MAC_INSTALLER_RETRY_S)
+        raise
+
+
+async def _warm_macos_installer(st):
+    try:
+        # A site request sends its response first. The single bounded
+        # background fill shares the same cooldown and lock as GET/HEAD.
+        await _load_macos_installer(st)
+    except (BuildError, OSError, ValueError, TypeError, TimeoutError):
+        log.warning("Не удалось подготовить публичный установщик macOS")
+    finally:
+        st.macos_installer_warming = False
+
+
+def _schedule_macos_warm(st, tasks: BackgroundTasks):
+    key = _macos_key(st)
+    if key is None or _macos_cooling(st, key) or getattr(st, "macos_installer_warming", False):
+        return
+    st.macos_installer_warming = True
+    tasks.add_task(_warm_macos_installer, st)
+
+
+@downloads.api_route("/release/Sonar.dmg", methods=["GET", "HEAD"])
+async def download_macos_installer(request: Request):
+    """Server-hosted manual installer. This is intentionally a fixed public
+    path, independent of viewer/channel overrides or signed update URLs."""
+    st = request.app.state
+    headers = {"Cache-Control": "no-store"}
+    try:
+        installer = await _load_macos_installer(st)
+    except (BuildError, OSError, ValueError, TypeError, TimeoutError):
+        return Response(status_code=503, headers={**headers, "Retry-After": str(MAC_INSTALLER_RETRY_S)})
+    if installer is None:
+        return Response(status_code=404, headers=headers)
+    return FileResponse(installer.path, media_type="application/x-apple-diskimage",
+                        filename=macos_installer.NAME, headers=headers)
 
 
 @downloads.api_route("/{channel}/{name}", methods=["GET", "HEAD"])

@@ -245,7 +245,11 @@ def test_macos_universal_update_and_history_are_separate(client, con, tmp_path, 
     items = client.get("/api/updates/macos/history", params={"since": installed}).json()["items"]
     assert [(r["version"], r["build"]) for r in items] == [("1.2.0+42", 42)]
     assert client.get("/api/updates/windows/history").json()["items"] == []
-    assert "macos" not in client.get("/api/builds/site").json()
+    site_builds = client.get("/api/builds/site")
+    assert site_builds.status_code == 200
+    assert site_builds.json()["macos"] == []  # signed updater is not a verified public installer
+    assert "Sonar.app.tar.gz" not in site_builds.text
+    assert "/downloads/release/Sonar.dmg" not in site_builds.text
 
 
 def test_macos_needs_exact_tauri_asset_and_signatures(con, tmp_path, gh, signed_releases):

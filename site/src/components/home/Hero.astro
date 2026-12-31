@@ -37,7 +37,7 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
           <span class="hero__count-text" data-users-text></span>
         </div>
       </div>
-      <p class="eyebrow hero__kicker" data-reveal>{t('Музыкальный плеер для Windows, iPhone и Android')}</p>
+      <p class="eyebrow hero__kicker" data-reveal data-mac-title={t('Музыкальный плеер для Windows, Mac, Android и iPhone')} data-mac-page-title={t('Sonar — музыкальный плеер для Windows, Mac, Android и iPhone')}>{t('Музыкальный плеер для Windows, iPhone и Android')}</p>
       <h1 id="hero-title" class="hero__title" data-reveal style="--i: 1">
         {t('Все твои музыкальные сервисы — в одном плеере')}
       </h1>
@@ -51,6 +51,9 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
           class="btn btn--primary"
           href={LINKS.windowsExe}
           data-download
+          data-macos-href={href(lang, '/download#macos')}
+          data-macos-label={t('Скачать для Mac')}
+          data-macos-pending-label={t('Скачать Sonar')}
           data-ios-href={href(lang, '/download#ios')}
           data-ios-label={t('Скачать для iPhone')}
           data-android-href={href(lang, '/download#android')}
@@ -96,13 +99,14 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
   import { mountField } from '../../scripts/sonar-field'
 
   // iPhone и iPad → страница iOS, Android → страница Android, остальное — exe.
-  const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
-  if (platform === 'ios' || platform === 'android') {
+  const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints, true)
+  if (platform === 'ios' || platform === 'android' || platform === 'macos') {
     for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-download]')) {
-      const { iosHref, iosLabel, androidHref, androidLabel } = a.dataset
-      const href = platform === 'ios' ? iosHref : androidHref
-      const text = platform === 'ios' ? iosLabel : androidLabel
+      const { iosHref, iosLabel, androidHref, androidLabel, macosHref, macosPendingLabel } = a.dataset
+      const href = platform === 'ios' ? iosHref : platform === 'macos' ? macosHref : androidHref
+      const text = platform === 'ios' ? iosLabel : platform === 'macos' ? macosPendingLabel : androidLabel
       a.href = href ?? a.href
+      if (platform === 'macos') a.dataset.macBrowser = 'true'
       const label = a.querySelector('[data-download-label]')
       if (label && text) label.textContent = text
     }

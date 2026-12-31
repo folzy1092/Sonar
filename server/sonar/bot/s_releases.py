@@ -19,9 +19,9 @@ def _latest_release() -> dict | None:
 
 
 # Здесь только ссылки на установщики. Пакеты обновления macOS в меню скачивания не попадают.
-VERSION_PLATFORMS = ("windows", "ios", "android")
-_VERSION_BUTTONS = {p: BUILD_PLATFORMS[p] for p in VERSION_PLATFORMS}
-_REL_ADMIN_BUTTONS = {**_VERSION_BUTTONS, "macos": ("Mac", "logo_apple")}
+VERSION_PLATFORMS = ("windows", "macos", "android", "ios")
+_VERSION_BUTTONS = {**BUILD_PLATFORMS, "macos": ("Mac", "logo_apple")}
+_REL_ADMIN_BUTTONS = {p: _VERSION_BUTTONS[p] for p in VERSION_PLATFORMS}
 VERSION_NOTES_SHOWN = 1000
 ITEM_NOTES_SHOWN = 3300   # заметки в карточке версии: вместе с остальными строками должны влезть в 4096 знаков Telegram
 URL_SHOWN = 300           # ссылка в карточке версии (в БД лежит целиком)
@@ -30,6 +30,8 @@ ALERT_NOTES_SHOWN = 3800  # то же в алерте (заголовок и в�
 
 def download_url(s: Settings, platform: str) -> str:
     """Общая ссылка «Скачать»: из настроек или файл выпущенной сборки на указанном сайте."""
+    if platform == "macos":
+        return f"{s.site_url.rstrip('/')}/downloads/release/Sonar.dmg"
     own = {"windows": s.download_url, "ios": s.download_url_ios, "android": s.download_url_android}.get(platform)
     return own or f"{s.site_url.rstrip('/')}/downloads/release/{BUILD_FILES[platform]}"
 
@@ -48,19 +50,21 @@ def versions(s: Settings, current: dict[str, Build | None] | None = None, owner:
         return f"{name}: <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "")
 
     html = f"{e('versions')} <b>Версии</b>\n" + quote("Скачивай свежие сборки. Выбери платформу:")
-    html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS"), line("android", "Android")]), "Актуальные версии")
+    html += quote("\n".join([line("windows", "Windows"), line("macos", "Mac"), line("android", "Android"), line("ios", "iOS")]), "Актуальные версии")
+    notes_limit = 750 if cur.get("macos") is not None else VERSION_NOTES_SHOWN
     for platform in VERSION_PLATFORMS:
         label = PLATFORMS[platform]
         b = cur.get(platform)
         if b and (notes := b.notes_for("ru")):
-            html += quote(f"{e('new')} <b>Что нового · {label}:</b>\n{notes_html(notes, VERSION_NOTES_SHOWN)}")
+            html += quote(f"{e('new')} <b>Что нового · {label}:</b>\n{notes_html(notes, notes_limit)}")
     html += quote("iPhone: ставь IPA через ESign / Feather своей парой, дальше Sonar обновляется сам.")
     # Android: подсказка и кнопка — только когда сборка выпущена, иначе /downloads/release/Sonar.apk отдаёт 404
     has_android = cur.get("android") is not None
     if has_android:
         html += quote("Android: скачай APK и поставь, разреши установку из этого источника; дальше Sonar обновляется сам.")
-    kb = [[Btn(name, icon, url=download_url(s, p)) for p, (name, icon) in _VERSION_BUTTONS.items()
-           if p != "android" or has_android]]
+    rows = (("windows", "macos"), ("android", "ios")) if cur.get("macos") is not None else (("windows", "ios", "android"),)
+    kb = [[Btn(*_VERSION_BUTTONS[p], url=download_url(s, p)) for p in row
+           if p not in ("android", "macos") or cur.get(p) is not None] for row in rows]
     if owner:
         kb.append([Btn("Выпустить сборку", "download", "bld:list")])
     kb.append([back("profile")])
@@ -84,10 +88,11 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
     for key in _REL_ADMIN_BUTTONS:
         name = PLATFORMS[key]
         r = current.get(key)
-        if r:
+        if key == "macos":
+            rest = (f"общая ссылка ({h(download_url(s, key))})" if published.get(key) is not None
+                    else "нет публичной сборки с проверенным DMG")
+        elif r:
             rest = f"{h(r.version)} · {_audience(r)}"
-        elif key == "macos":
-            rest = "нет закрепленного DMG"
         elif published.get(key) is not None:
             rest = f"общая ссылка ({h(download_url(s, key))})"
         else:
@@ -98,7 +103,7 @@ def rel_admin(current: dict[str, Release | None], s: Settings, published: dict |
         + quote("\n".join(rows), "Сейчас у всех")
         + quote("Закрепи проверенную сборку ссылкой — её увидят в «Версии» и «Скачать». Можно показать только "
                 "списку аккаунтов (тестерам) или скрыть от кого-то; алерт — сообщение всем, кому версия видна. "
-                "Mac: закрепи проверенную публичную ссылку на DMG после выпуска сборки. Образ используется в шаблоне поста."),
+                "Mac: после выпуска проверенного DMG для всех шаблон использует постоянную ссылку сайта."),
         kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in _REL_ADMIN_BUTTONS.items()],
             [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in _REL_ADMIN_BUTTONS.items()],
             [Btn("Пост в канал", "sent", "post:new")],

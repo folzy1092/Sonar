@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import pytest
 from types import SimpleNamespace
 
 from tests._botme import bot_me
@@ -15,7 +16,21 @@ from sonar.posts import Draft
 from sonar.releases import Releases
 
 CHAT = "https://t.me/sonarchat"
-DMG = "https://downloads.example.test/Sonar.dmg"
+DMG = "https://try-sonar.ru/downloads/release/Sonar.dmg"
+LEGACY_DMG = "https://downloads.example.test/Sonar.dmg"
+
+
+@pytest.fixture(autouse=True)
+def verified_mac_fixture(monkeypatch):
+    """Mock only the separately tested installer cache boundary; channel checks remain actual DB reads."""
+    from sonar import builds
+    def verified(con, data_dir):
+        table = con.execute("SELECT 1 FROM sqlite_temp_master WHERE name='verified_mac_fixture'").fetchone()
+        if table is None:
+            return None
+        b = builds.current(con, "macos", "release")
+        return b if b is not None and b.channel == "release" else None
+    monkeypatch.setattr(builds, "public_macos_installer", verified)
 
 
 class Shower:
@@ -71,7 +86,7 @@ class Query:
             self.alerts.append(text)
 
 
-def ctx(chat_url=CHAT, con=None, android_build=False, macos_build=False, macos_installer=False, standard_builds=False):
+def ctx(chat_url=CHAT, con=None, android_build=False, macos_build=False, macos_installer=False, standard_builds=False, macos_verified=False):
     """Фикстуры каналов локальны: DMG на фиктивном хосте, готовый публичный APK в памяти."""
     con = con or connect(":memory:")
     if android_build:
@@ -89,7 +104,9 @@ def ctx(chat_url=CHAT, con=None, android_build=False, macos_build=False, macos_i
                         (platform, tag, version))
     rels = Releases(con)
     if macos_installer:
-        rels.add("macos", "1.2.0", DMG)
+        rels.add("macos", "1.2.0", LEGACY_DMG)
+    if macos_verified:
+        con.execute("CREATE TEMP TABLE verified_mac_fixture (ok INTEGER)")
     s = Settings(owner_tg_id=1, chat_url=chat_url)
     return SimpleNamespace(settings=s, shower=Shower(), bot=Bot(), bot_username="SonarMusicApp", releases=rels,
                            accounts=SimpleNamespace(con=con), is_owner=lambda tg: tg == 1)
@@ -277,7 +294,7 @@ def test_only_owner_in_private_forces_fresh_status():
 # ---- шаблон и подвал поста ----
 
 def test_template_sets_download_buttons_and_turns_on_footer():
-    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    c = ctx(android_build=True, macos_build=True, macos_verified=True, standard_builds=True)
     d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
     assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "Mac"], ["Android", "iPhone"]]
     assert d.footer is True and q.alerts == []
@@ -295,38 +312,39 @@ def test_template_sets_download_buttons_and_turns_on_footer():
 def test_template_without_mac_or_android_keeps_old_draft():
     old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
     for c, missing in ((ctx(standard_builds=True), "Mac, Android"), (ctx(android_build=True, standard_builds=True), "Mac"),
-                       (ctx(macos_build=True, macos_installer=True, standard_builds=True), "Android"),
+                       (ctx(macos_build=True, macos_verified=True, standard_builds=True), "Android"),
                        (ctx(android_build=True, macos_build=True, standard_builds=True), "Mac"),
                        (ctx(android_build=True, macos_installer=True, standard_builds=True), "Mac"),
-                       (ctx(android_build=True, macos_build=True, macos_installer=True), "Windows, iPhone")):
+                       (ctx(android_build=True, macos_build=True, macos_verified=True), "Windows, iPhone")):
         d, q = run_post(c, "template", old)
         assert d == old and q.alerts == []
         screen = c.shower.edited[-1].html
         assert f"Нет публичной ссылки: {missing}." in screen and "Черновик сохранен" in screen
         if "Mac" in missing:
-            assert "закрепи DMG для всех" in screen
+            assert "проверенным DMG для всех" in screen
         assert c.bot.copied == [] and c.bot.sent == []
 
 
 def test_template_replaces_old_buttons_and_resets_row_width():
     old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
-    d, _ = run_post(ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True), "template", old)
+    d, _ = run_post(ctx(android_build=True, macos_build=True, macos_verified=True, standard_builds=True), "template", old)
     assert len(d.buttons) == 4 and d.per_row == 2
 
 
 def test_public_post_never_uses_restricted_mac_or_android_release():
-    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    c = ctx(android_build=True, macos_build=True, macos_verified=True, standard_builds=True)
     rels = c.releases
     android = "https://downloads.example.test/public.apk"
     rels.add("android", "1", android)
+    rels.add("macos", "1", LEGACY_DMG)
     for platform, path in (("macos", "private.dmg"), ("android", "private.apk")):
         rels.add(platform, "2", f"https://downloads.example.test/only-{path}", audience="only", targets=["l:foo"])
         rels.add(platform, "3", f"https://downloads.example.test/except-{path}", audience="except", targets=["l:foo"])
     d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
     assert q.alerts == [] and d.buttons[1][1] == DMG and d.buttons[2][1] == android
     assert "private" not in repr(d.buttons)
-    c = ctx(android_build=True, macos_build=True, standard_builds=True)
-    c.releases.add("macos", "3", DMG, audience="except", targets=["l:foo"])
+    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    c.releases.add("macos", "3", LEGACY_DMG, audience="except", targets=["l:foo"])
     d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
     assert not d.buttons and q.alerts == []
     assert "Нет публичной ссылки: Mac." in c.shower.edited[-1].html
@@ -334,7 +352,7 @@ def test_public_post_never_uses_restricted_mac_or_android_release():
 
 
 def test_mac_dev_or_beta_build_cannot_enable_public_post():
-    c = ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True)
+    c = ctx(android_build=True, macos_build=True, macos_verified=True, standard_builds=True)
     for channel in ("dev", "beta"):
         c.accounts.con.execute("UPDATE builds SET channel=? WHERE platform='macos'", (channel,))
         d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
@@ -353,13 +371,13 @@ def test_no_chat_button_preset():
 def test_android_and_mac_preset_handlers():
     d, q = run_post(ctx(android_build=True), "preset:android", Draft(chat_id=1, message_id=2))
     assert d.buttons == [["Android", "https://try-sonar.ru/downloads/release/Sonar.apk"]] and q.alerts == []
-    d, q = run_post(ctx(macos_build=True, macos_installer=True), "preset:macos", Draft(chat_id=1, message_id=2))
+    d, q = run_post(ctx(macos_build=True, macos_verified=True), "preset:macos", Draft(chat_id=1, message_id=2))
     assert d.buttons == [["Mac", DMG]] and q.alerts == []
-    c = ctx(macos_build=True)
+    c = ctx(macos_build=True, macos_installer=True)
     d, q = run_post(c, "preset:macos", Draft(chat_id=1, message_id=2))
     assert not d.buttons and q.alerts == []
     assert "Нет публичной ссылки: Mac." in c.shower.edited[-1].html
-    assert "закрепленный DMG для всех" in c.shower.edited[-1].html
+    assert "проверенным DMG" in c.shower.edited[-1].html
 
 
 def test_android_preset_without_build_shows_feedback_and_adds_no_button():
@@ -377,9 +395,9 @@ def test_post_callback_route_acknowledges_once_and_edits_visible_feedback():
     for c, action, expected, success in (
         (ctx(standard_builds=True), "template", "Нет публичной ссылки: Mac, Android.", False),
         (ctx(macos_build=True), "preset:macos", "Нет публичной ссылки: Mac.", False),
-        (ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True),
+        (ctx(android_build=True, macos_build=True, macos_verified=True, standard_builds=True),
          "template", "Шаблон применён", True),
-        (ctx(macos_build=True, macos_installer=True), "preset:macos", "Кнопка Mac добавлена.", True),
+        (ctx(macos_build=True, macos_verified=True), "preset:macos", "Кнопка Mac добавлена.", True),
     ):
         c.accounts.by_tg = lambda _: object()
         st, q = State(original.dump()), Query()
@@ -505,3 +523,13 @@ def test_draft_roundtrip_keeps_footer_fields():
     d = Draft(chat_id=1, message_id=2, html="x", is_text=True, footer=True)
     assert Draft.of(d.dump()) == d
     assert Draft.of({"chat_id": 1, "message_id": 2}).footer is False   # старый черновик без новых полей
+
+
+def test_versions_verified_mac_links_to_own_site_not_legacy_pin():
+    c = ctx(android_build=True, macos_build=True, macos_verified=True, macos_installer=True, standard_builds=True)
+    screen = H.versions_screen(c, None, 1)
+    assert [[btn.text for btn in row] for row in screen.kb[:2]] == [["Windows", "Mac"], ["Android", "iPhone"]]
+    assert screen.kb[0][1].url == DMG and LEGACY_DMG not in repr(screen.kb)
+    c = ctx(macos_build=True, macos_installer=True)
+    screen = H.versions_screen(c, None, 1)
+    assert all(btn.text != "Mac" for row in screen.kb for btn in row)

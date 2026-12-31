@@ -140,7 +140,7 @@ def test_rel_admin_shows_general_link_only_when_build_is_published(rels):
 def test_rel_admin_without_published_info_never_invents_a_link():
     s = Settings()
     screen = S.rel_admin({"windows": None, "ios": None, "android": None}, s)
-    assert _admin_rows(screen) == {"Windows": "нет сборки", "iOS": "нет сборки", "Android": "нет сборки", "macOS": "нет закрепленного DMG"}
+    assert _admin_rows(screen) == {"Windows": "нет сборки", "iOS": "нет сборки", "Android": "нет сборки", "macOS": "нет публичной сборки с проверенным DMG"}
     assert "downloads/release" not in screen.html
 
 
@@ -158,7 +158,10 @@ def test_rel_admin_screen_reads_published_builds_from_db(con, rels):
     rels.add("windows", "restricted", WIN, audience="except", targets=["l:foo"])
     assert _admin_rows(H.rel_admin_screen(ctx))["Windows"].startswith("windows-v0.1.42")
     rels.add("macos", "1.2.0", "https://downloads.example.test/Sonar.dmg")
-    assert _admin_rows(H.rel_admin_screen(ctx))["macOS"] == "нет закрепленного DMG"
+    screen = H.rel_admin_screen(ctx)
+    assert _admin_rows(screen)["macOS"] == "нет публичной сборки с проверенным DMG"
+    assert "https://downloads.example.test/Sonar.dmg" not in screen.html
+    assert "/downloads/release/Sonar.dmg" not in screen.html
 
 
 def test_post_template_fixed_four_platform_order():
@@ -191,7 +194,7 @@ def test_mac_release_owner_only_dmg_link_and_public_lookup(rels):
     assert rels.current_public("macos") is None
     with pytest.raises(ReleaseError):
         rels.add("macos", "1.2.0", "https://downloads.example.test/Sonar.app.tar.gz")
-    # Mac has an owner-only explicit link management path, not an installer in ordinary versions.
+    # Legacy pins remain manageable but do not produce a public installer without a verified release.
     controls = S.rel_admin({"macos": r}, Settings())
     assert any(b.cb == "rel:new:macos" for row in controls.kb for b in row)
     assert any(b.cb == "rel:list:macos" for row in controls.kb for b in row)

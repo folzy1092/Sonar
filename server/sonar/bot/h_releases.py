@@ -21,31 +21,26 @@ from .ui import Btn, Screen
 def versions_screen(ctx: Ctx, user: User, tg_id: int):
     """Актуальные версии — то, что выпущено на сайте (`builds`, канал релиз); раньше читалась старая таблица `releases`."""
     con = ctx.accounts.con
-    return S.versions(ctx.settings, {p: builds.current(con, p, "release") for p in S.VERSION_PLATFORMS},
+    return S.versions(ctx.settings, {p: (builds.public_macos_installer(con, ctx.settings.data_dir) if p == "macos" else builds.current(con, p, "release"))
+                                          for p in S.VERSION_PLATFORMS},
                       owner=ctx.is_owner(tg_id))
 
 
 def published(ctx: Ctx, platform: str):
     """Что у платформы выпущено: (закреплённый релиз | None, выпущенная на сайте сборка | None). Единственное место,
     где решается «есть ли что скачать»: им пользуются «Управление версиями», «Шаблон Sonar» и кнопки поста."""
+    con = ctx.accounts.con
+    if platform == "macos":
+        # The public installer follows the current open release. Old manually
+        # pinned URLs (including GitHub links) cannot redirect this selection.
+        return None, builds.public_macos_installer(con, ctx.settings.data_dir)
     rel = ctx.releases.current_public(platform) if ctx.releases else None
-    build = builds.current(ctx.accounts.con, platform, "release")
-    if platform == "macos" and rel is not None:
-        try:
-            check_installer_url(platform, rel.url)
-        except ReleaseError:
-            rel = None
-        if build is None:
-            rel = None
-    return rel, build
+    return rel, builds.current(con, platform, "release")
 
 
 def published_url(ctx: Ctx, platform: str) -> str | None:
     """Только публичная ссылка поста: закрепленная для всех или файл публичной сборки; Mac требует DMG."""
     rel, build = published(ctx, platform)
-    if platform == "macos":
-        # Нельзя использовать общий URL обновления вместо установщика.
-        return rel.url if rel else None
     if rel:
         return rel.url
     return S.download_url(ctx.settings, platform) if build is not None else None
@@ -196,7 +191,7 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if action == "preset" and arg in PLATFORMS:
         url = preset_url(ctx, arg)
         if url is None:
-            hint = " Для Mac нужна выпущенная сборка и закрепленный DMG для всех." if arg == "macos" else ""
+            hint = " Для Mac нужна выпущенная для всех сборка с проверенным DMG." if arg == "macos" else ""
             return await save_and_show(f"Нет публичной ссылки: {PLATFORMS[arg]}.{hint} Черновик сохранен.")
         try:
             d.add(PLATFORMS[arg], url)
@@ -208,7 +203,7 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         urls = {p: published_url(ctx, p) for p in ordered}
         missing = [PLATFORMS[p] for p in ordered if not urls[p]]
         if missing:
-            hint = " Для Mac выпусти сборку и закрепи DMG для всех." if "Mac" in missing else ""
+            hint = " Для Mac выпусти сборку с проверенным DMG для всех." if "Mac" in missing else ""
             return await save_and_show("Нет публичной ссылки: " + ", ".join(missing)
                                        + ". Черновик сохранен." + hint)
         try:

@@ -958,6 +958,13 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
     return [tag for _, tag in old]
 
 
+def public_macos_installer(con: sqlite3.Connection, data_dir: Path) -> Build | None:
+    """Only a current unrestricted macOS release with a verified cached DMG."""
+    from . import macos_installer
+    installer = macos_installer.cached(con, data_dir)
+    return installer.build if installer is not None else None
+
+
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
                   minimum: str | None = None, rollout: int | None = None, deep: bool = False, *,
@@ -1065,6 +1072,9 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
                 "audience_json = excluded.audience_json, minimum = excluded.minimum",
                 (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
                  sha256, published or (was.published_at if was else now_ms()), admin, _audience_json(audience, rollout, deep), minimum))
+            if p.platform == "macos":
+                from . import macos_installer
+                macos_installer.record_pin(con, release, tag, sha256, size)
     prune(con, data_dir, p.platform, chan, published_tag=tag)
     b = pinned(con, p.platform, chan, tag, any_state=True)   # повторный выпуск сборки на паузе паузу не снимает
     assert b is not None

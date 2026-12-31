@@ -3,6 +3,9 @@
 // остаётся как была: кнопки ведут на текущую сборку.
 import { splitBuildVersion, versionText } from './build-version'
 import { megabytes, type Platform } from './releases'
+import { SITE_URL } from '../config'
+
+export const MACOS_DMG_PATH = '/downloads/release/Sonar.dmg'
 
 /** Канал сборки: `release` — выпуск для всех, `beta` и `dev` — тестовые, по правам человека. */
 export type BuildChannel = 'release' | 'beta' | 'dev'
@@ -29,6 +32,8 @@ export interface SiteBuild {
 export type SiteBuilds = Readonly<Record<Platform, readonly SiteBuild[]>> & {
   /** Каналы зрителя от старшего к младшему, как отдал сервер; нет в ответе — только `release`. */
   readonly channels: readonly BuildChannel[]
+  /** Only a verified, current, public installer; no update archives or closed builds. */
+  readonly macos?: readonly SiteBuild[]
 }
 
 const isChannel = (v: unknown): v is BuildChannel => typeof v === 'string' && (CHANNEL_ORDER as readonly string[]).includes(v)
@@ -47,7 +52,7 @@ export function readChannels(v: unknown): readonly BuildChannel[] {
 /** Только сборки выпуска: главная показывает их, а не текущую сборку CI из канала dev. */
 export function releaseOnly(builds: SiteBuilds): SiteBuilds {
   const only = (list: readonly SiteBuild[]) => list.filter((b) => b.channel === 'release')
-  return { windows: only(builds.windows), ios: only(builds.ios), android: only(builds.android), channels: ['release'] }
+  return { windows: only(builds.windows), ios: only(builds.ios), android: only(builds.android), macos: only(builds.macos ?? []), channels: ['release'] }
 }
 
 const FIELD_MAX = 80
@@ -62,12 +67,14 @@ export function isSafeUrl(url: string): boolean {
   return /^https:\/\/[^\s<>"']+$/.test(url) || /^\/(?!\/)[^\s<>"']*$/.test(url)
 }
 
-function readBuild(raw: unknown, platform: Platform): SiteBuild | null {
+function readBuild(raw: unknown, platform: Platform | 'macos'): SiteBuild | null {
   if (!raw || typeof raw !== 'object') return null
   const b = raw as Record<string, unknown>
   const { version, build: versionBuild } = splitBuildVersion(str(b.version))
   const url = str(b.url, 500)
   if (!version || !isSafeUrl(url)) return null
+  if (platform === 'macos' && (b.channel !== 'release' || b.current !== true ||
+      (url !== MACOS_DMG_PATH && url !== SITE_URL + MACOS_DMG_PATH))) return null
   const at = typeof b.published_at === 'number' && Number.isFinite(b.published_at) && b.published_at > 0 ? b.published_at : 0
   const size = typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0 ? b.size : 0
   const tag = str(b.tag)
@@ -81,12 +88,13 @@ function readBuild(raw: unknown, platform: Platform): SiteBuild | null {
 export function parseSiteBuilds(json: unknown): SiteBuilds | null {
   if (!json || typeof json !== 'object') return null
   const raw = json as Record<string, unknown>
-  const list = (v: unknown, platform: Platform): SiteBuild[] =>
+  const list = (v: unknown, platform: Platform | 'macos'): SiteBuild[] =>
     Array.isArray(v) ? v.slice(0, LIST_MAX).flatMap((item) => readBuild(item, platform) ?? []) : []
   return {
     windows: list(raw.windows, 'windows'),
     ios: list(raw.ios, 'ios'),
     android: list(raw.android, 'android'),
+    macos: list(raw.macos, 'macos').slice(0, 1).map((b) => ({ ...b, url: MACOS_DMG_PATH })),
     channels: readChannels(raw.channels),
   }
 }
