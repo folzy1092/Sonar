@@ -64,7 +64,7 @@ extension RestoreMode {
     func diskSnapshot() -> PlaybackSnapshot? { snapshotToPersist() }
 ''' + section(engine, "    private var visiblePlayback:", "\n") + "\n"
     + section(engine, "    func open(_ track: Track, inRoom", "    /// Отзываем загрузку")
-    + section(engine, "    func endRoom(_ id:", "    private func applyRate(")
+    + section(engine, "    func endRoom(_ id:", "\n    }") + "\n    }\n"
     + section(engine, "    private func apply(_ saved:", "    private func install(")
     + section(engine, "    private func snapshotToPersist()", "    /// Пользователь что-то сделал") + r'''
 }

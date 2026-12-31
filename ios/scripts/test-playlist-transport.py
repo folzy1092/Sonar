@@ -16,9 +16,12 @@ def method(signature):
 access = engine[engine.index("    private(set) var tracks:"):engine.index("    private func observePlaylistChanges()")]
 access = access.replace("@ObservationIgnored ", "")
 commands = "\n".join(method(signature) for signature in [
-    "func next()", "func resume()", "private func preloadTargetMatches(",
+    "func next()", "func resume()", "private func preloadTargetMatches(", "private func editionCurrent(",
     "func editUpcoming(", "func undoUpcoming(", "private func applyUpcoming("
 ])
+edit=(playback.parent / "Core/Providers/YandexEditions.swift").read_text()
+start=edit.index("    struct PreferenceStamp:")
+stamp=edit[start:edit.index("\n    }",start)+6]
 stubs = r'''
 import Foundation
 struct Track: Hashable, Sendable { let ref:String; var durationMs=200000; var available=true }
@@ -44,7 +47,9 @@ enum PlaylistAccess {static let freeRows=500}
 struct ListeningSession:Equatable {var id=0; @MainActor static var current=Self()}
 @MainActor final class DeepAccess {static let shared=DeepAccess(); var testOwnerID:Int?}
 @MainActor enum SonarDeep {static let freeQuotasLive=false; static let myPlaylistLimit:Int?=500}
-enum OfflineFlag {static let isOn=false}
+@MainActor enum OfflineFlag {static var isOn=false}
+@MainActor final class UserDefaults {static let standard=UserDefaults();var censor=false
+    func bool(forKey key:String)->Bool {key=="service.yandex.censor_tracks" && censor}}
 func t(_ raw:String)->String {raw}
 struct BackgroundHold {static let shared=Self(); func end(_ token:inout Int){token=0}}
 struct BlendAnalysisHub {static let shared=Self(); func stopFollowing(){}}
@@ -61,7 +66,12 @@ struct Room {func transport(_ action:Journal.Action){}}
         func playImmediately(atRate:Int){starts+=1}
     }
     struct Blend {
-        var isActive=false, aborted=0
+        enum Phase {case idle,prerolling,running,promoting}
+        var phase=Phase.idle, aborted=0
+        var isActive:Bool {
+            get {phase == .running || phase == .promoting}
+            set {phase = newValue ? .running : .idle}
+        }
         mutating func abort(){isActive=false;aborted+=1}
         func finishNow()->Bool{false}
         func resume(){}
@@ -69,7 +79,8 @@ struct Room {func transport(_ action:Journal.Action){}}
     struct Session {var interrupted=false; func endedInterruption(){}}
     struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool{false}}
     struct Noop {func clear(){};func update(){};func settle(){}}
-    struct Peer {let pos:Int;let slot:Int}
+    struct Peer {let pos:Int;let slot:Int;var editionStamp:EditionStamp?=nil}
+    var editionPreferenceRevision:UInt64=0
     struct Graph {let fresh:Bool}
     var order=[Int](), pos=0, shuffle=false, position=23.5, duration=200.0
     var loadIntent=PlaybackLoadIntent.play, isPlaying=true, isLoading=false, queueEnded=false
@@ -97,6 +108,7 @@ struct Room {func transport(_ action:Journal.Action){}}
         if autoplay{loaded.append(order[pos])}
     }
 '''
+stubs=stubs.replace("struct Track:", "enum YandexEditions {\n"+stamp+"\n}\ntypealias EditionStamp=YandexEditions.PreferenceStamp\nstruct Track:")
 cases = r'''
     static func fixture(_ pos:Int)->Engine {
         DeepAccess.shared.testOwnerID=nil
@@ -193,6 +205,8 @@ cases = r'''
         do {
             let e=fixture(499)
             e.preloaded=Peer(pos:500,slot:500); e.blend.isActive=true
+            precondition(e.preloadTargetMatches(500,ref:"r49"))
+            e.preloaded?.editionStamp = .init(censor:true,revision:0)
             precondition(e.preloadTargetMatches(500,ref:"r49"))
             DeepAccess.shared.testOwnerID=1
             precondition(!e.preloadTargetMatches(500,ref:"r49"))

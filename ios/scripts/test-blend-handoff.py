@@ -63,7 +63,8 @@ if staged:
 var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
 elif not baseline:
     methods += [member("private func blendOwner("), member("private func installBlendStandby("),
-                member("private func preloadTargetMatches("), member("private func failedBlendPeer(")]
+                member("private func preloadTargetMatches("), member("private func failedBlendPeer("),
+                member("private func editionCurrent(")]
     assert src.count("if self?.failedBlendPeer(id) == true") == 2
     assert "_ = self?.failedBlendPeer(ObjectIdentifier(item))" in src
 swift=r"""
@@ -75,7 +76,9 @@ import Foundation
  func cancel(){cancelled=true}
 }
 @MainActor final class UserDefaults {static let standard=UserDefaults();var legacy=false
- func bool(forKey k:String)->Bool {k=="diag.legacyDeckRetire" && legacy}}
+ var censor=false
+ func bool(forKey k:String)->Bool {k=="service.yandex.censor_tracks" ? censor : k=="diag.legacyDeckRetire" && legacy}}
+@MainActor enum OfflineFlag {static var isOn=false}
 @MainActor enum SonarDeep {static var amDev=true}
 struct AVURLAsset {let url:URL}
 struct Clock {var seconds:Double}
@@ -112,13 +115,17 @@ enum Phase {case retiring}
 @MainActor final class Ratings {static let shared=Ratings();func open(_ s:Int){};func blendDone(_ s:Int){}}
 typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
 final class RateReturn{var current:PlayerRateDeck?;func promoted(_ d:PlayerRateDeck,heard:Float){current=d}}
-struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
+struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?;var editionStamp:EditionStamp?=nil}
 @MainActor final class Blend {
+ enum BlendPhase {case idle,planned,prerolling,running,promoting,fallback}
+ var phase=BlendPhase.idle
+ var isActive:Bool {phase == .running || phase == .promoting}
  var done:Int?=nil,traceActive=false,generation=1
  var failures=[ObjectIdentifier]()
  func onDeckError(_ deck:BlendPlayerDeck)->Bool{failures.append(ObjectIdentifier(deck.item));return true}
 }
 @MainActor final class Host {
+ var editionPreferenceRevision:UInt64=0
  var visiblePlayback=true
  func sendFailure(_ id:ObjectIdentifier)->Bool{failedBlendPeer(id)}
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
@@ -175,7 +182,14 @@ struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let
 """
 if baseline:
     methods.append('func failedBlendPeer(_ id:ObjectIdentifier?)->Bool{false}')
-else: swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
+else:
+    swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
+    methods.append('func matchesCue()->Bool{guard let next=preloaded else{return false};return preloadTargetMatches(next.pos,ref:next.ref)}')
+# Use the actual stamp contract, not a permissive dummy predicate.
+edit=(root/'ios/Sonar/Core/Providers/YandexEditions.swift').read_text()
+start=edit.index('    struct PreferenceStamp:')
+stamp=edit[start:edit.index('\n    }',start)+6]
+swift=swift.replace('struct Preload {','enum YandexEditions {\n'+stamp+'\n}\ntypealias EditionStamp=YandexEditions.PreferenceStamp\nstruct Preload {')
 swift+='\n'.join(methods)+'\n}\n'
 swift+=r"""
 @main enum Test {
@@ -193,6 +207,23 @@ swift+=r"""
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
  }
  if !baseline {
+   // Stale policy must reject a prepared B, but never interrupt an audible handoff.
+   let policy=Host(); _=policy.seed(0,hls:false); _=policy.cue()
+   for phase in [Blend.BlendPhase.idle,.planned,.prerolling,.running,.promoting,.fallback] {
+     policy.blend.phase=phase
+     UserDefaults.standard.censor=false; OfflineFlag.isOn=false; policy.editionPreferenceRevision=7
+     policy.preloaded?.editionStamp = .init(censor:false,revision:7)
+     ok(policy.matchesCue(),"current edition in \(phase)")
+     let audible=phase == .running || phase == .promoting
+     UserDefaults.standard.censor=true
+     ok(policy.matchesCue()==audible,"changed edition in \(phase)")
+     UserDefaults.standard.censor=false; policy.editionPreferenceRevision=8
+     ok(policy.matchesCue()==audible,"returned value with stale revision in \(phase)")
+     OfflineFlag.isOn=true
+     ok(policy.matchesCue(),"offline local edition in \(phase)")
+     policy.preloaded?.editionStamp=nil; OfflineFlag.isOn=false
+     ok(policy.matchesCue(),"unaffected provider in \(phase)")
+   }
    for slot in 0...1 {
      for emptied in [false,true] {
        let e=Host(), a=e.seed(slot,hls:false), b=e.cue()

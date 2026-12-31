@@ -28,11 +28,25 @@ seek = '\n'.join(line for line in seek.splitlines() if line.strip().startswith((
 swift = r'''
 import Foundation
 import AVFoundation
-struct Track {let ref="sc:123"}
-enum StreamSource {case file(url:URL,quality:String), hls(url:URL,quality:String)}
+struct Track: Sendable {
+    var ref="sc:123",title="Fixture",artist="Fixture Artist",durationMs=120000,explicit=false,available=true
+    struct Artist: Sendable {let ref:String};var artists=[Artist]()
+}
+extension Int {static let ym=4}
+final class UserDefaults {
+    @MainActor static let standard=UserDefaults()
+    @MainActor var censor=false
+    @MainActor func bool(forKey key:String)->Bool {key=="service.yandex.censor_tracks" && censor}
+    func data(forKey key:String)->Data? {nil}
+}
+struct SettingsStore {static let shared=Self();func bool(_ key:String)->Bool{false}}
+enum TrackCachePlan {static let enabledKey="cache"}
+@MainActor final class Journal {static let shared=Journal()
+    func trace(_ attempt:Int,_ event:StaticString,_ fields:[PlaybackTrace.Field]){}}
+enum StreamSource: Sendable {case file(url:URL,quality:String), hls(url:URL,quality:String)}
 struct ServiceError:Error {let message:String}
 func t(_ text:String)->String{text}
-enum PlaybackTrace {typealias Attempt=Int}
+enum PlaybackTrace {typealias Attempt=Int;struct Field {init(_ key:StaticString,fixed:StaticString){};init(_ key:StaticString,_ value:Bool){}}}
 enum SettingValue:Codable { case bool(Bool) }
 @MainActor final class Store {
     var url:URL?
@@ -54,7 +68,7 @@ enum BlendStitchPlan {
     }
 }
 @MainActor final class MusicCore {
-    struct Playable {let source:StreamSource,via:Int?}
+    struct Playable: Sendable {let source:StreamSource,via:Int?}
     static let shared=MusicCore()
     let local=URL(fileURLWithPath:CommandLine.arguments[1])
     let network=URL(string:"https://sonar-test.invalid/fixture")!
@@ -62,8 +76,13 @@ enum BlendStitchPlan {
     var held=[Int:CheckedContinuation<Void,Never>]()
     var returned=[Int]()
     var cache:Store?, kind="url",calls=0, change=true
-    func playable(_ track:Track,fresh:Bool,safe:Bool,broken:Bool,pin:Int?) async throws -> Playable {
-        calls+=1
+    var editionOnlyRequests=[Bool]()
+    func playable(_ track:Track,fresh:Bool,safe:Bool,broken:Bool,pin:Int?,editionOnly:Bool=false) async throws -> Playable {
+        calls+=1;editionOnlyRequests.append(editionOnly)
+        if kind=="editionMissing" {throw ServiceError(message:"no alternate")}
+        if kind=="editionToggle" {UserDefaults.standard.censor.toggle()}
+        if kind=="editionDownload" {DownloadStore.shared.url=local}
+        if kind.hasPrefix("edition") {return Playable(source:.file(url:network,quality:"alternate"),via:nil)}
         if kind=="hold", let pin {
             await withCheckedContinuation { held[pin]=$0 }
             returned.append(pin)
@@ -217,6 +236,29 @@ enum BlendStitchPlan {
         core.change=false;core.cache=nil;core.kind="url"
         let online=try? await source(for:Track(),fresh:false)
         precondition(online != nil && core.calls==before+1)
+        // Real source selection + actual metadata matching policy, no network or music.
+        let ym=Track(ref:"ym:1",title:"Fixture (Clean)",explicit:false)
+        LibraryStore.shared.pin=nil; UserDefaults.standard.censor=false
+        WaveCache.shared.url=core.local; core.change=false; core.cache=nil
+        for kind in ["editionFound","editionMissing","editionDownload","editionToggle"] {
+            core.kind=kind; DownloadStore.shared.url=nil; UserDefaults.standard.censor=false
+            let before=core.calls
+            let result=try? await source(for:ym,fresh:false)
+            precondition(core.calls==before+1 && core.editionOnlyRequests.last==true)
+            if kind=="editionToggle" {precondition(result==nil)}
+            else if case let .file(url,_) = result?.source {
+                precondition(url == (kind=="editionFound" ? core.network : core.local))
+            } else {fatalError("edition source missing")}
+        }
+        // Explicit downloads and offline cached files never query another edition.
+        UserDefaults.standard.censor=false; DownloadStore.shared.url=core.local
+        let priorEdition=core.calls
+        let downloaded=try? await source(for:ym,fresh:false)
+        precondition(downloaded != nil && core.calls==priorEdition)
+        DownloadStore.shared.url=nil; OfflineFlag.set(true)
+        let offlineEdition=try? await source(for:ym,fresh:false)
+        precondition(offlineEdition != nil && core.calls==priorEdition)
+        WaveCache.shared.url=nil; OfflineFlag.set(false); UserDefaults.standard.censor=false
         print("offline after await: \(failed)/18 failures, six reconnect races, pin switch, expired result after replacement and online/offline controls passed")
         if failed>0 {exit(1)}
         await trial(offlineFirst:false)
@@ -228,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
     probe=Path(tmp)/'probe.swift'
     probe.write_text(swift)
     exe=Path(tmp)/'probe'
-    subprocess.run(['swiftc','-swift-version','6','-parse-as-library',str(root/'Sonar/Core/Offline/OfflineFlag.swift'),str(root/'Sonar/Playback/PlaybackLegacyOwnership.swift'),str(probe),'-o',str(exe)],check=True)
+    subprocess.run(['swiftc','-swift-version','6','-parse-as-library',str(root/'Sonar/Core/Offline/OfflineFlag.swift'),str(root/'Sonar/Playback/PlaybackLegacyOwnership.swift'),str(root/'Sonar/Core/Providers/YandexEditions.swift'),str(probe),'-o',str(exe)],check=True)
     # Одна минута тестовых импульсов. Декодируем отсчёты с выбранной позиции до возврата сети.
     audio=Path(tmp)/'fixture.wav'
     with wave.open(str(audio),'wb') as output:
