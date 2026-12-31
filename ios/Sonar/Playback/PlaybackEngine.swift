@@ -2462,7 +2462,7 @@ final class PlaybackEngine {
     func setRate(_ value: Float) {
         // Завершение жеста из личного листа после входа не меняет скорость для всей комнаты.
         guard !inRoom else { return }
-        applyRate(value)
+        applyUserRate(value, origin: "speed")
         persistTempo()
     }
 
@@ -2524,6 +2524,44 @@ final class PlaybackEngine {
         if let saved { apply(saved.snapshot, mode: .queue, roomTempo: saved.tempo) }
         BlendPartyStore.shared.returnedFromRoom()
         nowPlaying.update()
+    }
+
+    /// Diagnostic-only wrapper around the existing manual rate write. A
+    /// positive PCM block still does not prove that the headphones were audible.
+    private func applyUserRate(_ value: Float, origin: StaticString) {
+        guard rendered == nil, let trace = currentTrace, trace.generation == loadToken,
+              let item = currentItem, player.currentItem === item else {
+            applyRate(value)
+            return
+        }
+        let marker = currentOutputMarker
+        let decision = routeTrace.manualRate(at: BlendClock.now(), marker: marker)
+        guard decision.record else {
+            applyRate(value)
+            return
+        }
+        if decision.markAction { logMarkedAction("rate") }
+        let route = routeTrace.generation
+        let physicalPlayer = player
+        let scope = outputEpoch
+        let owner = legacySelection
+        let before: [PlaybackTrace.Field] = [.init("origin", fixed: origin),
+            .init("marker", marker ?? 0), .init("requestedMilli", PlaybackTrace.rateMilli(value)),
+            .init("targetBeforeMilli", PlaybackTrace.rateMilli(rate))]
+        outputSnapshot("output.user_rate_before", before)
+        recordRoute("rate.user_before", before, priority: marker == nil ? 1 : 3)
+        applyRate(value)
+        let returnedAt = BlendClock.now()
+        guard currentTrace?.id == trace.id, trace.generation == loadToken, legacySelection == owner,
+              player === physicalPlayer, currentItem === item, player.currentItem === item,
+              routeTrace.generation == route, outputEpoch == scope else { return }
+        let block = blendDecks[ObjectIdentifier(item)]?.dsp.latestPCMBlock ?? 0
+        let after = before + [.init("targetAfterMilli", PlaybackTrace.rateMilli(rate)),
+            // Callback timestamp is its entry, not publication. An earlier
+            // block (even if it arrived during the setter) is not post-write PCM.
+            .init("pcmAfterWrite", block > 0 && BlendClock.seconds(ticks: block) > returnedAt)]
+        outputSnapshot("output.user_rate_after", after)
+        recordRoute("rate.user_after", after, priority: marker == nil ? 1 : 3)
     }
 
     /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
@@ -2589,7 +2627,7 @@ final class PlaybackEngine {
             // шаг тона 0.1 пт мельче шага скорости 0.01 — сдвигаем скорость хотя бы на 0.01 в ту же сторону
             let rounded = (min(2, max(0.5, next)) * 100).rounded() / 100
             if rounded == rate, value != self.semitones { next = rate + (value > self.semitones ? 0.01 : -0.01) }
-            applyRate(next)
+            applyUserRate(next, origin: "linked_pitch")
         } else {
             pitch = value
         }
