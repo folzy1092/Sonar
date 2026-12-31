@@ -7,14 +7,18 @@ import SwiftUI
 /// Ставится на экран со `ScrollView` (первая прокрутка в иерархии). `enabled == false` (офлайн) — жест не срабатывает.
 extension View {
     /// `topInset` — отступ кружка от верха (экран с заголовком над прокруткой — высота заголовка).
-    func pullRefresh(enabled: Bool = true, topInset: CGFloat = Sp.s2, action: @escaping @MainActor () async -> Void) -> some View {
-        modifier(PullRefreshModifier(enabled: enabled, topInset: topInset, action: action))
+    /// Отмену работы при уходе разрешает только экран с безопасной обработкой CancellationError.
+    /// Остальные сохраняют прежний жизненный цикл запроса (например, обновление альбома с сообщением об ошибке).
+    func pullRefresh(enabled: Bool = true, topInset: CGFloat = Sp.s2, cancelOnExit: Bool = false,
+                     action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(PullRefreshModifier(enabled: enabled, topInset: topInset, cancelOnExit: cancelOnExit, action: action))
     }
 }
 
 private struct PullRefreshModifier: ViewModifier {
     let enabled: Bool
     let topInset: CGFloat
+    let cancelOnExit: Bool
     let action: @MainActor () async -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -96,12 +100,14 @@ private struct PullRefreshModifier: ViewModifier {
     }
 
     private func reset() {
+        pullReset()
+        // Не превращаем уход с общего экрана в ошибку его существующей загрузки.
+        guard cancelOnExit else { return }
         // Отменённая загрузка не может поздним завершением скрыть новый индикатор.
         refreshToken = nil
         refreshTask?.cancel()
         refreshTask = nil
         loading = false
-        pullReset()
     }
 
     private var indicator: some View {
