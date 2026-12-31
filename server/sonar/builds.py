@@ -348,11 +348,13 @@ def inbox_eligible(release: dict, tag: str) -> bool:
         return False
 
 
-def check_inbox_artifact(con, b: Build) -> None:
+def check_inbox_artifact(con, b: Build, *, required: bool = False) -> None:
     """An old CI copy can be admitted only under the same trust policy as a fresh import."""
     try:
         keys = update_keys.artifact_keys()
         if not keys:
+            if required:
+                raise BuildError("invalid_artifact_signature")
             return
         row = con.execute("SELECT envelope FROM update_artifacts WHERE tag = ?", (b.tag,)).fetchone()
         if row is not None:
@@ -432,6 +434,164 @@ class GitHub:
         platform_of(tag)
         data = await self._json(f"{API}/compare/main...{quote(tag, safe='')}")
         return isinstance(data, dict) and data.get("status") in ("identical", "behind")
+
+    async def _candidate_origin(self, b: Build) -> tuple:
+        """Check the official CI provenance and bind the preview to immutable identities.
+
+        The signed artifact format authenticates tag + bytes, not source SHA.
+        Source provenance still relies on the authorised GitHub candidate workflow
+        and its exact tag/release identity; older/ambiguous metadata is rejected.
+        """
+        rel = await self.release(b.tag)
+        if not isinstance(rel, dict) or not rel.get("prerelease") or not inbox_eligible(rel, b.tag):
+            raise BuildError("bad_target")
+        source, published = rel.get("target_commitish"), rel.get("published_at")
+        if (not isinstance(source, str) or not re.fullmatch(r"[a-f0-9]{40}", source)
+                or not isinstance(published, str) or type(rel.get("id")) is not int):
+            raise BuildError("bad_target")
+        ref = await self._json(f"{API}/git/ref/tags/{quote(b.tag, safe='')}")
+        obj = ref.get("object") if isinstance(ref, dict) else None
+        if not isinstance(obj, dict):
+            raise BuildError("bad_target")
+        if obj.get("type") == "tag":
+            ref = await self._json(f"{API}/git/tags/{quote(str(obj.get('sha')), safe='')}")
+            obj = ref.get("object") if isinstance(ref, dict) else None
+        if not isinstance(obj, dict) or obj.get("type") != "commit" or obj.get("sha") != source:
+            raise BuildError("bad_target")
+        uploaded = [a for a in rel["assets"] if isinstance(a, dict) and a.get("state") == "uploaded"]
+        assets = {a.get("name"): a for a in uploaded}
+        if len(assets) != len(uploaded):
+            raise BuildError("bad_target")
+        package, signed = assets.get(FILES[b.platform]), assets.get(ARTIFACT_SIGNATURE)
+        if (not package or not signed or package.get("size") != b.size
+                or package.get("digest") != "sha256:" + b.sha256
+                or type(package.get("id")) is not int or type(signed.get("id")) is not int
+                or type(signed.get("size")) is not int
+                or not 0 < signed["size"] <= update_signing.MAX_JWS_LENGTH + 1):
+            raise BuildError("invalid_artifact_signature")
+        pair = None
+        if b.platform in DESKTOP:
+            p = plan(rel)
+            original = next((a for a in uploaded if a.get("url") == p.url), None)
+            pair = next((a for a in uploaded if a.get("url") == p.sig_url), None)
+            if (not original or original.get("digest") != package["digest"]
+                    or original.get("size") != b.size or not pair or not b.signature
+                    or type(pair.get("id")) is not int or type(pair.get("size")) is not int
+                    or not 0 < pair["size"] <= SIG_MAX_BYTES):
+                raise BuildError("invalid_artifact_signature")
+        keys = update_keys.artifact_keys()
+        if not keys:
+            raise BuildError("invalid_artifact_signature")
+        with TemporaryDirectory(prefix="sonar-candidate-proof-") as directory:
+            path = Path(directory) / "artifact.jws"
+            size, digest = await self.download(signed["url"], path, limit=update_signing.MAX_JWS_LENGTH + 1)
+            if (size, "sha256:" + digest) != (signed["size"], signed.get("digest")):
+                raise BuildError("invalid_artifact_signature")
+            try:
+                meta = update_signing.verify_artifact(path.read_text("ascii").strip(), keys)
+            except (UnicodeError, update_signing.SigningError):
+                raise BuildError("invalid_artifact_signature") from None
+            if (meta["platform"], meta["id"], meta["size"], meta["sha256"], meta["published_at"]) != (
+                    b.platform, b.tag, b.size, b.sha256, b.published_at):
+                raise BuildError("invalid_artifact_signature")
+            if pair is not None:
+                size, digest = await self.download(pair["url"], path, limit=SIG_MAX_BYTES)
+                if ((size, "sha256:" + digest) != (pair["size"], pair.get("digest"))
+                        or path.read_text("utf-8").strip() != b.signature):
+                    raise BuildError("invalid_artifact_signature")
+        event_filter = "" if b.platform == "macos" else "&event=workflow_dispatch"
+        page = await self._json(f"{API}/actions/workflows/{b.platform}.yml/runs"
+                                f"?head_sha={source}&status=success&per_page=100{event_filter}")
+        runs = page.get("workflow_runs") if isinstance(page, dict) else None
+        if not isinstance(runs, list) or type(page.get("total_count")) is not int or page["total_count"] != len(runs):
+            raise BuildError("bad_target")
+        matches = []
+        for run in runs:
+            if not (isinstance(run, dict) and run.get("head_branch") == "main"
+                    and run.get("head_sha") == source and run.get("path") == f".github/workflows/{b.platform}.yml"
+                    and run.get("status") == "completed" and run.get("conclusion") == "success"
+                    and isinstance(run.get("repository"), dict) and run["repository"].get("full_name") == REPO
+                    and isinstance(run.get("head_repository"), dict) and run["head_repository"].get("full_name") == REPO
+                    and isinstance(run.get("created_at"), str) and isinstance(run.get("updated_at"), str)
+                    and run["created_at"] <= published <= run["updated_at"]
+                    and (b.platform not in DESKTOP or run.get("run_number") == b.display_build)
+                    and type(run.get("id")) is int and run["id"] > 0
+                    and type(run.get("run_attempt")) is int and run["run_attempt"] > 0):
+                continue
+            if b.platform == "macos":
+                # macos.yml has no run-name and admits both actual owner-only paths.
+                # A successful universal build alone is not a published candidate.
+                owner = run["repository"].get("owner")
+                if not (run.get("event") in ("push", "workflow_dispatch") and isinstance(owner, dict)
+                        and owner.get("login") == REPO.split("/")[0]
+                        and type(owner.get("id")) is int and owner["id"] > 0
+                        and all(isinstance(run.get(key), dict) and run[key].get("login") == owner["login"]
+                                and run[key].get("id") == owner["id"] for key in ("actor", "triggering_actor"))):
+                    continue
+                jobs_page = await self._json(f"{API}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+                jobs = jobs_page.get("jobs") if isinstance(jobs_page, dict) else None
+                if not isinstance(jobs, list) or jobs_page.get("total_count") != len(jobs):
+                    continue
+                by_name = {job.get("name"): job for job in jobs if isinstance(job, dict)}
+                if len(by_name) != len(jobs) or set(by_name) != {"push-request", "universal", "candidate"}:
+                    continue
+                gate = "success" if run["event"] == "push" else "skipped"
+                if any(by_name[name].get("status") != "completed" or by_name[name].get("conclusion") != expected
+                       or by_name[name].get("head_sha") != source or by_name[name].get("run_id") != run["id"]
+                       or by_name[name].get("run_attempt") != run["run_attempt"]
+                       for name, expected in (("push-request", gate), ("universal", "success"), ("candidate", "success"))):
+                    continue
+                candidate = by_name["candidate"]
+                if not (isinstance(candidate.get("started_at"), str) and isinstance(candidate.get("completed_at"), str)
+                        and candidate["started_at"] <= published <= candidate["completed_at"]):
+                    continue
+            elif (run.get("event") != "workflow_dispatch" or run.get("display_title") not in
+                    (f"Sonar candidate {source}", f"Sonar candidate {source} (access)")):
+                continue
+            matches.append(run)
+        if len(matches) != 1:
+            raise BuildError("bad_target")
+        run = matches[0]
+        return (b.tag, source, rel["id"], published, package["id"], signed["id"],
+                pair["id"] if pair else None, run["id"], run["run_attempt"])
+
+    async def candidate_train(self, candidates: tuple[Build, ...]) -> tuple:
+        """Pin current main and each exact verified candidate source identity."""
+        markers = {".github/release-requests/all.txt", ".github/release-requests/macos.txt",
+                   ".github/release-requests/windows.txt"}
+        tip = await self._json(f"{API}/commits/main")
+        sha = tip.get("sha") if isinstance(tip, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
+            raise BuildError("github")
+        identities = []
+        for b in candidates:
+            identity = await self._candidate_origin(b)
+            identities.append(identity)
+            source = identity[1]
+            data = await self._json(f"{API}/compare/{source}...{sha}")
+            if not isinstance(data, dict):
+                raise BuildError("github")
+            base_commit, merge_commit = data.get("base_commit"), data.get("merge_base_commit")
+            if not isinstance(base_commit, dict) or not isinstance(merge_commit, dict):
+                raise BuildError("github")
+            base, merge = base_commit.get("sha"), merge_commit.get("sha")
+            count = data.get("total_commits")
+            commits, files = data.get("commits"), data.get("files")
+            if data.get("status") == "identical" and base == source == sha and merge == sha:
+                continue
+            if (data.get("status") != "ahead" or base != source or base != merge
+                    or type(count) is not int or not 1 <= count <= 100
+                    or not isinstance(commits, list) or len(commits) != count
+                    or not isinstance(commits[-1], dict) or commits[-1].get("sha") != sha
+                    or not isinstance(files, list) or len(files) >= 300
+                    or any(not isinstance(f, dict) or f.get("filename") not in markers
+                           or (f.get("previous_filename") and f["previous_filename"] not in markers)
+                           for f in files)):
+                raise BuildError("bad_target")
+        latest = await self._json(f"{API}/commits/main")
+        if not isinstance(latest, dict) or latest.get("sha") != sha:
+            raise BuildError("bad_target")
+        return sha, tuple(identities)
 
     async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
         """One bounded page of official release candidates, no download or publication."""
@@ -1069,7 +1229,7 @@ def open_to_all(con: sqlite3.Connection, build_id: int) -> Build:
 
 
 def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release",
-            deep: bool = False, *, tester_audience: list[str] | None = None) -> Build:
+            deep: bool = False, *, tester_audience: list[str] | None = None, prune_after: bool = True) -> Build:
     """Сборку — выше по каналам: dev → beta, dev → release, beta → release. Те же файлы (жёсткие ссылки), описание и
     «обязательность», аудитория — все. Понижение и тот же канал — `bad_target`. Без `target` — в релиз (прежняя
     кнопка «Бета → релиз»). `deep=True` и релиз — выпуск только подписчикам Deep (потом `open_to_all`)."""
@@ -1109,7 +1269,8 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
             "published_by = excluded.published_by, revoked = 0, audience_json = excluded.audience_json, minimum = excluded.minimum",
             (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
              b.size, b.sha256, b.published_at, admin, audience_json, b.minimum))
-    prune(con, data_dir, b.platform, target, published_tag=b.tag)
+    if prune_after:
+        prune(con, data_dir, b.platform, target, published_tag=b.tag)
     out = pinned(con, b.platform, target, b.tag)
     assert out is not None
     return out

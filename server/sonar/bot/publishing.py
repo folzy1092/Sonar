@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
+import sqlite3
 from time import monotonic
 
 from aiogram import F, Router
@@ -249,6 +250,34 @@ def _confirm_release(ctx, b: builds.Build) -> S.Screen:
     return S.build_release_confirm(b, token)
 
 
+def _file_matches(path, b):
+    def identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    try:
+        before = path.stat()
+        if before.st_size != b.size:
+            return False
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != b.sha256 or identity(before) != identity(path.stat()):
+            return False
+        if b.platform in builds.DESKTOP:
+            # Tauri updater pairs the package with its exact signature.
+            sidecar = path.with_name(path.name + ".sig")
+            before = sidecar.stat()
+            if not b.signature or not 0 < before.st_size <= builds.SIG_MAX_BYTES:
+                return False
+            with sidecar.open("rb") as stream:
+                raw = stream.read(builds.SIG_MAX_BYTES + 1)
+            if (len(raw) != before.st_size or identity(before) != identity(sidecar.stat())
+                    or raw.decode("utf-8").strip() != b.signature):
+                return False
+        return True
+    except (OSError, UnicodeError):
+        return False
+
+
 async def _package_matches(ctx, channel, tag, digest):
     """Сверяем выбранный файл без транзакции SQLite и без блокировки бота."""
     b = builds.pinned(ctx.accounts.con, builds.platform_of(tag), channel, tag)
@@ -271,6 +300,19 @@ async def _package_matches(ctx, channel, tag, digest):
         return False
 
 
+def _bulk_packages_now(ctx, rows):
+    """Final no-await integrity fence after provenance I/O, before any public writes."""
+    for b in rows:
+        for channel in ("beta", "release"):
+            current = builds.pinned(ctx.accounts.con, b.platform, channel, b.tag)
+            if channel == "release" and current is None:
+                continue
+            if (not current or current.sha256 != b.sha256 or current.size != b.size
+                    or not _file_matches(builds.file_path(ctx.settings.data_dir, current), current)):
+                return False
+    return True
+
+
 async def _release_confirmed(ctx, q, token: str) -> S.Screen | None:
     preview = getattr(ctx, "public_release_preview", None)
     if not preview or preview[0] != token or preview[1] < monotonic():
@@ -290,6 +332,125 @@ async def _release_confirmed(ctx, q, token: str) -> S.Screen | None:
         if not b or (b.id, b.sha256) != (build_id, digest):
             return S.build_failed("Сборка изменилась. Открой карточку беты ещё раз.")
         return _promote_checked(ctx, q, build_id, "release")
+
+
+def _bulk_candidates(ctx) -> tuple[builds.Build, ...]:
+    con = ctx.accounts.con
+    candidates = []
+    for platform in PLATFORMS:
+        newest = con.execute("SELECT id FROM builds WHERE platform=? AND channel='beta' "
+                             "ORDER BY published_at DESC, id DESC LIMIT 1", (platform,)).fetchone()
+        b = builds.get(con, newest[0]) if newest else None
+        if not b or b.revoked or b.removed or builds.is_paused(con, b.id):
+            raise builds.BuildError("no_build")
+        selected = builds.selected_id(con, platform, "beta")
+        dev = builds.selected_id(con, platform, "dev")
+        chosen = builds.get(con, dev) if dev is not None else None
+        if (selected is not None and selected != b.id) or (dev is not None and
+                (chosen is None or chosen.tag != b.tag or chosen.revoked or chosen.removed
+                 or builds.is_paused(con, chosen.id))):
+            raise builds.BuildError("bad_target")
+        existing = builds.pinned(con, platform, "release", b.tag, any_state=True)
+        if existing and (existing.revoked or existing.removed or builds.is_paused(con, existing.id)
+                         or existing.sha256 != b.sha256 or not builds.visible_to(existing, None, con)):
+            raise builds.BuildError("bad_target")
+        pinned_id = builds.selected_id(con, platform, "release")
+        if pinned_id is not None and (existing is None or pinned_id != existing.id):
+            raise builds.BuildError("bad_target")
+        public = builds.current(con, platform, "release")
+        if public and public.tag != b.tag and public.published_at >= b.published_at:
+            raise builds.BuildError("bad_target")
+        builds.check_inbox_artifact(con, b, required=True)
+        candidates.append(b)
+    if len({b.display_version for b in candidates}) != 1:
+        raise builds.BuildError("bad_target")
+    return tuple(candidates)
+
+
+async def _bulk_verify(ctx, rows):
+    if ctx.github is None:
+        raise builds.BuildError("github")
+    async with asyncio.timeout(90):
+        for b in rows:
+            if not await _package_matches(ctx, "beta", b.tag, b.sha256):
+                raise builds.BuildError("no_file")
+            if builds.pinned(ctx.accounts.con, b.platform, "release", b.tag):
+                if not await _package_matches(ctx, "release", b.tag, b.sha256):
+                    raise builds.BuildError("no_file")
+        main = await ctx.github.candidate_train(rows)
+    return main
+
+
+def _bulk_error(err):
+    return S.build_failed("Нужны четыре актуальные подписанные сборки одной версии в бете. "
+                          + MESSAGES.get(getattr(err, "code", "github"), "Проверка не прошла."))
+
+
+async def _confirm_bulk_release(ctx, q):
+    action = ctx.build_action
+    try:
+        rows = _bulk_candidates(ctx)
+        main = await _bulk_verify(ctx, rows)
+        if ctx.build_action is not action or not ctx.is_owner(q.from_user.id):
+            return None
+        if _bulk_candidates(ctx) != rows:
+            raise builds.BuildError("bad_target")
+        if not _bulk_packages_now(ctx, rows):
+            raise builds.BuildError("no_file")
+    except (TimeoutError, builds.BuildError, OSError, UnicodeError, KeyError, TypeError, ValueError) as err:
+        return _bulk_error(err)
+    token = secrets.token_urlsafe(12)
+    ctx.bulk_release_preview = (token, monotonic() + 300, rows, main)
+    return S.bulk_release_confirm(rows, token)
+
+
+async def _bulk_release_confirmed(ctx, q, token):
+    preview = getattr(ctx, "bulk_release_preview", None)
+    if not preview or preview[0] != token or preview[1] < monotonic():
+        return S.build_failed("Подтверждение устарело. Открой выпуск сборок ещё раз.")
+    action = ctx.build_action
+    _, expiry, rows, main = preview
+    try:
+        if _bulk_candidates(ctx) != rows or await _bulk_verify(ctx, rows) != main:
+            raise builds.BuildError("bad_target")
+    except (TimeoutError, builds.BuildError, OSError, UnicodeError, KeyError, TypeError, ValueError) as err:
+        if ctx.bulk_release_preview is preview:
+            ctx.bulk_release_preview = None
+        return _bulk_error(err)
+    if ctx.bulk_release_preview is not preview or ctx.build_action is not action:
+        return None
+    ctx.bulk_release_preview = None  # one-shot even after a partial failure
+    if expiry < monotonic() or not ctx.is_owner(q.from_user.id):
+        return S.build_failed("Подтверждение устарело. Открой выпуск сборок ещё раз.")
+    if not _bulk_packages_now(ctx, rows):
+        return _bulk_error(builds.BuildError("no_file"))
+    con, who = ctx.accounts.con, f"telegram:{q.from_user.id}"
+    results = []
+    for b in rows:
+        try:
+            with tx(con):
+                if _bulk_candidates(ctx) != rows:
+                    raise builds.BuildError("bad_target")
+                if not _bulk_packages_now(ctx, (b,)):
+                    raise builds.BuildError("no_file")
+                existing = builds.pinned(con, b.platform, "release", b.tag)
+                if existing:
+                    results.append((b, "Уже выпущена"))
+                    continue
+                builds.promote(con, ctx.settings.data_dir, b.id, who, "release", prune_after=False)
+                admin_users.audit(con, who, "promote_build", b.tag, channel="release", to="release",
+                                  version=b.version, via="bot", bulk=True)
+            # Cleanup is after the public row and its audit commit. Never roll back
+            # a successful promotion because old-package retention failed.
+            try:
+                builds.prune(con, ctx.settings.data_dir, b.platform, "release", published_tag=b.tag)
+            except (OSError, sqlite3.Error):
+                results.append((b, "Выпущена (очистка старых файлов не завершена)"))
+            else:
+                results.append((b, "Выпущена"))
+        except (builds.BuildError, OSError, sqlite3.Error) as err:
+            results.append((b, "Не выпущена: " + MESSAGES.get(getattr(err, "code", "no_file"), "Ошибка файла.")))
+    return S.bulk_release_result(results)
 
 
 def _open(ctx, q, build_id: int) -> S.Screen:
@@ -452,6 +613,8 @@ def _begin_build_action(ctx, act=""):
         ctx.subscriber_beta_preview = None
     if act != "publish2":
         ctx.public_release_preview = None
+    if act != "publishall":
+        ctx.bulk_release_preview = None
     return ctx.build_action
 
 
@@ -502,6 +665,10 @@ async def bld_button(q: CallbackQuery, ctx):
 
     if act == "publish2":
         return await edit(await _release_confirmed(ctx, q, arg))
+    if act == "releaseall":
+        return await edit(await _confirm_bulk_release(ctx, q))
+    if act == "publishall":
+        return await edit(await _bulk_release_confirmed(ctx, q, arg))
     if act == "mine" and arg in PLATFORMS:
         return await edit(_personal(ctx, arg))
     if act == "private":
