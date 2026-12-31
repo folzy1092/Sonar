@@ -9,6 +9,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -299,7 +300,7 @@ class ApiDeepSeatsTest {
 
     @Test
     fun wrongOrMissingOwnerSessionDoesNotSendRequest() {
-        assertFailsWith<ApiError> { runBlocking { api { "old-session" }.state() } }
+        assertFailsWith<CancellationException> { runBlocking { api { "old-session" }.state() } }
         assertFailsWith<ApiError> { runBlocking { api { null }.give("friend") } }
         assertEquals(0, server.requestCount)
     }
