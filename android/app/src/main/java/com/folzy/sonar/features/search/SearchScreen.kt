@@ -38,6 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -132,7 +134,9 @@ fun SearchScreen(
     val context = LocalContext.current
     val isCatalog = remember(state.query, state.versionLookup) { !state.versionLookup && CatalogLink.onCatalogHost(state.query) }
     val catalog = remember(state.query, isCatalog) { if (isCatalog) CatalogLink.parse(state.query.trim()) else null }
-    val key = state.viewKey() to state.versionLookup
+    val access = rememberCatalogAccess()
+    val catalogSource = state.catalog?.takeUnless { state.offline || state.versionLookup }
+    val key = listOf(state.viewKey(), state.versionLookup, catalogSource, state.catalogKind)
     val listState = remember(controller, key) { LazyListState(controller.position.index, controller.position.offset) }
     val selected = remember(controller, key) { mutableStateOf(controller.position.selected) }
     val shown = rememberSearchMatching(state)
@@ -145,7 +149,8 @@ fun SearchScreen(
         }
     }
     var options by remember { mutableStateOf(false) }
-    if (options) SearchFilterSheet(controller, state) { options = false }
+    var sourceMenu by remember { mutableStateOf(false) }
+    if (options && catalogSource == null) SearchFilterSheet(controller, state) { options = false }
     PageScrollEffects(visibleState, env)
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -167,13 +172,37 @@ fun SearchScreen(
                 onFocus = { focused = it },
                 modifier = Modifier.weight(1f),
             )
-            if (!isCatalog) CircleButton(if (state.filters.active) R.drawable.ic_filter_fill else R.drawable.ic_filter,
+            if (!isCatalog && catalogSource == null) CircleButton(if (state.filters.active) R.drawable.ic_filter_fill else R.drawable.ic_filter,
                 t("Фильтры поиска"), onClick = { focus.clearFocus(); options = true })
-            if (!state.offline && !isCatalog) CircleButton(
-                icon = serviceIcon(state.service),
-                contentDescription = t("Искать в: {service}", mapOf("service" to t(state.service.info.name))),
-                onClick = controller::cycleService,
-            )
+            if (!state.offline && !isCatalog) Box {
+                CircleButton(
+                    icon = catalogSource?.let(::catalogIcon) ?: serviceIcon(state.service),
+                    contentDescription = t("Искать в: {service}", mapOf("service" to (catalogSource?.label ?: t(state.service.info.name)))),
+                    onClick = { focus.clearFocus(); sourceMenu = true },
+                )
+                DropdownMenu(expanded = sourceMenu, onDismissRequest = { sourceMenu = false },
+                    containerColor = Theme.raised) {
+                    for (service in (state.available + state.service).distinct()) {
+                        DropdownMenuItem(
+                            text = { Text(t(service.info.name), color = Theme.text, fontWeight = if (catalogSource == null && state.service == service) FontWeight.SemiBold else FontWeight.Normal) },
+                            leadingIcon = { Icon(painterResource(serviceIcon(service)), null, tint = Theme.text, modifier = Modifier.size(22.dp)) },
+                            modifier = Modifier.semantics { this.selected = catalogSource == null && state.service == service },
+                            onClick = { sourceMenu = false; controller.selectService(service) },
+                        )
+                    }
+                    if (!state.versionLookup) for (brand in listOf(CatalogBrand.Apple, CatalogBrand.Deezer)) {
+                        val enabled = access?.canSearch(brand) == true
+                        DropdownMenuItem(
+                            text = { Text(brand.label + " · " + t(if (enabled) "Каталог" else "Недоступно"),
+                                color = if (enabled) Theme.text else Theme.textSecondary, fontWeight = if (catalogSource == brand) FontWeight.SemiBold else FontWeight.Normal) },
+                            leadingIcon = { Icon(painterResource(catalogIcon(brand)), null, tint = Theme.textSecondary, modifier = Modifier.size(22.dp)) },
+                            enabled = enabled,
+                            modifier = Modifier.semantics { selected = catalogSource == brand },
+                            onClick = { sourceMenu = false; controller.selectCatalog(brand) },
+                        )
+                    }
+                }
+            }
         }
         if (isCatalog) {
             Column(SideGutter.padding(top = Sp.s4).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
@@ -183,7 +212,7 @@ fun SearchScreen(
                     val importUrl = catalog.importSourceUrl
                     if (!state.offline && catalog.brand != CatalogBrand.VK && catalog.kind == "artist") {
                         val parts = java.net.URI(catalog.url).path.split('/')
-                        key(catalog.url) { AppleCatalogSearch(provider = catalog.brand, artistId = parts.last(), storefront = parts[1], onImport = onImportCatalog) }
+                        key(catalog.url) { AppleCatalogSearch(provider = catalog.brand, artistId = parts.last(), storefront = if (catalog.brand == CatalogBrand.Apple) parts[1] else "us", access = access, onImport = { if (controller.current(state)) onImportCatalog(it) }) }
                     }
                     Text(t(catalog.brand.label), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
                     if (catalog.brand == CatalogBrand.Apple && importUrl != null) {
@@ -207,14 +236,16 @@ fun SearchScreen(
             }
             return@Column
         }
-        val suggestion = if (focused) controller.suggestion(state.query) else null
+        val suggestion = if (focused && catalogSource == null) controller.suggestion(state.query) else null
         if (suggestion != null) {
             SuggestionChip(state.query, suggestion, onAccept = {
                 controller.accept(suggestion)
                 focus.clearFocus()
             })
         }
-        if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
+        if (catalogSource != null) {
+            CatalogKindChips(catalogSource, state.catalogKind, controller::setCatalogKind, Modifier.padding(top = 14.dp))
+        } else if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
         val following = com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.FOLLOW, true)
         val swipes = listSwipes(ListContext.Library)
         LazyColumn(
@@ -222,15 +253,15 @@ fun SearchScreen(
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
-            if (!state.offline && !state.versionLookup && state.query.isNotBlank() && SonarApp.account.sessionToken != null) {
-                item(key = "apple-catalog:" + state.query) {
+            if (catalogSource != null) {
+                item(key = "catalog:" + catalogSource.name) {
                     Column(SideGutter.padding(bottom = Sp.s3)) {
-                        AppleCatalogSearch(query = state.query.trim(), onImport = onImportCatalog)
-                        AppleCatalogSearch(provider = CatalogBrand.Deezer, query = state.query.trim(), onImport = onImportCatalog)
+                        AppleCatalogSearch(provider = catalogSource, query = state.query.trim(),
+                            selectedKind = state.catalogKind, access = access, onImport = onImportCatalog)
                     }
                 }
-            }
-            if (state.versionLookup) item(key = "versions-note") {
+            } else {
+                if (state.versionLookup) item(key = "versions-note") {
                 HintCard(R.drawable.ic_info, t("E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной."),
                     SideGutter.padding(bottom = Sp.s2))
                 Text(t("При прослушивании действуют обычные настройки источника и резерва."),
@@ -238,6 +269,7 @@ fun SearchScreen(
             }
             body(state, shown, selected, swipes, controller, onOpenArtist, onOpenAlbum, onOpenServices,
                 { tracks, index -> com.folzy.sonar.features.settings.MobilePlaybackRules.row(tracks, index, following && !state.versionLookup, onPlay) }, onNext, { focus.clearFocus() })
+            }
         }
     }
 }
@@ -360,6 +392,22 @@ internal fun kindTitle(kind: SearchKind): String = when (kind) {
     SearchKind.Tracks -> t("Треки")
     SearchKind.Albums -> t("Альбомы")
     SearchKind.Artists -> t("Артисты")
+}
+
+@Composable
+private fun CatalogKindChips(brand: CatalogBrand, kind: CatalogKind, onKind: (CatalogKind) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = Sp.gutter),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (item in catalogKinds(brand)) {
+            val label = when (item) {
+                CatalogKind.Track -> t("Треки")
+                CatalogKind.Album -> t("Альбомы")
+                CatalogKind.Artist -> t("Артисты")
+                CatalogKind.Playlist -> t("Плейлисты")
+            }
+            ChipPill(label, selected = kind == item, onClick = { onKind(item) })
+        }
+    }
 }
 
 // endregion

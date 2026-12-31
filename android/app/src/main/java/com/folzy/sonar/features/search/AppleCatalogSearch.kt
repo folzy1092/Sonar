@@ -1,31 +1,34 @@
 package com.folzy.sonar.features.search
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.CatalogBrand
+import com.folzy.sonar.features.account.openExternal
 import com.folzy.sonar.ui.components.HintCard
-import com.folzy.sonar.ui.components.ListenCapsule
+import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-
-private enum class AppleKind(val label: String) {
-    track("Треки"), album("Альбомы"), artist("Артисты"), playlist("Плейлисты"),
-}
 
 @Serializable
 private data class AppleEntry(val id: String, val title: String, val artist: String)
@@ -36,85 +39,111 @@ private data class AppleArtistPage(val title: String, val albums: List<AppleEntr
 @Serializable
 private data class AppleReply(val items: List<AppleEntry>? = null, val item: AppleArtistPage? = null)
 
+/** One current catalog results view. Kind/source navigation is owned by SearchScreen. */
 @Composable
 internal fun AppleCatalogSearch(
     provider: CatalogBrand = CatalogBrand.Apple,
     query: String? = null,
     artistId: String? = null,
     storefront: String = "us",
+    selectedKind: CatalogKind = CatalogKind.Track,
+    access: CatalogAccess?,
     onImport: (String) -> Unit,
 ) {
-    val app = LocalContext.current.applicationContext as SonarApp
+    val context = LocalContext.current
+    val app = context.applicationContext as SonarApp
     val owner by SonarApp.account.ownerGeneration.collectAsState()
-    val scope = rememberCoroutineScope()
-    var expanded by remember(query, artistId, owner) { mutableStateOf(false) }
-    var kind by remember(query, artistId, owner) { mutableStateOf(AppleKind.track) }
-    var rows by remember(query, artistId, owner) { mutableStateOf(emptyList<AppleEntry>()) }
-    var busy by remember(query, artistId, owner) { mutableStateOf(false) }
-    var message by remember(query, artistId, owner) { mutableStateOf("") }
+    val offline by OfflineFlag.state.collectAsState()
+    val token = SonarApp.account.sessionToken
+    var openedArtist by remember(provider, query, artistId, selectedKind, owner, token) { mutableStateOf(artistId) }
+    val artist = openedArtist
+    val kind = if (artist != null) CatalogKind.Album else selectedKind
+    val enabled = access?.canSearch(provider) == true
+    val requestable = enabled && !offline && token != null && (artist != null || !query.isNullOrBlank())
+    var rows by remember(provider, query, artist, kind, owner, token, offline, enabled) { mutableStateOf(emptyList<AppleEntry>()) }
+    var busy by remember(provider, query, artist, kind, owner, token, offline, enabled) { mutableStateOf(requestable) }
+    var message by remember(provider, query, artist, kind, owner, token, offline, enabled) { mutableStateOf("") }
+    val generation = owner
+    fun current() = generation == SonarApp.account.ownerGeneration.value &&
+        token == SonarApp.account.sessionToken && !OfflineFlag.isOn && !offline
 
-    fun load(next: AppleKind, id: String? = null) {
-        if (busy || OfflineFlag.isOn) return
-        expanded = true
-        kind = next
-        rows = emptyList()
-        message = ""
-        val token = SonarApp.account.sessionToken
-        if (token == null) {
-            message = t("Для импорта войди в аккаунт Sonar")
-            return
-        }
-        val generation = owner
-        fun current() = generation == SonarApp.account.ownerGeneration.value &&
-            token == SonarApp.account.sessionToken && !OfflineFlag.isOn
-        busy = true
-        scope.launch {
-            try {
-                val path = if (provider == CatalogBrand.Deezer) "catalog/deezer" else "catalog/itunes"
-                val reply = app.apiClient.sendForSession("POST", path, AppleReply.serializer(), token,
-                    buildJsonObject {
-                        put("kind", if (id == null) next.name else "artist")
-                        if (provider == CatalogBrand.Apple) put("storefront", storefront)
-                        if (id != null) put("id", id) else put("query", query.orEmpty())
-                    })
-                if (!current()) return@launch
-                rows = reply.items ?: reply.item?.albums.orEmpty()
-                if (rows.isEmpty()) message = t("Ничего не нашлось")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (current()) message = t(if (provider == CatalogBrand.Apple) "Каталог Apple Music недоступен на сервере Sonar" else "Импорт этого каталога сейчас недоступен.")
-            } finally {
-                busy = false
+    LaunchedEffect(provider, query, artist, kind, storefront, owner, token, offline, enabled) {
+        if (!requestable || token == null) return@LaunchedEffect
+        try {
+            // A typed query uses the same debounce as ordinary Sonar search.
+            if (artist == null) delay(350)
+            val path = if (provider == CatalogBrand.Deezer) "catalog/deezer" else "catalog/itunes"
+            val reply = app.apiClient.sendForSession("POST", path, AppleReply.serializer(), token,
+                buildJsonObject {
+                    put("kind", if (artist == null) kind.wire else "artist")
+                    if (provider == CatalogBrand.Apple) put("storefront", storefront)
+                    if (artist != null) put("id", artist) else put("query", query.orEmpty())
+                })
+            if (!current()) return@LaunchedEffect
+            rows = (reply.items ?: reply.item?.albums.orEmpty()).take(200).filter {
+                it.title.isNotBlank() && catalogResultLink(provider, kind, it.id, storefront) != null
             }
+            if (rows.isEmpty()) message = t("Ничего не нашлось")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (current()) message = t(if (provider == CatalogBrand.Apple) "Каталог Apple Music недоступен на сервере Sonar" else "Импорт этого каталога сейчас недоступен.")
+        } finally {
+            busy = false
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
-        if (!expanded) {
-            ListenCapsule(provider.label, R.drawable.ic_search, onClick = {
-                load(if (artistId == null) AppleKind.track else AppleKind.album, artistId)
-            })
-        } else {
-            if (query != null) Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                for (choice in AppleKind.entries.filter { provider == CatalogBrand.Deezer || it != AppleKind.playlist }) {
-                    ListenCapsule(t(choice.label), R.drawable.ic_search, onClick = { load(choice) },
-                        modifier = Modifier.weight(1f).widthIn(min = 60.dp), enabled = !busy, wrapLabel = true)
-                }
+        if (query != null && artist != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).pressable { openedArtist = null },
+                horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_back), null, tint = Theme.accent, modifier = Modifier.size(20.dp))
+                Text(t("Назад"), color = Theme.accent, style = TypeScale.body.style())
             }
-            if (busy || message.isNotEmpty()) HintCard(R.drawable.ic_info, if (busy) t("Загрузка…") else message)
-            for (row in rows) {
-                val title = if (row.artist.isBlank()) row.title else "${row.title} · ${row.artist}"
-                ListenCapsule(title, R.drawable.ic_transfer, onClick = {
-                    if (!OfflineFlag.isOn && row.id.matches(Regex("[0-9]{1,24}"))) {
-                        if (kind == AppleKind.artist) load(AppleKind.album, row.id)
-                        else if (provider == CatalogBrand.Deezer) onImport("https://www.deezer.com/${kind.name}/${row.id}")
-                        else {
-                            val path = if (kind == AppleKind.track) "song" else "album"
-                            onImport("https://music.apple.com/$storefront/$path/-/${row.id}")
+        }
+        when {
+            token == null -> HintCard(R.drawable.ic_info, t("Для импорта войди в аккаунт Sonar."))
+            offline -> HintCard(R.drawable.ic_info, t("Выйди из офлайна, чтобы продолжить поиск."))
+            !enabled -> HintCard(R.drawable.ic_info, t("Импорт этого каталога сейчас недоступен."))
+            query.isNullOrBlank() && artist == null -> Text(t("Поиск"), color = Theme.textSecondary, style = TypeScale.small.style())
+            busy -> HintCard(R.drawable.ic_info, t("Загрузка…"))
+            message.isNotEmpty() -> HintCard(R.drawable.ic_info, message)
+        }
+        for (row in rows) {
+            val link = catalogResultLink(provider, kind, row.id, storefront) ?: continue
+            val canImport = access?.canImport(provider, kind) == true && link.importable
+            val action = when {
+                kind == CatalogKind.Artist -> t("Альбомы")
+                canImport -> t("Проверить и перенести")
+                else -> t("Открыть в {service}", mapOf("service" to provider.label))
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .pressable(enabled = current() && enabled) {
+                        if (current() && enabled) {
+                            if (kind == CatalogKind.Artist) openedArtist = row.id
+                            else if (canImport) onImport(link.url)
+                            else openExternal(context, link.url)
                         }
-                    }
-                }, modifier = Modifier.fillMaxWidth(), wrapLabel = true)
+                    }.padding(vertical = Sp.s1),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            ) {
+                // Both metadata APIs currently return no trusted cover; use the native provider mark.
+                Box(Modifier.size(44.dp).background(Theme.raised, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(painterResource(catalogIcon(provider)), null, tint = Theme.textSecondary, modifier = Modifier.size(24.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(row.title, color = Theme.text, style = TypeScale.body.style(FontWeight.Medium),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(listOf(row.artist, provider.label, action).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = Theme.textSecondary, style = TypeScale.small.style(), maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                Icon(painterResource(if (kind == CatalogKind.Artist) R.drawable.ic_chevron_right
+                    else if (canImport) R.drawable.ic_transfer else R.drawable.ic_external_link),
+                    null, tint = Theme.textSecondary, modifier = Modifier.size(19.dp))
             }
         }
     }
