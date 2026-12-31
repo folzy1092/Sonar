@@ -23,6 +23,12 @@ let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarge
     for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Providers/YandexEditions', 'Search/SearchMatch', 'Search/Autocomplete', 'Search/SearchSeed', 'Search/SearchFilters', 'Search/SearchHistory'):
         file = core / (path + '.swift')
         shutil.copyfile(file, src / file.name)
+    # Use the exact value types from the production fallback implementation.
+    # This harness intentionally does not pull in the network error machinery.
+    fallback = (core / 'Providers/Fallback.swift').read_text()
+    (src / 'FallbackTypes.swift').write_text('import Foundation\n' +
+        section(fallback, 'enum FallbackReason:', '/// Можно ли уходить') +
+        section(fallback, 'struct FallbackVia:', '/// Настройки резерва'))
     # Some Linux Swift 6 distributions ship an unlinked Observation runtime.
     # Compile the exact history logic without only the UI observation macro; native CI covers it.
     history = src / 'SearchHistory.swift'
