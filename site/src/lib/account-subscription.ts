@@ -42,8 +42,8 @@ export function readDeepStatus(raw: unknown): DeepStatus {
   const valid = planUntil !== null && subscriptionUntil !== null && planUntil <= subscriptionUntil
   const nextPlan = typeof raw.next_plan === "string" && planIds.has(raw.next_plan) && raw.next_plan !== plan ? raw.next_plan as PlanId : null
   const nextPlanStart = date(raw.next_plan_starts_at)
-  const nextValid = valid && nextPlan !== null && nextPlanStart !== null && subscriptionUntil !== null && nextPlanStart === planUntil && nextPlanStart < subscriptionUntil
-  return { ...base, planUntil: valid ? planUntil : null, subscriptionUntil: valid ? subscriptionUntil : null,
+  const nextValid = via === 'own' && valid && nextPlan !== null && nextPlanStart !== null && subscriptionUntil !== null && nextPlanStart === planUntil && nextPlanStart < subscriptionUntil
+  return { ...base, planUntil: valid ? planUntil : null, subscriptionUntil: valid ? (via === 'seat' ? planUntil : subscriptionUntil) : null,
     nextPlan: nextValid ? nextPlan : null, nextPlanStart: nextValid ? nextPlanStart : null }
 }
 
@@ -104,13 +104,13 @@ export interface ContextTemplates {
 /** Строка над тарифами: своя подписка, место в чужой или «подписки нет». */
 export function contextLine(status: DeepStatus, now: number, lang: Lang, tpl: ContextTemplates): string {
   if (!status.deep || status.until === null || status.until <= now) return tpl.none
-  const total = status.subscriptionUntil === undefined ? status.until : status.subscriptionUntil
+  const total = status.subscriptionUntil === undefined ? status.until : (status.via === 'seat' ? status.planUntil : status.subscriptionUntil)
   const lines: string[] = []
   if (status.plan !== null) {
     const current = status.planUntil != null && status.planUntil > now ? tpl.current.replace('{date}', dayLabel(status.planUntil, lang)) : tpl.currentUnknown
     lines.push(current.replace('{plan}', findPlan(status.plan).name))
   }
-  if (status.nextPlan != null && status.nextPlanStart != null && status.nextPlanStart > now) {
+  if (status.via === 'own' && status.nextPlan != null && status.nextPlanStart != null && status.nextPlanStart > now) {
     lines.push(tpl.next.replace('{plan}', findPlan(status.nextPlan).name).replace('{date}', dayLabel(status.nextPlanStart, lang)))
   }
   lines.push(total != null && total > now ? (status.via === 'seat' ? tpl.seat : tpl.own).replace('{date}', dayLabel(total, lang)) : tpl.active)

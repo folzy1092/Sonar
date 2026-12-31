@@ -550,3 +550,18 @@ def test_receipt_separates_upgrade_expiry_and_paid_tail(con, acc, monkeypatch):
     assert f"Текущий тариф Echo до: {bot_deep.date_ru(started + 30*day)}" in screen.html
     assert f"Затем Ping с: {bot_deep.date_ru(started + 30*day)}" in screen.html
     assert f"Действует до: {bot_deep.date_ru(now + 42*day)} (Sonar Deep в целом)" in screen.html
+
+
+def test_seat_notice_does_not_expose_owners_next_paid_plan(con, acc, monkeypatch):
+    owner, uid = add_user(con, "owner", None), add_user(con, "ann")
+    now = now_ms()
+    day = subs.DAY_MS
+    subs.grant(con, owner, "echo", 30, now=now - day)
+    subs.grant(con, owner, "pod", 5, now=now)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, now))
+    monkeypatch.setattr(bot_deep, "now_ms", lambda: now)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "owner"))
+    (_, screen), = ctx.shower.sent
+    assert "Затем Echo" not in screen.html
+    assert f"Действует до: {bot_deep.date_ru(now + 5*day)}" in screen.html

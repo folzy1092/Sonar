@@ -153,3 +153,16 @@ it('shows actual current plan, next plan and overall dates separately', () => {
   expect(contextLine(bad, NOW, 'ru', tpl)).not.toContain('Затем Ping')
   expect(contextLine(bad, NOW, 'ru', tpl)).toContain('Sonar Deep активна')
 })
+
+
+it('never shows the owner’s future paid plan for a revocable seat', () => {
+  const end = NOW + 42*DAY
+  const current = NOW + 30*DAY
+  const seat = readDeepStatus({ deep: true, plan: 'echo', until: end, via: 'seat',
+    plan_ends_at: current, subscription_ends_at: end, next_plan: 'ping', next_plan_starts_at: current })
+  expect(seat.planUntil).toBe(current)
+  expect(seat.subscriptionUntil).toBe(current)
+  expect(seat.nextPlan).toBeNull()
+  expect(seat.nextPlanStart).toBeNull()
+  expect(contextLine(seat, NOW, 'ru', tpl)).not.toContain('Затем Ping')
+})

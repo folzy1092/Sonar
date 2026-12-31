@@ -199,6 +199,15 @@ def schedule_json(con: sqlite3.Connection, user_id: str, now: int, deep: Deep | 
     if len(current) != 1 or current[0]["plan"] != deep.plan:
         return result
     end = plan_end = min(current[0]["ends_at"], deep.ends_at)
+    if deep.via == "seat":
+        # A seat is revocable. Do not expose the owner's later paid periods or
+        # promise membership in a future tariff, even if its rank would fit.
+        for row in rows:
+            if now < row["started_at"] < end:
+                end = row["started_at"]
+                break
+        return {"plan_ends_at": end, "subscription_ends_at": end,
+                "next_plan": None, "next_plan_starts_at": None}
     next_plan = next_start = None
     for row in rows:
         start, stop, plan = row["started_at"], row["ends_at"], row["plan"]

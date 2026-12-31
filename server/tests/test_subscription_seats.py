@@ -26,13 +26,13 @@ def test_extra_seat_expires_at_end_of_upgrade_not_end_of_owners_subscription(con
     assert subs.effective(con, owner, before) == subs.Deep("pod", end, "own")
     assert subs.effective(con, first, before) == subs.Deep("pod", end, "seat", owner)
     assert subs.effective(con, second, before) == subs.Deep("pod", back_to_echo, "seat", owner)
-    for uid in (owner, first):
+    assert subs.schedule_json(con, owner, before, subs.effective(con, owner, before)) == {
+        "plan_ends_at": back_to_echo, "subscription_ends_at": end,
+        "next_plan": "echo", "next_plan_starts_at": back_to_echo}
+    for uid in (first, second):
         assert subs.schedule_json(con, uid, before, subs.effective(con, uid, before)) == {
-            "plan_ends_at": back_to_echo, "subscription_ends_at": end,
-            "next_plan": "echo", "next_plan_starts_at": back_to_echo}
-    assert subs.schedule_json(con, second, before, subs.effective(con, second, before)) == {
-        "plan_ends_at": back_to_echo, "subscription_ends_at": back_to_echo,
-        "next_plan": None, "next_plan_starts_at": None}
+            "plan_ends_at": back_to_echo, "subscription_ends_at": back_to_echo,
+            "next_plan": None, "next_plan_starts_at": None}
     assert subs.effective(con, second, back_to_echo) is None
     assert subs.deep_ids(con, [owner, first, second], back_to_echo) == {owner, first}
     assert subs.all_deep_ids(con, back_to_echo) == {owner, first}
