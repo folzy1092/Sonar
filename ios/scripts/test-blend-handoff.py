@@ -111,6 +111,7 @@ struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let
  var visiblePlayback=true
  func sendFailure(_ id:ObjectIdentifier)->Bool{failedBlendPeer(id)}
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
+ func recordRoute(_ stage:StaticString,_ extra:[Field]=[],priority:Int=1){};func armHandoffRouteProbe(_ trace:Attempt,item:AVPlayerItem){}
  func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {}
  func releaseRender(_ d:any BlendDeckControl)->Bool{false}
  var decks=[AVQueuePlayer(),AVQueuePlayer()]
