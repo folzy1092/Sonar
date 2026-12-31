@@ -44,7 +44,7 @@ describe('экран мест', () => {
 describe('отдельный срок текущего тарифа и всей подписки', () => {
   it('Echo30 затем Ping12, без догадки по старому серверу', () => {
     const now = 1800000000000, day = 86400000
-    const state = { deep: true, plan: 'echo', ends_at: now + 42 * day,
+    const state = { deep: true, plan: 'echo', via: 'own', ends_at: now + 42 * day,
       plan_ends_at: now + 30 * day, subscription_ends_at: now + 42 * day,
       next_plan: 'ping', next_plan_starts_at: now + 30 * day }
     expect(subscriptionTimeline(state)).toEqual({ planEnd: now + 30 * day,
@@ -54,6 +54,7 @@ describe('отдельный срок текущего тарифа и всей 
     expect(subscriptionTimeline({ ...state, subscription_ends_at: state.plan_ends_at }).nextPlan).toBeNull()
     expect(subscriptionTimeline({ ...state, plan_ends_at: state.ends_at + day }).planEnd).toBeNull()
     expect(subscriptionTimeline({ ...state, next_plan_starts_at: now + 31 * day }).nextPlan).toBeNull()
+    expect(subscriptionTimeline({ ...state, via: null }).nextPlan).toBeNull()
     expect(subscriptionTimeline({ ...state, via: 'seat' }))
       .toEqual({ planEnd: state.plan_ends_at, totalEnd: state.plan_ends_at, nextPlan: null, nextStart: null })
     expect(subscriptionTimeline({ deep: true, via: 'seat', ends_at: state.ends_at }).totalEnd).toBeNull()

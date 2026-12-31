@@ -48,6 +48,7 @@ class DeepSeatsTest {
         assertNull(DeepSeatsCore.timeline(hostile).nextPlan)
         assertEquals(DeepSeatsCore.timeline(hostile).planEndsAt, DeepSeatsCore.timeline(hostile).totalEndsAt)
         assertNull(DeepSeatsCore.timeline(legacy.copy(via = "seat")).totalEndsAt)
+        assertNull(DeepSeatsCore.timeline(state.copy(via = null)).nextPlan)
         val malformed = state.copy(planEndsAt = 1_804_000_000_000L)
         assertNull(DeepSeatsCore.timeline(malformed).planEndsAt)
         assertNull(DeepSeatsCore.timeline(malformed).nextPlan)
@@ -288,13 +289,20 @@ class ApiDeepSeatsTest {
         server.close()
     }
 
-    private fun api(): ApiDeepSeats {
+    private fun api(expectedSession: (() -> String?)? = null): ApiDeepSeats {
         val vault = SessionVault(InMemorySecretStore())
         vault.save("tok", """{"login":"ann","number":1}""")
-        return ApiDeepSeats(ApiClient(vault, baseUrl = { server.url("/api").toString() }, onSessionEnded = {}))
+        return ApiDeepSeats(ApiClient(vault, baseUrl = { server.url("/api").toString() }, onSessionEnded = {}), expectedSession)
     }
 
     private fun ok() = MockResponse.Builder().code(200).body("""{"deep":true,"via":"own","seats":{"total":2,"members":[]}}""").build()
+
+    @Test
+    fun wrongOrMissingOwnerSessionDoesNotSendRequest() {
+        assertFailsWith<ApiError> { runBlocking { api { "old-session" }.state() } }
+        assertFailsWith<ApiError> { runBlocking { api { null }.give("friend") } }
+        assertEquals(0, server.requestCount)
+    }
 
     @Test
     fun stateIsGetMeSubscription() = runBlocking<Unit> {

@@ -72,7 +72,7 @@ object DeepSeatsCore {
         if (state.via == "seat") return Timeline(current, current)
         val next = state.nextPlan?.takeIf { it != state.plan && SonarDeep.plan(it) != null }
         val start = valid(state.nextPlanStartsAt)
-        return if (current != null && total != null && total > current && next != null && start == current)
+        return if (state.via == "own" && current != null && total != null && total > current && next != null && start == current)
             Timeline(current, total, next, start)
         else Timeline(current, total)
     }
@@ -109,20 +109,24 @@ interface DeepSeatsApi {
     suspend fun take(username: String): DeepSubscriptionState
 }
 
-class ApiDeepSeats(private val client: ApiClient) : DeepSeatsApi {
-    override suspend fun state(): DeepSubscriptionState =
-        client.send("GET", "me/subscription", DeepSubscriptionState.serializer())
+class ApiDeepSeats(private val client: ApiClient, private val expectedSession: (() -> String?)? = null) : DeepSeatsApi {
+    private suspend fun request(method: String, path: String, body: kotlinx.serialization.json.JsonElement? = null): DeepSubscriptionState {
+        val expected = expectedSession ?: return client.send(method, path, DeepSubscriptionState.serializer(), body = body)
+        val session = expected() ?: throw ApiError(0, "signed_out", DeepSeatsStore.SIGNED_OUT)
+        return client.sendForSession(method, path, DeepSubscriptionState.serializer(), session, body = body)
+    }
 
-    override suspend fun give(username: String): DeepSubscriptionState = client.send(
+    override suspend fun state(): DeepSubscriptionState = request("GET", "me/subscription")
+
+    override suspend fun give(username: String): DeepSubscriptionState = request(
         "POST",
         "me/subscription/seats",
-        DeepSubscriptionState.serializer(),
         body = ApiClient.obj("username" to JsonPrimitive(DeepSeatsCore.cleanNick(username))),
     )
 
     override suspend fun take(username: String): DeepSubscriptionState {
         if (!DeepSeatsCore.validNick(username)) throw ApiError(400, "invalid", AccountValidation.LOGIN_CHARS_PROBLEM)
-        return client.send("DELETE", "me/subscription/seats/${DeepSeatsCore.cleanNick(username)}", DeepSubscriptionState.serializer())
+        return request("DELETE", "me/subscription/seats/${DeepSeatsCore.cleanNick(username)}")
     }
 }
 

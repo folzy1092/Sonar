@@ -103,7 +103,7 @@ enum DeepSeatsCore {
         }
         if state.via == "seat" { return Timeline(planEndsAt: current, totalEndsAt: current) }
         let nextStart = valid(state.nextPlanStartsAt)
-        if let plan = state.nextPlan, plan != state.plan,
+        if state.via == "own", let plan = state.nextPlan, plan != state.plan,
            SonarDeep.plans.contains(where: { $0.id == plan }),
            let current, let total, total > current, nextStart == current {
             return Timeline(planEndsAt: current, totalEndsAt: total, nextPlan: plan, nextStartsAt: current)

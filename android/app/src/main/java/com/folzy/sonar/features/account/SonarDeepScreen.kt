@@ -95,7 +95,7 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
     val accountState by SonarApp.account.state.collectAsState()
     val generation by SonarApp.account.ownerGeneration.collectAsState()
     val store = remember(generation) { newSeatsStore(context.applicationContext as SonarApp, generation) }
-    val info by store.info.collectAsState()
+    val info = key(generation) { store.info.collectAsState().value }
     val user = (accountState as? AccountState.SignedIn)?.user
     // настоящая подписка: карточка Dev остаётся и в режиме «Тест Free»
     val subscription = SonarDeep.mineReal(user)
@@ -151,7 +151,9 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
 
 /** Места подписки — отдельное хранилище на экран; общий `ApiClient` и сессия аккаунта. */
 private fun newSeatsStore(app: SonarApp, generation: Long): DeepSeatsStore = DeepSeatsStore(
-    api = ApiDeepSeats(app.apiClient),
+    api = ApiDeepSeats(app.apiClient, expectedSession = {
+        app.accountStore.user?.id?.let { app.accountStore.sessionForOwner(generation, it) }
+    }),
     isOffline = { OfflineFlag.isOn },
     hasSession = { app.accountStore.sessionToken != null },
     myUsername = { app.accountStore.user?.username },

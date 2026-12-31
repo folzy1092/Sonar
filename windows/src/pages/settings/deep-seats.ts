@@ -49,7 +49,7 @@ export function subscriptionTimeline(state: SubscriptionSchedule | null | undefi
   if (state.via === 'seat') return { planEnd, totalEnd: planEnd, nextPlan: null, nextStart: null }
   const next = state.next_plan
   const nextPlan = next === 'ping' || next === 'echo' || next === 'pod' || next === 'fleet' ? next : null
-  if (nextPlan && nextPlan !== state.plan && planEnd !== null && totalEnd !== null
+  if (state.via === 'own' && nextPlan && nextPlan !== state.plan && planEnd !== null && totalEnd !== null
       && totalEnd > planEnd && valid(state.next_plan_starts_at) === planEnd) {
     return { planEnd, totalEnd, nextPlan, nextStart: planEnd }
   }

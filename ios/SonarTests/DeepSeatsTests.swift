@@ -29,6 +29,8 @@ final class DeepSeatsTests: XCTestCase {
         XCTAssertEqual(DeepSeatsCore.timeline(hostile).totalEndsAt, DeepSeatsCore.timeline(hostile).planEndsAt)
         let oldSeat = try decode(#"{"deep":true,"plan":"echo","via":"seat","ends_at":1803628800000}"#)
         XCTAssertNil(DeepSeatsCore.timeline(oldSeat).totalEndsAt)
+        let unknown = try decode(#"{"deep":true,"plan":"echo","ends_at":1803628800000,"plan_ends_at":1802592000000,"subscription_ends_at":1803628800000,"next_plan":"ping","next_plan_starts_at":1802592000000}"#)
+        XCTAssertNil(DeepSeatsCore.timeline(unknown).nextPlan)
         let malformed = try decode(#"{"deep":true,"plan":"echo","ends_at":1802592000000,"plan_ends_at":1803628800000,"next_plan":"ping","next_plan_starts_at":1802592000000}"#)
         XCTAssertNil(DeepSeatsCore.timeline(malformed).planEndsAt)
         XCTAssertNil(DeepSeatsCore.timeline(malformed).nextPlan)
