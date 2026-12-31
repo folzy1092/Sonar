@@ -494,7 +494,6 @@ class SonarApp : Application() {
             localFile = { ref -> downloads.localFile(ref) ?: waveCache.localFile(ref) },
             mayDownload = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
             limited = { smallHeap || power?.isPowerSaveMode == true },
-            censorYandex = { censorYandex() },
         ).also { hub ->
             getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(blendNetworkListener)
@@ -1343,7 +1342,8 @@ class SonarApp : Application() {
                 yandexId(track.ref)?.let { selected ->
                     val alternate = playable.via?.takeIf { it.from == ServiceID.Ym && it.service == ServiceID.Ym }
                     val actual = if (playable.via == null) selected else yandexId(alternate?.ref) ?: "other"
-                    Log.i(TAG, "ym edition selected=$selected actual=$actual alternate=${alternate != null} censor=$edition")
+                    val reason = if (alternate != null) "verified_alternate" else if (playable.via != null) "other_service" else "selected_recording"
+                    Log.i(TAG, "ym edition selected=$selected actual=$actual reason=$reason censor=$edition")
                 }
                 announcer.resolved(track.ref, playable.via)?.let(::showToast)
             }
