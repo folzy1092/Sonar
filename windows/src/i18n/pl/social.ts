@@ -23,6 +23,8 @@ export default {
   'Не больше четырёх вложений': 'Najwyżej cztery załączniki',
   'Ответить': 'Odpowiedz',
   'Отдать пульт': 'Przekaż sterowanie',
+  'Забрать пульт': 'Odzyskaj sterowanie',
+  'Вернуть пульт хосту': 'Oddaj sterowanie gospodarzowi',
   'Отправить': 'Wyślij',
   'Очередь комнаты': 'Kolejka pokoju',
   'Правка сообщения': 'Edycja wiadomości',

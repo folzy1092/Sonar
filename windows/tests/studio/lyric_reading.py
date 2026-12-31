@@ -42,6 +42,7 @@ with sync_playwright() as pw:
       l.view='both'
       l.offset=0
       showLines(true)
+      jump(12) // establish the guarded transport clock before opening the view
       l.open()
     }""")
     full = page.locator('.fs .lyrics')

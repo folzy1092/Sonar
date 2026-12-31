@@ -146,6 +146,15 @@ export interface ServicePlaylist {
   track_count: number
 }
 
+/** Public catalog fields for room presentation, never a playable source. */
+export interface RoomTrackDisplay {
+  ref: string
+  title: string
+  artist: string
+  duration_ms: number
+  cover_url: string | null
+}
+
 /** Трек в Любимых или плейлисте Sonar: трек + id строки и время добавления. */
 export interface ListTrack extends Track {
   item_id: string
@@ -843,6 +852,7 @@ export const api = {
   dislikedRefs: () => call<string[]>('disliked_refs'),
   similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit, scopeToken: libraryStamp() }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
+  roomTrackDisplay: (trackRefs: string[]) => call<RoomTrackDisplay[]>('room_track_display', { trackRefs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
   homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
   /** Новинки любимых исполнителей для колокольчика (commands.rs `release_feed`). */

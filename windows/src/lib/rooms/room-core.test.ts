@@ -284,3 +284,22 @@ describe('голоса, готовность и отдельная правка 
     expect(can(legacy, 'ann', 'suggest')).toBe(true)
   })
 })
+
+it('назначенный лидер возвращает пульт только хосту, не меняя точку воспроизведения', () => {
+  const started = ok(applyOp(room(), 'host', {type:'play', position_ms:10000}, 2000))
+  const handed = ok(applyOp(started, 'host', {type:'leader.set', username:'ann'}, 5000))
+  expect(err(handed, 'ann', {type:'leader.set', username:'dj'})).toBe('forbidden')
+  expect(err(handed, 'ann', {type:'leader.set', username:'ann'})).toBe('forbidden')
+  expect(err(handed, 'dj', {type:'leader.set', username:'host'})).toBe('forbidden')
+  expect(err(handed, 'stranger', {type:'leader.set', username:'host'})).toBe('not_member')
+  const returned = ok(applyOp(handed, 'ann', {type:'leader.set', username:'host'}, 6500))
+  expect(returned).toMatchObject({leader:'host', playing:true, rev:handed.rev+1,
+    anchor:{server_ts_ms:6500,position_ms:14500}})
+  expect(returned.queue).toEqual(handed.queue)
+  expect(returned.djs).toEqual(handed.djs)
+  expect(err(returned, 'ann', {type:'leader.set', username:'host'})).toBe('forbidden')
+  expect(can(handed, 'host', 'speed.set')).toBe(true)
+  expect(can(handed, 'dj', 'speed.set')).toBe(true)
+  expect(can(handed, 'ann', 'speed.set')).toBe(false)
+  expect(err(handed, 'ann', {type:'dj.set', username:'ann', on:true})).toBe('forbidden')
+})

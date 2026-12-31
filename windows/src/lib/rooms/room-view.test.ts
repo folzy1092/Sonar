@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RoomView from '../../pages/social/RoomView.svelte'
 import { DEFAULTS, settings } from '../settings.svelte'
 import { newRoom, type Room } from './room-core'
+import { roomLive } from './room-live.svelte'
+import type { Track } from '../api'
 
 function fixture() {
   const host = { username: 'mira', display_name: null, avatar_url: null }
@@ -11,10 +13,10 @@ function fixture() {
   return room
 }
 
-function page(room: Room, viewer: string) {
+function page(room: Room, viewer: string, byRef = new Map<string, Track>()) {
   const noop = () => {}
   return render(RoomView, { props: {
-    room, viewer, title: 'Комната', capacity: 4, names: new Map(), byRef: new Map(),
+    room, viewer, title: 'Комната', capacity: 4, names: new Map(), byRef,
     friends: [], inviting: [], invited: [], suggestions: [], localPaused: false,
     serverNow: () => 1000, onop: noop, onleave: noop, ontoggle: noop, onresync: noop,
     onsuggestion: noop, oninvite: async () => false,
@@ -66,4 +68,71 @@ it('пять переводов включают действия гостя и 
       expect(body).not.toContain(text)
     }
   }
+})
+
+it('переданный пульт можно вернуть хосту, не выдавая лидеру управление ролями', () => {
+  const room = fixture()
+  room.leader = 'guest'
+  const guest = page(room, 'guest')
+  expect(guest).toContain('Вернуть пульт хосту')
+  expect(guest).not.toContain('Отдать пульт')
+  expect(guest).not.toContain('Правка очереди для')
+  const host = page(room, 'mira')
+  expect(host).toContain('Забрать пульт')
+  expect(host).toContain('aria-label="Скорость"')
+  room.leader = 'mira'
+  expect(page(room, 'guest')).not.toContain('Вернуть пульт хосту')
+})
+
+
+it('хост сохраняет скорость и сведение при передаче пульта; голосование не выдаёт право сведения', () => {
+  const room = fixture()
+  room.leader = 'guest'
+  // Legacy queue-choice fields do not disable a separately advertised blend protocol.
+  room.members = room.members.map(({ username, display_name, avatar_url }) => ({ username, display_name, avatar_url }))
+  roomLive.blendProtocol = true
+  try {
+    const host = page(room, 'mira')
+    expect(host).toContain('aria-label="Скорость"')
+    expect(host).toContain('Подготовить сведение на 6 с')
+    expect(host).toMatch(/<button[^>]*disabled[^>]*>Подготовить сведение на 6 с<\/button>/)
+    expect(host).not.toContain('Готов слушать')
+    room.djs = ['guest']
+    const dj = page(room, 'guest')
+    expect(dj).toContain('aria-label="Скорость"')
+    expect(dj).not.toContain('Подготовить сведение на 6 с')
+    roomLive.blendProtocol = false
+    expect(page(room, 'mira')).not.toContain('Подготовить сведение на 6 с')
+  } finally { roomLive.blendProtocol = false }
+})
+
+
+it('действия возврата пульта переведены во всех языках', () => {
+  const room = fixture()
+  room.leader = 'guest'
+  for (const locale of ['en', 'uk', 'de', 'es', 'pl'] as const) {
+    settings.mirror('general.language', locale)
+    expect(page(room, 'mira')).not.toContain('Забрать пульт')
+    expect(page(room, 'guest')).not.toContain('Вернуть пульт хосту')
+  }
+})
+
+it('хост видит читаемое предложение, не сырые ID, а гость не видит его совсем', () => {
+  const room = fixture()
+  const known = 'yt:fixture_001', unknown = 'yt:fixture_002'
+  const refs = [known, unknown]
+  const tracks = new Map<string, Track>([[known, { ref: known, title: 'Synthetic proposal title' } as Track]])
+  const old = roomLive.proposals
+  roomLive.proposals = [{ id: '0123456789abcdef0123456789abcdef', by: 'guest', count: refs.length, refs }]
+  try {
+    const host = page(room, 'mira', tracks)
+    expect(host).toContain('Synthetic proposal title')
+    expect(host).toContain('Неизвестный трек')
+    expect(host).toContain('YouTube Music')
+    expect(host).not.toContain(known)
+    expect(host).not.toContain(unknown)
+    const guest = page(room, 'guest', tracks)
+    expect(guest).not.toContain('Synthetic proposal title')
+    expect(guest).not.toContain(unknown)
+  } finally { roomLive.proposals = old }
 })

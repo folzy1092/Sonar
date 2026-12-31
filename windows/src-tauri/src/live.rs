@@ -104,6 +104,8 @@ pub fn room_route_ok(method: &str, path: &str) -> bool {
     ("GET", ["config"]) => true,
     ("GET" | "POST", ["rooms"]) => true,
     ("POST", ["rooms", "queue", "part" | "create"]) => true,
+    ("POST", ["rooms", id, "queue", "part" | "finish" | "resolve"]) => id_ok(id),
+    ("GET", ["rooms", id, "queue", "proposals"]) => id_ok(id),
     ("GET", ["rooms", id]) => id_ok(id),
     ("GET" | "POST", ["rooms", id, "access"]) => id_ok(id),
     ("POST", ["rooms", id, "invite" | "enter" | "remove"]) => id_ok(id),
@@ -414,6 +416,14 @@ mod tests {
     assert!(!room_route_ok("POST", "rooms/abc/enter/extra"));
     assert!(room_route_ok("POST", "rooms/queue/part"));
     assert!(room_route_ok("POST", "rooms/queue/create"));
+    assert!(room_route_ok("POST", "rooms/r_1/queue/part"));
+    assert!(room_route_ok("POST", "rooms/r_1/queue/finish"));
+    assert!(room_route_ok("POST", "rooms/r_1/queue/resolve"));
+    assert!(room_route_ok("GET", "rooms/r_1/queue/proposals"));
+    assert!(!room_route_ok("POST", "rooms/../queue/finish"));
+    assert!(!room_route_ok("GET", "rooms/r_1/queue/part"));
+    assert!(!room_route_ok("POST", "rooms/r_1/queue/proposals"));
+    assert!(!room_route_ok("POST", "rooms/r_1/queue/finish/extra"));
     assert!(!room_route_ok("GET", "rooms/queue/part"));
     assert!(!room_route_ok("POST", "rooms/queue/create/x"));
     assert!(!room_route_ok("POST", "rooms/queue/other"));
