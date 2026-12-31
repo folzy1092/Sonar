@@ -391,15 +391,15 @@ async fn playable_url(
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
   let mut edition = None;
-  if censor && !broken && ended_preview.is_none() && (pin.is_none() || pin == Some(ServiceId::Ym)) {
-    if let Some(track) = meta.as_ref().filter(|t| t.ref_ == track_ref && t.ref_.starts_with("ym:") && t.explicit && t.duration_ms > 0) {
-      use crate::providers::yandex::{clean_edition, edition_query};
+  if !broken && ended_preview.is_none() && (pin.is_none() || pin == Some(ServiceId::Ym)) {
+    use crate::providers::yandex::{edition_query, needs_edition, preferred_edition};
+    if let Some(track) = meta.as_ref().filter(|t| t.ref_ == track_ref && needs_edition(t, censor)) {
       if let Ok(rows) = core.search_at(&edition_query(track), "ym", 12, Some(epoch)).await {
-        if let Some(clean) = clean_edition(track, rows) {
-          if let Ok(src) = core.resolve_own_retrying_at(&clean.ref_, Some(epoch)).await {
+        if let Some(alternate) = preferred_edition(track, rows, censor) {
+          if let Ok(src) = core.resolve_own_retrying_at(&alternate.ref_, Some(epoch)).await {
             if !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
-              .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) {
-              edition = Some((clean, src));
+              .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) == censor {
+              edition = Some((alternate, src));
             }
           }
         }
