@@ -1580,4 +1580,5 @@ class SonarApp : Application() {
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService
     }
-}
+}import com.folzy.sonar.core.model.ServiceID
+
