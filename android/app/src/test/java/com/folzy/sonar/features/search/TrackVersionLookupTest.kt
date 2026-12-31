@@ -4,6 +4,7 @@ import com.folzy.sonar.core.model.SearchResults
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.search.Autocomplete
 import com.folzy.sonar.features.menus.TrackMenuAction
@@ -199,6 +200,26 @@ class TrackVersionLookupTest {
             val states = listOf(SearchState(query = "Ordinary song")) + values.map { SearchState(query = it) }
             assertEquals(listOf("Ordinary song" to false, "" to false), states.asFlow().restoreFields().toList())
         } finally { session.cancel() }
+    }
+
+    @Test fun restoreFlowNeverPersistsCatalogQueriesOrObservesTransientResults() = runBlocking {
+        val ordinary = SearchState(query = "ordinary")
+        val catalog = ordinary.copy(query = "metadata only", catalog = CatalogBrand.Apple)
+        val local = SearchState(query = "local", offline = true)
+        val fresh = SearchState(query = "fresh")
+        val frames = listOf(
+            ordinary, ordinary.copy(loading = true), ordinary.copy(error = "temporary"),
+            ordinary.copy(tracks = listOf(source)), catalog,
+            catalog.copy(catalogKind = CatalogKind.Album),
+            catalog.copy(query = "different metadata", catalog = CatalogBrand.Deezer),
+            SearchState(query = "https://music.apple.com/us/song/-/42"),
+            local, local.copy(loading = true), fresh,
+            fresh.copy(versionLookup = true), fresh.copy(versionLookup = true, error = "temporary"),
+        )
+        assertEquals(
+            listOf("ordinary" to false, "" to false, "local" to true, "fresh" to false, "" to false),
+            frames.asFlow().restoreFields().toList(),
+        )
     }
 
     @Test fun changingAccountAtTheSameProviderRejectsOldDisplayedAndPendingVersions() = runBlocking {
