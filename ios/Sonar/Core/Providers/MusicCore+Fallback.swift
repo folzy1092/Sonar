@@ -33,16 +33,17 @@ extension MusicCore {
             try Task.checkCancellation()
             if let originYandexEpoch, originYandexEpoch != yandexSessionEpoch() { throw CancellationError() }
         }
-        if from == .ym, track.explicit, !safe, !broken, (pin == nil || pin == .ym),
-           UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") {
+        let censorYandex = UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks")
+        if from == .ym, !safe, !broken, (pin == nil || pin == .ym),
+           YandexEditions.needsAlternate(track, censor: censorYandex) {
             do {
                 let rows = try await withYandexMetadata { try await $0.search(YandexEditions.query(track), limit: 12) }
-                if let clean = YandexEditions.cleanVersion(of: track, in: rows) {
-                    let source = try await stream(clean.ref, fresh: fresh)
+                if let alternate = YandexEditions.preferredVersion(of: track, in: rows, censor: censorYandex) {
+                    let source = try await stream(alternate.ref, fresh: fresh)
                     try checkOrigin()
-                    if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") {
-                        return Playable(source: source, via: .init(ref: clean.ref, service: .ym, from: .ym,
-                                                                   reason: .preferred, url: clean.url))
+                    if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") == censorYandex {
+                        return Playable(source: source, via: .init(ref: alternate.ref, service: .ym, from: .ym,
+                                                                   reason: .preferred, url: alternate.url))
                     }
                 }
             } catch {
