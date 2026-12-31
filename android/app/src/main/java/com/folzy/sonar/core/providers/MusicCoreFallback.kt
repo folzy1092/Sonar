@@ -137,16 +137,17 @@ suspend fun MusicCore.playable(
     val state = fallbackState
     val requestGeneration = currentYandexGeneration()
     val sourceGeneration = requestGeneration.takeIf { from == ServiceID.Ym }
-    if (sourceGeneration != null && track.explicit && !safe && !broken &&
-        (pin == null || pin == ServiceID.Ym) && censorYandex()) {
+    val censor = censorYandex()
+    if (sourceGeneration != null && !safe && !broken &&
+        (pin == null || pin == ServiceID.Ym) && YandexEditions.needsAlternate(track, censor)) {
         val alternate = attempt {
             withYandex(generation = sourceGeneration) { client ->
-                YandexEditions.cleanVersion(track, client.search(YandexEditions.query(track), 12))
+                YandexEditions.preferredVersion(track, client.search(YandexEditions.query(track), 12), censor)
             }
         }
         if (alternate != null) {
             val source = attempt { stream(alternate.ref, fresh, expectedYandexGeneration = sourceGeneration) }
-            if (source != null && routeCurrent() && censorYandex()) {
+            if (source != null && routeCurrent() && censorYandex() == censor) {
                 return withYandexGeneration(sourceGeneration) {
                     Playable(source, FallbackVia(alternate.ref, ServiceID.Ym, ServiceID.Ym, FallbackReason.Preferred, alternate.url))
                 }
