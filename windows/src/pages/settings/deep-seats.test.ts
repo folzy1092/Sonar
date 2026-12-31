@@ -54,6 +54,9 @@ describe('отдельный срок текущего тарифа и всей 
     expect(subscriptionTimeline({ ...state, subscription_ends_at: state.plan_ends_at }).nextPlan).toBeNull()
     expect(subscriptionTimeline({ ...state, plan_ends_at: state.ends_at + day }).planEnd).toBeNull()
     expect(subscriptionTimeline({ ...state, next_plan_starts_at: now + 31 * day }).nextPlan).toBeNull()
+    expect(subscriptionTimeline({ ...state, via: 'seat' }))
+      .toEqual({ planEnd: state.plan_ends_at, totalEnd: state.plan_ends_at, nextPlan: null, nextStart: null })
+    expect(subscriptionTimeline({ deep: true, via: 'seat', ends_at: state.ends_at }).totalEnd).toBeNull()
     expect(subscriptionTimeline({ ...state, deep: false }).totalEnd).toBeNull()
   })
 

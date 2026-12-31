@@ -153,5 +153,5 @@ private fun paidText(user: AccountUser?): String {
     if (paid.seat) return t("Место в подписке {plan}", mapOf("plan" to plan))
     val until = paid.until ?: return t("Sonar Deep {plan}", mapOf("plan" to plan))
     return t("Sonar Deep {plan}", mapOf("plan" to plan)) + " · " +
-        t("Общий срок подписки до {date}", mapOf("date" to SonarDeep.dateText(until, Locale.forLanguageTag(I18n.lang.code))))
+        t("Срок: до {date}", mapOf("date" to SonarDeep.dateText(until, Locale.forLanguageTag(I18n.lang.code))))
 }

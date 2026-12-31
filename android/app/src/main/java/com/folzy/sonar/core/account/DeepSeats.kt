@@ -2,6 +2,8 @@ package com.folzy.sonar.core.account
 
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,8 +66,10 @@ object DeepSeatsCore {
     fun timeline(state: DeepSubscriptionState): Timeline {
         fun valid(value: Long?) = value?.takeIf { it in 1L..253_402_300_799_999L }
         if (!state.deep) return Timeline()
-        val total = valid(state.subscriptionEndsAt) ?: valid(state.endsAt)
+        val legacy = valid(state.endsAt)
+        val total = valid(state.subscriptionEndsAt)?.takeIf { legacy == null || it <= legacy } ?: legacy
         val current = valid(state.planEndsAt)?.takeIf { total == null || it <= total }
+        if (state.via == "seat") return Timeline(current, current)
         val next = state.nextPlan?.takeIf { it != state.plan && SonarDeep.plan(it) != null }
         val start = valid(state.nextPlanStartsAt)
         return if (current != null && total != null && total > current && next != null && start == current)
@@ -133,6 +137,7 @@ class DeepSeatsStore(
     private val myUsername: () -> String?,
     /** `/me` перечитываем после действия — замки Deep пересчитаются. */
     private val refreshMe: suspend () -> Unit,
+    private val isCurrentOwner: () -> Boolean = { true },
 ) {
     private val infoFlow = MutableStateFlow<DeepSubscriptionState?>(null)
     private val busyFlow = MutableStateFlow(false)
@@ -142,17 +147,20 @@ class DeepSeatsStore(
 
     /** Подписка с сервера. Сервер молчит — карточку не показываем, тарифы на экране работают и так (как ПК). */
     suspend fun load() {
-        if (isOffline() || !hasSession()) {
+        if (isOffline() || !hasSession() || !isCurrentOwner()) {
             infoFlow.value = null
             return
         }
-        infoFlow.value = try {
+        val data = try {
             api.state()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: ApiError) {
             null
         }
+        currentCoroutineContext().ensureActive()
+        if (isCurrentOwner() && hasSession() && !isOffline()) infoFlow.value = data
+        else infoFlow.value = null
     }
 
     /**
@@ -176,8 +184,11 @@ class DeepSeatsStore(
         if (!busyFlow.compareAndSet(expect = false, update = true)) return false
         try {
             if (isOffline()) throw ApiError(0, "offline", OFFLINE)
-            if (!hasSession()) throw ApiError(0, "signed_out", SIGNED_OUT)
-            infoFlow.value = run()
+            if (!hasSession() || !isCurrentOwner()) throw ApiError(0, "signed_out", SIGNED_OUT)
+            val data = run()
+            currentCoroutineContext().ensureActive()
+            if (!isCurrentOwner() || !hasSession() || isOffline()) { infoFlow.value = null; return false }
+            infoFlow.value = data
             try {
                 refreshMe()
             } catch (cancel: CancellationException) {
@@ -185,7 +196,7 @@ class DeepSeatsStore(
             } catch (_: ApiError) {
                 // состояние мест уже новое; `/me` дочитается при следующем запуске
             }
-            return true
+            return isCurrentOwner() && hasSession() && !isOffline()
         } finally {
             busyFlow.value = false
         }

@@ -52,6 +52,6 @@ struct DeepAccessCard: View {
         if paid.seat { return t("Место в подписке {plan}", ["plan": plan]) }
         guard let until = paid.until else { return t("Sonar Deep {plan}", ["plan": plan]) }
         return t("Sonar Deep {plan}", ["plan": plan]) + " · " +
-            t("Общий срок подписки до {date}", ["date": until.formatted(date: .long, time: .omitted)])
+            t("Срок: до {date}", ["date": until.formatted(date: .long, time: .omitted)])
     }
 }

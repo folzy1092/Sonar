@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -91,9 +92,10 @@ private const val DISABLED_PAY_ALPHA = 0.45f
 fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val store = remember { newSeatsStore(context.applicationContext as SonarApp) }
-    val info by store.info.collectAsState()
     val accountState by SonarApp.account.state.collectAsState()
+    val generation by SonarApp.account.ownerGeneration.collectAsState()
+    val store = remember(generation) { newSeatsStore(context.applicationContext as SonarApp, generation) }
+    val info by store.info.collectAsState()
     val user = (accountState as? AccountState.SignedIn)?.user
     // настоящая подписка: карточка Dev остаётся и в режиме «Тест Free»
     val subscription = SonarDeep.mineReal(user)
@@ -107,7 +109,7 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
 
     // открыли экран или вернулись с сайта после оплаты — подтянуть подписку (как iPhone по scenePhase, ПК по фокусу окна);
     // ON_RESUME приходит и при открытии, отдельный запрос на старте не нужен
-    ResumeEffect { scope.launch { store.load() } }
+    key(generation) { ResumeEffect { scope.launch { store.load() } } }
     val runSeatAction: SeatAction = { work, done -> scope.launch { runSeat(context, work, done) } }
 
     val direction = LocalLayoutDirection.current
@@ -148,12 +150,13 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
 }
 
 /** Места подписки — отдельное хранилище на экран; общий `ApiClient` и сессия аккаунта. */
-private fun newSeatsStore(app: SonarApp): DeepSeatsStore = DeepSeatsStore(
+private fun newSeatsStore(app: SonarApp, generation: Long): DeepSeatsStore = DeepSeatsStore(
     api = ApiDeepSeats(app.apiClient),
     isOffline = { OfflineFlag.isOn },
     hasSession = { app.accountStore.sessionToken != null },
     myUsername = { app.accountStore.user?.username },
     refreshMe = { app.accountStore.refreshMe() },
+    isCurrentOwner = { app.accountStore.ownerGeneration.value == generation },
 )
 
 /** Ответ сервера на действие с местом — тост «готово» (если действие выполнено) или текст ошибки. */

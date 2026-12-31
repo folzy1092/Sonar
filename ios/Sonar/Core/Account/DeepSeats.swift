@@ -92,11 +92,16 @@ enum DeepSeatsCore {
             return value
         }
         guard state.deep else { return Timeline() }
-        let total = valid(state.subscriptionEndsAt) ?? valid(state.endsAt)
+        let legacy = valid(state.endsAt)
+        let total = valid(state.subscriptionEndsAt).flatMap { date in
+            if let legacy, date > legacy { return nil }
+            return date
+        } ?? legacy
         let current: Int64? = valid(state.planEndsAt).flatMap { date in
             if let total, date > total { return nil }
             return date
         }
+        if state.via == "seat" { return Timeline(planEndsAt: current, totalEndsAt: current) }
         let nextStart = valid(state.nextPlanStartsAt)
         if let plan = state.nextPlan, plan != state.plan,
            SonarDeep.plans.contains(where: { $0.id == plan }),
@@ -129,7 +134,11 @@ enum DeepSeatsCore {
 final class DeepSeatsStore {
     static let shared = DeepSeatsStore()
 
-    private(set) var info: DeepSubscriptionState?
+    private var response: DeepSubscriptionState?
+    private var responseStamp: AccountStore.SessionStamp?
+    var info: DeepSubscriptionState? {
+        !OfflineFlag.isOn && responseStamp == AccountStore.shared.sessionStamp ? response : nil
+    }
     private(set) var busy = false
 
     private var client: APIClient? {
@@ -141,8 +150,12 @@ final class DeepSeatsStore {
 
     /// Подписка с сервера. Сервер молчит — карточку не показываем, тарифы на экране работают и так (как ПК).
     func load() async {
-        guard let client else { info = nil; return }
-        info = try? await client.send("GET", "me/subscription", as: DeepSubscriptionState.self)
+        let stamp = AccountStore.shared.sessionStamp
+        guard let client else { response = nil; responseStamp = nil; return }
+        let data = try? await client.send("GET", "me/subscription", as: DeepSubscriptionState.self)
+        guard !Task.isCancelled, !OfflineFlag.isOn, stamp == AccountStore.shared.sessionStamp else { return }
+        responseStamp = stamp
+        response = data
     }
 
     /// Отдать место другу. `403 not_friends` и остальные ошибки — с текстом сервера.
@@ -173,9 +186,14 @@ final class DeepSeatsStore {
         guard !busy else { return }
         if OfflineFlag.isOn { throw APIError(status: 0, code: "offline", message: t("Нет доступа к сети: включён офлайн-режим")) }
         guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
+        let stamp = AccountStore.shared.sessionStamp
         busy = true
         defer { busy = false }
-        info = try await run(client)
+        let data = try await run(client)
+        guard !Task.isCancelled, !OfflineFlag.isOn, stamp == AccountStore.shared.sessionStamp else { throw CancellationError() }
+        responseStamp = stamp
+        response = data
         try? await AccountStore.shared.refreshMe()
+        guard !Task.isCancelled, stamp == AccountStore.shared.sessionStamp else { throw CancellationError() }
     }
 }

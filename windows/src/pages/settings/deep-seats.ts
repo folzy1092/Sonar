@@ -22,6 +22,7 @@ export function seatsEmpty(friendsCount: number | null): SeatsEmpty {
 export interface SubscriptionSchedule {
   deep: boolean
   plan?: string | null
+  via?: string | null
   ends_at?: number | null
   plan_ends_at?: number | null
   subscription_ends_at?: number | null
@@ -40,9 +41,12 @@ export function subscriptionTimeline(state: SubscriptionSchedule | null | undefi
   const valid = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value)
     && value > 0 && value <= 253402300799999 ? value : null
   if (!state?.deep) return { planEnd: null, totalEnd: null, nextPlan: null, nextStart: null }
-  const totalEnd = valid(state.subscription_ends_at) ?? valid(state.ends_at)
+  const legacy = valid(state.ends_at)
+  const proposed = valid(state.subscription_ends_at)
+  const totalEnd = proposed !== null && (legacy === null || proposed <= legacy) ? proposed : legacy
   const candidate = valid(state.plan_ends_at)
   const planEnd = candidate !== null && (totalEnd === null || candidate <= totalEnd) ? candidate : null
+  if (state.via === 'seat') return { planEnd, totalEnd: planEnd, nextPlan: null, nextStart: null }
   const next = state.next_plan
   const nextPlan = next === 'ping' || next === 'echo' || next === 'pod' || next === 'fleet' ? next : null
   if (nextPlan && nextPlan !== state.plan && planEnd !== null && totalEnd !== null

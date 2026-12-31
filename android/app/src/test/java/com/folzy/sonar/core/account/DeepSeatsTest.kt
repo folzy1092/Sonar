@@ -44,6 +44,10 @@ class DeepSeatsTest {
         val seat = state.copy(via = "seat", subscriptionEndsAt = timeline.planEndsAt)
         assertNull(DeepSeatsCore.timeline(seat).nextPlan)
         assertEquals(DeepSeatsCore.timeline(seat).planEndsAt, DeepSeatsCore.timeline(seat).totalEndsAt)
+        val hostile = state.copy(via = "seat")
+        assertNull(DeepSeatsCore.timeline(hostile).nextPlan)
+        assertEquals(DeepSeatsCore.timeline(hostile).planEndsAt, DeepSeatsCore.timeline(hostile).totalEndsAt)
+        assertNull(DeepSeatsCore.timeline(legacy.copy(via = "seat")).totalEndsAt)
         val malformed = state.copy(planEndsAt = 1_804_000_000_000L)
         assertNull(DeepSeatsCore.timeline(malformed).planEndsAt)
         assertNull(DeepSeatsCore.timeline(malformed).nextPlan)
@@ -127,11 +131,13 @@ class DeepSeatsTest {
     private class Env(val api: FakeApi, var offline: Boolean = false, var session: Boolean = true, var me: String? = "me") {
         var refreshed = 0
         var refreshFails = false
+        var currentOwner = true
         val store = DeepSeatsStore(
             api,
             isOffline = { offline },
             hasSession = { session },
             myUsername = { me },
+            isCurrentOwner = { currentOwner },
             refreshMe = {
                 refreshed++
                 if (refreshFails) throw ApiError(0, "network", "x")
@@ -160,6 +166,27 @@ class DeepSeatsTest {
         env.store.load()
         assertNull(env.store.info.value)
         assertEquals(listOf("state"), env.api.calls)
+    }
+
+    @Test
+    fun staleOwnerReplyCannotPublishScheduleOrRefreshNewAccount() = runBlocking<Unit> {
+        val env = env()
+        val loadGate = CompletableDeferred<Unit>()
+        env.api.gate = loadGate
+        val oldLoad = async(start = CoroutineStart.UNDISPATCHED) { env.store.load() }
+        env.currentOwner = false
+        loadGate.complete(Unit)
+        oldLoad.await()
+        assertNull(env.store.info.value)
+        env.currentOwner = true
+        val actionGate = CompletableDeferred<Unit>()
+        env.api.gate = actionGate
+        val oldAction = async(start = CoroutineStart.UNDISPATCHED) { env.store.give("c") }
+        env.currentOwner = false
+        actionGate.complete(Unit)
+        assertFalse(oldAction.await())
+        assertNull(env.store.info.value)
+        assertEquals(0, env.refreshed)
     }
 
     @Test
