@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -34,7 +35,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, ci_token, release_notes, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
+from .. import build_access, builds, ci_token, macos_installer, release_notes, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms, tx
 from .deps import bearer
@@ -677,6 +678,15 @@ async def site_builds(request: Request, response: Response):
     for platform in builds.FALLBACK:
         own = [_site_item(request, b, True) for b in _viewer_channel_builds(request, platform)]
         body[platform] = own + [_site_item(request, b, is_current) for b, is_current in builds.site_builds(con, platform)]
+    # Manual installer only after verified backfill; never advertise the
+    # updater tarball, private audience, or an unverified/missing DMG.
+    installer = macos_installer.cached(con, request.app.state.settings.data_dir)
+    body["macos"] = []
+    if installer is not None:
+        item = _site_item(request, installer.build, True)
+        item["url"] = f"{request.app.state.settings.site_url}/downloads/release/Sonar.dmg"
+        item["size"] = installer.size
+        body["macos"] = [item]
     body["channels"] = channels
     # ответ зависит от зрителя только если ему открыто больше релиза: иначе тело как у гостя
     response.headers["Cache-Control"] = SITE_CACHE if channels == ["release"] else "private, no-store"
@@ -728,6 +738,30 @@ def _platform(name: str) -> str:
     if platform is None:
         raise ApiError(404, "not_found", "Нет такого файла")
     return platform
+
+
+@downloads.api_route("/release/Sonar.dmg", methods=["GET", "HEAD"])
+async def download_macos_installer(request: Request):
+    """Server-hosted manual installer. This is intentionally a fixed public
+    path, independent of viewer/channel overrides or signed update URLs."""
+    st = request.app.state
+    headers = {"Cache-Control": "no-store"}
+    if macos_installer.public_release(st.con, st.settings.data_dir) is None:
+        return Response(status_code=404, headers=headers)
+    # One cache fill per application, including concurrent GET/HEAD. The
+    # filesystem publish is atomic and authority is rechecked after awaits.
+    lock = getattr(st, "macos_installer_lock", None)
+    if lock is None:
+        lock = st.macos_installer_lock = asyncio.Lock()
+    async with lock:
+        try:
+            installer = await macos_installer.ensure(st.con, st.settings.data_dir, st.github)
+        except (BuildError, OSError, ValueError, TypeError):
+            return Response(status_code=503, headers=headers)
+        if installer is None:
+            return Response(status_code=404, headers=headers)
+        return FileResponse(installer.path, media_type="application/x-apple-diskimage",
+                            filename=macos_installer.NAME, headers=headers)
 
 
 @downloads.api_route("/{channel}/{name}", methods=["GET", "HEAD"])

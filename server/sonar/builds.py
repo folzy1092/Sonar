@@ -958,6 +958,13 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
     return [tag for _, tag in old]
 
 
+def public_macos_installer(con: sqlite3.Connection, data_dir: Path) -> Build | None:
+    """Only a current unrestricted macOS release with a verified cached DMG."""
+    from . import macos_installer
+    installer = macos_installer.cached(con, data_dir)
+    return installer.build if installer is not None else None
+
+
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
                   minimum: str | None = None, rollout: int | None = None, deep: bool = False, *,
