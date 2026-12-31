@@ -7,6 +7,11 @@ import { matcher, orderMatches, trackFields } from './search-match'
 import { fallbackOrder } from './fallback'
 import { byId, IMPLEMENTED, type ServiceId } from './services'
 
+/** Filter marked Yandex tracks in ordinary online search; no ref or audio replacement. */
+export function yandexSearchTracks(rows: Track[], censor: boolean, localOnly: boolean, versionLookup: boolean): Track[] {
+  return censor && !localOnly && !versionLookup ? rows.filter(row => !(row.ref.startsWith('ym:') && row.explicit)) : rows
+}
+
 /** Сервисы, по которым ищет единый поиск: реализованы и умеют искать (локальные файлы — своим блоком). */
 export const searchableServices = (): ServiceId[] =>
   IMPLEMENTED.filter((s) => s.caps.search && s.id !== 'local').map((s) => s.id)

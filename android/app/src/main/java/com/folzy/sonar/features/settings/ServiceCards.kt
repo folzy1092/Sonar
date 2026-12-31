@@ -158,6 +158,8 @@ internal fun YandexSection(
     var token by remember { mutableStateOf("") }
     val busy = state.anyBusy || locked
     val step = state.yandex
+    val prefs = LocalContext.current.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    val censorTracks = mobileFlag("service.yandex.censor_tracks", false)
     SettingsSection(
         title = t("Яндекс Музыка"),
         modifier = modifier,
@@ -183,6 +185,10 @@ internal fun YandexSection(
                 )
             }
         }
+        RowDivider()
+        ToggleRow(R.drawable.ic_info, t("Цензурить треки"),
+            t("В обычном поиске скрывать треки Яндекса с меткой E."), censorTracks,
+            onChange = { prefs.edit().putBoolean("service.yandex.censor_tracks", it).apply() }, enabled = !locked)
     }
 }
 

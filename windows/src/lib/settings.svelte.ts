@@ -228,6 +228,7 @@ export const DEFAULTS = {
   'audio.fallback_order': [] as ServiceId[],
   /** Единый поиск: чей результат сверху (lib/unified-search.ts); дальше — порядок `audio.fallback_order`. */
   'search.preferred': 'sc' as ServiceId,
+  'service.yandex.censor_tracks': false,
   /** Медиатека → Исполнители: список плиток или карта (app/artist-map/ArtistMap.svelte). */
   'library.artists_view': 'list' as 'list' | 'map',
   /** Баннер «Вот твоя музыкальная карта» уже показан и закрыт (или по нему перешли). */

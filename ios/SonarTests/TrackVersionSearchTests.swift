@@ -9,6 +9,14 @@ final class TrackVersionSearchTests: XCTestCase {
         return item
     }
 
+    func testYandexCensorSearchPreferencePreservesOtherSourcesAndOccurrenceIDs() {
+        let rows = SearchHit.rows([track("ym:1", explicit: true), track("ym:2"), track("sc:1", explicit: true), track("ym:1", explicit: true)])
+        XCTAssertEqual(SearchHit.yandexFiltered(rows, censor: false, localOnly: false, versionLookup: false), rows)
+        XCTAssertEqual(SearchHit.yandexFiltered(rows, censor: true, localOnly: false, versionLookup: false), [rows[1], rows[2]])
+        XCTAssertEqual(SearchHit.yandexFiltered(rows, censor: true, localOnly: true, versionLookup: false), rows)
+        XCTAssertEqual(SearchHit.yandexFiltered(rows, censor: true, localOnly: false, versionLookup: true), rows)
+    }
+
     func testVersionRequestIsLiteralAndPreservesEditionMetadata() throws {
         let candidate = track()
         let seed = try XCTUnwrap(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|1",

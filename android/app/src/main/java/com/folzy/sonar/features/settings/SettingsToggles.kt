@@ -48,12 +48,14 @@ internal fun ToggleRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = ToggleRowHeight)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .alpha(if (enabled) 1f else 0.5f)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = Sp.s4, vertical = Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Sp.s4),
@@ -70,6 +72,7 @@ internal fun ToggleRow(
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = null, // Вся подписанная строка — один переключатель для TalkBack и клавиатуры.
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Theme.accentInk,
