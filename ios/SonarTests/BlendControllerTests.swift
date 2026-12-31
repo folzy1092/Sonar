@@ -1010,6 +1010,23 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(s.promoted.isEmpty)
     }
 
+    // Build 3224: B reported PCM after the musical entry, when A's
+    // scheduled curve was about to mute. A must never get that curve.
+    func testLateFreshOutputDoesNotJumpIntoFade() throws {
+        let s = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6,
+                          bpmA: 100, bpmB: 71, startDelaySec: 0.80))
+        try s.toPreroll()
+        try s.until { !s.plainNext.isEmpty }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+        XCTAssertEqual(s.deckA.gain, 1, accuracy: 1e-9)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertTrue(s.plainNext.first === b)
+        XCTAssertTrue(s.events.contains { $0.name == "TRANSITION_OUTPUT_GATE" && Rig.fields($0.extra)["decision"] == "plain" })
+        XCTAssertTrue(s.events.contains { $0.name == "TRANSITION_FAILED" && Rig.fields($0.extra)["reason"] == "поздний_вывод_B" })
+    }
+
     func testClockMovesWithoutOutputKeepsAAndFallsBackOnce() throws {
         let s = Rig()
         try s.toPreroll()

@@ -3000,23 +3000,37 @@ final class PlaybackEngine {
         @MainActor func onDevice(required: Bool = false) throws -> MusicCore.Playable? {
             // офлайн: AVPlayer ходит в сеть мимо сторожа — поэтому только файл, остальное не играет (OFFLINE.md §5)
             let offline = required || OfflineFlag.isOn
+            // Only provenance category, never filename, URL, track ID or credentials.
+            func origin(_ source: StaticString) {
+                guard let trace else { return }
+                Journal.shared.trace(trace, "resolve.local_origin", [
+                    .init("origin", fixed: source), .init("offline", offline),
+                    .init("fresh", fresh), .init("safe", safe), .init("blend", blend),
+                    .init("trackCacheEnabled", SettingsStore.shared.bool(TrackCachePlan.enabledKey))
+                ])
+            }
             if offline || (!fresh && !safe), let local = DownloadStore.shared.localURL(track.ref) {
+                origin("download")
                 return .init(source: .file(url: local, quality: DownloadStore.shared.quality(track.ref) ?? "Скачан"), via: nil)
             }
             if offline || (!fresh && !safe), let cached = WaveCache.shared.localURL(track.ref) {
+                origin("wave")
                 return .init(source: .file(url: cached, quality: WaveCache.shared.quality(track.ref) ?? "Офлайн"), via: nil)
             }
             // кэш прослушанных (`storage.cache_tracks`, TrackCache): лежит на диске — играет с него, в офлайне тоже
             if offline || (!fresh && !safe), let cached = TrackCache.shared.use(track.ref) {
+                origin("track_cache")
                 return .init(source: .file(url: cached.url, quality: cached.quality), via: nil)
             }
             // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
             if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
+                origin("recent")
                 return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? ""), via: nil)
             }
             let stitched = blend ? BlendStitchCache.shared.localURL(track.ref, touch: true) : nil
             if let file = BlendStitchPlan.source(ref: track.ref, blendOn: blend, fresh: !offline && (fresh || safe),
                                                  stitched: stitched) {
+                origin("blend_stitch")
                 return .init(source: file, via: nil)
             }
             if required { throw CancellationError() }
