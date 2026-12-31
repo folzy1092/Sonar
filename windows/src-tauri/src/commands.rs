@@ -433,7 +433,10 @@ async fn playable_url(
         core.search_at(&query, "ym", 12, Some(epoch)).await
       };
       if let Ok(rows) = result {
-        if let Some(alternate) = preferred_edition(track, rows, censor) {
+        if let Some(alternate) = preferred_edition(track, rows, censor).filter(|_| {
+          !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
+            .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) == censor
+        }) {
           if let Ok(src) = core.resolve_own_retrying_at(&alternate.ref_, Some(epoch)).await {
             if !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
               .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) == censor {

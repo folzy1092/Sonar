@@ -46,9 +46,9 @@ extension MusicCore {
                     case .rows(let cached): rows = cached
                     case .unavailable: rows = []
                     case .probe(let ticket):
-                        let result = await Self.within(.seconds(2)) {
+                        let result: [Track]? = await Self.within(.seconds(2)) {
                             try? await self.withYandexMetadata { try await $0.search(query, limit: 12) }
-                        }
+                        } ?? nil
                         try checkOrigin()
                         guard !OfflineFlag.isOn else { throw CancellationError() }
                         editionLookup.finish(query, epoch: epoch, ticket: ticket, rows: result)
