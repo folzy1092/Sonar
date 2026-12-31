@@ -1,5 +1,11 @@
 extension I18n {
     static let catalogEN: [String: String] = [
+        "Sonar ищет доступную запись в твоих сервисах.": "Sonar looks for an available recording in your services.",
+        "Поиск в этом каталоге недоступен. Можно перенести список из файла.": "Search is unavailable in this catalogue. You can import a list from a file.",
+        "Каталог и перенос": "Catalogue and import",
+        "Перенос из файла": "Import from file",
+        "Прямое воспроизведение из сервиса недоступно.": "Direct playback from this service is unavailable.",
+        "Бета": "Beta",
         "Перенос Apple Music доступен при настроенном каталоге Sonar.": "Apple Music import requires a configured Sonar catalogue.",
         "Проверить и перенести": "Check and import",
         "Список неполный. Получено треков: {n}; всего неизвестно.": "Incomplete list: {n} tracks received; the total is unknown.",
@@ -18,6 +24,12 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "The catalogue returned a partial list: {n} of {total} tracks are available.",
     ]
     static let catalogUK: [String: String] = [
+        "Sonar ищет доступную запись в твоих сервисах.": "Sonar шукає доступний запис у твоїх сервісах.",
+        "Поиск в этом каталоге недоступен. Можно перенести список из файла.": "Пошук у цьому каталозі недоступний. Можна імпортувати список із файлу.",
+        "Каталог и перенос": "Каталог та імпорт",
+        "Перенос из файла": "Імпорт із файлу",
+        "Прямое воспроизведение из сервиса недоступно.": "Пряме відтворення із цього сервісу недоступне.",
+        "Бета": "Бета",
         "Перенос Apple Music доступен при настроенном каталоге Sonar.": "Імпорт Apple Music доступний за налаштованого каталогу Sonar.",
         "Проверить и перенести": "Перевірити та імпортувати",
         "Список неполный. Получено треков: {n}; всего неизвестно.": "Список неповний: отримано {n} треків; загальна кількість невідома.",
@@ -36,6 +48,12 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "Каталог повернув неповний список: доступно треків {n} із {total}.",
     ]
     static let catalogES: [String: String] = [
+        "Sonar ищет доступную запись в твоих сервисах.": "Sonar busca una grabación disponible en tus servicios.",
+        "Поиск в этом каталоге недоступен. Можно перенести список из файла.": "La búsqueda no está disponible en este catálogo. Puedes importar una lista desde un archivo.",
+        "Каталог и перенос": "Catálogo e importación",
+        "Перенос из файла": "Importar desde archivo",
+        "Прямое воспроизведение из сервиса недоступно.": "La reproducción directa desde este servicio no está disponible.",
+        "Бета": "Beta",
         "Перенос Apple Music доступен при настроенном каталоге Sonar.": "La importación de Apple Music requiere un catálogo Sonar configurado.",
         "Проверить и перенести": "Comprobar e importar",
         "Список неполный. Получено треков: {n}; всего неизвестно.": "Lista incompleta: se recibieron {n} pistas; se desconoce el total.",
@@ -54,6 +72,12 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "El catálogo devolvió una lista parcial: {n} de {total} pistas disponibles.",
     ]
     static let catalogDE: [String: String] = [
+        "Sonar ищет доступную запись в твоих сервисах.": "Sonar sucht nach einer verfügbaren Aufnahme in deinen Diensten.",
+        "Поиск в этом каталоге недоступен. Можно перенести список из файла.": "Die Suche in diesem Katalog ist nicht verfügbar. Du kannst eine Liste aus einer Datei importieren.",
+        "Каталог и перенос": "Katalog und Import",
+        "Перенос из файла": "Import aus Datei",
+        "Прямое воспроизведение из сервиса недоступно.": "Die direkte Wiedergabe aus diesem Dienst ist nicht verfügbar.",
+        "Бета": "Beta",
         "Перенос Apple Music доступен при настроенном каталоге Sonar.": "Der Apple-Music-Import erfordert einen eingerichteten Sonar-Katalog.",
         "Проверить и перенести": "Prüfen und importieren",
         "Список неполный. Получено треков: {n}; всего неизвестно.": "Unvollständige Liste: {n} Titel empfangen; die Gesamtzahl ist unbekannt.",
@@ -72,6 +96,12 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "Der Katalog hat eine unvollständige Liste geliefert: {n} von {total} Titeln verfügbar.",
     ]
     static let catalogPL: [String: String] = [
+        "Sonar ищет доступную запись в твоих сервисах.": "Sonar szuka dostępnego nagrania w twoich serwisach.",
+        "Поиск в этом каталоге недоступен. Можно перенести список из файла.": "Wyszukiwanie w tym katalogu jest niedostępne. Możesz zaimportować listę z pliku.",
+        "Каталог и перенос": "Katalog i import",
+        "Перенос из файла": "Import z pliku",
+        "Прямое воспроизведение из сервиса недоступно.": "Bezpośrednie odtwarzanie z tego serwisu jest niedostępne.",
+        "Бета": "Beta",
         "Перенос Apple Music доступен при настроенном каталоге Sonar.": "Import Apple Music wymaga skonfigurowanego katalogu Sonar.",
         "Проверить и перенести": "Sprawdź i importuj",
         "Список неполный. Получено треков: {n}; всего неизвестно.": "Niepełna lista: otrzymano {n} utworów; łączna liczba jest nieznana.",

@@ -88,6 +88,8 @@ private struct SearchSession: View {
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
     @State private var query = ""
+    @State private var catalogProvider: ExternalCatalogLink.Provider?
+    @State private var spotifyAvailable = false
     @State private var versionLookup = false
     @State private var versionSource: Source?
     @State private var versionChoices: [Source] = []
@@ -134,7 +136,62 @@ private struct SearchSession: View {
 
     /// Значок круга сервиса — знак выбранного сервиса.
     private var sourceIcon: IconName {
-        source.service?.icon ?? .spotify
+        return source.service?.icon ?? .spotify
+    }
+
+    private var showingCatalog: Bool { !versionLookup && !localOnly && !isLink && !ServiceLink.containsExternalCatalogAddress(query) && catalogProvider != nil }
+    private var sourceTitle: String { !versionLookup ? (catalogProvider?.name ?? source.title) : source.title }
+    private var catalogChoices: [Kind] {
+        guard let catalogProvider else { return Kind.allCases }
+        return CatalogSearchPresentation.kinds(catalogProvider)
+    }
+
+    private func chooseCatalog(_ provider: ExternalCatalogLink.Provider) {
+        guard ownsSearch, !offline.isOn, !versionLookup else { return }
+        onlineRevision = offline.revision
+        catalogProvider = provider
+        if !catalogChoices.contains(kind) { kind = .tracks }
+        search(immediately: true)
+        resetSelection()
+    }
+
+    private func chooseNative(_ next: Source) {
+        guard ownsSearch, !offline.isOn, !versionLookup else { return }
+        onlineRevision = offline.revision
+        catalogProvider = nil
+        sourceRaw = next.rawValue
+        search(immediately: true)
+        resetSelection()
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            ForEach([Source.soundcloud, .yandex, .youtube, .spotify].filter { $0 != .spotify || spotifyAvailable || source == .spotify }, id: \.rawValue) { item in
+                Button { chooseNative(item) } label: {
+                    if catalogProvider == nil && source == item { Label(item.title, systemImage: "checkmark") }
+                    else { Text(item.title) }
+                }
+            }
+            Divider()
+            ForEach([ExternalCatalogLink.Provider.apple, .deezer, .vk], id: \.rawValue) { provider in
+                Button { chooseCatalog(provider) } label: {
+                    let label = t(provider.name) + (provider == .apple ? "" : " · " + t("Бета"))
+                    if catalogProvider == provider { Label(label, systemImage: "checkmark") }
+                    else { Text(label) }
+                }
+            }
+        } label: {
+            Group {
+                if let catalogProvider {
+                    Image(CatalogSearchPresentation.asset(catalogProvider)).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
+                } else { SonarIcon(sourceIcon, size: 22) }
+            }
+                .foregroundStyle(Theme.text)
+                .frame(width: ListenCapsuleMetrics.circleSide, height: ListenCapsuleMetrics.circleSide)
+                .background(Theme.raised.opacity(0.92), in: Circle())
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("Искать в: \(sourceTitle)")
     }
 
     private var history: [String] {
@@ -189,7 +246,7 @@ private struct SearchSession: View {
                             versionSource = selected
                             search(immediately: true)
                         }
-                    } else { sourceRaw = choice }
+                    } else { catalogProvider = nil; sourceRaw = choice }
                     if save { SearchHistory.shared.saveSearch(savedRequest, owner: owner) }
                 }
                 .presentationDragIndicator(.visible)
@@ -218,7 +275,9 @@ private struct SearchSession: View {
                 field
                 // офлайн: ни сервисов, ни ссылок — поиск только по телефону
                 if !offline.isOn {
-                    if !versionLookup || versionSource != nil {
+                    if !versionLookup {
+                        sourceMenu
+                    } else if versionSource != nil {
                         CircleButton(icon: sourceIcon, label: "Искать в: \(source.title)") {
                             if versionLookup {
                                 let revision = offline.revision
@@ -234,15 +293,6 @@ private struct SearchSession: View {
                                     search(immediately: true)
                                     router.say("Ищу в \(next.title)")
                                 }
-                            } else {
-                                let revision = offline.revision
-                                Task {
-                                    let connected = await SpotifyCore.shared.account != nil
-                                    guard ownsSearch, !versionLookup, !offline.isOn, offline.revision == revision else { return }
-                                    onlineRevision = revision
-                                    sourceRaw = source.next(spotifyConnected: connected).rawValue
-                                    router.say("Ищу в \(source.title)")
-                                }
                             }
                         }
                     }
@@ -255,7 +305,7 @@ private struct SearchSession: View {
             suggestionChip
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
-            if !isLink {
+            if !isLink && (!showingCatalog || !catalogChoices.isEmpty) {
                 chips
                     .padding(.top, 14)
                     .transition(.opacity)
@@ -268,14 +318,16 @@ private struct SearchSession: View {
                                  t("Действуют обычные настройки источника."))
                             .padding(.bottom, Sp.s3)
                     }
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if showingCatalog, catalogProvider == .vk {
+                        catalogFileHint
+                    } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
                         savedList
                         historyList
                     } else if !versionLookup, !localOnly, let external = ExternalCatalogLink.parse(query) {
                         VStack(alignment: .leading, spacing: Sp.s3) {
                             if external.provider != .vk, external.kind == "artist",
                                let parts = URL(string: external.url)?.pathComponents, let id = parts.last, parts.count >= 3 {
-                                AppleCatalogSearch(provider: external.provider, artistID: id, storefront: parts[1]) {
+                                AppleCatalogSearch(provider: external.provider, artistID: id, storefront: external.provider == .apple ? parts[1] : "us", category: .albums) {
                                     importRequest = ImportRequest(link: $0)
                                 }.id(external.url)
                             } else if let source = external.importSourceURL {
@@ -292,15 +344,12 @@ private struct SearchSession: View {
                             }
                         }.padding(.top, Sp.s3)
                     } else {
-                        if !versionLookup, !localOnly, !isLink, AccountStore.shared.sessionToken != nil {
-                            AppleCatalogSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        if showingCatalog, let provider = catalogProvider {
+                            AppleCatalogSearch(provider: provider, query: query.trimmingCharacters(in: .whitespacesAndNewlines), category: kind) {
+                                guard ownsSearch, !localOnly, catalogProvider == provider else { return }
                                 importRequest = ImportRequest(link: $0)
-                            }.id(query)
-                            AppleCatalogSearch(provider: .deezer, query: query.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                                importRequest = ImportRequest(link: $0)
-                            }.id("deezer:" + query)
-                        }
-                        if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
+                            }.id(provider.rawValue + ":" + kind.rawValue + ":" + query)
+                        } else if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
                             ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
                         } else if let error {
                             HintCard(icon: .info, text: error).padding(.top, 10)
@@ -341,20 +390,23 @@ private struct SearchSession: View {
             if seed.versionLookup { beginVersionLookup(seed, text: text) }
             else {
                 clearVersionLookup()
+                catalogProvider = nil
                 enter(text, immediately: true)
             }
         }
         .importSheet($importRequest)
+        .task { spotifyAvailable = await SpotifyCore.shared.account != nil }
         .onChange(of: sourceRaw) { if !versionLookup { search(immediately: true) } }
         .onChange(of: kind) { search(immediately: true) }
         .onChange(of: offline.revision) {
             if versionLookup { clearVersionLookup(); query = "" }
-            if offline.isOn { kind = .all }
+            if offline.isOn { catalogProvider = nil; kind = .all }
             search(immediately: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
             Task { @MainActor in
                 guard ownsSearch else { return }
+                spotifyAvailable = await SpotifyCore.shared.account != nil
                 if !yandexResultCurrent {
                     // Provider changed after results were displayed. Require an explicit
                     // new search/source selection before anything can play.
@@ -465,13 +517,15 @@ private struct SearchSession: View {
     private var chips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
+                if !showingCatalog {
                 CircleButton(icon: .filter, size: 44, filled: filters.active || (localOnly && localSource != "any"),
                              label: t("Фильтры поиска")) {
                     focused = false
                     showFilters = true
                 }
                 .accessibilityAddTraits(filters.active ? .isSelected : [])
-                ForEach(localOnly ? [] : Kind.allCases) { item in
+                }
+                ForEach(localOnly ? [] : showingCatalog ? catalogChoices : Kind.allCases) { item in
                     Button {
                         kind = item
                     } label: {
@@ -494,6 +548,23 @@ private struct SearchSession: View {
             .padding(.horizontal, Sp.gutter)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private var catalogFileHint: some View {
+        VStack(alignment: .leading, spacing: Sp.s3) {
+            HintCard(icon: .info, text: t(CatalogSearchPresentation.fileOnly))
+            Button {
+                guard ownsSearch, !offline.isOn else { return }
+                importRequest = ImportRequest(link: nil)
+            } label: {
+                HStack(spacing: 12) {
+                    SonarIcon(.transfer, size: 22).foregroundStyle(Theme.textSecondary)
+                    Text(t("Выбрать файл плейлиста")).sonarFont(.body).foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    SonarIcon(.chevronRight, size: 18).foregroundStyle(Theme.textSecondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(PressableStyle(scale: 0.98))
+        }
     }
 
     private var savedRequest: SavedSearch {
@@ -535,7 +606,7 @@ private struct SearchSession: View {
             focused = false
             filters = entry.filters
             if local { localSource = entry.source }
-            else { sourceRaw = entry.source }
+            else { catalogProvider = nil; sourceRaw = entry.source }
             kind = local ? .all : Kind.allCases.first { $0.stored == entry.kind } ?? .all
             onlineRevision = local ? nil : revision
             query = entry.query
@@ -702,7 +773,7 @@ private struct SearchSession: View {
 
     private func handleKey(_ key: KeyPress) -> KeyPress.Result {
         guard chrome.tab == .search, router.search.isEmpty, !router.playerOpen, router.trackMenu == nil,
-              !showFilters, link == nil, kind == .all || kind == .tracks, ownsSearch, yandexResultCurrent else { return .ignored }
+              !showFilters, !showingCatalog, link == nil, kind == .all || kind == .tracks, ownsSearch, yandexResultCurrent else { return .ignored }
         let rows = visibleHits
         guard !rows.isEmpty else { return .ignored }
         if key.key == .downArrow || key.key == .upArrow {
@@ -894,6 +965,7 @@ private struct SearchSession: View {
     private func beginVersionLookup(_ seed: SearchSeed, text: String) {
         clearVersionLookup()
         versionLookup = true
+        catalogProvider = nil
         let ticket = UUID()
         versionSetup = ticket
         filters = SearchFilters()
@@ -979,6 +1051,7 @@ private struct SearchSession: View {
             error = t("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса")
             return
         }
+        if !versionLookup, !local, !isLink, catalogProvider != nil { loading = false; return }
         let service = source
         let category = kind
         let requestIsVersionLookup = versionLookup

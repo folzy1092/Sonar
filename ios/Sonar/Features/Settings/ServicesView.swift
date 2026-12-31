@@ -13,6 +13,9 @@ struct ServicesView: View {
     var only: Service?
     @AppStorage("service.yandex.censor_tracks") private var censorTracks = false
     @State private var status = MusicCore.Status()
+    @State private var catalogCapabilities: CatalogCapabilitySnapshot?
+    @State private var catalogScope: RemoteLibraryScope?
+    @State private var catalogImport: ImportRequest?
     @State private var clientId = ""
     @State private var oauth = ""
     @State private var yandexToken = ""
@@ -155,6 +158,8 @@ struct ServicesView: View {
             if only == nil {
                 SpotifyServiceSection()
                     .cascade(4)
+                catalogServices
+                    .cascade(5)
             }
 
             if let error {
@@ -173,6 +178,8 @@ struct ServicesView: View {
             .disabled(offline.isOn)
             .opacity(offline.isOn ? 0.5 : 1)
         }
+        .importSheet($catalogImport)
+        .task(id: RemoteLibraryScope.ownerKey + ":" + String(offline.revision)) { await checkCatalogCapabilities() }
         .animation(Motion.spring, value: offline.isOn)
         .animation(Motion.spring, value: status)
         .animation(Motion.spring, value: deviceCode)
@@ -352,6 +359,63 @@ struct ServicesView: View {
         .font(.system(size: 15, design: .monospaced))
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
+    }
+
+    private var catalogServices: some View {
+        SettingsSection(title: t(CatalogSearchPresentation.catalogOnly), footer: t(CatalogSearchPresentation.noDirectPlayback)) {
+            catalogService(.apple)
+            RowDivider()
+            catalogService(.deezer)
+            RowDivider()
+            catalogService(.vk)
+            RowDivider()
+            Button {
+                guard !offline.isOn else { return }
+                catalogImport = ImportRequest(link: nil)
+            } label: {
+                SettingsRowLabel(icon: "doc", title: t("Выбрать файл плейлиста"))
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+        }
+    }
+
+    private func catalogService(_ provider: ExternalCatalogLink.Provider) -> some View {
+        HStack(spacing: 12) {
+            Image(CatalogSearchPresentation.asset(provider)).renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(Theme.text).frame(width: 24, height: 24)
+                .frame(width: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(t(provider.name)).sonarFont(.body, weight: .medium).foregroundStyle(Theme.text)
+                    if provider != .apple {
+                        Text(t("Бета")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                Text(t(catalogScope?.isCurrent() == true && catalogCapabilities?.permitsSearch(provider) == true ? CatalogSearchPresentation.catalogOnly : CatalogSearchPresentation.fileImport))
+                    .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 52)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    @MainActor private func checkCatalogCapabilities() async {
+        catalogCapabilities = nil
+        catalogScope = nil
+        guard only == nil, !offline.isOn else { return }
+        let owner = RemoteLibraryScope.ownerKey, revision = offline.revision
+        let account = AccountStore.shared
+        guard let base = account.apiBaseURL, let token = account.sessionToken,
+              let scope = RemoteLibraryScope.capture(soundCloud: false) else { return }
+        let reply: CatalogCapabilitySnapshot? = try? await APIClient(base: base, token: token).send("GET", "catalog/capabilities")
+        guard !Task.isCancelled, !offline.isOn, owner == RemoteLibraryScope.ownerKey,
+              revision == offline.revision, scope.isCurrent(), account.sessionToken == token else { return }
+        catalogScope = scope
+        catalogCapabilities = reply
     }
 
     private func connectButton(_ service: Service, enabled: Bool, _ connect: @escaping @MainActor () async throws -> ServiceAccount) -> some View {
