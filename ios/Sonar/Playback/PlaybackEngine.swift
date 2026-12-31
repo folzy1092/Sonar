@@ -4158,7 +4158,14 @@ final class PlaybackEngine {
             }
         }
         // короткая память последних треков: отыгравший 12 с — на телефон (пролистанные не качаются)
-        if let track = current { RecentCache.shared.listened(track, seconds: listenedMs / 1000) }
+        if let track = current, !servesEdition(of: track.ref) {
+            RecentCache.shared.listened(track, seconds: listenedMs / 1000)
+        }
+    }
+
+    /// Звучит другая редакция трека. Кэши качают по исходному ref: оригинал с диска сыграл бы вместо неё при повторе.
+    private func servesEdition(of ref: String) -> Bool {
+        servedAlias?.ref == ref && servedAlias?.via.isEdition == true
     }
 
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
@@ -4176,7 +4183,9 @@ final class PlaybackEngine {
         let library = LibraryStore.shared
         let listened = Int(listenedMs)
         // дослушан почти целиком — в кэш прослушанных на диск (если включён)
-        TrackCache.heard(track, listenedMs: listened, durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000))
+        if !servesEdition(of: track.ref) {
+            TrackCache.heard(track, listenedMs: listened, durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000))
+        }
         let reward = PlayHistory.shared.ended(track, listenedMs: listened, manualSkip: skipped,
                                               liked: library.isLiked(track), disliked: library.isDisliked(track.ref),
                                               spans: intervals.spans, recorded: counted, privacy: privacy)

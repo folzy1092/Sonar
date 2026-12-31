@@ -80,6 +80,9 @@ struct FallbackVia: Equatable, Sendable {
     let reason: FallbackReason
     /// Ссылка карточки замены из поиска; может быть nil. Из id адрес не строим.
     var url: String? = nil
+
+    /// Другая редакция на том же сервисе («Цензурить треки»). Загрузка по исходному ref принесёт не её, а оригинал.
+    var isEdition: Bool { service == from }
 }
 
 /// Настройки резерва для ядра: включено ли и порядок сервисов.

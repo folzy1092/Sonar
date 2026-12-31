@@ -22,6 +22,12 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertEqual(YandexEditions.cleanVersion(of: original, in: [unmarked, clean])?.ref, "ym:2")
     }
 
+    func testEditionIsDistinctFromFallbackToAnotherService() {
+        XCTAssertTrue(FallbackVia(ref: "ym:2", service: .ym, from: .ym, reason: .preferred).isEdition)
+        XCTAssertFalse(FallbackVia(ref: "ym:2", service: .ym, from: .sc, reason: .preferred).isEdition)
+        XCTAssertFalse(FallbackVia(ref: "sc:2", service: .sc, from: .ym, reason: .failed).isEdition)
+    }
+
     func testVersionRequestIsLiteralAndPreservesEditionMetadata() throws {
         let candidate = track()
         let seed = try XCTUnwrap(SearchSeed.forVersions(candidate, originatingOwner: "a|1", owner: "a|1",
