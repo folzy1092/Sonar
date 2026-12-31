@@ -29,6 +29,17 @@ src = (playback / "PlaybackEngine.swift").read_text()
 def member(needle):
     start=src.index(needle)
     return src[start:src.index("\n    }",start)+6]
+if not baseline:
+    deck = (playback / "BlendPlayerDeck.swift").read_text()
+    prime = deck[deck.index("    func primeStandby()"):deck.index("    func pause()")]
+    assert prime.index("player.volume = 0") < prime.index("player.playImmediately")
+    assert prime.index("6_000_000") < prime.index("player.pause()") < prime.index("player.volume = gain")
+    assert "guard ownsCurrentItem else" in prime and "renderGate.reset()" in prime
+    load = member("func load(_ ref:")
+    assert load.index("AudioTap.attach") < load.index("await deck.primeStandby()") < load.index("await item.seek")
+    assert "self.routeTrace.generation == route" in load
+    assert "bluetoothA2DP" in load and "blend.airpods_prime" in load
+
 methods=[member(s) for s in ("func promote(_ deck:","func release(_ deck:")]
 helper=playback/"PlaybackStagedRetire.swift"
 staged = baseline and helper.exists()

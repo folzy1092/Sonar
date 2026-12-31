@@ -9,6 +9,7 @@ struct BlendSettingsCard: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
     @State private var picker: Pick?
+    @AppStorage("audio.blend_airpods_prime") private var airPodsPrime = false
     var inline = false
 
     var body: some View {
@@ -58,6 +59,9 @@ struct BlendSettingsCard: View {
             PlayerPickRow(title: t("Вид сведения"), value: t(BlendView.kindText(opts.type).name),
                           icon: Self.icon(opts.type)) { picker = .kind }
             hint(t(BlendView.kindText(opts.type).about))
+            PlayerToggleRow(icon: .volume, title: t("Подготовка звука для AirPods"),
+                            subtitle: t("При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом."),
+                            isOn: $airPodsPrime)
         }
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(BlendPrefs.types.count, subtitles: true) }) { _ in
             ChoiceSheet(title: t("Вид сведения"), items: Self.kindItems, selected: opts.type.rawValue) {

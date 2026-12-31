@@ -5590,6 +5590,22 @@ extension PlaybackEngine: BlendHost {
             AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
             self.routeTrace.identify(item).prepared = self.routeTrace.generation
             self.recordRoute("blend.ready", [.init("incomingOp", trace.id)])
+            if UserDefaults.standard.bool(forKey: "audio.blend_airpods_prime"), !self.inRoom,
+               self.loadIntent.autoplay, !self.sessionActivation.interrupted, self.player.timeControlStatus == .playing,
+               AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }) {
+                let route = self.routeTrace.generation
+                if let result = await deck.primeStandby() {
+                    Journal.shared.trace(trace, "blend.airpods_prime", [.init("requestedMs", 6),
+                        .init("actualMs", result.elapsedMs), .init("pcm", result.pcm)])
+                }
+                guard !Task.isCancelled, stillOwnsRequest(), self.preloaded?.item === item,
+                      self.standby === standby, standby.currentItem === item,
+                      !self.sessionActivation.interrupted, self.routeTrace.generation == route else {
+                    if self.preloaded?.item === item { self.release(deck) }
+                    done(nil)
+                    return
+                }
+            }
             Journal.shared.trace(trace, "seek.begin", Self.traceItem(item))
             let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                                              toleranceBefore: .zero, toleranceAfter: .zero)

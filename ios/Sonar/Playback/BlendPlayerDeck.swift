@@ -100,6 +100,24 @@ final class BlendPlayerDeck: BlendDeckControl {
         player.playImmediately(atRate: player.defaultRate)
     }
 
+    /// Optional A2DP workaround. Only the standby item can use it, before its cue seek.
+    func primeStandby() async -> (elapsedMs: Int, pcm: Bool)? {
+        guard ownsCurrentItem, isPaused, mayPlay(), !Task.isCancelled else { return nil }
+        let gain = player.volume
+        let lastBlock = dsp.latestPCMBlock
+        player.volume = 0
+        let begin = BlendClock.now()
+        player.playImmediately(atRate: 1)
+        try? await Task.sleep(nanoseconds: 6_000_000)
+        guard ownsCurrentItem else { return nil }
+        player.pause()
+        let elapsed = PlaybackFlight.ms(BlendClock.now() - begin)
+        let pcm = dsp.latestPCMBlock > lastBlock
+        player.volume = gain
+        renderGate.reset()
+        return (elapsed, pcm)
+    }
+
     func pause() {
         guard ownsCurrentItem else { return }
         renderGate.reset()
