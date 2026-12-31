@@ -10,7 +10,7 @@ from sonar.admin.auth import AdminAuth
 from sonar.config import Settings
 from sonar.web import create_app
 
-TAG = "macos-v1.2.0+71"
+TAG = "macos-v1.2.0+72"
 UPDATER = b"synthetic-updater" * 10
 DMG = b"synthetic-manual-image" * 12
 SIG = b"synthetic-signature"
@@ -31,10 +31,12 @@ class FakeMac(builds.GitHub):
                                         asset(builds.FILES["macos"] + ".sig", 2, SIG),
                                         asset("Sonar.dmg", 3, DMG)]}
         self.calls = []
+        self.release_calls = 0
         self.after_dmg = None
 
     async def release(self, tag):
         assert tag == TAG
+        self.release_calls += 1
         return self.release_data
 
     async def download(self, url, dest, limit=builds.MAX_BYTES):
@@ -133,7 +135,7 @@ def test_bad_official_asset_never_cached(con, tmp_path, setup, kind):
         gh.release_data["draft"] = True
     assert client.get(URL).status_code == 503
     assert builds.public_macos_installer(con, tmp_path) is None
-    assert gh.calls.count(3) == (1 if kind == "digest" else 0)
+    assert gh.calls.count(3) == 0
 
 
 def test_damaged_cache_is_reverified_not_served(con, tmp_path, setup):
@@ -145,3 +147,43 @@ def test_damaged_cache_is_reverified_not_served(con, tmp_path, setup):
     item.path.write_bytes(b"bad")
     assert macos_installer.cached(con, tmp_path) is None
     assert client.get(URL).content == DMG and gh.calls.count(3) == 2
+
+
+def test_publication_pin_is_immutable_and_missing_pin_fails_closed(con, tmp_path, setup):
+    gh, client = setup
+    b = publish(con, tmp_path, gh)
+    original = macos_installer.authorized_pin(con, b)
+    assert original is not None
+    gh.release_data["assets"][2] = asset("Sonar.dmg", 33, b"replacement")
+    again = publish(con, tmp_path, gh)
+    assert macos_installer.authorized_pin(con, again) == original
+    assert client.get(URL).status_code == 503 and gh.calls.count(3) == 0
+    con.execute("DELETE FROM kv WHERE key=?", (macos_installer._pin_key(TAG),))
+    assert client.get(URL).status_code == 404
+
+
+def test_site_background_singleflight_negative_cooldown_then_warm(con, tmp_path, setup):
+    gh, client = setup
+    publish(con, tmp_path, gh)
+    original = gh.release_data["assets"][2]
+    gh.release_data["assets"][2] = asset("Sonar.dmg", 33, b"replacement")
+    assert client.get("/api/builds/site").json()["macos"] == []
+    assert gh.release_calls == 2  # one publish, one bounded warm
+    assert client.get("/api/builds/site").json()["macos"] == []
+    assert client.head(URL).status_code == 503 and gh.release_calls == 2
+    gh.release_data["assets"][2] = original
+    client.app.state.macos_installer_failure = ((TAG, "unused"), 0)
+    assert client.get("/api/builds/site").json()["macos"] == []
+    assert client.get("/api/builds/site").json()["macos"][0]["url"].endswith(URL)
+    assert gh.release_calls == 3 and gh.calls.count(3) == 1
+
+
+def test_already_public_71_exact_legacy_pin_only(con, tmp_path, setup):
+    from dataclasses import replace
+    gh, _ = setup
+    b = publish(con, tmp_path, gh)
+    old = replace(b, tag=macos_installer.LEGACY_TAG,
+                  sha256=macos_installer.LEGACY_PIN["updater_sha256"],
+                  size=macos_installer.LEGACY_PIN["updater_size"])
+    assert macos_installer.authorized_pin(con, old) == macos_installer.LEGACY_PIN
+    assert macos_installer.authorized_pin(con, replace(old, sha256="0" * 64)) is None
