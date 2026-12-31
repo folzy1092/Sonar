@@ -44,6 +44,41 @@ enum PullRefreshMath {
         return (start + turns * 360).truncatingRemainder(dividingBy: 360)
     }
 
+    /// Не держать кружок на экране при возврате прокрутки после жеста.
+    static func isVisible(pull: Double, enabled: Bool, interacting: Bool, loading: Bool) -> Bool {
+        enabled && (loading || (interacting && pull > showFrom))
+    }
+
+    /// Геометрия внутри квадратной рамки с запасом под обводку и увеличение головки.
+    /// Стрелка соединяет дугу с наконечником по касательной; симметричные крылья
+    /// не совпадают с дугой и не выходят из рамки даже на пороге.
+    struct ArrowGeometry {
+        let radius: Double
+        let arcEnd: CGPoint
+        let tip: CGPoint
+        let innerWing: CGPoint
+        let outerWing: CGPoint
+    }
+
+    static func arrowGeometry(diameter: Double, arc: Double, head: Double) -> ArrowGeometry {
+        let radius = max(0, diameter) * 0.285
+        let angle = -Double.pi / 2 + min(fullArc, max(0, arc)) * 2 * .pi
+        let scale = min(readyHeadScale, max(1, head))
+        let nx = cos(angle), ny = sin(angle)
+        let tx = -ny, ty = nx
+        let advance = radius * 0.18 * scale
+        let length = radius * 0.52 * scale
+        let halfWidth = radius * 0.34 * scale
+        let end = CGPoint(x: radius * nx, y: radius * ny)
+        let tip = CGPoint(x: radius * nx + advance * tx, y: radius * ny + advance * ty)
+        func wing(_ side: Double) -> CGPoint {
+            CGPoint(x: Double(tip.x) - length * tx + halfWidth * nx * side,
+                    y: Double(tip.y) - length * ty + halfWidth * ny * side)
+        }
+        return ArrowGeometry(radius: radius, arcEnd: end, tip: tip,
+                             innerWing: wing(-1), outerWing: wing(1))
+    }
+
     /// Отпустили палец: обновлять ли (дотянули, жест включён и обновление ещё не идёт).
     static func shouldRefresh(pull: Double, enabled: Bool, loading: Bool) -> Bool {
         enabled && !loading && isReady(pull)
