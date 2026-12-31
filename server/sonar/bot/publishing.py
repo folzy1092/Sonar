@@ -251,16 +251,30 @@ def _confirm_release(ctx, b: builds.Build) -> S.Screen:
 
 
 def _file_matches(path, b):
+    def identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
     try:
         before = path.stat()
         if before.st_size != b.size:
             return False
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        after = path.stat()
-        return digest == b.sha256 and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) == (
-            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-    except OSError:
+        if digest != b.sha256 or identity(before) != identity(path.stat()):
+            return False
+        if b.platform in builds.DESKTOP:
+            # Tauri updater pairs the package with its exact signature.
+            sidecar = path.with_name(path.name + ".sig")
+            before = sidecar.stat()
+            if not b.signature or not 0 < before.st_size <= builds.SIG_MAX_BYTES:
+                return False
+            with sidecar.open("rb") as stream:
+                raw = stream.read(builds.SIG_MAX_BYTES + 1)
+            if (len(raw) != before.st_size or identity(before) != identity(sidecar.stat())
+                    or raw.decode("utf-8").strip() != b.signature):
+                return False
+        return True
+    except (OSError, UnicodeError):
         return False
 
 

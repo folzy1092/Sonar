@@ -499,22 +499,56 @@ class GitHub:
                 if ((size, "sha256:" + digest) != (pair["size"], pair.get("digest"))
                         or path.read_text("utf-8").strip() != b.signature):
                     raise BuildError("invalid_artifact_signature")
+        event_filter = "" if b.platform == "macos" else "&event=workflow_dispatch"
         page = await self._json(f"{API}/actions/workflows/{b.platform}.yml/runs"
-                                f"?head_sha={source}&event=workflow_dispatch&status=success&per_page=100")
+                                f"?head_sha={source}&status=success&per_page=100{event_filter}")
         runs = page.get("workflow_runs") if isinstance(page, dict) else None
         if not isinstance(runs, list) or type(page.get("total_count")) is not int or page["total_count"] != len(runs):
             raise BuildError("bad_target")
-        matches = [run for run in runs if isinstance(run, dict)
-                   and run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
-                   and run.get("head_sha") == source and run.get("path") == f".github/workflows/{b.platform}.yml"
-                   and run.get("display_title") in (f"Sonar candidate {source}", f"Sonar candidate {source} (access)")
-                   and run.get("status") == "completed" and run.get("conclusion") == "success"
-                   and isinstance(run.get("repository"), dict) and run["repository"].get("full_name") == REPO
-                   and isinstance(run.get("head_repository"), dict) and run["head_repository"].get("full_name") == REPO
-                   and isinstance(run.get("created_at"), str) and isinstance(run.get("updated_at"), str)
-                   and run["created_at"] <= published <= run["updated_at"]
-                   and (b.platform not in DESKTOP or run.get("run_number") == b.display_build)
-                   and type(run.get("id")) is int and type(run.get("run_attempt")) is int]
+        matches = []
+        for run in runs:
+            if not (isinstance(run, dict) and run.get("head_branch") == "main"
+                    and run.get("head_sha") == source and run.get("path") == f".github/workflows/{b.platform}.yml"
+                    and run.get("status") == "completed" and run.get("conclusion") == "success"
+                    and isinstance(run.get("repository"), dict) and run["repository"].get("full_name") == REPO
+                    and isinstance(run.get("head_repository"), dict) and run["head_repository"].get("full_name") == REPO
+                    and isinstance(run.get("created_at"), str) and isinstance(run.get("updated_at"), str)
+                    and run["created_at"] <= published <= run["updated_at"]
+                    and (b.platform not in DESKTOP or run.get("run_number") == b.display_build)
+                    and type(run.get("id")) is int and run["id"] > 0
+                    and type(run.get("run_attempt")) is int and run["run_attempt"] > 0):
+                continue
+            if b.platform == "macos":
+                # macos.yml has no run-name and admits both actual owner-only paths.
+                # A successful universal build alone is not a published candidate.
+                owner = run["repository"].get("owner")
+                if not (run.get("event") in ("push", "workflow_dispatch") and isinstance(owner, dict)
+                        and owner.get("login") == REPO.split("/")[0]
+                        and type(owner.get("id")) is int and owner["id"] > 0
+                        and all(isinstance(run.get(key), dict) and run[key].get("login") == owner["login"]
+                                and run[key].get("id") == owner["id"] for key in ("actor", "triggering_actor"))):
+                    continue
+                jobs_page = await self._json(f"{API}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+                jobs = jobs_page.get("jobs") if isinstance(jobs_page, dict) else None
+                if not isinstance(jobs, list) or jobs_page.get("total_count") != len(jobs):
+                    continue
+                by_name = {job.get("name"): job for job in jobs if isinstance(job, dict)}
+                if len(by_name) != len(jobs) or set(by_name) != {"push-request", "universal", "candidate"}:
+                    continue
+                gate = "success" if run["event"] == "push" else "skipped"
+                if any(by_name[name].get("status") != "completed" or by_name[name].get("conclusion") != expected
+                       or by_name[name].get("head_sha") != source or by_name[name].get("run_id") != run["id"]
+                       or by_name[name].get("run_attempt") != run["run_attempt"]
+                       for name, expected in (("push-request", gate), ("universal", "success"), ("candidate", "success"))):
+                    continue
+                candidate = by_name["candidate"]
+                if not (isinstance(candidate.get("started_at"), str) and isinstance(candidate.get("completed_at"), str)
+                        and candidate["started_at"] <= published <= candidate["completed_at"]):
+                    continue
+            elif (run.get("event") != "workflow_dispatch" or run.get("display_title") not in
+                    (f"Sonar candidate {source}", f"Sonar candidate {source} (access)")):
+                continue
+            matches.append(run)
         if len(matches) != 1:
             raise BuildError("bad_target")
         run = matches[0]

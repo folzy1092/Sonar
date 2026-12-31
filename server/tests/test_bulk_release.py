@@ -21,11 +21,14 @@ def prepared(ctx, con, monkeypatch):
         folder.mkdir(parents=True)
         payload = ("synthetic " + platform).encode()
         (folder / file).write_bytes(payload)
+        signature = "synthetic signature " + platform if platform in builds.DESKTOP else None
+        if signature:
+            (folder / (file + ".sig")).write_text(signature, encoding="utf-8")
         digest = hashlib.sha256(payload).hexdigest()
         version = "1.2.0+42" if platform in builds.DESKTOP else "1.2.0"
         con.execute("INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
-                    "published_at, published_by) VALUES (?, 'beta', ?, ?, 42, '{}', NULL, ?, ?, ?, 1000, 'owner')",
-                    (platform, tag, version, rel, len(payload), digest))
+                    "published_at, published_by) VALUES (?, 'beta', ?, ?, 42, '{}', ?, ?, ?, ?, 1000, 'owner')",
+                    (platform, tag, version, signature, rel, len(payload), digest))
         env = update_signing.sign_artifact({"platform": platform, "id": tag, "size": len(payload),
                                            "sha256": digest, "published_at": 1000}, key)
         con.execute("INSERT INTO update_artifacts (tag, sha256, size, published_at, envelope) VALUES (?, ?, ?, 1000, ?)",
@@ -182,3 +185,83 @@ def test_candidate_origin_pins_signed_bytes_tag_and_run(prepared, con, monkeypat
     tag_object["sha"]="c"*40
     with pytest.raises(builds.BuildError):
         asyncio.run(gh._candidate_origin(b))
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_macos_origin_uses_shipped_owner_gated_candidate_job(prepared, con, monkeypatch, event):
+    gh=builds.GitHub()
+    b=builds.pinned(con, "macos", "beta", TAGS[3])
+    source="a"*40
+    envelope=con.execute("SELECT envelope FROM update_artifacts WHERE tag=?", (b.tag,)).fetchone()[0].encode("ascii")
+    signature=b.signature.encode("utf-8")
+    base="https://api.github.com/repos/folzy1092/Sonar/releases/assets/"
+    release={"tag_name":b.tag,"prerelease":True,"id":2,"target_commitish":source,
+             "published_at":"2026-12-31T12:00:00Z",
+             "assets":[{"name":builds.FILES["macos"],"id":3,"state":"uploaded","size":b.size,
+                        "digest":"sha256:"+b.sha256,"url":base+"3"},
+                       {"name":builds.ARTIFACT_SIGNATURE,"id":4,"state":"uploaded","size":len(envelope),
+                        "digest":"sha256:"+hashlib.sha256(envelope).hexdigest(),"url":base+"4"},
+                       {"name":builds.FILES["macos"]+".sig","id":6,"state":"uploaded","size":len(signature),
+                        "digest":"sha256:"+hashlib.sha256(signature).hexdigest(),"url":base+"6"}]}
+    owner={"login":"folzy1092","id":87141318}
+    run={"event":event,"head_branch":"main","head_sha":source,"path":".github/workflows/macos.yml",
+         "display_title":"ci: request macOS candidate" if event=="push" else "macOS",
+         "status":"completed","conclusion":"success","repository":{"full_name":builds.REPO,"owner":owner},
+         "head_repository":{"full_name":builds.REPO},"actor":dict(owner),"triggering_actor":dict(owner),
+         "created_at":"2026-12-31T11:00:00Z","updated_at":"2026-12-31T13:00:00Z",
+         "id":5,"run_attempt":1,"run_number":42}
+    jobs=[{"name":name,"status":"completed","conclusion":conclusion,"head_sha":source,
+           "run_id":5,"run_attempt":1,"started_at":"2026-12-31T11:59:00Z","completed_at":"2026-12-31T12:01:00Z"}
+          for name, conclusion in (("push-request","success" if event=="push" else "skipped"),
+                                   ("universal","success"),("candidate","success"))]
+    async def rel(tag):
+        assert tag==b.tag
+        return release
+    async def download(url, path, limit):
+        raw={base+"4":envelope,base+"6":signature}[url]
+        assert len(raw)<=limit
+        path.write_bytes(raw)
+        return len(raw),hashlib.sha256(raw).hexdigest()
+    async def api(url):
+        if "/git/ref/tags/" in url:
+            return {"object":{"type":"commit","sha":source}}
+        if "/attempts/1/jobs" in url:
+            return {"total_count":3,"jobs":jobs}
+        return {"total_count":1,"workflow_runs":[run]}
+    monkeypatch.setattr(gh,"release",rel);monkeypatch.setattr(gh,"download",download);monkeypatch.setattr(gh,"_json",api)
+    assert asyncio.run(gh._candidate_origin(b)) == (b.tag, source, 2, release["published_at"], 3, 4, 6, 5, 1)
+    jobs[-1]["conclusion"]="skipped"
+    with pytest.raises(builds.BuildError):
+        asyncio.run(gh._candidate_origin(b))
+    jobs[-1]["conclusion"]="success"
+    run["triggering_actor"]["id"]=1
+    with pytest.raises(builds.BuildError):
+        asyncio.run(gh._candidate_origin(b))
+
+
+@pytest.mark.parametrize("change", ["late_tamper", "absent"])
+def test_bulk_desktop_signature_is_required_after_network(prepared, con, change):
+    confirm=preview(prepared)
+    original=prepared.github.candidate_train
+    b=builds.pinned(con, "windows", "beta", TAGS[0])
+    path=builds.file_path(prepared.settings.data_dir, b)
+    sidecar=path.with_name(path.name+".sig")
+    if change=="absent":
+        sidecar.unlink()
+    else:
+        async def late(rows):
+            result=await original(rows)
+            sidecar.write_text("changed signature", encoding="utf-8")
+            return result
+        prepared.github.candidate_train=late
+    press(prepared, confirm)
+    assert not any(public(con))
+
+
+def test_bulk_cannot_reconfirm_corrupt_public_desktop_signature(prepared, con):
+    press(prepared, preview(prepared))
+    b=builds.pinned(con, "macos", "release", TAGS[3])
+    path=builds.file_path(prepared.settings.data_dir, b)
+    path.with_name(path.name+".sig").write_text("changed", encoding="utf-8")
+    press(prepared, "bld:releaseall")
+    assert not any(x.startswith("bld:publishall:") for x in buttons(prepared.shower.shown[-1]))
+    assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='promote_build'").fetchone()[0] == 4
