@@ -4,6 +4,40 @@ import com.folzy.sonar.core.model.Track
 import kotlin.math.abs
 
 internal object YandexEditions {
+    /** Scoped bounded metadata only; no stream URL or persisted negatives. */
+    class LookupCache {
+        sealed interface Admission {
+            data class Rows(val rows: List<Track>) : Admission
+            data class Probe(val ticket: Any) : Admission
+            data object Unavailable : Admission
+        }
+        private data class Entry(val rows: List<Track>, val at: Long, val ttl: Long)
+        private var epoch: Long? = null
+        private val entries = HashMap<String, Entry>()
+        private var lastProbe: Long? = null
+        private var active: Any? = null
+
+        @Synchronized fun clear() { epoch = null; entries.clear(); lastProbe = null; active = null }
+
+        @Synchronized fun begin(query: String, generation: Long, now: Long = System.nanoTime()): Admission {
+            if (epoch != generation) { clear(); epoch = generation }
+            entries[query]?.let { if (now - it.at < it.ttl) return Admission.Rows(it.rows) }
+            lastProbe?.let { if (now - it < 5_000_000_000L) return Admission.Unavailable }
+            val ticket = Any()
+            active = ticket
+            lastProbe = now
+            return Admission.Probe(ticket)
+        }
+
+        @Synchronized fun finish(query: String, generation: Long, ticket: Any, rows: List<Track>?,
+                                 now: Long = System.nanoTime()) {
+            if (epoch != generation || active !== ticket) return
+            active = null
+            if (entries.size >= 128 && query !in entries) entries.clear()
+            entries[query] = Entry(rows.orEmpty().take(12), now, if (rows == null) 10_000_000_000L else 300_000_000_000L)
+        }
+    }
+
     private val clean = Regex("""\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$""", RegexOption.IGNORE_CASE)
     private val explicit = Regex("""\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$""", RegexOption.IGNORE_CASE)
     private val spaces = Regex("\\s+")
@@ -19,9 +53,18 @@ internal object YandexEditions {
         return a.isEmpty() || b.isEmpty() || a == b
     }
 
+    private fun artistIDs(track: Track) = track.artists.map { it.ref }.filter {
+        it.startsWith("yma:") && it.length > 4 && it.drop(4).all { digit -> digit in '0'..'9' }
+    }.toSet()
+
+    /** Marker-free is unknown; only probe a simple title with strict provider identity. */
+    fun needsUnmarkedProbe(track: Track): Boolean = track.ref.startsWith("ym:") && !track.explicit && track.durationMs > 0 &&
+        normalize(track.title).isNotEmpty() && normalize(track.artist).isNotEmpty() &&
+        track.title.none { it in "()[]" } && artistIDs(track).isNotEmpty() && artistIDs(track).size == track.artists.size
+
     fun needsAlternate(track: Track, censor: Boolean): Boolean {
         if (!track.ref.startsWith("ym:") || track.durationMs <= 0) return false
-        return if (censor) track.explicit else !track.explicit && clean.containsMatchIn(track.title)
+        return if (censor) track.explicit else !track.explicit && (clean.containsMatchIn(track.title) || needsUnmarkedProbe(track))
     }
 
     fun preferredVersion(track: Track, rows: List<Track>, censor: Boolean): Track? =
@@ -32,12 +75,16 @@ internal object YandexEditions {
         val title = normalize(track.title.replace(clean, ""))
         val artist = normalize(track.artist)
         if (title.isEmpty() || artist.isEmpty()) return null
-        return rows.asSequence().filter {
+        val unmarked = needsUnmarkedProbe(track)
+        val matches = rows.filter {
             it.ref.startsWith("ym:") && it.ref != track.ref && it.available && it.explicit &&
-                it.durationMs > 0 && abs(it.durationMs.toLong() - track.durationMs) <= 2000 &&
-                normalize(it.artist) == artist && artistIDsAgree(track, it) && !clean.containsMatchIn(it.title) &&
-                normalize(it.title.replace(explicit, "")) == title
-        }.minByOrNull { abs(it.durationMs.toLong() - track.durationMs) }
+                it.durationMs > 0 && abs(it.durationMs.toLong() - track.durationMs) <= (if (unmarked) 0 else 2000) &&
+                normalize(it.artist) == artist && artistIDsAgree(track, it) &&
+                (!unmarked || (artistIDs(track) == artistIDs(it) && artistIDs(it).size == it.artists.size)) &&
+                !clean.containsMatchIn(it.title) && normalize(it.title.replace(explicit, "")) == title
+        }
+        if (unmarked && (matches.size != 1 || rows.count { it.ref == matches.first().ref } != 1)) return null
+        return matches.minByOrNull { abs(it.durationMs.toLong() - track.durationMs) }
     }
 
     fun cleanVersion(track: Track, rows: List<Track>): Track? {
