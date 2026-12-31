@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.core.model.ServiceID
+
 import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.core.share.LocalSettings
@@ -1580,5 +1582,4 @@ class SonarApp : Application() {
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService
     }
-}import com.folzy.sonar.core.model.ServiceID
-
+}
