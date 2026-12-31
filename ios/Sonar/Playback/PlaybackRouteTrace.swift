@@ -78,7 +78,12 @@ final class PlaybackRouteTrace {
                 .init("latencyUs", PlaybackFlight.ms(session.outputLatency * 1000)),
                 .init("channels", session.outputNumberOfChannels),
                 .init("volumeMilli", PlaybackTrace.rateMilli(session.outputVolume)),
-                .init("secondary", session.secondaryAudioShouldBeSilencedHint)]
+                .init("secondary", session.secondaryAudioShouldBeSilencedHint),
+                .init("otherAudio", session.isOtherAudioPlaying),
+                .init("preferredHz", PlaybackFlight.ms(session.preferredSampleRate / 1000)),
+                .init("preferredIoUs", PlaybackFlight.ms(session.preferredIOBufferDuration * 1000)),
+                .init("maxOutChannels", session.maximumOutputNumberOfChannels),
+                .init("outPorts", session.currentRoute.outputs.count)]
     }
 
     // Публичные геттеры AVPlayer, доступные с iOS 26 и 27. CI также собирает с SDK 18.
@@ -143,7 +148,15 @@ final class PlaybackRouteTrace {
         fields.append(Field("tap", tap.map { identify($0).id } ?? 0))
         fields.append(Field("timebase", timebase.map { identify($0).id } ?? 0))
         fields.append(Field("clockRate", timebase.map { PlaybackFlight.ms(CMTimebaseGetEffectiveRate($0)) } ?? -1))
-        fields.append(Field("posMs", PlaybackFlight.ms(item.currentTime().seconds)))
+        let position = item.currentTime().seconds
+        fields.append(Field("posMs", PlaybackFlight.ms(position)))
+        let ahead = item.loadedTimeRanges.compactMap { value -> Double? in
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = CMTimeRangeGetEnd(range).seconds
+            guard position.isFinite, start.isFinite, end.isFinite, start <= position, end >= position else { return nil }
+            return end - position
+        }.max()
+        fields.append(Field("bufferAheadMs", ahead.map { PlaybackFlight.ms($0) } ?? -1))
         fields.append(Field("status", item.status.rawValue))
         fields += [.init("empty", item.isPlaybackBufferEmpty), .init("keepUp", item.isPlaybackLikelyToKeepUp),
                    .init("ranges", item.loadedTimeRanges.count)]
@@ -157,7 +170,16 @@ final class PlaybackRouteTrace {
             let format = dsp.routeFormat
             fields.append(Field("prepares", sample.prepares))
             fields.append(Field("unprepares", sample.unprepares))
-            fields.append(Field("ageMs", sample.block == 0 ? -1 : PlaybackFlight.ms(now - BlendClock.seconds(ticks: sample.block))))
+            let age = sample.block == 0 ? -1 : PlaybackFlight.ms(now - BlendClock.seconds(ticks: sample.block))
+            // Instant observation of a lane, not proof of acoustic output or a new handoff epoch.
+            let fresh = sample.block > max(sample.began, sample.lastBad) && age >= 0 && PlaybackOutputWatch.isFresh(age)
+            fields.append(Field("ageMs", age))
+            fields.append(Field("laneFresh", fresh))
+            fields.append(Field("laneInDb", fresh ? PlaybackOutputWatch.db(sample.inputPeak) ?? -999 : -999))
+            fields.append(Field("laneOutDb", fresh ? PlaybackOutputWatch.db(sample.outputPeak) ?? -999 : -999))
+            fields.append(Field("laneProgram", fresh ? (sample.programActive ? 1 : 0) : -1))
+            fields.append(Field("laneFxMask", fresh ? sample.effectsMask : -1))
+            fields.append(Field("laneDipMilli", fresh ? PlaybackTrace.rateMilli(sample.appliedDip) : -1))
             fields.append(Field("valid", sample.validBlocks))
             fields.append(Field("bad", sample.badBlocks))
             fields.append(Field("badMask", format.badMask))

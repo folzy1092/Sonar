@@ -560,6 +560,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var diagnosticRoute = 0
     @ObservationIgnored private var routeTrace = PlaybackRouteTrace()
     @ObservationIgnored private var routeProbe: Task<Void, Never>?
+    @ObservationIgnored private var handoffRouteProbe: Task<Void, Never>?
+    @ObservationIgnored private var markerRouteProbe: Task<Void, Never>?
     @ObservationIgnored private var seekProbe: Task<Void, Never>?
     @ObservationIgnored private var markedSeekTicket = 0
     @ObservationIgnored private var markedScope: MarkerScope?
@@ -856,6 +858,8 @@ final class PlaybackEngine {
         pendingPost = nil
         postMarkerTask?.cancel()
         postMarkerTask = nil
+        markerRouteProbe?.cancel()
+        markerRouteProbe = nil
         markedScope = nil
     }
 
@@ -923,6 +927,50 @@ final class PlaybackEngine {
         }
     }
 
+    /// Bounded burst around the handoff even if iOS reports no route change. No audio-thread work.
+    /// A delayed wake is one observation at the last reached checkpoint, never fabricated samples.
+    private func armHandoffRouteProbe(_ trace: PlaybackTrace.Attempt, item: AVPlayerItem) {
+        handoffRouteProbe?.cancel()
+        let start = BlendClock.now(), slot = active, route = routeTrace.generation
+        handoffRouteProbe = Task { [weak self, weak item] in
+            var previous = 0
+            for target in PlaybackRouteTrace.checkpoints where target > previous {
+                let remaining = Double(target) / 1000 - (BlendClock.now() - start)
+                if remaining > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) } catch { return }
+                }
+                guard !Task.isCancelled, let self, let item, self.loadToken == trace.generation,
+                      self.currentTrace?.id == trace.id, self.active == slot, self.currentItem === item,
+                      self.player.currentItem === item, self.routeTrace.generation == route else { return }
+                let elapsed = PlaybackFlight.ms(BlendClock.now() - start)
+                guard let point = PlaybackRouteTrace.nextPoint(after: previous, elapsed: elapsed) else { continue }
+                self.recordRoute("handoff.probe", [.init("targetMs", point), .init("elapsedMs", elapsed)], priority: 2)
+                previous = point
+            }
+        }
+    }
+
+    private func armMarkerRouteProbe(_ scope: MarkerScope, start: Double) {
+        markerRouteProbe?.cancel()
+        markerRouteProbe = Task { [weak self] in
+            var previous = 0
+            for target in PlaybackRouteTrace.checkpoints where target > previous {
+                let remaining = Double(target) / 1000 - (BlendClock.now() - start)
+                if remaining > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) } catch { return }
+                }
+                guard !Task.isCancelled, let self, self.soundMarker == scope.marker,
+                      self.markedScope == scope, self.markerScope(scope.marker) == scope else { return }
+                let elapsed = PlaybackFlight.ms(BlendClock.now() - start)
+                guard let point = PlaybackRouteTrace.nextPoint(after: previous, elapsed: elapsed) else { continue }
+                let fields: [PlaybackTrace.Field] = [.init("marker", scope.marker), .init("targetMs", point), .init("elapsedMs", elapsed)]
+                self.recordRoute("marker.probe", fields, priority: 3)
+                if self.rendered != nil { self.renderSnapshot("output.marker_probe", marker: scope.marker, extra: Array(fields.dropFirst())) }
+                previous = point
+            }
+        }
+    }
+
     private func invalidateMarkerRoute(_ reason: StaticString = "route_changed") {
         diagnosticRoute &+= 1
         cancelMarkerWindow(reason)
@@ -936,6 +984,7 @@ final class PlaybackEngine {
         markedRouteGeneration = routeTrace.generation
         let start = BlendClock.now()
         pendingPost = (trace, scope, start)
+        armMarkerRouteProbe(scope, start: start)
         postMarkerTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
             guard !Task.isCancelled else { return }
@@ -984,11 +1033,20 @@ final class PlaybackEngine {
             .init("markRoute", markedRouteGeneration), .init("sameRoute", markedRouteGeneration == routeTrace.generation)], priority: 2)
         seekProbe?.cancel()
         seekProbe = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
-            guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
-                  self.markerScope(id) == scope, self.outputSeekPending != nil else { return }
-            self.recordRoute("seek.pending", [.init("marker", id), .init("ticket", seek.ticket),
-                .init("elapsedMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
+            var previous = 0
+            for target in PlaybackRouteTrace.checkpoints where target > previous {
+                let remaining = Double(target) / 1000 - (BlendClock.now() - seek.started)
+                if remaining > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) } catch { return }
+                }
+                guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
+                      self.markerScope(id) == scope, self.outputSeekPending != nil else { return }
+                let elapsed = PlaybackFlight.ms(BlendClock.now() - seek.started)
+                guard let point = PlaybackRouteTrace.nextPoint(after: previous, elapsed: elapsed) else { continue }
+                self.recordRoute("seek.pending", [.init("marker", id), .init("ticket", seek.ticket),
+                    .init("targetMs", point), .init("elapsedMs", elapsed)], priority: 2)
+                previous = point
+            }
         }
         Journal.shared.trace(trace, "output.seek_begin", [.init("marker", id), .init("ticket", seek.ticket)])
         return seek
@@ -1000,12 +1058,23 @@ final class PlaybackEngine {
         seekProbe?.cancel()
         recordRoute("seek.end", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
                                 .init("finished", finished)], priority: 2)
+        let completedAt = BlendClock.now()
         seekProbe = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
-            guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
-                  self.markerScope(seek.scope.marker) == seek.scope, self.outputSeekPending == nil else { return }
-            self.recordRoute("seek.after", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
-                .init("sinceBeginMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
+            var previous = 0
+            for target in PlaybackRouteTrace.checkpoints where target > previous {
+                let remaining = Double(target) / 1000 - (BlendClock.now() - completedAt)
+                if remaining > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) } catch { return }
+                }
+                guard let self, !Task.isCancelled, self.markedSeekTicket == seek.ticket,
+                      self.markerScope(seek.scope.marker) == seek.scope, self.outputSeekPending == nil else { return }
+                let elapsed = PlaybackFlight.ms(BlendClock.now() - completedAt)
+                guard let point = PlaybackRouteTrace.nextPoint(after: previous, elapsed: elapsed) else { continue }
+                self.recordRoute("seek.after", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
+                    .init("targetMs", point), .init("elapsedMs", elapsed),
+                    .init("sinceBeginMs", PlaybackFlight.ms(BlendClock.now() - seek.started))], priority: 3)
+                previous = point
+            }
         }
         Journal.shared.trace(trace, "output.seek_complete", [.init("marker", seek.scope.marker), .init("ticket", seek.ticket),
             .init("finished", finished), .init("seekMs", PlaybackFlight.ms(BlendClock.now() - seek.started))])
@@ -3690,6 +3759,7 @@ final class PlaybackEngine {
         }
         guard activateSession(), loadIntent.autoplay else { return }
         let old = player
+        recordRoute("handoff.crossfade_before", priority: 2)
         flightOldItem = old.currentItem; flightNextItem = next.item; flightOldOp = currentTrace?.id ?? 0; flightOldHLS = isHLS
         let oldGain = trackGain()
         finishPlay(skipped: false)
@@ -3751,6 +3821,7 @@ final class PlaybackEngine {
         flightStarted = (trace.id, BlendClock.now(), 0)
         currentFlight(.attached)
         outputSnapshot("output.attached")
+        armHandoffRouteProbe(trace, item: next.item)
         saveSnapshot(force: true)
         topUpAutoplay()
         refreshWaveCache()
@@ -4995,6 +5066,8 @@ final class PlaybackEngine {
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()
         routeProbe?.cancel()
+        handoffRouteProbe?.cancel()
+        markerRouteProbe?.cancel()
         seekProbe?.cancel()
         defer {
             // Снятие дек само порождает замеры. Очищаем их вместе с историей старого аккаунта.
@@ -5583,6 +5656,7 @@ extension PlaybackEngine: BlendHost {
               blendDecks[ObjectIdentifier(next.item)] === incoming,
               incoming.player === standby, standby.currentItem === next.item,
               preloadTargetMatches(next.pos, ref: next.ref), loadIntent.autoplay else { return }
+        recordRoute("handoff.blend_before", priority: 2)
         flightOldItem = currentItem; flightNextItem = incoming.item; flightOldOp = currentTrace?.id ?? 0; flightOldHLS = isHLS
         accepted() // no suspension or fallible switching step follows
         finishPlay(skipped: false)
@@ -5641,6 +5715,8 @@ extension PlaybackEngine: BlendHost {
         }
         let started = now()
         let index = 1 - active
+        let retiringLivePeer = deck.item === flightOldItem && flightNextItem === currentItem && currentItem === player.currentItem
+        if retiringLivePeer { recordRoute("handoff.release_before", priority: 2) }
         if deck.item === flightOldItem, let live = flightNextItem, live === currentItem,
            live === player.currentItem, let trace = currentTrace {
             flightOldItem = nil; flightNextItem = nil
@@ -5655,6 +5731,7 @@ extension PlaybackEngine: BlendHost {
         }
         deck.player.remove(deck.item)
         recordRelease(deck, slot: index)
+        if retiringLivePeer { recordRoute("handoff.release_after", priority: 3) }
         traceReleased[index] = true
         if blendDecks[key] === deck { blendDecks[key] = nil }
         if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }
