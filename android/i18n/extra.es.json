@@ -663,5 +663,12 @@
  "Следующий переход": "Próxima transición",
  "Другой момент": "Otro momento",
  "К переходу": "Ir a la transición",
- "Полосы эквалайзера": "Bandas del ecualizador"
+ "Полосы эквалайзера": "Bandas del ecualizador",
+ "Каталог": "Catálogo",
+ "Недоступно": "No disponible",
+ "Импорт из файла": "Importar desde archivo",
+ "Треки и альбомы": "Canciones y álbumes",
+ "Импорт метаданных из JSON и внешние ссылки. Прямое воспроизведение недоступно.": "Importa metadatos de JSON y abre enlaces externos. La reproducción directa no está disponible.",
+ "Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.": "Catálogo y búsqueda de versiones en otros servicios. La reproducción directa no está disponible.",
+ "Не удалось проверить каталог": "No se pudo comprobar el catálogo"
 }

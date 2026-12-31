@@ -6,6 +6,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.providers.CatalogLink
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.features.settings.connectedServices
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -17,6 +18,9 @@ import kotlinx.coroutines.flow.map
 /** Чипы выдачи: Всё · Треки · Альбомы · Артисты (плейлистов и ссылок на Android пока нет). */
 @kotlinx.serialization.Serializable
 enum class SearchKind { All, Tracks, Albums, Artists }
+
+/** Metadata-only search, deliberately outside the playable Service enum. */
+enum class CatalogKind(val wire: String) { Track("track"), Album("album"), Artist("artist"), Playlist("playlist") }
 
 /** Какой сервис ищет. Показываем и переключаем только подключённые; пока нет ни одного, ищет SoundCloud с публичным ключом. */
 object SearchSources {
@@ -73,6 +77,8 @@ data class SearchState(
     val saved: List<SavedSearch> = emptyList(),
     /** Временный пользовательский поиск версий. Не сохраняется между перезапусками. */
     val versionLookup: Boolean = false,
+    val catalog: CatalogBrand? = null,
+    val catalogKind: CatalogKind = CatalogKind.Track,
 ) {
     /** Сколько позиций есть в выбранной выдаче. */
     fun count(kind: SearchKind = this.kind): Int = when (kind) {
@@ -94,7 +100,7 @@ data class SearchState(
 
 /** Корню нужны лишь поля восстановления, не промежуточные выдачи, ошибки и анимации загрузки. */
 internal fun Flow<SearchState>.restoreFields(): Flow<Pair<String, Boolean>> =
-    map { (if (it.versionLookup || CatalogLink.onCatalogHost(it.query)) "" else it.query) to it.offline }.distinctUntilChanged()
+    map { (if (it.versionLookup || it.catalog != null || CatalogLink.onCatalogHost(it.query)) "" else it.query) to it.offline }.distinctUntilChanged()
 
 /** История запросов: новые первыми, без повторов и пустых, не больше [LIMIT]; ссылки не запоминаем. */
 object SearchHistory {

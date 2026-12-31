@@ -11,12 +11,16 @@
   import { t } from '../../lib/i18n.svelte'
   import { api, errorText, onServicesChanged, onSoundCloudRelogin, type ServiceCheck, type ServiceStatus, type ServicesStatus } from '../../lib/api'
   import { slide } from '../../lib/motion'
-  import { ACCOUNT_SERVICES, serviceOf, statusOf, type ServiceInfo } from '../../lib/services'
+  import { ACCOUNT_SERVICES, statusOf, type ServiceInfo } from '../../lib/services'
   import { listen } from '@tauri-apps/api/event'
   import { isTauri } from '../../lib/tauri'
   import { cascade } from '../../lib/cascade'
   import { offline } from '../../lib/offline.svelte'
-  import { library } from '../../lib/library.svelte'
+  import CatalogServiceCard from './CatalogServiceCard.svelte'
+  import { serverApi } from '../../lib/server-api'
+  import { account } from '../../lib/account.svelte'
+  import { settings } from '../../lib/settings.svelte'
+  import type { CatalogCapabilities } from '../../lib/catalog-capabilities'
 
   let status = $state<ServicesStatus | null>(null)
   let loadError = $state<string | null>(null)
@@ -64,8 +68,26 @@
     }
   }
 
-  /** VK убран (2026-11-25): плашку видят те, у кого в Любимых остались его треки — им и важно, куда они делись. */
-  const hasVkTracks = $derived([...library.liked].some((r) => serviceOf(r) === 'vk'))
+  let catalogCaps = $state<CatalogCapabilities | null>(null)
+  let catalogFailed = $state(false)
+  let catalogLoading = $state(false)
+  let catalogRevision = $state(0)
+  $effect(() => {
+    const scope = settings.verifiedProfileStamp()
+    void catalogRevision
+    catalogCaps = null
+    catalogFailed = false
+    catalogLoading = false
+    if (!scope || offline.on) return
+    let current = true
+    catalogLoading = true
+    void serverApi<CatalogCapabilities>('GET', 'catalog/capabilities', undefined, scope).then(next => {
+      if (current && !offline.on && settings.verifiedProfileStamp() === scope) catalogCaps = next
+    }).catch(() => {
+      if (current && !offline.on && settings.verifiedProfileStamp() === scope) catalogFailed = true
+    }).finally(() => { if (current) catalogLoading = false })
+    return () => { current = false }
+  })
 
   function update(info: ServiceInfo, next: ServiceStatus) {
     ++statusVersion
@@ -109,10 +131,6 @@
   <p class="offline"><Icon name="wifiOff" size={16} /> {t('Недоступно в офлайне')} — {t('вход в сервисы работает только с сетью.')}</p>
 {/if}
 
-{#if hasVkTracks}
-  <p class="retired" transition:slide={{ duration: 200 }}><Icon name="info" size={16} /> {t('VK Музыка убрана из Sonar: после лимитов VK вход больше не проходит. Треки VK, что уже в медиатеке, играют через резервный сервис.')}</p>
-{/if}
-
 <!-- офлайн: карточки видны, но не нажимаются — вход и проверка ключей ходят в сеть -->
 <div class="cards" use:cascade={ACCOUNT_SERVICES.length}>
   {#each ACCOUNT_SERVICES as s (s.id)}
@@ -127,7 +145,11 @@
       bind:lock
     />
   {/each}
+  {#each (['apple', 'deezer', 'vk'] as const) as provider (provider)}
+    <CatalogServiceCard {provider} capabilities={catalogCaps?.providers?.[provider]} pending={offline.on ? t('Недоступно в офлайне') : !account.user ? t('catalog::Войди в Sonar, чтобы открыть каталог.') : catalogLoading ? t('Загрузка…') : catalogFailed ? t('Не удалось проверить') : null} />
+  {/each}
 </div>
+{#if catalogFailed && !offline.on}<p class="note" role="status">{t('Не удалось проверить')} <button class="run press" onclick={() => ++catalogRevision}>{t('Повторить')}</button></p>{/if}
 
 <section class="check">
   <div class="check-head">
@@ -166,23 +188,6 @@
     margin: 0 0 12px;
     color: var(--text-2);
     font-size: calc(13px * var(--fs, 1));
-  }
-  .retired {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    margin: 0 0 12px;
-    padding: 10px 14px;
-    border-radius: 12px;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
-    color: var(--text-2);
-    font-size: calc(13px * var(--fs, 1));
-    line-height: 1.4;
-  }
-  .retired :global(svg) {
-    flex: none;
-    margin-top: 1px;
   }
   .safe {
     display: flex;

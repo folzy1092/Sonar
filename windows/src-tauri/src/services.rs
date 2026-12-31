@@ -145,6 +145,7 @@ pub struct Core {
   sc: RwLock<Option<Stored<soundcloud::Creds>>>,
   ym: RwLock<Option<Stored<yandex::Creds>>>,
   ym_lifecycle: ym_lifecycle::Lifecycle,
+  ym_edition_lookup: Mutex<yandex::EditionLookup>,
   /// Cookie входа YouTube Music (каталог и поток работают и без него).
   yt: RwLock<Option<Stored<youtube::Creds>>>,
   /// `visitorData` гостя YouTube Music для `player` — одна на сессию.
@@ -237,6 +238,7 @@ impl Core {
       sc: RwLock::new(sc),
       ym: RwLock::new(secrets::load(ServiceId::Ym.key())),
       ym_lifecycle: ym_lifecycle::Lifecycle::default(),
+      ym_edition_lookup: Mutex::default(),
       yt: RwLock::new(secrets::load(ServiceId::Yt.key())),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(secrets::load(ServiceId::Sp.key())),
@@ -329,6 +331,7 @@ impl Core {
       sc: RwLock::new(None),
       ym: RwLock::new(None),
       ym_lifecycle: ym_lifecycle::Lifecycle::default(),
+      ym_edition_lookup: Mutex::default(),
       yt: RwLock::new(None),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(None),
@@ -570,6 +573,7 @@ impl Core {
   }
 
   fn invalidate_yandex_online(&self) {
+    *self.ym_edition_lookup.lock().unwrap() = yandex::EditionLookup::default();
     self.streams.lock().unwrap().retain(|r, _| !r.starts_with("ym:"));
     self.fallback.invalidate_ym();
   }
@@ -972,6 +976,30 @@ impl Core {
   }
 
   pub(crate) fn ym_generation(&self) -> u64 { self.ym_lifecycle.generation() }
+
+  pub(crate) async fn unmarked_edition_rows(&self, query: &str, epoch: u64) -> Result<Vec<Track>> {
+    use yandex::EditionAdmission;
+    crate::offline::guard().map_err(anyhow::Error::msg)?;
+    let admission = {
+      let _fence = self.ym_write_fence(Some(epoch)).await?;
+      self.ym_edition_lookup.lock().unwrap().begin(query, epoch, Instant::now())
+    };
+    let rows = match admission {
+      EditionAdmission::Rows(cached) => cached,
+      EditionAdmission::Unavailable => vec![],
+      EditionAdmission::Probe(ticket) => {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), self.search_at(query, "ym", 12, Some(epoch)))
+          .await.ok().and_then(Result::ok);
+        let _fence = self.ym_write_fence(Some(epoch)).await?;
+        crate::offline::guard().map_err(anyhow::Error::msg)?;
+        self.ym_edition_lookup.lock().unwrap().finish(query.to_owned(), epoch, ticket, result.clone(), Instant::now());
+        result.unwrap_or_default()
+      }
+    };
+    self.check_ym_generation(Some(epoch))?;
+    crate::offline::guard().map_err(anyhow::Error::msg)?;
+    Ok(rows)
+  }
 
   pub(crate) async fn ym_write_fence(&self, expected: Option<u64>) -> Result<tokio::sync::RwLockReadGuard<'_, Option<Stored<yandex::Creds>>>> {
     let slot = self.ym.read().await;

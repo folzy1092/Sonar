@@ -39,8 +39,27 @@ extension MusicCore {
         if from == .ym, !safe, !broken, (pin == nil || pin == .ym),
            YandexEditions.needsAlternate(track, censor: censorYandex) {
             do {
-                let rows = try await withYandexMetadata { try await $0.search(YandexEditions.query(track), limit: 12) }
-                if let alternate = YandexEditions.preferredVersion(of: track, in: rows, censor: censorYandex) {
+                let query = YandexEditions.query(track)
+                let rows: [Track]
+                if !censorYandex, YandexEditions.needsUnmarkedProbe(track), let epoch = originYandexEpoch {
+                    switch editionLookup.begin(query, epoch: epoch) {
+                    case .rows(let cached): rows = cached
+                    case .unavailable: rows = []
+                    case .probe(let ticket):
+                        let result: [Track]? = await Self.within(.seconds(2)) {
+                            try? await self.withYandexMetadata { try await $0.search(query, limit: 12) }
+                        } ?? nil
+                        try checkOrigin()
+                        guard !OfflineFlag.isOn else { throw CancellationError() }
+                        editionLookup.finish(query, epoch: epoch, ticket: ticket, rows: result)
+                        rows = result ?? []
+                    }
+                } else {
+                    rows = try await withYandexMetadata { try await $0.search(query, limit: 12) }
+                }
+                try checkOrigin()
+                if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") == censorYandex,
+                   let alternate = YandexEditions.preferredVersion(of: track, in: rows, censor: censorYandex) {
                     let source = try await stream(alternate.ref, fresh: fresh)
                     try checkOrigin()
                     if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") == censorYandex {

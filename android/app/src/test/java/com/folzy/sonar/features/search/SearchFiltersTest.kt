@@ -31,7 +31,7 @@ class SearchFiltersTest {
     }
 
     @Test
-    fun yandexOriginalRequiresNamedCleanAndConfirmedExplicitCandidate() {
+    fun yandexOriginalNamedCleanAndUnknownExactCandidate() {
         val clean = track.copy(ref = "ym:1", title = "Море (Clean)", available = true,
             artists = listOf(ArtistRef("yma:1", track.artist)))
         val original = clean.copy(ref = "ym:2", title = "Море (Explicit)", explicit = true)
@@ -44,11 +44,32 @@ class SearchFiltersTest {
         assertFalse(YandexEditions.needsAlternate(clean, true))
         assertEquals("Маяк Море", YandexEditions.query(clean))
         assertNull(YandexEditions.originalVersion(clean, listOf(unknown, wrongArtist, long, ambiguous, sameName)))
-        assertNull(YandexEditions.originalVersion(clean.copy(title = "Море"), listOf(original)))
+        val unmarked = clean.copy(title = "Море")
+        assertTrue(YandexEditions.needsUnmarkedProbe(unmarked))
+        assertEquals(original, YandexEditions.originalVersion(unmarked, listOf(original)))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(ref = "ym:8"), original)))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(durationMs = clean.durationMs + 1))))
+        assertNull(YandexEditions.originalVersion(unmarked.copy(artists = emptyList()), listOf(original)))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(unknown, wrongArtist, sameName, original.copy(available = false))))
+        assertFalse(YandexEditions.needsAlternate(original, false))
         assertFalse(YandexEditions.needsAlternate(clean.copy(title = "Море (Clean]"), false))
         assertNull(YandexEditions.originalVersion(clean, listOf(original.copy(available = false))))
         assertTrue(YandexEditions.originalVersion(clean, listOf(original.copy(title = "Море [Explicit]", durationMs = clean.durationMs + 2000))) != null)
         assertEquals(original, YandexEditions.preferredVersion(clean, listOf(unknown, original), false))
+    }
+
+    @Test
+    fun unknownEditionMetadataLookupLimitsAndRevokes() {
+        val cache = YandexEditions.LookupCache()
+        val first = cache.begin("a", 1, 0) as YandexEditions.LookupCache.Admission.Probe
+        assertEquals(YandexEditions.LookupCache.Admission.Unavailable, cache.begin("b", 1, 0))
+        cache.finish("a", 1, first.ticket, emptyList(), 0)
+        assertEquals(YandexEditions.LookupCache.Admission.Rows(emptyList()), cache.begin("a", 1, 0))
+        val next = cache.begin("a", 2, 0) as YandexEditions.LookupCache.Admission.Probe
+        cache.finish("a", 1, first.ticket, emptyList(), 0)
+        assertEquals(YandexEditions.LookupCache.Admission.Unavailable, cache.begin("a", 2, 0))
+        cache.finish("a", 2, next.ticket, null, 0)
+        assertTrue(cache.begin("a", 2, 11_000_000_000L) is YandexEditions.LookupCache.Admission.Probe)
     }
 
     @Test

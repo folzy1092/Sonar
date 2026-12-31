@@ -14,6 +14,10 @@ import spSvg from '../assets/services/sp.svg?raw'
 import spMonoSvg from '../assets/services/sp-mono.svg?raw'
 import amSvg from '../assets/services/am.svg?raw'
 import amMonoSvg from '../assets/services/am-mono.svg?raw'
+import dzSvg from '../assets/services/dz.svg?raw'
+import dzMonoSvg from '../assets/services/dz-mono.svg?raw'
+import vkMusicSvg from '../assets/services/vk-music.svg?raw'
+import vkMusicMonoSvg from '../assets/services/vk-music-mono.svg?raw'
 
 export interface ServiceIcon {
   /** Цветной знак на обложке (у Яндекса — звезда в тёмном круге). */
@@ -66,6 +70,12 @@ export const APPLE_MUSIC_ICON: Pick<ServiceIcon, 'badge' | 'plain' | 'mono'> = {
   plain: prepare(amSvg),
   mono: prepare(amMonoSvg),
 }
+
+/** Catalog badges do not extend the connected/streaming provider registry. */
+export const CATALOG_ICONS = {
+  deezer: { badge: prepare(dzSvg), plain: prepare(dzSvg), mono: prepare(dzMonoSvg) },
+  'vk-music': { badge: prepare(vkMusicSvg), plain: prepare(vkMusicSvg), mono: prepare(vkMusicMonoSvg) },
+} as const
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 

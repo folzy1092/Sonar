@@ -61,6 +61,7 @@ actor MusicCore {
 
     private func resetYandexSession() {
         yandexEpochBox.rotate()
+        editionLookup = YandexEditions.LookupCache()
         // Metadata and aliases are session-scoped, but never touch an active audio deck.
         artistTracksCache = artistTracksCache.filter { !$0.key.hasPrefix("yma:") }
         var staleAliases = Set<String>()
@@ -156,6 +157,7 @@ actor MusicCore {
     var streams: [String: (source: StreamSource, at: Date)] = [:]
     /// Резерв: найденные пары ref → (сервис → ref того же трека; nil — искали, нет), на сеанс.
     var aliases: [String: [ServiceID: String?]] = [:]
+    var editionLookup = YandexEditions.LookupCache()
     /// Ссылки карточек замен из поиска: ref замены → https-адрес трека на её сервисе (для `played.url`).
     var aliasURLs: [String: String] = [:]
     /// Что сейчас играет вместо исходного трека (повтор и свежая ссылка берут ту же замену).

@@ -5,6 +5,7 @@ import com.folzy.sonar.core.model.SearchResults
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.search.Autocomplete
@@ -69,7 +70,7 @@ class SearchController(
         private set
 
     internal fun savePosition(shown: SearchState, value: SearchPosition) = withOwner {
-        if (shown.viewKey() == mutable.value.viewKey() && shown.versionLookup == mutable.value.versionLookup && value.index >= 0 && value.offset >= 0) position = value
+        if (shown.viewKey() == mutable.value.viewKey() && shown.versionLookup == mutable.value.versionLookup && shown.catalog == mutable.value.catalog && shown.catalogKind == mutable.value.catalogKind && value.index >= 0 && value.offset >= 0) position = value
     }
 
     internal fun current(shown: SearchState): Boolean {
@@ -78,8 +79,20 @@ class SearchController(
         return result
     }
 
+    /** Catalog rows outlive harmless status refreshes, never a changed query/source/kind or owner. */
+    internal fun currentCatalog(shown: SearchState): Boolean {
+        var result = false
+        withOwner {
+            val now = mutable.value
+            result = shown.query == now.query && shown.catalog == now.catalog &&
+                shown.catalogKind == now.catalogKind && shown.versionLookup == now.versionLookup &&
+                !now.offline && !offline.value && !now.versionLookup
+        }
+        return result
+    }
+
     fun applyFilters(shown: SearchState, filters: SearchFilters, service: Service, save: Boolean) = withOwner {
-        if (shown.viewKey() != mutable.value.viewKey() || shown.versionLookup != mutable.value.versionLookup || shown.offline != offline.value || !filters.valid) return@withOwner
+        if (mutable.value.catalog != null || shown.viewKey() != mutable.value.viewKey() || shown.versionLookup != mutable.value.versionLookup || shown.offline != offline.value || !filters.valid) return@withOwner
         val now = mutable.value
         val kind = if (filters.active) SearchKind.Tracks else now.kind
         val request = SavedSearch(now.query.trim(), service, kind, now.offline, filters)
@@ -98,7 +111,7 @@ class SearchController(
         val now = mutable.value
         if (request !in now.saved || now.offline != offline.value || !request.available(now)) return@withOwner
         if (!now.offline) store.source = request.service
-        mutable.update { it.copy(query = request.query, kind = request.kind, filters = request.filters, versionLookup = false,
+        mutable.update { it.copy(query = request.query, kind = request.kind, filters = request.filters, versionLookup = false, catalog = null,
             service = if (now.offline) now.service else request.service) }
         search(immediately = true)
     }
@@ -150,7 +163,7 @@ class SearchController(
             val preferred = track.service?.takeIf { it == Service.Yandex || it in available }
                 ?: now.service.takeIf(available::contains) ?: available.first()
             mutable.update { it.copy(query = query, kind = SearchKind.Tracks, filters = SearchFilters(),
-                versionLookup = true, available = available, service = preferred) }
+                versionLookup = true, catalog = null, available = available, service = preferred) }
             search(immediately = true)
             started = true
         }
@@ -187,9 +200,34 @@ class SearchController(
         search(immediately = true)
     }
 
+    /** Catalogs are explicit metadata sources, never playable Service IDs. */
+    fun selectCatalog(brand: CatalogBrand) = withOwner {
+        val now = mutable.value
+        if (offline.value || now.offline || now.versionLookup || brand == CatalogBrand.VK || now.catalog == brand) return@withOwner
+        mutable.update { it.copy(catalog = brand, catalogKind = CatalogKind.Track, filters = SearchFilters()) }
+        search(immediately = true)
+    }
+
+    fun setCatalogKind(kind: CatalogKind) = withOwner {
+        val now = mutable.value
+        if (offline.value || now.offline || now.catalog == null || kind == now.catalogKind ||
+            (now.catalog == CatalogBrand.Apple && kind == CatalogKind.Playlist)) return@withOwner
+        position = SearchPosition()
+        mutable.update { it.copy(catalogKind = kind) }
+    }
+
+    fun selectService(service: Service) = withOwner {
+        val now = mutable.value
+        if (offline.value || now.offline || service !in now.available && service != now.service) return@withOwner
+        val wasCatalog = now.catalog != null
+        if (wasCatalog) mutable.update { it.copy(catalog = null, kind = SearchKind.All, filters = SearchFilters()) }
+        if (service != now.service) chooseService(service)
+        else if (wasCatalog) search(immediately = true)
+    }
+
     /** Кнопка сервиса: следующий подключённый по кругу. */
     fun cycleService() = withOwner {
-        if (offline.value || mutable.value.offline) return@withOwner
+        if (offline.value || mutable.value.offline || mutable.value.catalog != null) return@withOwner
         val now = mutable.value
         val latest = if (now.versionLookup) status.value else currentStatus
         if (now.versionLookup && SearchSources.available(latest).isEmpty()) return@withOwner
@@ -263,7 +301,7 @@ class SearchController(
         mutable.update {
             it.copy(
                 filters = SearchFilters(), offline = localOnly, query = if (localOnly && !it.versionLookup) it.query else "",
-                versionLookup = false,
+                versionLookup = false, catalog = null,
                 service = if (it.versionLookup) SearchSources.pick(store.source, status.value) else it.service,
                 kind = if (localOnly) SearchKind.Tracks else SearchKind.All,
                 tracks = emptyList(), more = SearchResults(), error = null, loading = false,
@@ -280,7 +318,7 @@ class SearchController(
         versionAccount = if (s.versionLookup) status.value.connection(s.service) else null
         val requestAccount = versionAccount
         val text = s.query.trim()
-        if (text.isEmpty()) {
+        if (s.catalog != null || text.isEmpty()) {
             mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = null) }
             return
         }

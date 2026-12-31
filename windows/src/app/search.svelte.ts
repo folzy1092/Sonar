@@ -8,6 +8,7 @@ import { trackVersionsQuery } from '../lib/local'
 export type { Source }
 /** 'all' — единый поиск по всем сервисам (lib/unified-search.ts). */
 export type SearchSource = Source | 'all'
+export type CatalogSource = 'apple' | 'deezer'
 
 export const SEARCH_TABS = ['Все', 'Треки', 'Артисты', 'Альбомы', 'Плейлисты'] as const
 export interface SearchPosition {
@@ -20,6 +21,7 @@ export interface SearchPosition {
 export interface SearchSnapshot {
   text: string
   source: SearchSource
+  catalog?: CatalogSource
   tab: typeof SEARCH_TABS[number]
   localOnly: boolean
   artist: string | null
@@ -43,7 +45,7 @@ class SearchState {
   get versions(): boolean { return this.comparing }
   set versions(value: boolean) {
     if (value === this.comparing) return
-    if (value) this.priorSource = this.source
+    if (value) { this.priorSource = this.source; this.catalog = null }
     else this.source = this.priorSource
     this.comparing = value
   }
@@ -82,13 +84,24 @@ class SearchState {
     } else this.query = value
   }
 
-  submit(source = this.source) {
+  submit(source?: SearchSource) {
     if (offline.on) return
-    this.source = source
+    if (source !== undefined) { this.source = source; this.catalog = null }
     this.local = false
   }
 
-  source = $state<SearchSource>('all')
+  submitCatalog(provider: CatalogSource) {
+    if (offline.on || this.versions) return
+    this.source = 'all' // catalog is metadata only; never send it to the native provider RPC
+    this.catalog = provider
+    if (this.tab === 'Все' || (provider === 'apple' && this.tab === 'Плейлисты')) this.tab = 'Треки'
+    this.local = false
+  }
+
+  catalog = $state<CatalogSource | null>(null)
+  private nativeSource = $state<SearchSource>('all')
+  get source(): SearchSource { return this.nativeSource }
+  set source(value: SearchSource) { this.nativeSource = value; this.catalog = null }
   artistQuery = $state<string | null>(null)
   tab = $state<(typeof SEARCH_TABS)[number]>('Все')
   private last: SearchPosition | null = null
@@ -96,7 +109,8 @@ class SearchState {
 
   snapshot(): SearchSnapshot {
     return { text:this.query, source:this.source, tab:this.tab, localOnly:this.localOnly, artist:this.artistQuery,
-      place:this.last && {...this.last}, openedListCode:this.openedListCode, versions:this.versions, ordinarySource:this.versions ? this.priorSource : this.source }
+      place:this.last && {...this.last}, openedListCode:this.openedListCode, versions:this.versions, ordinarySource:this.versions ? this.priorSource : this.source,
+      ...(this.catalog && !this.versions ? {catalog: this.catalog} : {}) }
   }
 
   restore(state: SearchSnapshot) {
@@ -104,6 +118,7 @@ class SearchState {
     this.source = state.ordinarySource
     this.versions = state.versions
     this.source = state.source
+    this.catalog = state.versions ? null : state.catalog ?? null
     this.tab = state.tab
     this.artistQuery = state.artist
     this.last = state.place && {...state.place}
@@ -114,13 +129,14 @@ class SearchState {
 
   // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
   position(offline: boolean) {
-    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.versions, this.serviceGeneration])
+    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.versions, this.serviceGeneration, ...(this.catalog ? [this.catalog] : [])])
     if (context !== this.last?.context) this.last = { context, top: 0, left: 0 }
     return this.last
   }
 
   clear() {
     this.query = ''
+    this.catalog = null
     this.artistQuery = null
     this.source = 'all'
     this.tab = 'Все'
@@ -145,6 +161,7 @@ class SearchState {
   }
 
   forArtist(name: string) {
+    this.catalog = null
     this.tab = 'Артисты'
     this.artistQuery = name
     this.query = name

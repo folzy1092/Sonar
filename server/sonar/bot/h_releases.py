@@ -185,10 +185,10 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         return await edit(S.post_ask(channel))
     chat_url = ctx.settings.chat_url
 
-    async def save_and_show():
+    async def save_and_show(feedback: str | None = None):
         await state.update_data(post=d.dump())
         await state.set_state(None)
-        return await edit(S.post_builder(d, channel, chat_url))
+        return await edit(S.post_builder(d, channel, chat_url, feedback=feedback))
 
     if action == "add":
         await state.set_state(Post.button_text)
@@ -196,28 +196,26 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if action == "preset" and arg in PLATFORMS:
         url = preset_url(ctx, arg)
         if url is None:
-            hint = " — нужна выпущенная сборка и закрепленный DMG для всех" if arg == "macos" else ""
-            await q.answer(f"Сборки {PLATFORMS[arg]} ещё нет{hint}", show_alert=True)
-            return await save_and_show()
+            hint = " Для Mac нужна выпущенная сборка и закрепленный DMG для всех." if arg == "macos" else ""
+            return await save_and_show(f"Нет публичной ссылки: {PLATFORMS[arg]}.{hint} Черновик сохранен.")
         try:
             d.add(PLATFORMS[arg], url)
         except ReleaseError as err:
-            await q.answer(err.text, show_alert=True)
-        return await save_and_show()
+            return await save_and_show(f"{err.text}. Черновик сохранен.")
+        return await save_and_show(f"Кнопка {PLATFORMS[arg]} добавлена.")
     if action == "template":
         ordered = ("windows", "macos", "android", "ios")
         urls = {p: published_url(ctx, p) for p in ordered}
         missing = [PLATFORMS[p] for p in ordered if not urls[p]]
         if missing:
             hint = " Для Mac выпусти сборку и закрепи DMG для всех." if "Mac" in missing else ""
-            await q.answer("Нет публичной ссылки: " + ", ".join(missing)
-                           + ". Черновик сохранен." + hint, show_alert=True)
-            return await save_and_show()
+            return await save_and_show("Нет публичной ссылки: " + ", ".join(missing)
+                                       + ". Черновик сохранен." + hint)
         try:
             d.set_template(*(urls[p] for p in ordered))
         except ReleaseError as err:
-            await q.answer(err.text, show_alert=True)
-        return await save_and_show()
+            return await save_and_show(f"{err.text}. Черновик сохранен.")
+        return await save_and_show("Шаблон применён: Windows | Mac, Android | iPhone.")
     if action == "footer":
         d.footer = not d.footer
         return await save_and_show()

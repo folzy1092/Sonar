@@ -18,6 +18,36 @@ enum YandexEditions {
         stampCurrent || alreadyRunning
     }
 
+    /// Scoped, bounded metadata only. Positive and negative results expire.
+    struct LookupCache {
+        enum Admission { case rows([Track]), probe(UUID), unavailable }
+        private var epoch: UUID?
+        private var entries: [String: (rows: [Track], expiry: ContinuousClock.Instant)] = [:]
+        private var nextProbe: ContinuousClock.Instant?
+        private var active: UUID?
+
+        mutating func begin(_ query: String, epoch: UUID, now: ContinuousClock.Instant = ContinuousClock().now) -> Admission {
+            if self.epoch != epoch {
+                self = LookupCache()
+                self.epoch = epoch
+            }
+            if let entry = entries[query], now < entry.expiry { return .rows(entry.rows) }
+            if let nextProbe, now < nextProbe { return .unavailable }
+            let ticket = UUID()
+            active = ticket
+            nextProbe = now.advanced(by: .seconds(5))
+            return .probe(ticket)
+        }
+
+        mutating func finish(_ query: String, epoch: UUID, ticket: UUID, rows: [Track]?,
+                             now: ContinuousClock.Instant = ContinuousClock().now) {
+            guard self.epoch == epoch, active == ticket else { return }
+            active = nil
+            if entries.count >= 128 && entries[query] == nil { entries.removeAll() }
+            entries[query] = (Array((rows ?? []).prefix(12)), now.advanced(by: .seconds(rows == nil ? 10 : 300)))
+        }
+    }
+
     private static let clean = #"(?i)\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$"#
     private static let explicit = #"(?i)\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$"#
 
@@ -37,10 +67,26 @@ enum YandexEditions {
         return a.isEmpty || b.isEmpty || a == b
     }
 
+    /// A marker-free row is unknown, not certified clean. Probe catalog
+    /// only when it has a strict provider identity, simple title and duration.
+    static func needsUnmarkedProbe(_ track: Track) -> Bool {
+        track.ref.hasPrefix("ym:") && !track.explicit && track.durationMs > 0 &&
+            !normalized(track.title).isEmpty && !normalized(track.artist).isEmpty &&
+            track.title.rangeOfCharacter(from: CharacterSet(charactersIn: "()[]")) == nil &&
+            !artistIDs(track).isEmpty && artistIDs(track).count == track.artists.count
+    }
+
+    private static func artistIDs(_ track: Track) -> Set<String> {
+        Set(track.artists.map(\.ref).filter {
+            $0.hasPrefix("yma:") && $0.count > 4 && $0.dropFirst(4).utf8.allSatisfy { (48...57).contains($0) }
+        })
+    }
+
     static func needsAlternate(_ track: Track, censor: Bool) -> Bool {
         guard track.ref.hasPrefix("ym:"), track.durationMs > 0 else { return false }
         if censor { return track.explicit }
-        return !track.explicit && track.title.range(of: clean, options: .regularExpression) != nil
+        return !track.explicit && (track.title.range(of: clean, options: .regularExpression) != nil ||
+                                  needsUnmarkedProbe(track))
     }
 
     static func defersOpportunisticCache(_ track: Track, censor: Bool, offline: Bool,
@@ -59,13 +105,22 @@ enum YandexEditions {
         let title = normalized(track.title.replacingOccurrences(of: clean, with: "", options: .regularExpression))
         let artist = normalized(track.artist)
         guard !title.isEmpty, !artist.isEmpty else { return nil }
-        return rows.filter {
+        let unmarked = needsUnmarkedProbe(track)
+        let matches = rows.filter {
             $0.ref.hasPrefix("ym:") && $0.ref != track.ref && $0.available && $0.explicit &&
-                $0.durationMs > 0 && abs($0.durationMs - track.durationMs) <= 2000 &&
+                $0.durationMs > 0 && abs($0.durationMs - track.durationMs) <= (unmarked ? 0 : 2000) &&
                 normalized($0.artist) == artist && artistIDsAgree(track, $0) &&
+                (!unmarked || (artistIDs(track) == artistIDs($0) && artistIDs($0).count == $0.artists.count)) &&
                 $0.title.range(of: clean, options: .regularExpression) == nil &&
                 normalized($0.title.replacingOccurrences(of: explicit, with: "", options: .regularExpression)) == title
-        }.min { abs($0.durationMs - track.durationMs) < abs($1.durationMs - track.durationMs) }
+        }
+        // Unknown source metadata is never clean evidence. Only a unique
+        // distinct explicit candidate with exact identity and duration wins.
+        if unmarked {
+            guard matches.count == 1, let match = matches.first,
+                  rows.filter({ $0.ref == match.ref }).count == 1 else { return nil }
+        }
+        return matches.min { abs($0.durationMs - track.durationMs) < abs($1.durationMs - track.durationMs) }
     }
 
     static func cleanVersion(of track: Track, in rows: [Track]) -> Track? {

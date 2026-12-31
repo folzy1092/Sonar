@@ -214,3 +214,36 @@ def test_bot_error_keeps_type_without_exception_payload(con, caplog):
     run(LogGroup(Broken(), con, -100).error("Ошибка", outer))
     assert "ValueError" in bot.sent[0][1]
     assert "SENTINEL" not in repr(bot.sent) + caplog.text
+
+
+def test_callback_error_location_does_not_expose_transport_payload(con):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+    from sonar.bot import handlers as H
+    from sonar.logs import bot_error_detail
+
+    class Query:
+        data = "noop"
+        from_user = SimpleNamespace(id=1)
+        message = object()
+
+        async def answer(self):
+            raise TelegramBadRequest(
+                method=SendMessage(chat_id=1, text="DM_SENTINEL"),
+                message="https://example.test/TOKEN_SENTINEL /home/PATH_SENTINEL",
+            )
+
+    ctx = SimpleNamespace(accounts=SimpleNamespace(by_tg=lambda _: None))
+    with pytest.raises(TelegramBadRequest) as raised:
+        run(H.on_button(Query(), None, ctx))
+    error = raised.value
+    detail = bot_error_detail(error)
+    assert detail.startswith("TelegramBadRequest | h_buttons.on_button:")
+    assert "SENTINEL" not in detail and "/" not in detail and "Query" not in detail
+
+    bot = FakeBot()
+    run(LogGroup(bot, con, -100).bot_error(error))
+    assert detail in bot.sent[0][1] and "SENTINEL" not in repr(bot.sent)
+
+    unknown = type("TOKEN_SENTINEL", (Exception,), {})("DM_SENTINEL")
+    assert bot_error_detail(unknown) == "Exception"

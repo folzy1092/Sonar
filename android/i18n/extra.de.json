@@ -663,5 +663,12 @@
  "Следующий переход": "Nächster Übergang",
  "Другой момент": "Anderer Moment",
  "К переходу": "Zum Übergang",
- "Полосы эквалайзера": "Equalizer-Frequenzbänder"
+ "Полосы эквалайзера": "Equalizer-Frequenzbänder",
+ "Каталог": "Katalog",
+ "Недоступно": "Nicht verfügbar",
+ "Импорт из файла": "Aus Datei importieren",
+ "Треки и альбомы": "Titel und Alben",
+ "Импорт метаданных из JSON и внешние ссылки. Прямое воспроизведение недоступно.": "Metadaten aus JSON importieren und externe Links öffnen. Direkte Wiedergabe ist nicht verfügbar.",
+ "Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.": "Katalog und Versionssuche über andere Dienste. Direkte Wiedergabe ist nicht verfügbar.",
+ "Не удалось проверить каталог": "Katalog konnte nicht geprüft werden"
 }

@@ -639,6 +639,46 @@ mod tests {
   }
 
   #[test]
+  fn unmarked_source_requires_unique_exact_explicit_recording() {
+    let source = track_from_json(&json!({"id": 1, "title": "Song", "durationMs": 180000,
+      "artists": [{"id": 1, "name": "Artist"}]})).unwrap();
+    let mut original = source.clone();
+    original.ref_ = "ym:2".into();
+    original.explicit = true;
+    let mut other = original.clone();
+    other.ref_ = "ym:3".into();
+    let mut wrong = original.clone();
+    wrong.artists[0].ref_ = "yma:9".into();
+    let mut near = original.clone();
+    near.duration_ms += 1;
+    let mut unknown = original.clone();
+    unknown.explicit = false;
+    let mut unavailable = original.clone();
+    unavailable.available = false;
+    assert!(needs_unmarked_probe(&source));
+    assert!(!needs_edition(&original, false));
+    assert!(original_edition(&source, vec![wrong, near, unknown, unavailable]).is_none());
+    assert!(original_edition(&source, vec![original.clone(), other]).is_none());
+    assert_eq!(original_edition(&source, vec![original]).unwrap().ref_, "ym:2");
+  }
+
+  #[test]
+  fn unmarked_lookup_limits_and_revokes() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut cache = EditionLookup::default();
+    let EditionAdmission::Probe(first) = cache.begin("a", 1, now) else { panic!("first probe") };
+    assert!(matches!(cache.begin("b", 1, now), EditionAdmission::Unavailable));
+    cache.finish("a".into(), 1, first, Some(vec![]), now);
+    assert!(matches!(cache.begin("a", 1, now), EditionAdmission::Rows(rows) if rows.is_empty()));
+    let EditionAdmission::Probe(next) = cache.begin("a", 2, now) else { panic!("new scope") };
+    cache.finish("a".into(), 1, first, Some(vec![]), now);
+    assert!(matches!(cache.begin("a", 2, now), EditionAdmission::Unavailable));
+    cache.finish("a".into(), 2, next, None, now);
+    assert!(matches!(cache.begin("a", 2, now + Duration::from_secs(11)), EditionAdmission::Probe(_)));
+  }
+
+  #[test]
   fn picks_best_mp3_under_cap() {
     let infos = json!([
       {"codec": "mp3", "bitrateInKbps": 320}, {"codec": "mp3", "bitrateInKbps": 192},
@@ -735,9 +775,60 @@ fn edition_artist_ids_agree(left: &Track, right: &Track) -> bool {
   a.is_empty() || b.is_empty() || a == b
 }
 
+/// Bounded account-scoped metadata; positive and negative entries expire.
+#[derive(Default)]
+pub(crate) struct EditionLookup {
+  epoch: Option<u64>,
+  entries: std::collections::HashMap<String, (Vec<Track>, std::time::Instant)>,
+  next_probe: Option<std::time::Instant>,
+  active: Option<u64>,
+  serial: u64,
+}
+
+pub(crate) enum EditionAdmission { Rows(Vec<Track>), Probe(u64), Unavailable }
+
+impl EditionLookup {
+  pub(crate) fn begin(&mut self, query: &str, epoch: u64, now: std::time::Instant) -> EditionAdmission {
+    if self.epoch != Some(epoch) {
+      *self = Self::default();
+      self.epoch = Some(epoch);
+    }
+    if let Some((rows, expiry)) = self.entries.get(query) {
+      if now < *expiry { return EditionAdmission::Rows(rows.clone()); }
+    }
+    if self.next_probe.is_some_and(|next| now < next) { return EditionAdmission::Unavailable; }
+    let Some(ticket) = self.serial.checked_add(1) else { return EditionAdmission::Unavailable; };
+    self.serial = ticket;
+    self.active = Some(ticket);
+    self.next_probe = Some(now + std::time::Duration::from_secs(5));
+    EditionAdmission::Probe(ticket)
+  }
+
+  pub(crate) fn finish(&mut self, query: String, epoch: u64, ticket: u64, rows: Option<Vec<Track>>, now: std::time::Instant) {
+    if self.epoch != Some(epoch) || self.active != Some(ticket) { return; }
+    self.active = None;
+    if self.entries.len() >= 128 && !self.entries.contains_key(&query) { self.entries.clear(); }
+    let ttl = if rows.is_some() { 300 } else { 10 };
+    self.entries.insert(query, (rows.unwrap_or_default().into_iter().take(12).collect(), now + std::time::Duration::from_secs(ttl)));
+  }
+}
+
+fn edition_artist_ids(track: &Track) -> std::collections::BTreeSet<&str> {
+  track.artists.iter().map(|a| a.ref_.as_str()).filter(|r| {
+    r.strip_prefix("yma:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+  }).collect()
+}
+
+pub(crate) fn needs_unmarked_probe(track: &Track) -> bool {
+  let ids = edition_artist_ids(track);
+  track.ref_.starts_with("ym:") && !track.explicit && track.duration_ms > 0 &&
+    !track.title.trim().is_empty() && !track.artist.trim().is_empty() &&
+    !track.title.contains(['(', ')', '[', ']']) && !ids.is_empty() && ids.len() == track.artists.len()
+}
+
 pub(crate) fn needs_edition(track: &Track, censor: bool) -> bool {
   track.ref_.starts_with("ym:") && track.duration_ms > 0 &&
-    if censor { track.explicit } else { !track.explicit && edition_suffix(true).is_match(&track.title) }
+    if censor { track.explicit } else { !track.explicit && (edition_suffix(true).is_match(&track.title) || needs_unmarked_probe(track)) }
 }
 
 pub(crate) fn defer_cached_edition(track: &Track, censor: bool, offline: bool, pinned_elsewhere: bool, downloaded: bool) -> bool {
@@ -761,12 +852,17 @@ pub(crate) fn original_edition(track: &Track, rows: Vec<Track>) -> Option<Track>
   let title = normalize(&edition_suffix(true).replace(&track.title, ""));
   let artist = normalize(&track.artist);
   if title.is_empty() || artist.is_empty() { return None }
-  rows.into_iter().filter(|row| {
+  let unmarked = needs_unmarked_probe(track);
+  let matches: Vec<_> = rows.iter().filter(|row| {
     row.ref_.starts_with("ym:") && row.ref_ != track.ref_ && row.available && row.explicit &&
-      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= 2000 &&
-      normalize(&row.artist) == artist && edition_artist_ids_agree(track, &row) && !edition_suffix(true).is_match(&row.title) &&
+      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= (if unmarked { 0 } else { 2000 }) &&
+      normalize(&row.artist) == artist && edition_artist_ids_agree(track, row) &&
+      (!unmarked || (edition_artist_ids(track) == edition_artist_ids(row) && edition_artist_ids(row).len() == row.artists.len())) &&
+      !edition_suffix(true).is_match(&row.title) &&
       normalize(&edition_suffix(false).replace(&row.title, "")) == title
-  }).min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms))
+  }).collect();
+  if unmarked && (matches.len() != 1 || rows.iter().filter(|row| row.ref_ == matches[0].ref_).count() != 1) { return None }
+  matches.into_iter().min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms)).cloned()
 }
 
 pub(crate) fn clean_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {

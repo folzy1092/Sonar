@@ -7,9 +7,9 @@ import { t } from './i18n.svelte'
 
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-export function serverApi<T>(method: Method, path: string, body?: unknown): Promise<T> {
+export function serverApi<T>(method: Method, path: string, body?: unknown, scopeToken?: string): Promise<T> {
   if (!isTauri) return Promise.reject(new Error(t('Работает только в приложении (npm run tauri dev)')))
-  return invoke<T>('account_api', { method, path, body: body ?? null }).catch(e => { observeSonarFailure(e); throw e })
+  return invoke<T>('account_api', { method, path, body: body ?? null, ...(scopeToken ? { scopeToken } : {}) }).catch(e => { observeSonarFailure(e); throw e })
 }
 
 /** Ник в пути — как есть, но закодированный (точка и «_» не меняются). */

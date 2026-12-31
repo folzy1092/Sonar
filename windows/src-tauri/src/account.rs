@@ -1105,7 +1105,7 @@ pub fn social_path_ok(path: &str) -> bool {
   }
   // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
-    "catalog" => segs.len() == 2 && matches!(segs[1], "itunes" | "deezer" | "import") && query.is_empty(),
+    "catalog" => p == "catalog/capabilities" || (segs.len() == 2 && matches!(segs[1], "itunes" | "deezer" | "import") && query.is_empty()),
     "public" => segs.get(1) == Some(&"users"),
     "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды
@@ -1117,6 +1117,14 @@ pub fn social_path_ok(path: &str) -> bool {
   }
 }
 
+fn catalog_method_ok(route: &str, method: &reqwest::Method, has_body: bool) -> bool {
+  if route == "catalog/capabilities" {
+    method == reqwest::Method::GET && !has_body
+  } else {
+    matches!(route, "catalog/itunes" | "catalog/deezer" | "catalog/import") && method == reqwest::Method::POST && has_body
+  }
+}
+
 /// Общий мост к API для социальной части (API.md «Друзья», «Личные сообщения», «Комнаты»…): метод, путь, тело.
 #[tauri::command]
 pub async fn account_api(
@@ -1125,6 +1133,7 @@ pub async fn account_api(
   method: String,
   path: String,
   body: Option<Value>,
+  scope_token: Option<String>,
 ) -> Res<Value> {
   if !social_path_ok(&path) {
     return Err("bad_path".into());
@@ -1137,6 +1146,20 @@ pub async fn account_api(
     "DELETE" => reqwest::Method::DELETE,
     _ => return Err("bad_method".into()),
   };
+  // Catalog text can only be sent under the same verified profile that initiated it.
+  let route = path.strip_prefix('/').unwrap_or(&path);
+  if route.starts_with("catalog/") {
+    let Some(expected) = scope_token.as_deref() else { return Err("Сессия сменилась — повтори".into()); };
+    if !catalog_method_ok(route, &m, body.is_some()) { return Err("bad_method".into()); }
+    let stamp = PROFILE_REVIEWS.with_expected_owner(expected, |_| {
+      Ok(ProfileAuthStamp { namespace: base(&db.0), generation: SESSION_CACHE.state().generation })
+    }).map_err(|_| "Сессия сменилась — повтори".to_owned())?;
+    let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
+    if !stamp.current(&db.0) || PROFILE_REVIEWS.with_expected_owner(expected, |_| Ok(())).is_err() {
+      return Err("Сессия сменилась — повтори".into());
+    }
+    return Ok(result);
+  }
   let stamp = profile_auth_begin(&db.0);
   let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
   if !stamp.current(&db.0) { return Err("Сессия сменилась — повтори".into()); }
@@ -1988,6 +2011,18 @@ mod tests {
 
   #[test]
   fn social_bridge_only_whitelisted_paths() {
+    assert!(catalog_method_ok("catalog/capabilities", &reqwest::Method::GET, false));
+    assert!(!catalog_method_ok("catalog/capabilities", &reqwest::Method::POST, false));
+    assert!(!catalog_method_ok("catalog/capabilities", &reqwest::Method::GET, true));
+    assert!(catalog_method_ok("catalog/itunes", &reqwest::Method::POST, true));
+    assert!(!catalog_method_ok("catalog/itunes", &reqwest::Method::GET, false));
+    assert!(!catalog_method_ok("catalog/other", &reqwest::Method::POST, true));
+    assert!(social_path_ok("catalog/capabilities"));
+    assert!(social_path_ok("/catalog/capabilities"));
+    assert!(!social_path_ok("catalog/capabilities/other"));
+    assert!(!social_path_ok("catalog/capabilities?x=1"));
+    assert!(!social_path_ok("catalog/capabilities?"));
+    assert!(!social_path_ok("//catalog/capabilities"));
     assert!(social_path_ok("friends/requests"));
     assert!(social_path_ok("/users/mira/relation"));
     assert!(social_path_ok("dm/threads/t1/messages?before=5"));

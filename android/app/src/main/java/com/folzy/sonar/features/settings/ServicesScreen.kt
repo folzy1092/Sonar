@@ -2,6 +2,8 @@ package com.folzy.sonar.features.settings
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -34,6 +36,11 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.CatalogBrand
+import com.folzy.sonar.features.search.CatalogKind
+import com.folzy.sonar.features.search.CatalogAccessSnapshot
+import com.folzy.sonar.features.search.catalogIcon
+import com.folzy.sonar.features.search.rememberCatalogAccess
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -82,6 +89,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
     val status by SonarApp.music.status.collectAsState()
     val state by controller.state.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
+    val catalogAccess = if (only == null) rememberCatalogAccess() else null
     var confirmDisconnect by remember { mutableStateOf<ServiceID?>(null) }
 
     LaunchedEffect(offline) { if (!offline) controller.refresh() }
@@ -142,6 +150,11 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 modifier = Modifier.dimmed(offline),
             )
         }
+        if (only == null) {
+            for (provider in CatalogBrand.entries) item {
+                CatalogServiceSection(provider, catalogAccess, offline)
+            }
+        }
         state.error?.let { message ->
             item { ErrorLine(message) }
         }
@@ -201,4 +214,44 @@ internal fun DisconnectDialog(serviceName: String, onConfirm: () -> Unit, onDism
             TextButton(onClick = onDismiss) { Text(t("Отмена"), color = Theme.accent) }
         },
     )
+}
+
+/** Catalog-only services don't have fake login, account, disconnect or playback switches. */
+@Composable
+private fun CatalogServiceSection(provider: CatalogBrand, availability: CatalogAccessSnapshot?, offline: Boolean) {
+    val access = availability?.access
+    val searchable = access?.canSearch(provider) == true && !offline
+    val imports = access?.canImport(provider, CatalogKind.Album) == true && !offline
+    SettingsSection(
+        title = provider.label + if (provider == CatalogBrand.VK) " · " + t("Бета") else "",
+        footer = when {
+            provider == CatalogBrand.VK -> t("Импорт метаданных из JSON и внешние ссылки. Прямое воспроизведение недоступно.")
+            availability?.checking == true -> t("Загрузка…")
+            availability?.signedIn == false -> t("Для импорта войди в аккаунт Sonar.")
+            access == null && !offline -> t("Не удалось проверить каталог")
+            !searchable -> t("Импорт этого каталога сейчас недоступен.")
+            else -> t("Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.")
+        },
+    ) {
+        Row(Modifier.fillMaxWidth().padding(Sp.s3), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            Icon(painterResource(catalogIcon(provider)), null, tint = Theme.text, modifier = Modifier.size(28.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+                Text(t(when {
+                    searchable -> "Каталог"
+                    provider == CatalogBrand.VK -> "Импорт из файла"
+                    availability?.checking == true -> "Загрузка…"
+                    access == null && !offline -> "Не удалось проверить каталог"
+                    else -> "Недоступно"
+                }),
+                    color = Theme.text, style = TypeScale.body.style())
+                Text(when {
+                    provider == CatalogBrand.VK -> "JSON · " + t("Открыть в {service}", mapOf("service" to provider.label))
+                    imports -> t("Поиск") + " · " + t("Импорт") + (if (provider == CatalogBrand.Apple && access?.canImport(provider, CatalogKind.Playlist) != true) " · " + t("Треки и альбомы") else "")
+                    searchable -> t("Поиск")
+                    else -> t("Недоступно")
+                }, color = Theme.textSecondary, style = TypeScale.small.style())
+            }
+        }
+    }
 }

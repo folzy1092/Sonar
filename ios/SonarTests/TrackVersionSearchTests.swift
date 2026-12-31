@@ -22,7 +22,7 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertEqual(YandexEditions.cleanVersion(of: original, in: [unmarked, clean])?.ref, "ym:2")
     }
 
-    func testYandexOriginalEditionRequiresBothPositiveMarkers() {
+    func testYandexNamedCleanEditionRequiresPositiveCandidate() {
         var clean = track("ym:1", title: "Song (Clean)")
         clean.durationMs = 180_000
         clean.available = true
@@ -67,6 +67,48 @@ final class TrackVersionSearchTests: XCTestCase {
         boundary.durationMs = 182_000
         XCTAssertEqual(YandexEditions.originalVersion(of: clean, in: [boundary])?.ref, boundary.ref)
         XCTAssertEqual(YandexEditions.preferredVersion(of: clean, in: [unmarked, original], censor: false)?.ref, "ym:2")
+    }
+
+    func testUnknownSourceOnlySelectsUniqueExactExplicitRecording() {
+        var unknown = track("ym:1", title: "Song")
+        unknown.durationMs = 180_000
+        unknown.artists = [ArtistRef(ref: "yma:1", name: unknown.artist, avatarURL: nil)]
+        var original = unknown
+        original.ref = "ym:2"
+        original.explicit = true
+        var other = original
+        other.ref = "ym:3"
+        var unknownCandidate = original
+        unknownCandidate.explicit = false
+        var wrong = original
+        wrong.artists = [ArtistRef(ref: "yma:9", name: unknown.artist, avatarURL: nil)]
+        var differentDuration = original
+        differentDuration.durationMs += 1
+        var unavailable = original
+        unavailable.available = false
+        XCTAssertTrue(YandexEditions.needsUnmarkedProbe(unknown))
+        XCTAssertFalse(YandexEditions.needsAlternate(original, censor: false))
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [unknownCandidate, wrong, differentDuration, unavailable]))
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, other]))
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [original])?.ref, "ym:2")
+        XCTAssertNil(YandexEditions.cleanVersion(of: original, in: [unknown]))
+    }
+
+    func testUnmarkedLookupHasCooldownTTLAndAccountFence() {
+        var cache = YandexEditions.LookupCache()
+        let first = UUID(), second = UUID(), now = ContinuousClock().now
+        guard case .probe(let ticket) = cache.begin("a", epoch: first, now: now) else { return XCTFail("first probe") }
+        guard case .unavailable = cache.begin("b", epoch: first, now: now) else { return XCTFail("rate limit") }
+        cache.finish("a", epoch: first, ticket: ticket, rows: [], now: now)
+        guard case .rows(let rows) = cache.begin("a", epoch: first, now: now) else { return XCTFail("cached negative") }
+        XCTAssertTrue(rows.isEmpty)
+        guard case .probe(let newer) = cache.begin("a", epoch: second, now: now) else { return XCTFail("new scope") }
+        cache.finish("a", epoch: first, ticket: ticket, rows: [], now: now)
+        guard case .unavailable = cache.begin("a", epoch: second, now: now) else { return XCTFail("old completed ignored") }
+        cache.finish("a", epoch: second, ticket: newer, rows: nil, now: now)
+        guard case .probe = cache.begin("a", epoch: second, now: now.advanced(by: .seconds(11))) else {
+            return XCTFail("short transient cooldown expires")
+        }
     }
 
     func testPreparedEditionStampRejectsToggleAndABAWhileKeepingOfflineCopy() {

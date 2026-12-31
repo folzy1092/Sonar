@@ -663,5 +663,12 @@
  "Следующий переход": "Next transition",
  "Другой момент": "Another moment",
  "К переходу": "Jump to transition",
- "Полосы эквалайзера": "Equalizer bands"
+ "Полосы эквалайзера": "Equalizer bands",
+ "Каталог": "Catalog",
+ "Недоступно": "Unavailable",
+ "Импорт из файла": "Import from file",
+ "Треки и альбомы": "Tracks and albums",
+ "Импорт метаданных из JSON и внешние ссылки. Прямое воспроизведение недоступно.": "Import metadata from JSON and open external links. Direct playback is unavailable.",
+ "Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.": "Catalog and matching versions from other services. Direct playback is unavailable.",
+ "Не удалось проверить каталог": "Could not check the catalog"
 }

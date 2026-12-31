@@ -16,6 +16,7 @@ import com.folzy.sonar.core.model.SearchResults
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.core.providers.ServiceAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,6 +72,41 @@ class SearchControllerTest {
     }
 
     private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null, override var saved: List<SavedSearch> = emptyList()) : SearchStore
+
+    @Test
+    fun explicitMetadataSourceSuspendsPlayableSearchAndRestoresItOnSelection() = runTest {
+        val backend = FakeBackend()
+        val store = MemoryStore()
+        val offline = MutableStateFlow(false)
+        val search = SearchController(backgroundScope, backend, store, MutableStateFlow(both), offline = offline)
+        search.selectCatalog(CatalogBrand.Apple)
+        search.setQuery("metadata", immediately = true)
+        val staleTrack = search.state.value
+        search.setCatalogKind(CatalogKind.Album)
+        assertTrue(!search.currentCatalog(staleTrack))
+        assertTrue(search.currentCatalog(search.state.value))
+        runCurrent()
+        assertTrue(backend.calls.isEmpty())
+        assertEquals(CatalogBrand.Apple, search.state.value.catalog)
+        assertEquals(CatalogKind.Album, search.state.value.catalogKind)
+        search.setCatalogKind(CatalogKind.Playlist)
+        assertEquals(CatalogKind.Album, search.state.value.catalogKind)
+        search.selectCatalog(CatalogBrand.Deezer)
+        search.setCatalogKind(CatalogKind.Playlist)
+        assertEquals(CatalogKind.Playlist, search.state.value.catalogKind)
+        search.selectCatalog(CatalogBrand.VK)
+        assertEquals(CatalogBrand.Deezer, search.state.value.catalog)
+        val staleCatalog = search.state.value
+        search.selectService(Service.Yandex)
+        assertTrue(!search.currentCatalog(staleCatalog))
+        runCurrent()
+        assertNull(search.state.value.catalog)
+        assertTrue(backend.calls.contains("tracks:metadata:Yandex"))
+        search.selectCatalog(CatalogBrand.Apple)
+        offline.value = true
+        runCurrent()
+        assertNull(search.state.value.catalog)
+    }
 
     @Test
     fun catalogPasteAndUnsupportedPrivateLinksNeverBecomeProviderSearches() = runTest {

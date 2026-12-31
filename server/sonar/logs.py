@@ -16,7 +16,7 @@ import time
 from html import escape
 from pathlib import Path
 
-from aiogram import Bot
+from aiogram import Bot, exceptions as telegram_errors
 from aiogram.types import User as TgUser
 
 from .config import BACKUP_DATA_TOPIC_ID, LOG_CHAT_ID
@@ -55,6 +55,56 @@ def card(icon: str, title: str, user: TgUser | None = None, lines: list[str] | N
         parts.append("<blockquote>💬 Личные сообщения</blockquote>")
     parts += [f"<blockquote>{x}</blockquote>" for x in (lines or []) if x]
     return premiumize("\n".join(parts))[:4096]
+
+
+# Exact known Telegram categories. Never stringify the exception, its cause or
+# request: an API error can contain a bot token, URL, message or user input.
+_TELEGRAM_ERROR_KINDS = (
+    "TelegramBadRequest", "TelegramForbiddenError", "TelegramUnauthorizedError",
+    "TelegramNetworkError", "TelegramRetryAfter", "TelegramNotFound",
+    "TelegramServerError", "TelegramConflictError", "TelegramAPIError",
+)
+# These are source-controlled module basenames and functions only, scoped to
+# callback handling and publication. Unknown frames never appear in the report.
+_BOT_ERROR_FRAMES = {
+    "bot.h_buttons": {"on_button"},
+    "bot.h_releases": {"post_button", "rel_button", "published", "published_url", "preset_url",
+                       "rel_admin_screen", "send_post", "post_markup", "save_and_show", "send_alert"},
+    "bot.publishing": {"bld_button", "_inbox", "_choose", "_db_screen", "_bulk_candidates", "_bulk_verify",
+                       "_confirm_bulk_release", "_bulk_release_confirmed", "_bulk_error",
+                       "_bulk_packages_now", "_release_confirmed", "_promote_checked", "_review_beta", "_accept_review", "_grant_testers", "_channels", "_home"},
+    "bot.s_releases": {"post_builder", "rel_admin", "rel_ask_url", "download_url", "rel_confirm"},
+    "bot.s_builds": {"builds_home", "builds_channels", "builds_inbox", "personal_build", "build_release_confirm"},
+    "bot.ui": {"edit", "send", "markup", "build", "edit_markup"},
+    "posts": {"set_template", "add", "rows", "of"},
+    "releases": {"add", "current_public", "check_installer_url", "check_url", "recipients"},
+    "builds": {"current", "listing", "pinned", "selected_id", "inbox_page", "windows_inbox_page", "publish"},
+}
+
+
+def bot_error_detail(error: BaseException) -> str:
+    """Safe diagnosis of a callback error, with no exception text or raw path."""
+    category = error_kind(error)
+    for name in _TELEGRAM_ERROR_KINDS:
+        kind = getattr(telegram_errors, name, None)
+        if isinstance(kind, type) and isinstance(error, kind):
+            category = name
+            break
+    frames = []
+    root = Path(__file__).absolute().parent
+    tb = error.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        module = frame.f_globals.get("__name__", "")
+        if isinstance(module, str) and module.startswith("sonar."):
+            module = module.removeprefix("sonar.")
+            name = frame.f_code.co_name
+            if name in _BOT_ERROR_FRAMES.get(module, ()) and (
+                Path(frame.f_code.co_filename).absolute() == root.joinpath(*module.split(".")).with_suffix(".py")
+            ):
+                frames.append(f"{module.rsplit('.', 1)[-1]}.{name}:{tb.tb_lineno}")
+        tb = tb.tb_next
+    return category + (" | " + " → ".join(frames[-4:]) if frames else "")
 
 
 def _plain(e: str) -> str:
@@ -200,6 +250,9 @@ class LogGroup:
     async def error(self, title: str, err: BaseException | str, user: TgUser | None = None) -> None:
         text = error_kind(err)
         await self.event("❌", title, user, [f"<code>{escape(text[:3000])}</code>"], error=True)
+
+    async def bot_error(self, err: BaseException, user: TgUser | None = None) -> None:
+        await self.event("❌", "Ошибка в боте", user, [f"<code>{escape(bot_error_detail(err))}</code>"], error=True)
 
     async def start_icons(self) -> None:
         """При старте — иконки всем уже известным темам."""

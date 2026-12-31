@@ -238,7 +238,7 @@ def post_ask(channel: str) -> Screen:
                   kb=[[Btn("Отмена", "cancel", "rel:admin")]])
 
 
-def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
+def post_builder(d: Draft, channel: str, chat_url: str | None = None, *, feedback: str | None = None) -> Screen:
     """`chat_url` — ссылка на «Sonar Chat» (`SONAR_CHAT_URL`): нет её — в подвале поста нет ссылки на чат."""
     if d.buttons:
         lines = "\n".join(f"{i}. <b>{h(t)}</b> → {h(u)}" for i, (t, u) in enumerate(d.buttons, 1))
@@ -247,7 +247,8 @@ def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
     footer = "включён" if d.footer else "выключен"
     presets = [Btn("Шаблон Sonar", "logo_sonar", "post:template")]
     return Screen(
-        html=f"{e('sent')} <b>Кнопки поста</b>\n" + quote(lines, f"В ряд по {d.per_row}")
+        html=f"{e('sent')} <b>Кнопки поста</b>\n" + (quote(h(feedback), "Результат") if feedback else "")
+        + quote(lines, f"В ряд по {d.per_row}")
         + quote(f"Подвал со ссылками в тексте «бот · сайт · Sonar Chat · Баг или идея»: <b>{footer}</b>.\n"
                 f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
         kb=[[Btn("+ Своя кнопка", "success", "post:add")],

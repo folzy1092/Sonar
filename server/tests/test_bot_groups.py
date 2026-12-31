@@ -300,7 +300,11 @@ def test_template_without_mac_or_android_keeps_old_draft():
                        (ctx(android_build=True, macos_installer=True, standard_builds=True), "Mac"),
                        (ctx(android_build=True, macos_build=True, macos_installer=True), "Windows, iPhone")):
         d, q = run_post(c, "template", old)
-        assert d == old and missing in q.alerts[0]
+        assert d == old and q.alerts == []
+        screen = c.shower.edited[-1].html
+        assert f"Нет публичной ссылки: {missing}." in screen and "Черновик сохранен" in screen
+        if "Mac" in missing:
+            assert "закрепи DMG для всех" in screen
         assert c.bot.copied == [] and c.bot.sent == []
 
 
@@ -324,7 +328,9 @@ def test_public_post_never_uses_restricted_mac_or_android_release():
     c = ctx(android_build=True, macos_build=True, standard_builds=True)
     c.releases.add("macos", "3", DMG, audience="except", targets=["l:foo"])
     d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
-    assert not d.buttons and "Mac" in q.alerts[0]
+    assert not d.buttons and q.alerts == []
+    assert "Нет публичной ссылки: Mac." in c.shower.edited[-1].html
+    assert "Черновик сохранен" in c.shower.edited[-1].html
 
 
 def test_mac_dev_or_beta_build_cannot_enable_public_post():
@@ -332,7 +338,9 @@ def test_mac_dev_or_beta_build_cannot_enable_public_post():
     for channel in ("dev", "beta"):
         c.accounts.con.execute("UPDATE builds SET channel=? WHERE platform='macos'", (channel,))
         d, q = run_post(c, "template", Draft(chat_id=1, message_id=2))
-        assert not d.buttons and "Mac" in q.alerts[0]
+        assert not d.buttons and q.alerts == []
+        assert "Нет публичной ссылки: Mac." in c.shower.edited[-1].html
+        assert "Черновик сохранен" in c.shower.edited[-1].html
 
 
 def test_no_chat_button_preset():
@@ -347,13 +355,46 @@ def test_android_and_mac_preset_handlers():
     assert d.buttons == [["Android", "https://try-sonar.ru/downloads/release/Sonar.apk"]] and q.alerts == []
     d, q = run_post(ctx(macos_build=True, macos_installer=True), "preset:macos", Draft(chat_id=1, message_id=2))
     assert d.buttons == [["Mac", DMG]] and q.alerts == []
-    d, q = run_post(ctx(macos_build=True), "preset:macos", Draft(chat_id=1, message_id=2))
-    assert not d.buttons and "Mac" in q.alerts[0]
+    c = ctx(macos_build=True)
+    d, q = run_post(c, "preset:macos", Draft(chat_id=1, message_id=2))
+    assert not d.buttons and q.alerts == []
+    assert "Нет публичной ссылки: Mac." in c.shower.edited[-1].html
+    assert "закрепленный DMG для всех" in c.shower.edited[-1].html
 
 
-def test_android_preset_without_build_alerts_and_adds_no_button():
-    d, q = run_post(ctx(), "preset:android", Draft(chat_id=1, message_id=2))
-    assert d.buttons == [] and q.alerts == ["Сборки Android ещё нет"]
+def test_android_preset_without_build_shows_feedback_and_adds_no_button():
+    c = ctx()
+    d, q = run_post(c, "preset:android", Draft(chat_id=1, message_id=2))
+    assert d.buttons == [] and q.alerts == []
+    assert "Нет публичной ссылки: Android." in c.shower.edited[-1].html
+    assert "Черновик сохранен" in c.shower.edited[-1].html
+
+
+def test_post_callback_route_acknowledges_once_and_edits_visible_feedback():
+    from sonar.bot.h_buttons import on_button
+
+    original = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
+    for c, action, expected, success in (
+        (ctx(standard_builds=True), "template", "Нет публичной ссылки: Mac, Android.", False),
+        (ctx(macos_build=True), "preset:macos", "Нет публичной ссылки: Mac.", False),
+        (ctx(android_build=True, macos_build=True, macos_installer=True, standard_builds=True),
+         "template", "Шаблон применён", True),
+        (ctx(macos_build=True, macos_installer=True), "preset:macos", "Кнопка Mac добавлена.", True),
+    ):
+        c.accounts.by_tg = lambda _: object()
+        st, q = State(original.dump()), Query()
+        q.data = f"post:{action}"
+        asyncio.run(on_button(q, st, c))
+        assert q.answers == [""] and q.alerts == []  # generic ACK, no lost second answer
+        assert len(c.shower.edited) == 1 and expected in c.shower.edited[0].html
+        result = Draft.of(st.data["post"])
+        if not success:
+            assert result == original and "Черновик сохранен" in c.shower.edited[0].html
+        elif action == "template":
+            assert [[name for name, _ in row] for row in result.rows()] == [["Windows", "Mac"], ["Android", "iPhone"]]
+        else:
+            assert result.buttons[-1] == ["Mac", DMG]
+        assert not c.bot.copied and not c.bot.sent
 
 
 def test_windows_and_ios_presets_keep_settings_link_without_build():

@@ -56,6 +56,7 @@ internal class FallbackState {
     private val lock = Any()
     private val aliases = HashMap<String, HashMap<ServiceID, Alias>>()
     private val routed = HashMap<String, FallbackVia>()
+    val editionLookup = YandexEditions.LookupCache()
 
     /** `audio.fallback` и `audio.fallback_order`. */
     @Volatile
@@ -85,6 +86,7 @@ internal class FallbackState {
 
     /** Права и доступ к каталогу Яндекса зависят от подключения. Не переносим старые пары, в том числе отрицательные. */
     fun invalidateYandex() = synchronized(lock) {
+        editionLookup.clear()
         val iterator = aliases.entries.iterator()
         while (iterator.hasNext()) {
             val (ref, pairs) = iterator.next()
@@ -144,12 +146,27 @@ suspend fun MusicCore.playable(
     val censor = censorYandex()
     if (sourceGeneration != null && !safe && !broken &&
         (pin == null || pin == ServiceID.Ym) && YandexEditions.needsAlternate(track, censor)) {
-        val alternate = attempt {
-            withYandex(generation = sourceGeneration) { client ->
-                YandexEditions.preferredVersion(track, client.search(YandexEditions.query(track), 12), censor)
+        val query = YandexEditions.query(track)
+        val rows = if (!censor && YandexEditions.needsUnmarkedProbe(track)) {
+            when (val admission = withYandexGeneration(sourceGeneration) { state.editionLookup.begin(query, sourceGeneration) }) {
+                is YandexEditions.LookupCache.Admission.Rows -> admission.rows
+                YandexEditions.LookupCache.Admission.Unavailable -> emptyList()
+                is YandexEditions.LookupCache.Admission.Probe -> {
+                    val result = withTimeoutOrNull(2_000L) {
+                        attempt { withYandex(generation = sourceGeneration) { client -> client.search(query, 12) } }
+                    }
+                    withYandexGeneration(sourceGeneration) {
+                        state.editionLookup.finish(query, sourceGeneration, admission.ticket, result)
+                    }
+                    result.orEmpty()
+                }
             }
+        } else {
+            attempt { withYandex(generation = sourceGeneration) { client -> client.search(query, 12) } }.orEmpty()
         }
-        if (alternate != null) {
+        currentCoroutineContext().ensureActive()
+        val alternate = YandexEditions.preferredVersion(track, rows, censor)
+        if (alternate != null && routeCurrent() && censorYandex() == censor) {
             val source = attempt { stream(alternate.ref, fresh, expectedYandexGeneration = sourceGeneration) }
             if (source != null && routeCurrent() && censorYandex() == censor) {
                 return withYandexGeneration(sourceGeneration) {
