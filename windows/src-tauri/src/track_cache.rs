@@ -693,6 +693,28 @@ mod tests {
   }
 
   #[test]
+  fn pinned_edition_cache_is_never_deferred_even_if_temporary_copy_exists() {
+    let root = crate::local::fixtures::temp_dir("edition-storage");
+    let saved = root.join("saved");
+    let temporary = root.join("temporary");
+    fs::create_dir_all(&saved).unwrap();
+    fs::create_dir_all(&temporary).unwrap();
+    let track: crate::providers::Track = serde_json::from_value(serde_json::json!({
+      "ref":"ym:77", "title":"Song (Clean)", "artist":"Artist", "artists":[],
+      "album":null, "duration_ms":180000, "cover_url":null, "url":null,
+      "explicit":false, "available":true
+    })).unwrap();
+    let prefer = || crate::providers::yandex::defer_cached_edition(&track, false, false, false,
+      readable_audio(&saved, &track.ref_));
+    fs::write(paths(&temporary, &track.ref_).0, b"synthetic").unwrap();
+    assert!(readable_audio(&temporary, &track.ref_));
+    assert!(prefer());
+    fs::write(paths(&saved, &track.ref_).0, b"synthetic").unwrap();
+    assert!(!prefer());
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
   fn missing_volume_is_not_an_empty_volume() {
     let dir = std::env::temp_dir().join(format!("sonar-volume-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

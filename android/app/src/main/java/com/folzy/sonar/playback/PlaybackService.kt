@@ -720,7 +720,7 @@ class PlaybackService : MediaLibraryService() {
         if (same) {
             if (currentTrack?.ref != seed.ref || exo.currentMediaItem?.mediaId != seed.ref ||
                 exo.playbackState != Player.STATE_READY || exo.playerError != null) return false
-        } else if (!start.prepared.allowed(seed.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) return false
+        } else if (!start.prepared.allowed(seed.ref, SonarApp.account.user?.id, OfflineFlag.isOn, SonarApp.censorYandex())) return false
         val row = origin ?: if (same) order.getOrNull(pos)?.let { origins.playlists[it] } else null
         if (row != null && !liveLibrary().allows(row, seed)) return false
         val seen = hashSetOf(seed.ref)
@@ -1510,6 +1510,7 @@ class PlaybackService : MediaLibraryService() {
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
         val pin = SonarApp.library.source(track.ref)
+        val editionCensor = SonarApp.censorYandex().takeIf { track.ref.startsWith("ym:") }
         resolvingPin = pin
         val owner = SonarApp.account.ownerGeneration.value
         resolveJob = scope.launch {
@@ -1522,7 +1523,10 @@ class PlaybackService : MediaLibraryService() {
                 val offline = OfflineFlag.isOn
                 val action = PlaybackSourcePlan.afterWait(
                     active = active,
-                    changed = active && prepared == null && personalQueueAvailable && pin != SonarApp.library.source(track.ref),
+                    changed = active && prepared == null && (
+                        (personalQueueAvailable && pin != SonarApp.library.source(track.ref)) ||
+                        (editionCensor != null && editionCensor != SonarApp.censorYandex())
+                    ),
                     offlineAtStart = offlineAtStart, offline = offline, fromDisk = source?.url?.startsWith("file:") == true,
                     available = active && offline && !offlineAtStart && prepared == null && AppLocalSources.isLocal(track.ref),
                 )
@@ -1537,7 +1541,7 @@ class PlaybackService : MediaLibraryService() {
             val operation = Actions.note(Action.LOAD)
             val resolved = try {
                 val source = if (prepared == null) resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
-                    else if (prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) prepared.source
+                    else if (prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn, SonarApp.censorYandex())) prepared.source
                     else {
                         if (gen == loadGen) shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
                         return@launch
@@ -1570,7 +1574,7 @@ class PlaybackService : MediaLibraryService() {
                 else deckHost.withStitch(track, resolved, newAttempt.fresh)
             if (!accept(source) || !refreshPlaylist(allowFinish = false)) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
-            if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) {
+            if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn, SonarApp.censorYandex())) {
                 shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
                 return@launch
             }

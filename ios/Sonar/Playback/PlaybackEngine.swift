@@ -493,11 +493,12 @@ final class PlaybackEngine {
         var withoutOverlap = false
         var blendOwner: PlaybackLegacyOwnership.Handoff?
         var slot: Int
-        var editionCensor: Bool? = nil
+        var editionStamp: EditionStamp? = nil
     }
     @ObservationIgnored private var roomDeck: RoomBlendDeck?
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloadLease = PlaybackPreloadLease()
+    @ObservationIgnored private var editionPreferenceRevision: UInt64 = 0
     /// Подгрузка следующего не удалась: какой трек и почему — для строки «следующий не подгружен заранее».
     @ObservationIgnored private var preloadFailure: (ref: String, reason: String)?
     /// Фоновая задача на время загрузки трека (Б1): iOS не заморозит процесс, пока ссылка и буфер не готовы.
@@ -1664,11 +1665,26 @@ final class PlaybackEngine {
 
     /// One exact public-link handoff, ephemeral and never persisted. The existing resolver applies
     /// downloads, offline mode, stitching and user-pinned providers; the AVURLAsset verifies media before queue mutation.
+    typealias EditionStamp = YandexEditions.PreferenceStamp
+
+    private func editionStamp(for ref: String) -> EditionStamp? {
+        guard ref.hasPrefix("ym:") else { return nil }
+        return EditionStamp(censor: UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks"),
+                            revision: editionPreferenceRevision)
+    }
+
+    private func editionCurrent(_ stamp: EditionStamp?) -> Bool {
+        guard let stamp else { return true }
+        return stamp.matches(censor: UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks"),
+                             revision: editionPreferenceRevision, offline: OfflineFlag.isOn)
+    }
+
     struct SharedItem {
         let ref: String
         let playable: MusicCore.Playable
         let item: AVPlayerItem
         var handoffTime: Double?
+        var editionStamp: EditionStamp? = nil
 
         @MainActor
         func positioned(for moment: TrackMoment, metadataMs: Int) async -> Self? {
@@ -1734,11 +1750,13 @@ final class PlaybackEngine {
     }
 
     func prepareShared(_ track: Track) async throws -> SharedItem? {
+        let stamp = editionStamp(for: track.ref)
         let playable = try await Self.source(for: track, fresh: false, blend: blendOn)
         try Task.checkCancellation()
         let item = makeItem(playable.source)
-        guard try await item.asset.load(.isPlayable) else { return nil }
-        return SharedItem(ref: track.ref, playable: playable, item: item)
+        guard try await item.asset.load(.isPlayable), editionCurrent(stamp) else { return nil }
+        try Task.checkCancellation()
+        return SharedItem(ref: track.ref, playable: playable, item: item, editionStamp: stamp)
     }
 
     /// A snapshot cannot recreate a live session. Let the listener choose from the record's menu instead.
@@ -1753,7 +1771,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var provisionalItem: AVPlayerItem?
 
     func playShared(_ track: Track, prepared: SharedItem, context: String) async -> Bool {
-        guard !playbackBlocked, !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
+        guard !playbackBlocked, !sharedSessionProtected, prepared.ref == track.ref,
+              editionCurrent(prepared.editionStamp), !OfflineMode.shared.isOn || prepared.local else { return false }
         let stamp = AccountStore.shared.sessionStamp
         let owner = AccountStore.shared.user?.id, before = currentSnapshot(), wasPlaying = isPlaying
         provisionalItem = prepared.item
@@ -1766,7 +1785,7 @@ final class PlaybackEngine {
         while !Task.isCancelled, ContinuousClock.now < deadline {
             guard owner == AccountStore.shared.user?.id, stamp == AccountStore.shared.sessionStamp,
                   queue == queueId, intent == intentGeneration else { return false }
-            if OfflineMode.shared.isOn && !prepared.local { break }
+            if (OfflineMode.shared.isOn && !prepared.local) || !editionCurrent(prepared.editionStamp) { break }
             if current?.ref == track.ref, currentItem === prepared.item, currentItem?.status == .readyToPlay {
                 provisionalItem = nil
                 saveSnapshot(force: true)
@@ -3271,6 +3290,7 @@ final class PlaybackEngine {
         pendingLegacySeek = nil
         loadToken += 1
         let token = loadToken
+        let edition = editionStamp(for: track.ref)
         let selection = legacySelection
         loadIntent = newLoadIntent(autoplay: autoplay, fresh: fresh, userSelection: userSelection)
         // Таймер сна вышел на паузе: новый выбор человека он уже не останавливает.
@@ -3327,9 +3347,10 @@ final class PlaybackEngine {
             defer { if token == self.loadToken { self.resolvingTrack = nil } }
             do {
                 guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else { return }
-                let incoming = prepared.flatMap { $0.ref == track.ref && (!OfflineFlag.isOn || $0.local) ? $0 : nil }
+                let incoming = prepared.flatMap { $0.ref == track.ref && self.editionCurrent($0.editionStamp) &&
+                    (!OfflineFlag.isOn || $0.local) ? $0 : nil }
                 let playable: MusicCore.Playable
-                if prepared?.handoffTime != nil, incoming == nil {
+                if let prepared, incoming == nil, prepared.handoffTime != nil || prepared.editionStamp != nil {
                     self.isLoading = false
                     self.lastFailedRef = track.ref
                     BackgroundHold.shared.end(&self.loadHold)
@@ -3342,6 +3363,10 @@ final class PlaybackEngine {
                     Journal.shared.action(.cancel, op: operation)
                     return
                 }
+                guard self.editionCurrent(edition) else {
+                    if self.provisionalItem == nil { self.sourceChanged(track.ref) }
+                    return
+                }
                 Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
@@ -3352,8 +3377,12 @@ final class PlaybackEngine {
                 let resolvedStart = pendingAtResolve?.target(for: resolvedSelection) ?? start
                 if incoming == nil, !fresh, !safe, !broken, playable.via == nil,
                    await self.openRender(track, source: source, start: resolvedStart, token: token,
-                                         revision: environment, pendingSeek: pendingAtResolve) { return }
+                                         revision: environment, pendingSeek: pendingAtResolve, edition: edition) { return }
                 guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else { return }
+                guard self.editionCurrent(edition), self.editionCurrent(incoming?.editionStamp) else {
+                    if self.provisionalItem == nil { self.sourceChanged(track.ref) }
+                    return
+                }
                 // Refusing a graph admission because the PC now owns playback must
                 // not fall through to a newly started local AVQueuePlayer.
                 if PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: self.inRoom) {
@@ -3585,8 +3614,7 @@ final class PlaybackEngine {
               tracks.indices.contains(order[target]) else { return false }
         if let staged = preloaded, staged.pos == target {
             if staged.slot != order[target] { return false }
-            if (!blend.isActive || blend.phase == .prerolling), let censor = staged.editionCensor,
-               censor != UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") { return false }
+            if (!blend.isActive || blend.phase == .prerolling), !editionCurrent(staged.editionStamp) { return false }
         }
         return tracks[order[target]].ref == ref && playlistAllows(order[target])
     }
@@ -3594,6 +3622,11 @@ final class PlaybackEngine {
     /// A preference is not a request to interrupt the currently audible song.
     /// Drop only preloaded/preroll work so the next load reads the new setting.
     func editionPreferenceChanged() {
+        editionPreferenceRevision &+= 1
+        if !OfflineFlag.isOn, isLoading, provisionalItem == nil, let track = current, track.ref.hasPrefix("ym:") {
+            sourceChanged(track.ref)
+            return
+        }
         guard !blend.isActive || blend.phase == .prerolling else { return }
         if preloaded?.ref.hasPrefix("ym:") == true || nextTrackPreview?.ref.hasPrefix("ym:") == true {
             dropPreload()
@@ -3709,7 +3742,7 @@ final class PlaybackEngine {
         let track = tracks[requestedSlot]
         guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
-        let editionCensor = track.ref.hasPrefix("ym:") ? UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") : nil
+        let edition = editionStamp(for: track.ref)
         let lease = preloadLease.begin(position: target, ref: track.ref)
         let trace = traceAttempt(.preload, ref: track.ref)
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue)])
@@ -3720,7 +3753,7 @@ final class PlaybackEngine {
                     self.player.currentItem === currentItem && self.preloaded == nil && self.outgoing == nil &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: track.ref) &&
                     self.order[target] == requestedSlot &&
-                    (editionCensor == nil || editionCensor == UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks"))
+                    self.editionCurrent(edition)
             }
             guard stillOwnsRequest() else { return }
             let playable: MusicCore.Playable
@@ -3764,7 +3797,7 @@ final class PlaybackEngine {
                 self.player.insert(item, after: currentItem)
             }
             let hls = Self.streamsHLS(source)
-            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: separate, quality: Self.label(source), hls: hls, via: playable.via, preview: playable.preview, withoutOverlap: !overlap, slot: requestedSlot, editionCensor: editionCensor)
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: separate, quality: Self.label(source), hls: hls, via: playable.via, preview: playable.preview, withoutOverlap: !overlap, slot: requestedSlot, editionStamp: edition)
             if !hls {
                 let leveler = track.loudness == nil
                 self.preloadStatus = item.publisher(for: \.status)
@@ -5571,7 +5604,7 @@ extension PlaybackEngine: BlendHost {
         dropPreload()
         stopOutgoing()
         guard let owner = blendOwner(at: target) else { done(nil); return nil }
-        let editionCensor = track.ref.hasPrefix("ym:") ? UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") : nil
+        let edition = editionStamp(for: track.ref)
         let trace = traceAttempt(.blendB, ref: track.ref)
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue), .init("blendGen", owner.plan)])
         let lease = preloadLease.begin(position: target, ref: ref)
@@ -5582,7 +5615,7 @@ extension PlaybackEngine: BlendHost {
                 self.preloadLease.owns(lease) && self.blendOwner(at: target) == owner &&
                     self.currentItem === currentItem && self.player.currentItem === currentItem &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: ref) &&
-                    (editionCensor == nil || editionCensor == UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks"))
+                    self.editionCurrent(edition)
             }
             guard stillOwnsRequest() else { done(nil); return }
             let playable: MusicCore.Playable
@@ -5608,7 +5641,7 @@ extension PlaybackEngine: BlendHost {
             item.audioTimePitchAlgorithm = self.sound(ref).linked && !self.inRoom ? .varispeed : .timeDomain
             let standby = self.installBlendStandby(item, gain: gain)
             self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
-                                       via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner, slot: self.order[target], editionCensor: editionCensor)
+                                       via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner, slot: self.order[target], editionStamp: edition)
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.
             if hls {
@@ -6122,7 +6155,7 @@ private extension PlaybackEngine {
     }
 
     func openRender(_ track: Track, source: StreamSource, start: Double, token: Int, revision: Int,
-                    pendingSeek: PlaybackLegacyOwnership.PendingSeek?) async -> Bool {
+                    pendingSeek: PlaybackLegacyOwnership.PendingSeek?, edition: EditionStamp?) async -> Bool {
         // До акустической проверки — штатная очередь владельца. Комната, HLS,
         // неподтверждённые файлы и смешанные пары сохраняют прежний транспорт.
         let admission = renderAccess
@@ -6133,6 +6166,9 @@ private extension PlaybackEngine {
         let prepared = try? await RenderStream.prepare(file, seconds: start)
         guard token == loadToken, current?.ref == track.ref, refreshPlaylistQueue(continuous: false) else {
             prepared?.cancelled.store(true, ordering: .releasing); return true
+        }
+        guard editionCurrent(edition) else {
+            prepared?.cancelled.store(true, ordering: .releasing); return false
         }
         // Re-evaluate the exact verified account and exclusive playback environment,
         // not the cached facts from before the suspension. No stale fallback start.
@@ -6173,7 +6209,7 @@ private extension PlaybackEngine {
         // Пока готовилась A, могли выключить перекрытие, заменить только B на одноимённую
         // запись, удалить её файл или дописать поток в конец очереди. A всё ещё может
         // законно стартовать на обычном транспорте, но не в экспериментальном графе.
-        guard revision == renderRevision, localRenderPair == pair, tracks[pair.next].ref == peer.ref,
+        guard editionCurrent(edition), revision == renderRevision, localRenderPair == pair, tracks[pair.next].ref == peer.ref,
               Self.renderAuthorizationCurrent(peer), localRenderQueue else {
             stream.cancelled.store(true, ordering: .releasing)
             return false
@@ -6333,6 +6369,7 @@ private extension PlaybackEngine {
               preloadTargetMatches(target, ref: ref) else { done(nil); return nil }
         let nextIndex = order[target]
         let track = tracks[nextIndex]
+        let edition = editionStamp(for: track.ref)
         let request = renderRequest, token = loadToken, revision = renderRevision, requestedQueue = queueId
         renderPreload = Task { [weak self, weak graph, weak owner] in
             guard self?.preloadTargetMatches(target, ref: ref) == true, self?.order[target] == nextIndex else {
@@ -6341,7 +6378,7 @@ private extension PlaybackEngine {
             }
             let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true)
             guard let self, request == self.renderRequest else { return }
-            guard let playable, case let .file(url, label) = playable.source, url == file.url,
+            guard self.editionCurrent(edition), let playable, case let .file(url, label) = playable.source, url == file.url,
                   let stream = try? await RenderStream.prepare(file, seconds: start) else {
                 if request == self.renderRequest { self.renderPreload = nil; done(nil) }
                 return
@@ -6353,13 +6390,18 @@ private extension PlaybackEngine {
             guard let owner, let graph, self.output === graph, self.rendered === owner, token == self.loadToken,
                   self.renderRevision == revision, self.renderAccess.permits(account: account),
                   !self.sessionActivation.interrupted, !self.playbackBlocked,
-                  self.queueId == requestedQueue, self.preloadTargetMatches(target, ref: ref),
+                  self.queueId == requestedQueue, self.preloadTargetMatches(target, ref: ref), self.editionCurrent(edition),
                   self.order[target] == nextIndex, self.sleep?.isEndOfTrack != true,
                   Self.renderAuthorizationCurrent(file) else { stream.cancelled.store(true, ordering: .releasing); done(nil); return }
             let deck = RenderDeck(output: graph, slot: 1 - owner.slot, file: file, stream: stream,
                                   quality: label, leveler: track.loudness == nil,
                                   isAuthorizationCurrent: { [weak self] in
                                       guard let self, Self.renderAuthorizationCurrent(file) else { return false }
+                                      if !self.order.indices.contains(self.pos) || self.order[self.pos] != nextIndex {
+                                          if !self.blend.isActive || self.blend.phase == .prerolling {
+                                              guard self.editionCurrent(edition) else { return false }
+                                          }
+                                      }
                                       guard self.playlistQueue?.links[nextIndex] != nil else { return true }
                                       guard self.queueId == requestedQueue else { return false }
                                       if self.order.indices.contains(self.pos), self.order[self.pos] == nextIndex {

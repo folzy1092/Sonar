@@ -2,7 +2,6 @@ package com.folzy.sonar.core.providers
 
 import com.folzy.sonar.core.library.TrackSourcePlan
 import com.folzy.sonar.core.model.Service
-import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
@@ -31,6 +30,9 @@ data class Playable(val source: StreamSource, val via: FallbackVia?, val preview
     /** Провайдерский ответ не меняем. Метка следует только с конкретной загрузкой в плеер. */
     internal val playbackSource get() = if (via == null && !preview) source else source.alternate()
 }
+
+/** Internal control flow for a verified-edition-only cache lookup. */
+private class EditionUnavailable : Exception()
 
 private const val ALIAS_SEARCH_LIMIT = 8
 
@@ -157,7 +159,7 @@ suspend fun MusicCore.playable(
         }
         withYandexGeneration(sourceGeneration) { }
     }
-    if (editionOnly) throw ServiceError("No confirmed alternate edition")
+    if (editionOnly) throw EditionUnavailable()
     val skip = mutableListOf<ServiceID>()
     var ownBroken = broken
     // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера (`fresh`)

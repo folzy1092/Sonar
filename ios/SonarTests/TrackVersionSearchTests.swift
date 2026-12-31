@@ -69,6 +69,14 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertEqual(YandexEditions.preferredVersion(of: clean, in: [unmarked, original], censor: false)?.ref, "ym:2")
     }
 
+    func testPreparedEditionStampRejectsToggleAndABAWhileKeepingOfflineCopy() {
+        let prepared = YandexEditions.PreferenceStamp(censor: true, revision: 3)
+        XCTAssertTrue(prepared.matches(censor: true, revision: 3, offline: false))
+        XCTAssertFalse(prepared.matches(censor: false, revision: 4, offline: false))
+        XCTAssertFalse(prepared.matches(censor: true, revision: 5, offline: false))
+        XCTAssertTrue(prepared.matches(censor: false, revision: 4, offline: true))
+    }
+
     func testEditionIsDistinctFromFallbackToAnotherService() {
         XCTAssertTrue(FallbackVia(ref: "ym:2", service: .ym, from: .ym, reason: .preferred).isEdition)
         XCTAssertFalse(FallbackVia(ref: "ym:2", service: .ym, from: .sc, reason: .preferred).isEdition)

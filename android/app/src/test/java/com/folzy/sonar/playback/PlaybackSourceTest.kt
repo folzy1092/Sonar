@@ -79,6 +79,11 @@ class PlaybackSourceTest {
         val shared = SharedAudio(track.ref,"one",StreamSource.File("https://synthetic.invalid/prepared","test"),null,true)
         assertTrue(shared.allowed(track.ref,"one",false,true))
         assertTrue(!shared.allowed(track.ref,"one",false,false))
+        val original = shared.copy(editionCensor = false)
+        assertTrue(original.allowed(track.ref,"one",false,false))
+        assertTrue(!original.allowed(track.ref,"one",false,true))
+        val offlineCopy = original.copy(source = StreamSource.File("file:/synthetic/local","test"))
+        assertTrue(offlineCopy.allowed(track.ref,"one",true,true))
     }
 
     @Test
@@ -129,11 +134,11 @@ class PlaybackSourceTest {
 
     @Test fun preparedSharedSourceCannotCrossAccountsTracksOrOfflineBoundary() {
         val online = SharedAudio("sc:123", "one", StreamSource.File("https://media.example.test/test", "test"), null)
-        assertTrue(online.allowed("sc:123", "one", false))
-        assertTrue(!online.allowed("sc:124", "one", false))
-        assertTrue(!online.allowed("sc:123", "two", false))
-        assertTrue(!online.allowed("sc:123", "one", true))
-        assertTrue(online.copy(source = StreamSource.File("file:/synthetic/demo", "test")).allowed("sc:123", "one", true))
+        assertTrue(online.allowed("sc:123", "one", false, false))
+        assertTrue(!online.allowed("sc:124", "one", false, false))
+        assertTrue(!online.allowed("sc:123", "two", false, false))
+        assertTrue(!online.allowed("sc:123", "one", true, false))
+        assertTrue(online.copy(source = StreamSource.File("file:/synthetic/demo", "test")).allowed("sc:123", "one", true, false))
     }
 
     @Test fun provisionalDecoderNeverRetriesOrSkipsAndOnlyItsOwnTagCanFinish() {

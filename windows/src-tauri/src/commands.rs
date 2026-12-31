@@ -271,10 +271,22 @@ pub async fn stream_url(
       (meta, censor, pin)
     };
     if meta.as_ref().is_some_and(|t| t.ref_ == track_ref &&
-      crate::providers::yandex::defer_cached_edition(t, censor, crate::offline::is_on(), pin.is_some() && pin != Some(ServiceId::Ym))) {
+      crate::providers::yandex::defer_cached_edition(t, censor, crate::offline::is_on(), pin.is_some() && pin != Some(ServiceId::Ym),
+        crate::track_cache::is_pinned(&track_ref))) {
       let preferred = playable_url(&core, &db, port.0, &track_ref, meta, false, None, true).await;
-      let current = db.0.lock().unwrap().setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
-      if core.ym_generation() != epoch || current != censor {
+      if core.ym_generation() != epoch {
+        return Err("Настройка источника изменилась, повтори загрузку.".into());
+      }
+      // A user download pinned while the lookup was pending keeps the exact selected audio.
+      if crate::track_cache::is_pinned(&track_ref) || crate::offline::is_on() {
+        return cached_stream(&db, port.0, &track_ref, crate::offline::is_on()).ok_or_else(|| OFFLINE_MISSING.into());
+      }
+      let (current, current_pin) = {
+        let db = db.0.lock().unwrap();
+        (db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false),
+         db.track_source(&track_ref).unwrap_or(None))
+      };
+      if current != censor || current_pin != pin {
         return Err("Настройка источника изменилась, повтори загрузку.".into());
       }
       if !crate::offline::is_on() {
@@ -444,9 +456,14 @@ async fn playable_url(
   // Protect any Yandex source/alias result and linearize pending positive offline mappings.
   let ym_related = track_ref.starts_with("ym:") || ended_preview.is_some_and(|r|r.starts_with("ym:")) || played.as_ref().is_ok_and(|p| p.via.as_ref().is_some_and(|v| v.service == ServiceId::Ym));
   let _ym = core.ym_write_fence(ym_related.then_some(epoch)).await.map_err(err)?;
-  if alternate_ref.is_some() && (crate::offline::is_on() ||
-    db.0.lock().unwrap().setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) != censor) {
-    return Err("Настройка источника изменилась, повтори загрузку.".into());
+  if ym_related {
+    let db = db.0.lock().unwrap();
+    let current_censor = db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+    let current_pin = db.track_source(track_ref).unwrap_or(None);
+    if !crate::providers::yandex::edition_request_current(censor, current_censor, current_pin == pin,
+      crate::offline::is_on(), alternate_ref.is_some()) {
+      return Err("Настройка источника изменилась, повтори загрузку.".into());
+    }
   }
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
   let writes = core.fallback.take_writes();

@@ -1,5 +1,7 @@
 import Foundation
 
+private enum EditionUnavailable: Error { case noMatch }
+
 // Резервный сервис в ядре (порт `Core::resolve_playable` из `windows/src-tauri/src/services/fallback.rs`):
 // свой поток не играет (нет на сервисе, только отрывок, нужна подписка, не открылся и после повтора) —
 // тот же трек ищется по `audio.fallback_order` и играет оттуда. «SoundCloud через Яндекс» — тот же путь,
@@ -53,7 +55,7 @@ extension MusicCore {
         }
         // For an opportunistic local cache hit, caller tries only the verified
         // alternate. The ordinary selected recording remains on disk.
-        if editionOnly { throw ServiceError(message: "No confirmed alternate edition") }
+        if editionOnly { throw EditionUnavailable.noMatch }
         var skip: [ServiceID] = []
         var ownBroken = broken
         // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера

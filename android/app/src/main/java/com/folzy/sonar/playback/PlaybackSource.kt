@@ -236,7 +236,7 @@ internal data class SharedAudio(
     val via: com.folzy.sonar.core.providers.FallbackVia?,
     val editionCensor: Boolean? = null,
 ) {
-    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean, currentCensor: Boolean? = null): Boolean =
+    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean, currentCensor: Boolean): Boolean =
         ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:")) &&
             (offline || editionCensor == null || editionCensor == currentCensor)
 }

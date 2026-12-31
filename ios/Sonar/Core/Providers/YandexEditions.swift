@@ -2,6 +2,16 @@ import Foundation
 
 /// Title cues are opt-in evidence for a distinct licensed edition. An absent E flag is not evidence.
 enum YandexEditions {
+    /// Prepared work owns the setting revision, not merely its current value.
+    struct PreferenceStamp: Equatable, Sendable {
+        let censor: Bool
+        let revision: UInt64
+
+        func matches(censor: Bool, revision: UInt64, offline: Bool) -> Bool {
+            offline || (self.revision == revision && self.censor == censor)
+        }
+    }
+
     private static let clean = #"(?i)\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$"#
     private static let explicit = #"(?i)\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$"#
 

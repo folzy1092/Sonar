@@ -612,10 +612,16 @@ mod tests {
     assert_eq!(edition_query(&clean), "Artist Song");
     assert!(needs_edition(&clean, false));
     assert!(!needs_edition(&clean, true));
-    assert!(defer_cached_edition(&clean, false, false, false));
-    assert!(defer_cached_edition(&original, true, false, false));
-    assert!(!defer_cached_edition(&clean, false, true, false));
-    assert!(!defer_cached_edition(&clean, false, false, true));
+    assert!(defer_cached_edition(&clean, false, false, false, false));
+    assert!(defer_cached_edition(&original, true, false, false, false));
+    assert!(!defer_cached_edition(&clean, false, true, false, false));
+    assert!(!defer_cached_edition(&clean, false, false, true, false));
+    assert!(!defer_cached_edition(&clean, false, false, false, true));
+    // No alternate found is still an edition-policy response, not an exemption.
+    assert!(!edition_request_current(true, false, true, false, false));
+    assert!(!edition_request_current(false, false, false, false, false));
+    assert!(!edition_request_current(false, false, true, true, true));
+    assert!(edition_request_current(false, false, true, false, false));
     assert!(original_edition(&clean, vec![row(3, "Song", "Artist", 180_000, "")]).is_none());
     assert!(original_edition(&clean, vec![row(4, "Song", "Other", 180_000, "explicit")]).is_none());
     assert!(original_edition(&clean, vec![row(5, "Song", "Artist", 182_001, "explicit")]).is_none());
@@ -734,8 +740,13 @@ pub(crate) fn needs_edition(track: &Track, censor: bool) -> bool {
     if censor { track.explicit } else { !track.explicit && edition_suffix(true).is_match(&track.title) }
 }
 
-pub(crate) fn defer_cached_edition(track: &Track, censor: bool, offline: bool, pinned_elsewhere: bool) -> bool {
-  !offline && !pinned_elsewhere && needs_edition(track, censor)
+pub(crate) fn defer_cached_edition(track: &Track, censor: bool, offline: bool, pinned_elsewhere: bool, downloaded: bool) -> bool {
+  !offline && !pinned_elsewhere && !downloaded && needs_edition(track, censor)
+}
+
+pub(crate) fn edition_request_current(censor: bool, current_censor: bool, pin_unchanged: bool,
+  offline: bool, alternate: bool) -> bool {
+  censor == current_censor && pin_unchanged && !(offline && alternate)
 }
 
 pub(crate) fn preferred_edition(track: &Track, rows: Vec<Track>, censor: bool) -> Option<Track> {
