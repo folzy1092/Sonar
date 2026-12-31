@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // Serialize metadata searches across remounts; an obsolete queued search never starts.
+  let catalogFlight = Promise.resolve()
+</script>
+
 <script lang="ts">
   import { serverApi } from '../lib/server-api'
   import { t } from '../lib/i18n.svelte'
@@ -11,7 +16,7 @@
   import SourceIcon from './SourceIcon.svelte'
 
   type Kind = 'track' | 'album' | 'artist' | 'playlist'
-  type Entry = { id: string; title: string; artist: string; url: string; cover_url?: string | null }
+  type Entry = { id: string; title: string; artist: string; url: string; }
   type Collection = {
     provider: string; source: string; title: string; owner: string; album: boolean; total: number; complete: boolean
     tracks: { id: string; title: string; artist: string; duration_ms: number }[]
@@ -30,17 +35,17 @@
   let busy = $state(false)
   let rowScope = $state<string | null>(null)
   let revision = 0
-  let flight = Promise.resolve()
+  const profileScope = $derived(settings.verifiedProfileStamp())
 
   $effect(() => {
-    void settings.verifiedProfileStamp(); void offline.on
+    void profileScope; void offline.on
     rowScope = null; rows = []; expanded = false; busy = false; status = ''
     return () => { ++revision }
   })
-  // Use the page's category selector. Never run two catalog requests in parallel for a single account.
+  // Use the page's category selector; debounce and serialize metadata search requests.
   $effect(() => {
-    const next = autoKind, text = query?.trim(), online = !offline.on
-    if (!next || !text || !online) return
+    const next = autoKind, text = query?.trim(), online = !offline.on, stamp = profileScope
+    if (!next || !text || !online || !stamp) return
     rows = []
     expanded = false
     status = ''
@@ -49,7 +54,7 @@
   })
 
   function load(next: Kind, id?: string) {
-    if (offline.on) return
+    if (offline.on || !profileScope) return
     const request = ++revision
     expanded = true
     busy = true
@@ -58,7 +63,7 @@
     rows = []
     status = ''
     const stamp = settings.verifiedProfileStamp()
-    flight = flight.then(async () => {
+    catalogFlight = catalogFlight.then(async () => {
     if (request !== revision || offline.on || !stamp || stamp !== settings.verifiedProfileStamp()) {
       if (request === revision) busy = false
       return
@@ -124,11 +129,12 @@
 </script>
 
 <div class="catalog">
+  {#if !profileScope && !autoKind}<p role="status">{t('catalog::Войди в Sonar, чтобы открыть каталог.')}</p>{/if}
   {#if source}
-    <button class="btn press" disabled={offline.on || busy} onclick={() => source && importDeezer(source)}>{t('Проверить и перенести')}</button>
+    <button class="btn press" disabled={offline.on || busy || !profileScope} onclick={() => source && importDeezer(source)}>{t('Проверить и перенести')}</button>
     {#if busy || status}<p role="status">{busy ? t('Загрузка…') : status}</p>{/if}
   {:else if !expanded && !autoKind}
-    <button class="btn press" disabled={offline.on} onclick={() => load(artistId ? 'album' : 'track', artistId)}>
+    <button class="btn press" disabled={offline.on || !profileScope} onclick={() => load(artistId ? 'album' : 'track', artistId)}>
       {provider === 'deezer' ? 'Deezer' : 'Apple Music'}
     </button>
   {:else}
@@ -141,11 +147,12 @@
     {/if}
     {#if heading}<strong>{heading}</strong>{#if autoKind === 'artist'}<button class="back press" onclick={() => load('artist')}>{t('Назад')}</button>{/if}{/if}
     {#if autoKind}<p class="catalog-note">{t('catalog::Каталог и импорт')} · {t('catalog::Без прямого воспроизведения')}</p>{/if}
-    {#if busy || status || (autoKind && !expanded)}<p role="status">{busy || !expanded ? t('Загрузка…') : status}</p>{/if}
+    {#if !profileScope}<p role="status">{t('catalog::Войди в Sonar, чтобы открыть каталог.')}</p>
+    {:else if busy || status || (autoKind && !expanded)}<p role="status">{busy || !expanded ? t('Загрузка…') : status}</p>{/if}
     <div class="results">
       {#each rows as row (row.id)}
         <button class="result press" disabled={offline.on || busy} title={row.title + ' · ' + t(kind === 'artist' ? 'Альбомы' : 'Проверить и перенести')} onclick={() => select(row)}>
-          <span class="art"><Cover url={row.cover_url ?? null} size={44} source={null} /></span>
+          <span class="art"><Cover url={null} size={44} source={null} /></span>
           <span class="metadata"><strong>{row.title}</strong><small>{row.artist || (provider === 'deezer' ? 'Deezer' : 'Apple Music')}</small></span>
           <span class="action"><SourceIcon service={provider === 'deezer' ? 'deezer' : 'am'} size={16} plain />
             <Icon name={kind === 'artist' ? 'chevronRight' : 'download'} size={17} />
