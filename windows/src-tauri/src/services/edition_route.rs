@@ -47,6 +47,10 @@ impl EditionRoutes {
       true
     } else { false }
   }
+  #[cfg(test)]
+  pub(super) fn expires_at(&self, token: &str) -> Option<Instant> {
+    self.routes.iter().find(|(key, _)| key == token).map(|(_, route)| route.until)
+  }
   pub(super) fn get(&self, token: &str, scope: (u64, u64), now: Instant) -> Option<Route> {
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) { return None }
     self.routes.iter().find(|(key, route)| key == token && route.scope == scope && route.until > now)

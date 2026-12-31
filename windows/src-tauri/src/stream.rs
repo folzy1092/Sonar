@@ -752,8 +752,13 @@ async fn edition_file(State(core): State<Arc<Core>>, Query(q): Query<EditionQuer
           return plain(StatusCode::FORBIDDEN, "Редакция больше недоступна");
         }
         Ok(r) if !fresh && retry_status(r.status()) => continue,
-        Ok(r) => return edition_body(core.clone(), q.ticket.clone(), r),
-        Err(_) => return plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна"),
+        Ok(r) if matches!(r.status(), StatusCode::OK | StatusCode::PARTIAL_CONTENT) => return edition_body(core.clone(), q.ticket.clone(), r),
+        Ok(r) if r.status() == StatusCode::RANGE_NOT_SATISFIABLE => {
+          let mut out = Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE);
+          if let Some(range) = r.headers().get(header::CONTENT_RANGE) { out = out.header(header::CONTENT_RANGE, range); }
+          return out.body(Body::empty()).unwrap_or_else(|_| Response::new(Body::empty()));
+        }
+        Ok(_) | Err(_) => return plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна"),
       }
     }
     plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна")
@@ -779,6 +784,7 @@ fn edition_body(core: Arc<Core>, ticket: String, response: Response<Body>) -> Re
       return Some((Err(std::io::Error::other("Редакция больше недоступна")), None));
     }
     match item {
+      Ok(bytes) if bytes.is_empty() => Some((Ok(bytes), Some((core, ticket, body)))),
       Ok(bytes) if core.touch_edition_ticket(&ticket) => Some((Ok(bytes), Some((core, ticket, body)))),
       Ok(_) => Some((Err(std::io::Error::other("Редакция больше недоступна")), None)),
       Err(_) => Some((Err(std::io::Error::other("Редакция больше недоступна")), None)),
@@ -1152,6 +1158,7 @@ mod tests {
   #[tokio::test]
   async fn authorized_edition_range_seek_and_revocation_never_cache() {
     use crate::offline::{set_on, tests::FLAG};
+    use futures_util::StreamExt;
     let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
     set_on(false);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1165,7 +1172,9 @@ mod tests {
         let (body, range) = match headers.get(header::RANGE).and_then(|h| h.to_str().ok()) {
           Some("bytes=0-2") => ("abc", "bytes 0-2/6"),
           Some("bytes=3-5") => ("def", "bytes 3-5/6"),
-          _ => return Response::builder().status(416).body(Body::empty()).unwrap(),
+          Some("bytes=99-") => return Response::builder().status(500).body(Body::from("fixture error")).unwrap(),
+          Some("bytes=0-0") => return Response::builder().status(200).body(Body::empty()).unwrap(),
+          _ => return Response::builder().status(416).header(header::CONTENT_RANGE, "bytes */6").body(Body::from("fixture error")).unwrap(),
         };
         Response::builder().status(206)
           .header(header::CONTENT_TYPE, "audio/wav")
@@ -1193,14 +1202,36 @@ mod tests {
       assert_eq!(r.headers()["accept-ranges"], "bytes");
       assert_eq!(r.bytes().await.unwrap().as_ref(), bytes);
     }
+    let expiry = core.edition_ticket_expiry(&ticket).unwrap();
+    let invalid = client.get(&url).header("Range", "bytes=6-").send().await.unwrap();
+    assert_eq!(invalid.status(), 416);
+    assert_eq!(invalid.headers()["cache-control"], "no-store");
+    assert_eq!(invalid.headers()["content-range"], "bytes */6");
+    assert!(invalid.bytes().await.unwrap().is_empty());
+    let upstream_error = client.get(&url).header("Range", "bytes=99-").send().await.unwrap();
+    assert_eq!(upstream_error.status(), 502);
+    assert_eq!(upstream_error.headers()["cache-control"], "no-store");
+    let empty = client.get(&url).header("Range", "bytes=0-0").send().await.unwrap();
+    assert_eq!(empty.status(), 200);
+    assert!(empty.bytes().await.unwrap().is_empty());
+    assert_eq!(core.edition_ticket_expiry(&ticket), Some(expiry));
+
+    // The response body itself must refuse any bytes after its capability
+    // becomes invalid, even if the request has already received headers.
+    let data = futures_util::stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"first")),
+      Ok(axum::body::Bytes::from_static(b"second"))]);
+    let response = edition_body(core.clone(), ticket.clone(), Response::new(Body::from_stream(data)));
+    let mut body = response.into_body().into_data_stream();
+    assert_eq!(body.next().await.unwrap().unwrap().as_ref(), b"first");
     core.invalidate_edition_preference();
+    assert!(body.next().await.unwrap().is_err());
     let r = client.get(&url).header("Range", "bytes=0-2").send().await.unwrap();
     assert_eq!(r.status(), 403);
     assert_eq!(r.headers()["cache-control"], "no-store");
     let r = client.get(format!("http://127.0.0.1:{port}/edition")).send().await.unwrap();
     assert!(!r.status().is_success());
     assert_eq!(r.headers()["cache-control"], "no-store");
-    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 6);
     upstream_task.abort();
   }
 

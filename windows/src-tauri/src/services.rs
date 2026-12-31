@@ -1009,6 +1009,11 @@ impl Core {
       .is_some_and(|route| !crate::track_cache::is_pinned(&route.original))
   }
 
+  #[cfg(test)]
+  pub(crate) fn edition_ticket_expiry(&self, token: &str) -> Option<Instant> {
+    self.ym_edition_routes.lock().unwrap().expires_at(token)
+  }
+
   pub(crate) fn touch_edition_ticket(&self, token: &str) -> bool {
     let scope = (self.ym_generation(), crate::account::playback_generation());
     if crate::offline::is_on() { return false }
