@@ -26,6 +26,8 @@ final class PlaybackRouteTrace {
     private(set) var changedAt = -Double.infinity
     private var lastHeartbeat = -Double.infinity
     private var latestActionMarker = 0
+    private var lastManualRate = -Double.infinity
+    private var lastManualRateMarker: Int?
 
     @discardableResult
     func identify(_ object: AnyObject) -> Identity {
@@ -51,6 +53,18 @@ final class PlaybackRouteTrace {
         guard latestActionMarker != marker else { return false }
         latestActionMarker = marker
         return true
+    }
+
+    /// A slider may issue many writes per second. Retain at most one pair
+    /// per half second, except the first explicitly marked rate action.
+    /// No rate/audio control or timer is introduced by this gate.
+    func manualRate(at now: Double, marker: Int?) -> (record: Bool, markAction: Bool) {
+        guard now.isFinite else { return (false, false) }
+        let first = marker != nil && marker != lastManualRateMarker
+        guard first || now - lastManualRate >= 0.5 else { return (false, false) }
+        lastManualRate = now
+        if let marker { lastManualRateMarker = marker }
+        return (true, first)
     }
 
     func heartbeat(at now: Double) -> Bool {
