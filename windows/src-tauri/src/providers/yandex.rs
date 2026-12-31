@@ -612,6 +612,10 @@ mod tests {
     assert_eq!(edition_query(&clean), "Artist Song");
     assert!(needs_edition(&clean, false));
     assert!(!needs_edition(&clean, true));
+    assert!(defer_cached_edition(&clean, false, false, false));
+    assert!(defer_cached_edition(&original, true, false, false));
+    assert!(!defer_cached_edition(&clean, false, true, false));
+    assert!(!defer_cached_edition(&clean, false, false, true));
     assert!(original_edition(&clean, vec![row(3, "Song", "Artist", 180_000, "")]).is_none());
     assert!(original_edition(&clean, vec![row(4, "Song", "Other", 180_000, "explicit")]).is_none());
     assert!(original_edition(&clean, vec![row(5, "Song", "Artist", 182_001, "explicit")]).is_none());
@@ -620,7 +624,12 @@ mod tests {
     same_name.artists[0].ref_ = "yma:999".into();
     assert!(original_edition(&clean, vec![same_name]).is_none());
     assert_eq!(preferred_edition(&clean, vec![original.clone()], false).map(|t| t.ref_).as_deref(), Some("ym:2"));
-    assert!(original_edition(&row(7, "Song", "Artist", 180_000, ""), vec![original]).is_none());
+    assert!(original_edition(&row(7, "Song", "Artist", 180_000, ""), vec![original.clone()]).is_none());
+    assert!(original_edition(&row(8, "Song (Clean]", "Artist", 180_000, ""), vec![original.clone()]).is_none());
+    let mut unavailable = original.clone();
+    unavailable.available = false;
+    assert!(original_edition(&clean, vec![unavailable]).is_none());
+    assert!(original_edition(&clean, vec![row(9, "Song [Explicit]", "Artist", 182_000, "explicit")]).is_some());
   }
 
   #[test]
@@ -700,9 +709,9 @@ fn edition_suffix(clean: bool) -> &'static regex::Regex {
   static CLEAN: OnceLock<regex::Regex> = OnceLock::new();
   static EXPLICIT: OnceLock<regex::Regex> = OnceLock::new();
   if clean {
-    CLEAN.get_or_init(|| regex::Regex::new(r"(?i)\s*[\[(](?:clean(?: version| edit)?|censored|без мата|цензура)[\])]\s*$").unwrap())
+    CLEAN.get_or_init(|| regex::Regex::new(r"(?i)\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$").unwrap())
   } else {
-    EXPLICIT.get_or_init(|| regex::Regex::new(r"(?i)\s*[\[(](?:explicit(?: version)?|uncensored|без цензуры)[\])]\s*$").unwrap())
+    EXPLICIT.get_or_init(|| regex::Regex::new(r"(?i)\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$").unwrap())
   }
 }
 
@@ -723,6 +732,10 @@ fn edition_artist_ids_agree(left: &Track, right: &Track) -> bool {
 pub(crate) fn needs_edition(track: &Track, censor: bool) -> bool {
   track.ref_.starts_with("ym:") && track.duration_ms > 0 &&
     if censor { track.explicit } else { !track.explicit && edition_suffix(true).is_match(&track.title) }
+}
+
+pub(crate) fn defer_cached_edition(track: &Track, censor: bool, offline: bool, pinned_elsewhere: bool) -> bool {
+  !offline && !pinned_elsewhere && needs_edition(track, censor)
 }
 
 pub(crate) fn preferred_edition(track: &Track, rows: Vec<Track>, censor: bool) -> Option<Track> {

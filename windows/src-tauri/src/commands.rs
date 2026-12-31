@@ -262,13 +262,32 @@ pub async fn stream_url(
   track: Option<Track>,
 ) -> Res<StreamUrl> {
   if let Some(stream) = cached_stream(&db, port.0, &track_ref, crate::offline::is_on()) {
+    let epoch = core.ym_generation();
+    let (meta, censor, pin) = {
+      let db = db.0.lock().unwrap();
+      let meta = track.clone().or_else(|| db.tracks(&[track_ref.clone()]).ok().and_then(|rows| rows.into_iter().next()));
+      let censor = db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+      let pin = db.track_source(&track_ref).unwrap_or(None);
+      (meta, censor, pin)
+    };
+    if meta.as_ref().is_some_and(|t| t.ref_ == track_ref &&
+      crate::providers::yandex::defer_cached_edition(t, censor, crate::offline::is_on(), pin.is_some() && pin != Some(ServiceId::Ym))) {
+      let preferred = playable_url(&core, &db, port.0, &track_ref, meta, false, None, true).await;
+      let current = db.0.lock().unwrap().setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+      if core.ym_generation() != epoch || current != censor {
+        return Err("Настройка источника изменилась, повтори загрузку.".into());
+      }
+      if !crate::offline::is_on() {
+        if let Ok(alternate) = preferred { return Ok(alternate); }
+      }
+    }
     return Ok(stream);
   }
   // офлайн: свои файлы с диска играют, всё прочее — только из кэша (выше)
   if crate::offline::is_on() && !crate::local::is_local_ref(&track_ref) {
     return Err(OFFLINE_MISSING.into());
   }
-  playable_url(&core, &db, port.0, &track_ref, track, false, None).await
+  playable_url(&core, &db, port.0, &track_ref, track, false, None, false).await
 }
 
 /// Ошибка плеера в офлайне: трека нет на диске (не сетевая — `docs/OFFLINE.md` §6.6).
@@ -326,7 +345,7 @@ pub async fn stream_fallback(
   ended_preview: Option<String>,
 ) -> Res<StreamUrl> {
   crate::offline::guard()?;
-  playable_url(&core, &db, port.0, &track_ref, track, true, ended_preview.as_deref()).await
+  playable_url(&core, &db, port.0, &track_ref, track, true, ended_preview.as_deref(), false).await
 }
 
 /// «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе для ссылки на сайт
@@ -372,6 +391,7 @@ pub async fn share_twins(
 
 async fn playable_url(
   core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool, ended_preview: Option<&str>,
+  edition_only: bool,
 ) -> Res<StreamUrl> {
   let (known, meta, pin, censor) = {
     let db = db.0.lock().unwrap();
@@ -406,6 +426,9 @@ async fn playable_url(
       }
     }
   }
+  if edition_only && edition.is_none() {
+    return Err("Нет подтверждённой альтернативной редакции.".into());
+  }
   let alternate_ref = edition.as_ref().map(|(track, _)| track.ref_.clone());
   let played = if let Some((track, source)) = edition {
     Ok(crate::services::fallback::Played {
@@ -421,6 +444,10 @@ async fn playable_url(
   // Protect any Yandex source/alias result and linearize pending positive offline mappings.
   let ym_related = track_ref.starts_with("ym:") || ended_preview.is_some_and(|r|r.starts_with("ym:")) || played.as_ref().is_ok_and(|p| p.via.as_ref().is_some_and(|v| v.service == ServiceId::Ym));
   let _ym = core.ym_write_fence(ym_related.then_some(epoch)).await.map_err(err)?;
+  if alternate_ref.is_some() && (crate::offline::is_on() ||
+    db.0.lock().unwrap().setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) != censor) {
+    return Err("Настройка источника изменилась, повтори загрузку.".into());
+  }
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
   let writes = core.fallback.take_writes();
   if !writes.is_empty() {

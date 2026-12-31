@@ -122,6 +122,7 @@ struct ServicesView: View {
                 RowDivider()
                 SystemToggle(icon: .info, title: t("Цензурить треки"),
                              subtitle: t("Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети."), isOn: $censorTracks)
+                    .onChange(of: censorTracks) { _, _ in PlaybackEngine.shared.editionPreferenceChanged() }
             }
             .cascade(1)
             }

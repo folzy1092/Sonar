@@ -130,6 +130,14 @@ class PlaybackService : MediaLibraryService() {
     private val audioListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == GaplessPlayback.KEY) refreshGapless()
         if (key == null || key == SimilarAutoplay.KEY) refreshSimilar()
+        if (key == "service.yandex.censor_tracks" && !OfflineFlag.isOn && ::decks.isInitialized) {
+            if (currentTrack?.ref?.startsWith("ym:") == true && loading && personalQueueAvailable && !fromSnapshot) {
+                reloadSource()
+            } else {
+                if (!decks.blend.isActive) decks.dropPrepared()
+                resyncPreloaded()
+            }
+        }
     }
     private lateinit var deckHost: ServiceDeckHost
 
@@ -636,7 +644,7 @@ class PlaybackService : MediaLibraryService() {
             result.complete(false)
             return
         }
-        val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
+        val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn, SonarApp.censorYandex())
         if (!playable) {
             if (request.before.hasCurrent) {
                 val resume = if (request.handoff) request.resume && request.intent == PlaybackCommands.intentGeneration

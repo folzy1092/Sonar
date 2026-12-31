@@ -159,7 +159,7 @@ object PlaybackCommands {
             post(discard = { result.complete(false) }) { service ->
                 if (!result.isActive) return@post
                 if (intent != intentGeneration || !audio.allowed(track.ref, SonarApp.account.user?.id,
-                        com.folzy.sonar.core.net.OfflineFlag.isOn) || sessionProtected()) {
+                        com.folzy.sonar.core.net.OfflineFlag.isOn, SonarApp.censorYandex()) || sessionProtected()) {
                     result.complete(false)
                 } else service.startShared(track, audio, result)
             }

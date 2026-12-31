@@ -2,8 +2,8 @@ import Foundation
 
 /// Title cues are opt-in evidence for a distinct licensed edition. An absent E flag is not evidence.
 enum YandexEditions {
-    private static let clean = #"(?i)\s*[\[(](?:clean(?: version| edit)?|censored|без мата|цензура)[\])]\s*$"#
-    private static let explicit = #"(?i)\s*[\[(](?:explicit(?: version)?|uncensored|без цензуры)[\])]\s*$"#
+    private static let clean = #"(?i)\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$"#
+    private static let explicit = #"(?i)\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$"#
 
     private static func normalized(_ value: String) -> String {
         value.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -25,6 +25,11 @@ enum YandexEditions {
         guard track.ref.hasPrefix("ym:"), track.durationMs > 0 else { return false }
         if censor { return track.explicit }
         return !track.explicit && track.title.range(of: clean, options: .regularExpression) != nil
+    }
+
+    static func defersOpportunisticCache(_ track: Track, censor: Bool, offline: Bool,
+                                        fresh: Bool, safe: Bool, broken: Bool, pinnedElsewhere: Bool) -> Bool {
+        !offline && !fresh && !safe && !broken && !pinnedElsewhere && needsAlternate(track, censor: censor)
     }
 
     static func preferredVersion(of track: Track, in rows: [Track], censor: Bool) -> Track? {

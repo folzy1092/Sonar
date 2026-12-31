@@ -1415,6 +1415,10 @@ class SonarApp : Application() {
 
         val music: MusicCore get() = instance.musicCore
 
+        internal fun censorYandex(): Boolean =
+            instance.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("service.yandex.censor_tracks", false)
+
         /** Account-scoped metadata import; callers receive neither credentials nor a network client. */
         internal fun playlistImportBackend(ownerId: String?) =
             com.folzy.sonar.core.importer.CoreImportBackend(music) { link ->

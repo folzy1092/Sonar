@@ -2,6 +2,7 @@ package com.folzy.sonar.core.providers
 
 import com.folzy.sonar.core.library.TrackSourcePlan
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
@@ -128,6 +129,7 @@ suspend fun MusicCore.playable(
     pin: ServiceID? = null,
     censorYandex: () -> Boolean = { false },
     routeCurrent: () -> Boolean = { true },
+    editionOnly: Boolean = false,
 ): Playable {
     ready()
     val ref = track.ref
@@ -155,6 +157,7 @@ suspend fun MusicCore.playable(
         }
         withYandexGeneration(sourceGeneration) { }
     }
+    if (editionOnly) throw ServiceError("No confirmed alternate edition")
     val skip = mutableListOf<ServiceID>()
     var ownBroken = broken
     // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера (`fresh`)

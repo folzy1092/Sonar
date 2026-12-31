@@ -3,11 +3,14 @@ package com.folzy.sonar.playback
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.Playable
+import com.folzy.sonar.core.providers.YandexEditions
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +25,61 @@ import org.junit.Test
 class PlaybackSourceTest {
     private val downloaded = LocalAudio(File("/data/Downloads/a.mp3"), "FLAC")
     private val cached = LocalAudio(File("/data/WaveCache/a.mp3"), "MP3 · офлайн")
+
+    @Test
+    fun preferredEditionBeatsTemporaryCacheButNotDownloadOrOffline() = runBlocking<Unit> {
+        val explicit = Track("ym:1", "Song (Explicit)", "Artist", durationMs = 180000, explicit = true)
+        val clean = explicit.copy(ref = "ym:2", title = "Song (Clean)", explicit = false)
+        for ((track, setting) in listOf(explicit to true, clean to false)) {
+            var offline = false
+            var available = true
+            var calls = 0
+            val disk = object : LocalSources by FakeSources(cached = mapOf(track.ref to cached)) {
+                override fun editionPreference(track: Track) = setting.takeIf { YandexEditions.needsAlternate(track, it) }
+                override suspend fun preferredEdition(track: Track, censor: Boolean): Playable? {
+                    calls++
+                    assertEquals(setting, censor)
+                    return if (available) Playable(StreamSource.File("https://synthetic.invalid/edition", "test"), null) else null
+                }
+            }
+            val resolver = localFirst({ _,_,_,_ -> error("selected network is not needed") }, disk, { offline }, Dispatchers.Unconfined)
+            assertEquals("https://synthetic.invalid/edition", resolver(track,false,false,false).url)
+            available = false
+            assertEquals(PlaybackSourcePlan.streamOf(cached), resolver(track,false,false,false))
+            offline = true
+            assertEquals(PlaybackSourcePlan.streamOf(cached), resolver(track,false,false,false))
+            assertEquals(2,calls)
+            val download = object : LocalSources by disk {
+                override fun downloaded(ref: String) = this@PlaybackSourceTest.downloaded
+            }
+            offline = false
+            val explicitResolver = localFirst({ _,_,_,_ -> error("download should win") }, download, { offline }, Dispatchers.Unconfined)
+            assertEquals(PlaybackSourcePlan.streamOf(downloaded), explicitResolver(track,false,false,false))
+            assertEquals(2,calls)
+        }
+    }
+
+    @Test
+    fun changingEditionPreferenceWhileCachedAlternateResolvesRejectsLateSource() = runBlocking<Unit> {
+        val track = Track("ym:1", "Song (Explicit)", "Artist", durationMs = 180000, explicit = true)
+        var setting = true
+        val gate = CompletableDeferred<Unit>()
+        val disk = object : LocalSources by FakeSources(cached = mapOf(track.ref to cached)) {
+            override fun editionPreference(track: Track) = setting.takeIf { YandexEditions.needsAlternate(track, it) }
+            override suspend fun preferredEdition(track: Track, censor: Boolean): Playable? {
+                gate.await()
+                return Playable(StreamSource.File("https://synthetic.invalid/stale", "test"), null)
+            }
+        }
+        val resolver = localFirst({ _,_,_,_ -> error("unexpected network") },disk,{false},Dispatchers.Unconfined)
+        val pending = async(start=CoroutineStart.UNDISPATCHED) { resolver(track,false,false,false) }
+        setting = false
+        gate.complete(Unit)
+        assertFailsWith<CancellationException> { pending.await() }
+        val shared = SharedAudio(track.ref,"one",StreamSource.File("https://synthetic.invalid/prepared","test"),null,true)
+        assertTrue(shared.allowed(track.ref,"one",false,true))
+        assertTrue(!shared.allowed(track.ref,"one",false,false))
+    }
 
     @Test
     fun onlinePlainAttemptPlaysDownloadedFile() {

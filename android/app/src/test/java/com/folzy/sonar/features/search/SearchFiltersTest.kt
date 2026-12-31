@@ -45,6 +45,9 @@ class SearchFiltersTest {
         assertEquals("Маяк Море", YandexEditions.query(clean))
         assertNull(YandexEditions.originalVersion(clean, listOf(unknown, wrongArtist, long, ambiguous, sameName)))
         assertNull(YandexEditions.originalVersion(clean.copy(title = "Море"), listOf(original)))
+        assertFalse(YandexEditions.needsAlternate(clean.copy(title = "Море (Clean]"), false))
+        assertNull(YandexEditions.originalVersion(clean, listOf(original.copy(available = false))))
+        assertTrue(YandexEditions.originalVersion(clean, listOf(original.copy(title = "Море [Explicit]", durationMs = clean.durationMs + 2000))) != null)
         assertEquals(original, YandexEditions.preferredVersion(clean, listOf(unknown, original), false))
     }
 

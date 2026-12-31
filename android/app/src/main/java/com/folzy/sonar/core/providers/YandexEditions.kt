@@ -4,8 +4,8 @@ import com.folzy.sonar.core.model.Track
 import kotlin.math.abs
 
 internal object YandexEditions {
-    private val clean = Regex("""\s*[\[(](?:clean(?: version| edit)?|censored|без мата|цензура)[\])]\s*$""", RegexOption.IGNORE_CASE)
-    private val explicit = Regex("""\s*[\[(](?:explicit(?: version)?|uncensored|без цензуры)[\])]\s*$""", RegexOption.IGNORE_CASE)
+    private val clean = Regex("""\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$""", RegexOption.IGNORE_CASE)
+    private val explicit = Regex("""\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$""", RegexOption.IGNORE_CASE)
     private val spaces = Regex("\\s+")
 
     private fun normalize(text: String) = text.trim().lowercase().replace(spaces, " ")

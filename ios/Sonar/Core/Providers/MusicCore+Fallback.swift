@@ -22,7 +22,7 @@ extension MusicCore {
     /// Поток трека с резервом. fresh/safe — как у `stream`; broken — свой поток уже не открылся в плеере
     /// (и после свежей ссылки): сразу искать замену. pin — «Играть из» этого трека (`TrackSourcePlan`, nil — «Авто»).
     func playable(_ track: Track, fresh: Bool = false, safe: Bool = false, broken: Bool = false,
-                  pin: ServiceID? = nil) async throws -> Playable {
+                  pin: ServiceID? = nil, editionOnly: Bool = false) async throws -> Playable {
         try Task.checkCancellation()
         let ref = track.ref
         guard let from = ServiceRegistry.service(of: ref), from != .local else {
@@ -51,6 +51,9 @@ extension MusicCore {
                 if OfflineFlag.isOn { throw CancellationError() }
             }
         }
+        // For an opportunistic local cache hit, caller tries only the verified
+        // alternate. The ordinary selected recording remains on disk.
+        if editionOnly { throw ServiceError(message: "No confirmed alternate edition") }
         var skip: [ServiceID] = []
         var ownBroken = broken
         // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера

@@ -8,6 +8,8 @@ import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.Playable
+import com.folzy.sonar.core.providers.YandexEditions
 import com.folzy.sonar.core.providers.playable
 import java.io.File
 import kotlin.coroutines.CoroutineContext
@@ -85,6 +87,9 @@ internal object PlaybackSourcePlan {
 /** Что лежит на телефоне: скачанное и кэш волны. */
 internal interface LocalSources {
     fun preferNetwork(ref: String): Boolean = false
+    /** Null means the selected recording has no verified edition preference. */
+    fun editionPreference(track: Track): Boolean? = null
+    suspend fun preferredEdition(track: Track, censor: Boolean): Playable? = null
     fun downloaded(ref: String): LocalAudio?
 
     fun waveCached(ref: String): LocalAudio?
@@ -97,6 +102,29 @@ internal interface LocalSources {
 internal object AppLocalSources : LocalSources {
     override fun preferNetwork(ref: String): Boolean =
         SonarApp.library.source(ref)?.let { it != ServiceRegistry.serviceOf(ref) } == true
+
+    override fun editionPreference(track: Track): Boolean? =
+        SonarApp.censorYandex().takeIf { !preferNetwork(track.ref) && YandexEditions.needsAlternate(track, it) }
+
+    override suspend fun preferredEdition(track: Track, censor: Boolean): Playable? {
+        val owner = SonarApp.account.ownerGeneration.value
+        val pin = SonarApp.library.source(track.ref)
+        fun current() = owner == SonarApp.account.ownerGeneration.value &&
+            pin == SonarApp.library.source(track.ref) && SonarApp.censorYandex() == censor && !OfflineFlag.isOn
+        if (!current()) return null
+        return try {
+            val result = SonarApp.music.playable(track, pin = pin, censorYandex = { SonarApp.censorYandex() },
+                routeCurrent = ::current, editionOnly = true)
+            if (!current() && !OfflineFlag.isOn) throw CancellationException()
+            result.takeIf { current() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!current() && !OfflineFlag.isOn) throw CancellationException()
+            null
+        }
+    }
 
 
     /**
@@ -139,28 +167,46 @@ internal fun localFirst(
     sources: LocalSources,
     isOffline: () -> Boolean = { OfflineFlag.isOn },
     io: CoroutineContext = Dispatchers.IO,
+    onEdition: (Playable) -> Unit = {},
 ): Resolver = { track, fresh, safe, broken ->
     // `File.exists` в `downloaded` / `waveCached` — не на главном потоке (вызывает корутина сервиса на Main)
     suspend fun pick(forceDisk: Boolean = false) = withContext(io) {
+        val downloaded = sources.downloaded(track.ref)
         PlaybackSourcePlan.pick(
             offline = forceDisk || isOffline(),
             fresh = fresh,
             safe = safe,
-            downloaded = sources.downloaded(track.ref),
+            downloaded = downloaded,
             waveCached = sources.waveCached(track.ref),
-        )
+        ) to (downloaded != null)
     }
     fun local(pick: SourcePick): StreamSource {
         if (pick is SourcePick.Local) return PlaybackSourcePlan.streamOf(pick.audio)
         throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
     }
-    val first = pick()
+    val (first, downloaded) = pick()
+    // Only opportunistic cache is deferred; explicit downloads and offline
+    // still follow the existing disk policy. Never ask a different provider.
+    val edition = if (first is SourcePick.Local && !downloaded && !fresh && !safe && !broken && !isOffline())
+        sources.editionPreference(track) else null
+    if (edition != null) {
+        val alternate = sources.preferredEdition(track, edition)
+        currentCoroutineContext().ensureActive()
+        if (isOffline()) local(pick(forceDisk = true).first)
+        else {
+            if (sources.editionPreference(track) != edition) throw CancellationException()
+            if (alternate != null) {
+                onEdition(alternate)
+                alternate.playbackSource
+            } else local(first)
+        }
+    } else {
     // У локальной копии нет метки сервиса. При явном выборе другого сервиса в сети
     // сначала пробуем его. В офлайне и при ошибке сети оставляем файл в приоритете.
     val explicit = first is SourcePick.Local && !isOffline() && sources.preferNetwork(track.ref)
     when {
         first != SourcePick.Network && !explicit -> local(first)
-        isOffline() -> local(pick(forceDisk = true))
+        isOffline() -> local(pick(forceDisk = true).first)
         else -> {
             val stream = try {
                 network(track, fresh, safe, broken)
@@ -174,8 +220,9 @@ internal fun localFirst(
             // Сеть могла вернуться после отмены. Файл, появившийся во время запроса,
             // важнее прежней ссылки даже для повторной попытки с fresh или safe.
             currentCoroutineContext().ensureActive()
-            if (stream == null || isOffline()) local(pick(forceDisk = true)) else stream
+            if (stream == null || isOffline()) local(pick(forceDisk = true).first) else stream
         }
+    }
     }
 }
 
@@ -187,9 +234,11 @@ internal data class SharedAudio(
     val owner: String?,
     val source: StreamSource,
     val via: com.folzy.sonar.core.providers.FallbackVia?,
+    val editionCensor: Boolean? = null,
 ) {
-    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean): Boolean =
-        ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:"))
+    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean, currentCensor: Boolean? = null): Boolean =
+        ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:")) &&
+            (offline || editionCensor == null || editionCensor == currentCensor)
 }
 
 /** Unlike a media ID, this identity distinguishes consecutive decoder attempts for the same recording.
@@ -204,12 +253,19 @@ internal class SharedDecoderGate {
 }
 
 internal suspend fun prepareSharedAudio(track: Track, owner: String?): SharedAudio {
+    val generation = SonarApp.account.ownerGeneration.value
+    val censor = SonarApp.censorYandex().takeIf { track.ref.startsWith("ym:") }
+    fun current() = generation == SonarApp.account.ownerGeneration.value && owner == SonarApp.account.user?.id &&
+        (censor == null || censor == SonarApp.censorYandex())
     var via: com.folzy.sonar.core.providers.FallbackVia? = null
     val resolver = localFirst({ wanted, fresh, safe, broken ->
         val playable = SonarApp.music.playable(wanted, fresh = fresh, safe = safe, broken = broken,
-            pin = SonarApp.library.source(wanted.ref))
+            pin = SonarApp.library.source(wanted.ref), censorYandex = { SonarApp.censorYandex() },
+            routeCurrent = { current() && !OfflineFlag.isOn })
         via = playable.via
         playable.source
-    }, AppLocalSources)
-    return SharedAudio(track.ref, owner, resolver(track, false, false, false), via)
+    }, AppLocalSources, onEdition = { via = it.via })
+    val source = resolver(track, false, false, false)
+    if (!current()) throw CancellationException()
+    return SharedAudio(track.ref, owner, source, via, censor)
 }

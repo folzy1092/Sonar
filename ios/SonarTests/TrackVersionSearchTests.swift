@@ -45,9 +45,27 @@ final class TrackVersionSearchTests: XCTestCase {
         noSourceMarker.title = "Song"
         XCTAssertTrue(YandexEditions.needsAlternate(clean, censor: false))
         XCTAssertFalse(YandexEditions.needsAlternate(clean, censor: true))
+        XCTAssertTrue(YandexEditions.defersOpportunisticCache(clean, censor: false, offline: false,
+            fresh: false, safe: false, broken: false, pinnedElsewhere: false))
+        XCTAssertTrue(YandexEditions.defersOpportunisticCache(original, censor: true, offline: false,
+            fresh: false, safe: false, broken: false, pinnedElsewhere: false))
+        XCTAssertFalse(YandexEditions.defersOpportunisticCache(clean, censor: false, offline: true,
+            fresh: false, safe: false, broken: false, pinnedElsewhere: false))
+        XCTAssertFalse(YandexEditions.defersOpportunisticCache(clean, censor: false, offline: false,
+            fresh: false, safe: false, broken: false, pinnedElsewhere: true))
         XCTAssertEqual(YandexEditions.query(clean), "\(clean.artist) Song")
         XCTAssertNil(YandexEditions.originalVersion(of: clean, in: [unmarked, wrongArtist, long, ambiguous, sameName]))
         XCTAssertNil(YandexEditions.originalVersion(of: noSourceMarker, in: [original]))
+        var malformed = clean
+        malformed.title = "Song (Clean]"
+        XCTAssertFalse(YandexEditions.needsAlternate(malformed, censor: false))
+        var unavailable = original
+        unavailable.available = false
+        XCTAssertNil(YandexEditions.originalVersion(of: clean, in: [unavailable]))
+        var boundary = original
+        boundary.title = "Song [Explicit]"
+        boundary.durationMs = 182_000
+        XCTAssertEqual(YandexEditions.originalVersion(of: clean, in: [boundary])?.ref, boundary.ref)
         XCTAssertEqual(YandexEditions.preferredVersion(of: clean, in: [unmarked, original], censor: false)?.ref, "ym:2")
     }
 

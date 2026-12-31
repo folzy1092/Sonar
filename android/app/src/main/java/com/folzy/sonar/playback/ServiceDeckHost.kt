@@ -120,17 +120,19 @@ internal class ServiceDeckHost(
         if (!service.canPrepareNext()) return false
         val player = deck as? BlendPlayerDeck ?: return false
         val pin = SonarApp.library.source(track.ref)
+        val censor = SonarApp.censorYandex().takeIf { track.ref.startsWith("ym:") }
+        fun editionCurrent() = censor == null || censor == SonarApp.censorYandex()
         val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
         val raw = resolveForPreload(resolver, track) ?: return false
-        if (stale() || pin != SonarApp.library.source(track.ref)) return false
+        if (stale() || !editionCurrent() || pin != SonarApp.library.source(track.ref)) return false
         val source = withStitch(track, raw, fresh = false)
         val cover = AppLocalSources.coverOffMain(track)
-        if (stale() || !service.canPrepareNext() || pin != SonarApp.library.source(track.ref) ||
+        if (stale() || !editionCurrent() || !service.canPrepareNext() || pin != SonarApp.library.source(track.ref) ||
             OfflineFlag.isOn && !source.url.startsWith("file:")) return false
         beforeMount()
-        if (stale() || !service.canPrepareNext()) return false
+        if (stale() || !editionCurrent() || !service.canPrepareNext()) return false
         player.load(service.mediaWithSignal(track, source, cover), startMs)
-        return awaitReady(player, stale)
+        return awaitReady(player) { stale() || !editionCurrent() }
     }
 
     private suspend fun awaitReady(player: BlendPlayerDeck, stale: () -> Boolean): Boolean {
