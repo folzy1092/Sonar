@@ -84,7 +84,34 @@ export async function initBuildsLive(boxes: readonly HTMLElement[]): Promise<voi
   }
   if (!builds) return
   const lang = document.documentElement.lang || 'ru'
+  if (builds.macos?.[0]) {
+    for (const title of document.querySelectorAll<HTMLElement>('[data-mac-title]')) {
+      if (title.dataset.macTitle) title.textContent = title.dataset.macTitle
+      if (title.dataset.macPageTitle) document.title = title.dataset.macPageTitle
+    }
+    for (const action of document.querySelectorAll<HTMLAnchorElement>('[data-mac-browser="true"]')) {
+      const label = action.querySelector('[data-download-label]')
+      if (label && action.dataset.macosLabel) label.textContent = action.dataset.macosLabel
+    }
+  }
   for (const box of boxes) {
+    const macPanel = box.querySelector<HTMLElement>('[data-panel="macos"]')
+    const mac = builds.macos?.[0]
+    if (macPanel && mac) {
+      const button = macPanel.querySelector<HTMLAnchorElement>('[data-mac-btn]')
+      const state = macPanel.querySelector<HTMLElement>('[data-mac-state]')
+      const version = macPanel.querySelector<HTMLElement>('[data-mac-version]')
+      const size = macPanel.querySelector<HTMLElement>('[data-mac-size]')
+      if (button && state && version && size) {
+        button.href = mac.url
+        button.hidden = false
+        state.hidden = true
+        version.textContent = versionText(mac.version, version.dataset.template)
+        version.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
+        const label = sizeLabel(mac.size, size.dataset.unit ?? '')
+        size.textContent = label ? ` · ${label}` : ''
+      }
+    }
     for (const platform of PLATFORMS) {
       const panel = box.querySelector<HTMLElement>(`[data-panel="${platform}"]`)
       if (panel) initPicker(panel, builds[platform], lang)

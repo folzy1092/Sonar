@@ -43,10 +43,12 @@ describe('платформа браузера', () => {
     expect(browserPlatform('Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X)')).toBe('ios')
   })
 
-  it('iPad с «настольным» сайтом (Macintosh + касания) — ios, настоящий Mac — нет', () => {
+  it('iPad с «настольным» сайтом (Macintosh + касания) — ios, Mac — только для выбора загрузки', () => {
     const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'
     expect(browserPlatform(mac, 5)).toBe('ios')
     expect(browserPlatform(mac, 0)).toBeNull()
+    expect(browserPlatform(mac, 0, true)).toBe('macos')
+    expect(browserPlatform(mac, 5, true)).toBe('ios')
   })
 
   it('Android и Windows', () => {
@@ -210,4 +212,12 @@ describe('версии платформы', () => {
   it('пустой список — нет текущей и старых', () => {
     expect(splitVersions([])).toEqual({ current: null, older: [] })
   })
+})
+
+
+it('Mac appears only when a public verified installer exists, never in beta/dev', () => {
+  const b: SiteBuilds = { windows: [], ios: [], android: [], macos: [build('1.2.0', true)], channels: ['dev','release'] }
+  expect(availablePlatforms(b, 'release')).toEqual(['macos'])
+  expect(availablePlatforms(b, 'dev')).toEqual([])
+  expect(splitPlatforms([], 'macos', availablePlatforms(b))).toEqual({ mine: ['macos'], other: [] })
 })

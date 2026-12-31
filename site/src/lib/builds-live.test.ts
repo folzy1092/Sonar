@@ -175,3 +175,20 @@ describe('главная: только релиз', () => {
     expect(out.channels).toEqual(['release'])
   })
 })
+
+
+it('accepts only a verified current public Mac DMG at the exact first-party download path', () => {
+  const base = { tag: 'macos-v1.2.0+71', version: '1.2.0+71', channel: 'release', current: true, size: 1024 }
+  const parse = (url: string, extra = {}) => parseSiteBuilds({ macos: [{ ...base, url, ...extra }] })?.macos
+  expect(parse('/downloads/release/Sonar.dmg')?.[0]?.url).toBe('/downloads/release/Sonar.dmg')
+  expect(parse('https://try-sonar.ru/downloads/release/Sonar.dmg')?.[0]?.url).toBe('/downloads/release/Sonar.dmg')
+  for (const url of ['/downloads/release/Sonar.app.tar.gz', 'https://github.com/x/Sonar.dmg',
+    'https://attacker.example/downloads/release/Sonar.dmg', '/downloads/beta/Sonar.dmg',
+    '/downloads/release/Sonar.dmg?token=x', '//try-sonar.ru/downloads/release/Sonar.dmg']) {
+    expect(parse(url)).toEqual([])
+  }
+  expect(parse('/downloads/release/Sonar.dmg', { channel: 'beta' })).toEqual([])
+  expect(parse('/downloads/release/Sonar.dmg', { channel: undefined })).toEqual([])
+  expect(parse('/downloads/release/Sonar.dmg', { current: false })).toEqual([])
+  expect(parseSiteBuilds({ windows: [], ios: [] })?.macos).toEqual([])
+})

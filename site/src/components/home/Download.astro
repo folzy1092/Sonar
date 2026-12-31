@@ -29,7 +29,7 @@ const IOS_STEPS = iosInstallSteps(t)
   <div class="wrap dl__wrap">
     <div class="dl__head" data-reveal>
       <p class="eyebrow">{t('Скачать')}</p>
-      <H id="dl-title" class="h2">{t('Sonar для Windows, iPhone и Android')}</H>
+      <H id="dl-title" class="h2" data-mac-title={t('Sonar для Windows, Mac, Android и iPhone')}>{t('Sonar для Windows, iPhone и Android')}</H>
     </div>
 
     <div class="dl__box card" data-reveal style="--i: 1" data-dl>
@@ -38,6 +38,10 @@ const IOS_STEPS = iosInstallSteps(t)
         <button type="button" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="true" data-tab="windows">
           <Icon name="mc:windows-fill" />
           Windows
+        </button>
+        <button type="button" role="tab" id="tab-macos" aria-controls="panel-macos" aria-selected="false" tabindex="-1" data-tab="macos">
+          <Icon name="mc:apple-fill" />
+          Mac
         </button>
         <button type="button" role="tab" id="tab-ios" aria-controls="panel-ios" aria-selected="false" tabindex="-1" data-tab="ios">
           <Icon name="mc:apple-fill" />
@@ -71,6 +75,20 @@ const IOS_STEPS = iosInstallSteps(t)
               <a class="link" href={href(lang, '/faq#smartscreen')}>{t('Почему так')}</a>
             </span>
           </p>
+        </div>
+
+        <div class="dl__panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" data-panel="macos">
+          <div class="dl__main">
+            <div>
+              <p class="dl__name">{t('DMG для Mac')}</p>
+              <p class="muted">macOS<span data-meta hidden> · <span data-mac-version data-template={versionTemplate}></span><span data-mac-size data-unit={t('МБ')}></span></span></p>
+              <p class="muted" data-mac-state>{t('Публичный DMG сейчас недоступен.')}</p>
+            </div>
+            <a class="btn btn--primary" download data-mac-btn hidden>
+              <Icon name="mc:download-2-line" />
+              {t('Скачать DMG')}
+            </a>
+          </div>
         </div>
 
         <div class="dl__panel" role="tabpanel" id="panel-ios" aria-labelledby="tab-ios" data-panel="ios">
@@ -139,7 +157,7 @@ const IOS_STEPS = iosInstallSteps(t)
   import { megabytes, parseAndroidManifest, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
   import { initBuildsLive } from '../../scripts/builds'
 
-  type Tab = 'windows' | 'ios' | 'android'
+  type Tab = 'windows' | 'macos' | 'ios' | 'android'
 
   function select(box: HTMLElement, tab: Tab, focus = false): void {
     box.dataset.tab = tab
@@ -158,13 +176,14 @@ const IOS_STEPS = iosInstallSteps(t)
   }
 
   function tabFromHash(): Tab | null {
+    if (location.hash === '#macos') return 'macos'
     if (location.hash === '#ios') return 'ios'
     if (location.hash === '#windows') return 'windows'
     if (location.hash === '#android') return 'android'
     return null
   }
 
-  const detected = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
+  const detected = browserPlatform(navigator.userAgent, navigator.maxTouchPoints, true)
 
   for (const box of document.querySelectorAll<HTMLElement>('[data-dl]')) {
     select(box, tabFromHash() ?? detected ?? 'windows')
@@ -280,7 +299,7 @@ const IOS_STEPS = iosInstallSteps(t)
   .dl__tabs {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     padding: 4px;
     border-radius: var(--r-pill);
     background: var(--surface-1);
@@ -306,13 +325,14 @@ const IOS_STEPS = iosInstallSteps(t)
   .dl__indicator {
     position: absolute;
     inset: 4px auto 4px 4px;
-    width: calc((100% - 8px) / 3);
+    width: calc((100% - 8px) / 4);
     border-radius: var(--r-pill);
     background: var(--accent);
     transition: transform 380ms var(--ease);
   }
-  [data-tab='ios'] .dl__indicator { transform: translateX(100%); }
-  [data-tab='android'] .dl__indicator { transform: translateX(200%); }
+  [data-tab='macos'] .dl__indicator { transform: translateX(100%); }
+  [data-tab='ios'] .dl__indicator { transform: translateX(200%); }
+  [data-tab='android'] .dl__indicator { transform: translateX(300%); }
 
   .dl__panel {
     display: grid;
@@ -330,6 +350,7 @@ const IOS_STEPS = iosInstallSteps(t)
     justify-content: space-between;
     gap: 16px;
   }
+  .dl__main .btn[hidden] { display: none; }
   .dl__name { font-weight: 700; font-size: 19px; }
   .dl__note {
     display: flex;

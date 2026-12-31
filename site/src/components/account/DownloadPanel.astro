@@ -18,11 +18,11 @@ interface Props {
 const { lang, id, label } = Astro.props
 const { t } = useT(lang)
 
-const PLATFORM_ICONS = { windows: 'mc:windows-fill', ios: 'mc:apple-fill', android: 'mc:android-fill' } as const
+const PLATFORM_ICONS = { windows: 'mc:windows-fill', macos: 'mc:apple-fill', ios: 'mc:apple-fill', android: 'mc:android-fill' } as const
 
 const strings = {
   lang,
-  names: { windows: t('ПК Windows'), ios: 'iPhone', android: 'Android' },
+  names: { windows: t('ПК Windows'), macos: 'Mac', ios: 'iPhone', android: 'Android' },
   version: t('версия {v}'),
   unit: t('МБ'),
   currentWord: t('текущая'),

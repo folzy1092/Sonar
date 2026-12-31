@@ -17,7 +17,7 @@ import {
 } from '../lib/account-download'
 import { versionText } from '../lib/build-version'
 import { dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, sizeLabel, type SiteBuild, type SiteBuilds } from '../lib/builds-live'
-import type { Platform } from '../lib/releases'
+import type { DownloadPlatform as Platform } from '../lib/account-download'
 import type { Lang } from '../i18n'
 
 interface DownloadStrings {
@@ -213,7 +213,7 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void): Down
   }
 
   function render(builds: SiteBuilds, sessions: readonly SecurityDevice[]): boolean {
-    const browser = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
+    const browser = browserPlatform(navigator.userAgent, navigator.maxTouchPoints, true)
     const { mine, other } = splitPlatforms(sessions, browser, availablePlatforms(builds, channel))
     const rows = (platforms: readonly Platform[], withWhy: boolean) =>
       platforms.flatMap((p) => row(p, builds, withWhy ? reasonLine(p, sessions, browser) : '') ?? [])

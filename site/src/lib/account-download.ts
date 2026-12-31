@@ -4,7 +4,9 @@
 // `scripts/account-download.ts`.
 import type { SecurityDevice } from './account-security'
 import { CHANNEL_ORDER, type BuildChannel, type SiteBuild, type SiteBuilds } from './builds-live'
-import type { Platform } from './releases'
+import type { Platform as ExistingPlatform } from './releases'
+export type DownloadPlatform = ExistingPlatform | 'macos'
+type Platform = DownloadPlatform
 
 export type { BuildChannel }
 export const DEFAULT_CHANNEL: BuildChannel = 'release'
@@ -21,21 +23,22 @@ export function channelChoices(builds: SiteBuilds): BuildChannel[] {
 }
 
 /** Порядок платформ в «Других платформах». */
-export const PLATFORM_ORDER: readonly Platform[] = ['windows', 'ios', 'android']
+export const PLATFORM_ORDER: readonly Platform[] = ['windows', 'macos', 'ios', 'android']
 
-/** Платформа браузера, в котором открыт сайт; Mac, Linux и всё незнакомое — `null` (сборок под них нет). */
-export function browserPlatform(userAgent: string, touchPoints = 0): Platform | null {
+/** Платформа браузера, в котором открыт сайт; Linux и всё незнакомое — `null` (сборок под них нет). */
+export function browserPlatform(userAgent: string, touchPoints = 0, includeMac = false): Platform | null {
   if (/iPhone|iPad|iPod/i.test(userAgent)) return 'ios'
   // iPad в режиме «настольного сайта» зовётся Macintosh, но у него есть касания
   if (userAgent.includes('Macintosh') && touchPoints > 1) return 'ios'
   if (/Android/i.test(userAgent)) return 'android'
   if (/Windows/i.test(userAgent)) return 'windows'
+  if (includeMac && /Macintosh/i.test(userAgent)) return 'macos'
   return null
 }
 
 /** Список версий платформы только выбранного канала, порядок сервера. */
 export function buildsFor(builds: SiteBuilds, platform: Platform, channel: BuildChannel = DEFAULT_CHANNEL): readonly SiteBuild[] {
-  return builds[platform].filter((b) => b.channel === channel)
+  return (builds[platform] ?? []).filter((b) => b.channel === channel)
 }
 
 /** Платформы, у которых для канала есть хотя бы одна сборка, в порядке `PLATFORM_ORDER`. */
