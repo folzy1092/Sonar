@@ -770,28 +770,38 @@ async def _load_macos_installer(st):
     # Fast cached requests never wait behind an upstream cache fill.
     if ready := macos_installer.cached(st.con, st.settings.data_dir):
         return ready
-    async with _macos_lock(st):
-        if ready := macos_installer.cached(st.con, st.settings.data_dir):
-            return ready
-        key = _macos_key(st)
-        if key is None:
-            return None
-        if _macos_cooling(st, key):
-            raise BuildError("github")
-        try:
-            async with asyncio.timeout(MAC_INSTALLER_TIMEOUT_S):
-                return await macos_installer.ensure(st.con, st.settings.data_dir, st.github)
-        except (BuildError, OSError, ValueError, TypeError, TimeoutError):
+    key = _macos_key(st)
+    if key is None:
+        return None
+    try:
+        # A single absolute budget covers waiting for the lock and the
+        # download. Timeout conversion happens here, where the attempted
+        # identity is available for the negative retry cooldown.
+        async with asyncio.timeout(MAC_INSTALLER_TIMEOUT_S):
+            async with _macos_lock(st):
+                if ready := macos_installer.cached(st.con, st.settings.data_dir):
+                    return ready
+                key = _macos_key(st)
+                if key is None:
+                    return None
+                if _macos_cooling(st, key):
+                    raise BuildError("github")
+                try:
+                    return await macos_installer.ensure(st.con, st.settings.data_dir, st.github)
+                except (BuildError, OSError, ValueError, TypeError):
+                    st.macos_installer_failure = (key, time.monotonic() + MAC_INSTALLER_RETRY_S)
+                    raise
+    except TimeoutError:
+        if key is not None:
             st.macos_installer_failure = (key, time.monotonic() + MAC_INSTALLER_RETRY_S)
-            raise
+        raise
 
 
 async def _warm_macos_installer(st):
     try:
         # A site request sends its response first. The single bounded
         # background fill shares the same cooldown and lock as GET/HEAD.
-        async with asyncio.timeout(MAC_INSTALLER_TIMEOUT_S):
-            await _load_macos_installer(st)
+        await _load_macos_installer(st)
     except (BuildError, OSError, ValueError, TypeError, TimeoutError):
         log.warning("Не удалось подготовить публичный установщик macOS")
     finally:
@@ -813,8 +823,7 @@ async def download_macos_installer(request: Request):
     st = request.app.state
     headers = {"Cache-Control": "no-store"}
     try:
-        async with asyncio.timeout(MAC_INSTALLER_TIMEOUT_S):
-            installer = await _load_macos_installer(st)
+        installer = await _load_macos_installer(st)
     except (BuildError, OSError, ValueError, TypeError, TimeoutError):
         return Response(status_code=503, headers={**headers, "Retry-After": str(MAC_INSTALLER_RETRY_S)})
     if installer is None:

@@ -187,3 +187,31 @@ def test_already_public_71_exact_legacy_pin_only(con, tmp_path, setup):
                   size=macos_installer.LEGACY_PIN["updater_size"])
     assert macos_installer.authorized_pin(con, old) == macos_installer.LEGACY_PIN
     assert macos_installer.authorized_pin(con, replace(old, sha256="0" * 64)) is None
+
+
+def test_absolute_timeout_sets_keyed_negative_cooldown(con, tmp_path, setup, monkeypatch):
+    import asyncio
+    from sonar.api import updates
+    gh, client = setup
+    publish(con, tmp_path, gh)
+    original = gh.download
+    attempts = 0
+
+    async def slow(url, dest, limit=builds.MAX_BYTES):
+        nonlocal attempts
+        if url.endswith("/3"):
+            attempts += 1
+            await asyncio.sleep(.2)
+        return await original(url, dest, limit)
+
+    monkeypatch.setattr(gh, "download", slow)
+    monkeypatch.setattr(updates, "MAC_INSTALLER_TIMEOUT_S", .01)
+    assert client.head(URL).status_code == 503
+    assert attempts == 1
+    assert client.get(URL).status_code == 503
+    assert client.get("/api/builds/site").json()["macos"] == []
+    assert attempts == 1   # neither anonymous retry nor site warm refetches
+    monkeypatch.setattr(gh, "download", original)
+    monkeypatch.setattr(updates, "MAC_INSTALLER_TIMEOUT_S", 90)
+    client.app.state.macos_installer_failure = ((TAG, "unused"), 0)
+    assert client.get(URL).content == DMG and gh.calls.count(3) == 1
