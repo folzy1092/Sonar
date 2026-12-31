@@ -302,6 +302,23 @@ def test_itunes_is_metadata_only_and_album_lookup_preserves_total(client, auth, 
     assert len(calls) == 6
 
 
+def test_itunes_throttling_is_not_reported_as_authorization(client, auth, monkeypatch):
+    calls = []
+
+    async def refused(*_args, **_kwargs):
+        calls.append(1)
+        raise apple.AppleCatalogError("authorization_failed")
+
+    monkeypatch.setattr(apple, "_body", refused)
+    client.app.state.itunes_budget = catalog.CatalogBudget(global_limit=2)
+    search = {"kind": "track", "query": "Test"}
+    for r in (client.post("/api/catalog/itunes", json=search, headers=auth), post(client, auth, ALBUM)):
+        assert r.status_code == 503 and r.json()["error"]["reason"] == "provider_rate_limit"
+    r = client.post("/api/catalog/itunes", json=search, headers=auth)
+    assert r.status_code == 429 and code(r) == "too_many" and r.headers["retry-after"] == "60"
+    assert len(calls) == 2
+
+
 def test_deezer_discovery_and_import_share_catalog_access_gate(client, auth, monkeypatch):
     url = "https://www.deezer.com/playlist/23"
     payload = {"query": "Synthetic", "kind": "track"}

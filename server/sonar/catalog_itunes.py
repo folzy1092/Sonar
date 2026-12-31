@@ -6,6 +6,7 @@ import aiohttp
 from . import catalog_apple as apple
 
 ORIGIN = "https://itunes.apple.com"
+PER_MINUTE = 20  # предел Apple на адрес сервера: https://performance-partners.apple.com/search-api
 ENTITIES = {"track": "song", "album": "album", "artist": "musicArtist"}
 
 
@@ -19,7 +20,13 @@ async def _results(method, params, session=None):
     if session is None:
         async with _client() as session:
             return await _results(method, params, session)
-    body = await apple._get_json(session, f"{ORIGIN}/{method}", None, params=params, public=True)
+    try:
+        body = await apple._get_json(session, f"{ORIGIN}/{method}", None, params=params, public=True)
+    except apple.AppleCatalogError as exc:
+        # У открытого API нет ключа: 401/403 здесь значит отказ по частоте, а не проблему авторизации.
+        if exc.code == "authorization_failed":
+            raise apple.AppleCatalogError("rate_limited") from None
+        raise
     if not isinstance(body.get("results"), list):
         raise apple.AppleCatalogError("invalid_metadata")
     return [row for row in body["results"] if isinstance(row, dict)]

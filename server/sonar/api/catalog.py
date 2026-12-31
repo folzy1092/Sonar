@@ -251,7 +251,8 @@ async def import_by_link(request: Request, response: Response, s: Session = Depe
         token = apple.configured_developer_token()
         with request.app.state.catalog_budget.reserve(s.user_id):
             if kind == "song" or (kind == "album" and not token):
-                item = await itunes.lookup(store, "track" if kind == "song" else kind, identifier)
+                with request.app.state.itunes_budget.reserve(s.user_id):
+                    item = await itunes.lookup(store, "track" if kind == "song" else kind, identifier)
                 raw = apple._collection(kind, item["title"], item["artist"], item["cover_url"],
                                         item["tracks"], item["total"], item["complete"])
                 raw["source"] = canonical
@@ -319,12 +320,12 @@ async def itunes_discover(request: Request, response: Response, s: Session = Dep
             if (not isinstance(query, str) or not query.strip() or len(query) > 200
                     or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in query)):
                 raise invalid
-            with request.app.state.catalog_budget.reserve(s.user_id):
+            with request.app.state.catalog_budget.reserve(s.user_id), request.app.state.itunes_budget.reserve(s.user_id):
                 result = {"items": await itunes.search(query.strip(), store=store, kind=kind, limit=25)}
         else:
             if not isinstance(identifier, str) or not apple.TRACK_ID.fullmatch(identifier):
                 raise invalid
-            with request.app.state.catalog_budget.reserve(s.user_id):
+            with request.app.state.catalog_budget.reserve(s.user_id), request.app.state.itunes_budget.reserve(s.user_id):
                 result = {"item": await itunes.lookup(store, kind, identifier)}
     except apple.AppleCatalogError as exc:
         raise _apple_error(exc) from None
