@@ -17,6 +17,7 @@ enum CatalogSearchPresentation {
     static let accountRequired = "Войти в Sonar для каталога"
     static let catalogError = "Не удалось проверить доступ к каталогу. Можно повторить или импортировать файл."
     static let catalogUnknown = "Статус каталога неизвестен"
+    static let statusError = "Не удалось проверить доступ к каталогу"
 
     enum Category: String, Sendable {
         case track, album, artist, playlist
@@ -104,6 +105,15 @@ struct CatalogCapabilitySnapshot: Decodable, Sendable {
 
     func permitsSearch(_ provider: ExternalCatalogLink.Provider) -> Bool { searchAvailability(provider) == true }
 
+    func permitsImport(_ provider: ExternalCatalogLink.Provider, kind: CatalogSearchPresentation.Category) -> Bool {
+        guard kind != .artist else { return false }
+        switch provider {
+        case .apple: return kind == .playlist ? providers[provider.rawValue]?.playlist_import == true : providers[provider.rawValue]?.itunes == true
+        case .deezer: return providers[provider.rawValue]?.playlist_import == true
+        case .vk: return false
+        }
+    }
+
     func summary(_ provider: ExternalCatalogLink.Provider) -> String? {
         if provider == .vk { return CatalogSearchPresentation.linksAndFile }
         guard let search = searchAvailability(provider), let playlists = providers[provider.rawValue]?.playlist_import else { return nil }
@@ -154,6 +164,7 @@ struct AppleCatalogSearch: View {
     let openImport: (String) -> Void
 
     @Environment(OfflineMode.self) private var offline
+    @Environment(\.openURL) private var openURL
     @State private var busy = false
     @State private var heading = ""
     @State private var rows: [Entry] = []
@@ -163,6 +174,7 @@ struct AppleCatalogSearch: View {
     @State private var selectedArtist: String?
     @State private var rendered: Request?
     @State private var renderedScope: RemoteLibraryScope?
+    @State private var renderedCapabilities: CatalogCapabilitySnapshot?
 
     private var request: Request {
         let artist = selectedArtist ?? artistID
@@ -211,13 +223,18 @@ struct AppleCatalogSearch: View {
     }
 
     private func resultRow(_ row: Entry, kind: CatalogSearchPresentation.Category, desired: Request) -> some View {
-        Button {
+        let canImport = provider == .apple || renderedCapabilities?.permitsImport(provider, kind: kind) == true
+        return Button {
             guard rendered == request, desired == request, renderedScope?.isCurrent() == true, !offline.isOn,
                   CatalogSearchPresentation.validID(row.id, provider: provider) else { return }
             if kind == .artist {
                 selectedArtist = row.id
             } else if let url = CatalogSearchPresentation.importURL(row.id, kind: kind, provider: provider, storefront: storefront.lowercased()) {
-                openImport(url)
+                if canImport {
+                    openImport(url)
+                } else if let target = URL(string: url) {
+                    openURL(target)
+                }
             }
         } label: {
             HStack(spacing: 12) {
@@ -236,7 +253,7 @@ struct AppleCatalogSearch: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                SonarIcon(kind == .artist ? .chevronRight : .transfer, size: 20)
+                SonarIcon(kind == .artist ? .chevronRight : canImport ? .transfer : .externalLink, size: 20)
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 28)
             }
@@ -244,7 +261,7 @@ struct AppleCatalogSearch: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.98))
-        .accessibilityHint(t(kind == .artist ? "Альбомы" : "Проверить и перенести"))
+        .accessibilityHint(kind == .artist ? t("Альбомы") : canImport ? t("Проверить и перенести") : t("Открыть в {service}", ["service": t(provider.name)]))
     }
 
     @MainActor private func load(_ desired: Request) async {
@@ -254,6 +271,7 @@ struct AppleCatalogSearch: View {
         retryable = false
         rendered = desired
         renderedScope = nil
+        renderedCapabilities = nil
         busy = false
         guard !offline.isOn, desired.provider != .vk, desired.kind != nil else { return }
         guard desired.artist != nil || desired.query?.isEmpty == false else { return }
@@ -293,6 +311,7 @@ struct AppleCatalogSearch: View {
                     message = t(CatalogSearchPresentation.fileOnly)
                     return
                 }
+                renderedCapabilities = capabilities
             }
             let reply: Reply = try await client.send("POST", route, body: body)
             guard current() else { return }

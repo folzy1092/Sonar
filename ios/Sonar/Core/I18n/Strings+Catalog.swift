@@ -1,5 +1,6 @@
 extension I18n {
     static let catalogEN: [String: String] = [
+        "Не удалось проверить доступ к каталогу": "Catalogue access could not be checked",
         "Ссылки и импорт файла": "Links and file import",
         "Поиск и альбомы · плейлисты из файла": "Search and albums · playlists from file",
         "Поиск, альбомы и плейлисты": "Search, albums and playlists",
@@ -34,6 +35,7 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "The catalogue returned a partial list: {n} of {total} tracks are available.",
     ]
     static let catalogUK: [String: String] = [
+        "Не удалось проверить доступ к каталогу": "Не вдалося перевірити доступ до каталогу",
         "Ссылки и импорт файла": "Посилання та імпорт файлу",
         "Поиск и альбомы · плейлисты из файла": "Пошук і альбоми · плейлисти з файлу",
         "Поиск, альбомы и плейлисты": "Пошук, альбоми та плейлисти",
@@ -68,6 +70,7 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "Каталог повернув неповний список: доступно треків {n} із {total}.",
     ]
     static let catalogES: [String: String] = [
+        "Не удалось проверить доступ к каталогу": "No se pudo comprobar el acceso al catálogo",
         "Ссылки и импорт файла": "Enlaces e importación de archivos",
         "Поиск и альбомы · плейлисты из файла": "Búsqueda y álbumes · listas desde archivo",
         "Поиск, альбомы и плейлисты": "Búsqueda, álbumes y listas",
@@ -102,6 +105,7 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "El catálogo devolvió una lista parcial: {n} de {total} pistas disponibles.",
     ]
     static let catalogDE: [String: String] = [
+        "Не удалось проверить доступ к каталогу": "Katalogzugriff konnte nicht geprüft werden",
         "Ссылки и импорт файла": "Links und Dateiimport",
         "Поиск и альбомы · плейлисты из файла": "Suche und Alben · Playlists aus Datei",
         "Поиск, альбомы и плейлисты": "Suche, Alben und Playlists",
@@ -136,6 +140,7 @@ extension I18n {
         "Каталог вернул неполный список. Доступно треков: {n} из {total}.": "Der Katalog hat eine unvollständige Liste geliefert: {n} von {total} Titeln verfügbar.",
     ]
     static let catalogPL: [String: String] = [
+        "Не удалось проверить доступ к каталогу": "Nie udało się sprawdzić dostępu do katalogu",
         "Ссылки и импорт файла": "Linki i import plików",
         "Поиск и альбомы · плейлисты из файла": "Wyszukiwanie i albumy · playlisty z pliku",
         "Поиск, альбомы и плейлисты": "Wyszukiwanie, albumy i playlisty",

@@ -411,7 +411,7 @@ struct ServicesView: View {
         case .pending: return CatalogSearchPresentation.pending
         case .guest: return CatalogSearchPresentation.accountRequired
         case .offline: return CatalogSearchPresentation.offline
-        case .failed: return CatalogSearchPresentation.catalogError
+        case .failed: return CatalogSearchPresentation.statusError
         case .loaded(let capabilities):
             guard catalogScope?.isCurrent() == true else { return CatalogSearchPresentation.pending }
             return capabilities.summary(provider) ?? CatalogSearchPresentation.catalogUnknown
