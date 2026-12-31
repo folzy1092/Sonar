@@ -29,9 +29,16 @@ final class CatalogSearchPresentationTests: XCTestCase {
         XCTAssertTrue(response.permitsSearch(.apple))
         XCTAssertFalse(response.permitsSearch(.deezer))
         XCTAssertFalse(response.permitsSearch(.vk))
+        XCTAssertEqual(response.summary(.apple), CatalogSearchPresentation.albumSearch)
+        XCTAssertEqual(response.summary(.deezer), CatalogSearchPresentation.fileImport)
+        XCTAssertEqual(response.summary(.vk), CatalogSearchPresentation.linksAndFile)
         let allowed = try JSONDecoder().decode(CatalogCapabilitySnapshot.self, from: Data(#"{"providers":{"deezer":{"search":true}}}"#.utf8))
         XCTAssertTrue(allowed.permitsSearch(.deezer))
         XCTAssertFalse(allowed.permitsSearch(.apple))
+        XCTAssertNil(allowed.searchAvailability(.apple))
+        XCTAssertNil(allowed.summary(.deezer), "missing import capability is unknown, not connected")
+        let full = try JSONDecoder().decode(CatalogCapabilitySnapshot.self, from: Data(#"{"providers":{"apple":{"itunes":true,"playlist_import":true}}}"#.utf8))
+        XCTAssertEqual(full.summary(.apple), CatalogSearchPresentation.fullCatalog)
     }
 
     func testArtworkRejectsArbitraryMedia() {

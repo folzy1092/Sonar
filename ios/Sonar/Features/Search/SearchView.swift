@@ -175,7 +175,7 @@ private struct SearchSession: View {
             Divider()
             ForEach([ExternalCatalogLink.Provider.apple, .deezer, .vk], id: \.rawValue) { provider in
                 Button { chooseCatalog(provider) } label: {
-                    let label = t(provider.name) + (provider == .apple ? "" : " · " + t("Бета"))
+                    let label = t(provider.name) + (provider == .apple ? "" : " · " + t(provider == .vk ? CatalogSearchPresentation.fileImport : "Бета"))
                     if catalogProvider == provider { Label(label, systemImage: "checkmark") }
                     else { Text(label) }
                 }

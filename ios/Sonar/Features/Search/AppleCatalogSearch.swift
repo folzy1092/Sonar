@@ -7,6 +7,16 @@ enum CatalogSearchPresentation {
     static let catalogOnly = "Каталог и перенос"
     static let fileImport = "Перенос из файла"
     static let noDirectPlayback = "Прямое воспроизведение из сервиса недоступно."
+    static let linksAndFile = "Ссылки и импорт файла"
+    static let albumSearch = "Поиск и альбомы · плейлисты из файла"
+    static let fullCatalog = "Поиск, альбомы и плейлисты"
+    static let searchAndFile = "Поиск · импорт из файла"
+    static let playlistAndFile = "Плейлисты и файлы"
+    static let pending = "Проверяю доступ к каталогу…"
+    static let offline = "Каталог недоступен в офлайне"
+    static let accountRequired = "Войти в Sonar для каталога"
+    static let catalogError = "Не удалось проверить доступ к каталогу. Можно повторить или импортировать файл."
+    static let catalogUnknown = "Статус каталога неизвестен"
 
     enum Category: String, Sendable {
         case track, album, artist, playlist
@@ -82,12 +92,28 @@ struct CatalogCapabilitySnapshot: Decodable, Sendable {
     }
     let providers: [String: Provider]
 
-    func permitsSearch(_ provider: ExternalCatalogLink.Provider) -> Bool {
-        guard let access = providers[provider.rawValue] else { return false }
+    func searchAvailability(_ provider: ExternalCatalogLink.Provider) -> Bool? {
+        if provider == .vk { return false }
+        guard let access = providers[provider.rawValue] else { return nil }
         switch provider {
-        case .apple: return access.itunes == true
-        case .deezer: return access.search == true
+        case .apple: return access.itunes
+        case .deezer: return access.search
         case .vk: return false
+        }
+    }
+
+    func permitsSearch(_ provider: ExternalCatalogLink.Provider) -> Bool { searchAvailability(provider) == true }
+
+    func summary(_ provider: ExternalCatalogLink.Provider) -> String? {
+        if provider == .vk { return CatalogSearchPresentation.linksAndFile }
+        guard let search = searchAvailability(provider), let playlists = providers[provider.rawValue]?.playlist_import else { return nil }
+        switch (provider, search, playlists) {
+        case (.apple, true, true): return CatalogSearchPresentation.fullCatalog
+        case (.apple, true, false): return CatalogSearchPresentation.albumSearch
+        case (.deezer, true, true): return CatalogSearchPresentation.catalogOnly
+        case (.deezer, true, false): return CatalogSearchPresentation.searchAndFile
+        case (_, false, true): return CatalogSearchPresentation.playlistAndFile
+        default: return CatalogSearchPresentation.fileImport
         }
     }
 }
@@ -117,6 +143,7 @@ struct AppleCatalogSearch: View {
         let storefront: String
         let owner: String
         let offlineRevision: UInt64
+        let retry: UInt64
     }
 
     var provider: ExternalCatalogLink.Provider = .apple
@@ -131,6 +158,8 @@ struct AppleCatalogSearch: View {
     @State private var heading = ""
     @State private var rows: [Entry] = []
     @State private var message = ""
+    @State private var retryable = false
+    @State private var retry: UInt64 = 0
     @State private var selectedArtist: String?
     @State private var rendered: Request?
     @State private var renderedScope: RemoteLibraryScope?
@@ -140,7 +169,7 @@ struct AppleCatalogSearch: View {
         return Request(provider: provider,
                        kind: artist == nil ? CatalogSearchPresentation.category(category, provider: provider) : .album,
                        query: query, artist: artist, storefront: storefront.lowercased(),
-                       owner: RemoteLibraryScope.ownerKey, offlineRevision: offline.revision)
+                       owner: RemoteLibraryScope.ownerKey, offlineRevision: offline.revision, retry: retry)
     }
 
     var body: some View {
@@ -164,6 +193,14 @@ struct AppleCatalogSearch: View {
                 ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.vertical, Sp.s3)
             } else if !message.isEmpty {
                 HintCard(icon: .info, text: message)
+                if retryable {
+                    Button { retry &+= 1 } label: {
+                        HStack(spacing: 8) {
+                            SonarIcon(.refresh, size: 18)
+                            Text(t("Повторить")).sonarFont(.body, weight: .medium)
+                        }.foregroundStyle(Theme.text).frame(minHeight: 44)
+                    }.buttonStyle(PressableStyle(scale: 0.97))
+                }
             } else if renderedScope?.isCurrent() == true {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     resultRow(row, kind: desired.kind ?? .track, desired: desired)
@@ -214,6 +251,7 @@ struct AppleCatalogSearch: View {
         rows = []
         heading = ""
         message = ""
+        retryable = false
         rendered = desired
         renderedScope = nil
         busy = false
@@ -246,7 +284,12 @@ struct AppleCatalogSearch: View {
             if desired.provider == .deezer {
                 let capabilities: CatalogCapabilitySnapshot = try await client.send("GET", "catalog/capabilities")
                 guard current() else { return }
-                guard capabilities.permitsSearch(.deezer) else {
+                guard let permitted = capabilities.searchAvailability(.deezer) else {
+                    message = t(CatalogSearchPresentation.catalogUnknown)
+                    retryable = true
+                    return
+                }
+                guard permitted else {
                     message = t(CatalogSearchPresentation.fileOnly)
                     return
                 }
@@ -261,7 +304,8 @@ struct AppleCatalogSearch: View {
             if rows.isEmpty { message = t("Ничего не нашлось") }
         } catch {
             if current() {
-                message = t(desired.provider == .apple ? AppleCatalogImport.appleUnavailable : CatalogSearchPresentation.fileOnly)
+                message = t(CatalogSearchPresentation.catalogError)
+                retryable = true
             }
         }
     }

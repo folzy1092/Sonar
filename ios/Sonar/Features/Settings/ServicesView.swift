@@ -13,7 +13,8 @@ struct ServicesView: View {
     var only: Service?
     @AppStorage("service.yandex.censor_tracks") private var censorTracks = false
     @State private var status = MusicCore.Status()
-    @State private var catalogCapabilities: CatalogCapabilitySnapshot?
+    private enum CatalogStatus { case pending, guest, offline, failed, loaded(CatalogCapabilitySnapshot) }
+    @State private var catalogStatus: CatalogStatus = .pending
     @State private var catalogScope: RemoteLibraryScope?
     @State private var catalogImport: ImportRequest?
     @State private var clientId = ""
@@ -391,7 +392,7 @@ struct ServicesView: View {
                         Text(t("Бета")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                     }
                 }
-                Text(t(catalogScope?.isCurrent() == true && catalogCapabilities?.permitsSearch(provider) == true ? CatalogSearchPresentation.catalogOnly : CatalogSearchPresentation.fileImport))
+                Text(t(catalogSummary(provider)))
                     .sonarFont(.small).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -403,19 +404,34 @@ struct ServicesView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func catalogSummary(_ provider: ExternalCatalogLink.Provider) -> String {
+        if provider == .vk { return CatalogSearchPresentation.linksAndFile }
+        if offline.isOn { return CatalogSearchPresentation.offline }
+        switch catalogStatus {
+        case .pending: return CatalogSearchPresentation.pending
+        case .guest: return CatalogSearchPresentation.accountRequired
+        case .offline: return CatalogSearchPresentation.offline
+        case .failed: return CatalogSearchPresentation.catalogError
+        case .loaded(let capabilities):
+            guard catalogScope?.isCurrent() == true else { return CatalogSearchPresentation.pending }
+            return capabilities.summary(provider) ?? CatalogSearchPresentation.catalogUnknown
+        }
+    }
+
     @MainActor private func checkCatalogCapabilities() async {
-        catalogCapabilities = nil
+        catalogStatus = .pending
         catalogScope = nil
-        guard only == nil, !offline.isOn else { return }
+        guard only == nil else { return }
+        guard !offline.isOn else { catalogStatus = .offline; return }
         let owner = RemoteLibraryScope.ownerKey, revision = offline.revision
         let account = AccountStore.shared
         guard let base = account.apiBaseURL, let token = account.sessionToken,
-              let scope = RemoteLibraryScope.capture(soundCloud: false) else { return }
+              let scope = RemoteLibraryScope.capture(soundCloud: false) else { catalogStatus = .guest; return }
         let reply: CatalogCapabilitySnapshot? = try? await APIClient(base: base, token: token).send("GET", "catalog/capabilities")
         guard !Task.isCancelled, !offline.isOn, owner == RemoteLibraryScope.ownerKey,
               revision == offline.revision, scope.isCurrent(), account.sessionToken == token else { return }
         catalogScope = scope
-        catalogCapabilities = reply
+        catalogStatus = reply.map(CatalogStatus.loaded) ?? .failed
     }
 
     private func connectButton(_ service: Service, enabled: Bool, _ connect: @escaping @MainActor () async throws -> ServiceAccount) -> some View {
