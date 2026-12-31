@@ -302,3 +302,40 @@ def test_rel_item_clips_long_url(rels):
     assert "a" * 301 not in html and len(html) < 4096
     long_notes = rels.add("ios", "2.5.0", IPA + "?" + "a" * 800, notes="Добавлено:\n" + "\n".join(f"- Пункт {i} " + "текст " * 40 for i in range(40)))
     assert len(S.rel_item(long_notes, 1).html) < 4096
+
+
+def test_post_callback_feedback_is_visible_after_generic_ack(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sonar.bot import handlers  # noqa: F401 - preserve router registration order
+    from sonar.bot import h_releases as H
+    from sonar.posts import Draft
+
+    original = Draft(message_id=7, buttons=[["existing", WIN]])
+    data = {"post": original.dump()}
+    state = SimpleNamespace(get_data=AsyncMock(return_value=data), update_data=AsyncMock(),
+                            set_state=AsyncMock())
+    q = SimpleNamespace(from_user=SimpleNamespace(id=1), message=object(), answer=AsyncMock())
+    ctx = SimpleNamespace(is_owner=lambda _: True, settings=Settings(), shower=SimpleNamespace(edit=AsyncMock()))
+    urls = {"windows": WIN, "macos": None, "android": None, "ios": IPA}
+    monkeypatch.setattr(H, "published_url", lambda ctx, platform: urls[platform])
+
+    for action, expected in (("preset:macos", "Нет публичной ссылки: Mac."),
+                             ("template", "Нет публичной ссылки: Mac, Android.")):
+        run(H.post_button(q, action, state, ctx))
+        screen = ctx.shower.edit.call_args.args[1]
+        assert expected in screen.html and "DMG" in screen.html
+        assert "Черновик сохранен" in screen.html
+        assert state.update_data.call_args.kwargs["post"] == original.dump()
+        q.answer.assert_not_awaited()  # the router has already acknowledged the callback
+
+    urls.update(macos="https://downloads.example.test/Sonar.dmg",
+                android="https://downloads.example.test/Sonar.apk")
+    run(H.post_button(q, "template", state, ctx))
+    result = Draft.of(state.update_data.call_args.kwargs["post"])
+    assert [[name for name, _ in row] for row in result.rows()] == [["Windows", "Mac"], ["Android", "iPhone"]]
+    assert "Шаблон применён" in ctx.shower.edit.call_args.args[1].html
+
+    run(H.post_button(q, "preset:macos", state, ctx))
+    assert "Кнопка Mac добавлена" in ctx.shower.edit.call_args.args[1].html
+    assert Draft.of(state.update_data.call_args.kwargs["post"]).buttons[-1] == ["Mac", urls["macos"]]
