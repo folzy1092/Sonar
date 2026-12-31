@@ -1151,7 +1151,14 @@ pub async fn account_api(
   if route.starts_with("catalog/") {
     let Some(expected) = scope_token.as_deref() else { return Err("Сессия сменилась — повтори".into()); };
     if !catalog_method_ok(route, &m, body.is_some()) { return Err("bad_method".into()); }
-    return scoped_request(&core, &db.0, m, &path, body, expected).await;
+    let stamp = PROFILE_REVIEWS.with_expected_owner(expected, |_| {
+      Ok(ProfileAuthStamp { namespace: base(&db.0), generation: SESSION_CACHE.state().generation })
+    }).map_err(|_| "Сессия сменилась — повтори".to_owned())?;
+    let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
+    if !stamp.current(&db.0) || PROFILE_REVIEWS.with_expected_owner(expected, |_| Ok(())).is_err() {
+      return Err("Сессия сменилась — повтори".into());
+    }
+    return Ok(result);
   }
   let stamp = profile_auth_begin(&db.0);
   let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
