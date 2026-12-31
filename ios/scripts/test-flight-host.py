@@ -14,6 +14,7 @@ def method(start):
     a=engine.index(start);return engine[a:engine.index('\n    }',a)+6]
 def section(s,start):
     a=s.index(start);return s[a:s.index('\n    }',a)+6]
+route=(r/'ios/Sonar/Playback/PlaybackRouteTrace.swift').read_text()
 journal=(r/'ios/Sonar/Core/Diagnostics/CrashLog.swift').read_text()
 server=(r/'ios/Sonar/Core/Diagnostics/ReportServer.swift').read_text()
 swift = '''import Foundation
@@ -35,6 +36,9 @@ class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer
  func flight(_ trace:PlaybackTrace.Attempt,phase:Int,marker:Int,rows:[[PlaybackTrace.Field]],compact:(@Sendable ()->String?)?=nil,details:(@Sendable () -> [[PlaybackTrace.Field]])?=nil){exact.save(phase:phase,marker:marker,text:compact?());history.append((phase,marker,rows+(details?() ?? [])))}
  func trace(_ t:PlaybackTrace.Attempt,_ e:StaticString,_ f:[PlaybackTrace.Field]){} }
 class TestRender { let slot = 0 }; class TestOutput {var slots: [TestRender?] = [nil,nil]}
+@MainActor enum PlaybackRouteTrace {
+''' + route[route.index('    static let checkpoints'):route.index('    static func session(')] + '''
+}
 @MainActor class Engine {
  typealias MarkerScope = FixtureScope
  struct FixtureScope:Equatable,Sendable {let marker,op,generation,slot,route:Int;let owner:ObjectIdentifier}
@@ -43,6 +47,8 @@ class TestRender { let slot = 0 }; class TestOutput {var slots: [TestRender?] = 
  var routeTrace=RouteTraceFixture(),markedOutputGeneration = -1,markedRouteGeneration = -1
  var pendingPost:(trace:PlaybackTrace.Attempt, scope:MarkerScope,start:Double)?
  var postMarkerTask:Task<Void,Never>?
+ var markerRouteProbe:Task<Void,Never>?
+ func recordRoute(_ stage:StaticString,_ extra:[PlaybackTrace.Field]=[],priority:Int=1){}
  func renderMarkerFlight(_ p:PlaybackFlightPhase,marker:Int){};func renderSnapshot(_ s:StaticString,marker:Int?=nil,extra:[PlaybackTrace.Field]=[]){}
  var renderMarkerCurrent:Bool { false }
  func markRender()->Bool?{nil};func reportRender(_ heard:Bool?)->Bool{false}
@@ -56,7 +62,7 @@ class TestRender { let slot = 0 }; class TestOutput {var slots: [TestRender?] = 
  static func traceRouteFamily(_ p:[Int])->StaticString{"a2dp"}
  func outputSnapshot(_ s:StaticString,_ f:[PlaybackTrace.Field]){}
  func noteOutput(_ t:PlaybackTrace.Attempt,item:AVPlayerItem,now:Double,explicit:StaticString,extra:[PlaybackTrace.Field]){}
-''' + '\n'.join(method(x) for x in ('    private func cancelMarkerWindow(', '    private func markerScope(', '    private func scheduleMarkerWindow()', '    private func captureMarkerWindow(', '    private func recordFlight(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
+''' + '\n'.join(method(x) for x in ('    private func cancelMarkerWindow(', '    private func markerScope(', '    private func armMarkerRouteProbe(', '    private func scheduleMarkerWindow()', '    private func captureMarkerWindow(', '    private func recordFlight(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
  func export(){currentFlight(.export)}
  func simulateWake(_ scope:MarkerScope?,after:Double){if let scope {captureMarkerWindow(scope,start:100-after,now:100)}}
  func promoted(){currentFlight(.attached);flightStarted=(currentTrace!.id,70,0)}
