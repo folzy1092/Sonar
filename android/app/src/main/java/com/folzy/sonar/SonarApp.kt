@@ -494,6 +494,7 @@ class SonarApp : Application() {
             localFile = { ref -> downloads.localFile(ref) ?: waveCache.localFile(ref) },
             mayDownload = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
             limited = { smallHeap || power?.isPowerSaveMode == true },
+            censorYandex = { censorYandex() },
         ).also { hub ->
             getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(blendNetworkListener)
@@ -1329,11 +1330,23 @@ class SonarApp : Application() {
         PlaybackService.resolve = { track, fresh, safe, broken ->
             val owner = accountStore.ownerGeneration.value
             val pin = library.source(track.ref)
-            fun current() = owner == accountStore.ownerGeneration.value && pin == library.source(track.ref) && !OfflineFlag.isOn
+            val edition = playbackPrefs.getBoolean("service.yandex.censor_tracks", false)
+            fun current() = owner == accountStore.ownerGeneration.value && pin == library.source(track.ref) && !OfflineFlag.isOn &&
+                (!track.ref.startsWith("ym:") || edition == playbackPrefs.getBoolean("service.yandex.censor_tracks", false))
             val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = pin,
                 censorYandex = { playbackPrefs.getBoolean("service.yandex.censor_tracks", false) }, routeCurrent = ::current)
             currentCoroutineContext().ensureActive()
-            if (current()) announcer.resolved(track.ref, playable.via)?.let(::showToast)
+            if (current()) {
+                // Provider IDs only, never URL, credentials, title or audio.
+                fun yandexId(ref: String?): String? = ref?.takeIf { it.startsWith("ym:") }?.drop(3)
+                    ?.takeIf { it.length in 1..20 && it.all { c -> c in '0'..'9' } }
+                yandexId(track.ref)?.let { selected ->
+                    val alternate = playable.via?.takeIf { it.from == ServiceID.Ym && it.service == ServiceID.Ym }
+                    val actual = if (playable.via == null) selected else yandexId(alternate?.ref) ?: "other"
+                    Log.i(TAG, "ym edition selected=$selected actual=$actual alternate=${alternate != null} censor=$edition")
+                }
+                announcer.resolved(track.ref, playable.via)?.let(::showToast)
+            }
             playable.playbackSource
         }
         // хуки `isLiked` и `resolve` зовут не с IO, а `removedTracks` читает TrackRow на главном потоке: открываем и читаем

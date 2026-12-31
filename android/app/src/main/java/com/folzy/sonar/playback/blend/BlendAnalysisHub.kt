@@ -245,6 +245,7 @@ class BlendAnalysisHub(
             localFile: (String) -> File?,
             mayDownload: () -> Boolean,
             limited: () -> Boolean,
+            censorYandex: () -> Boolean = { false },
         ): BlendAnalysisHub {
             lateinit var hub: BlendAnalysisHub
             val store = BlendAnalysisStore(
@@ -253,7 +254,13 @@ class BlendAnalysisHub(
                 tempDirectory = File(cacheDir, TEMP_DIR),
                 sources = BlendAnalysisSources(
                     localFile = localFile,
-                    stream = { track -> core.playable(track).source },
+                    stream = { track ->
+                        val censor = censorYandex()
+                        val result = core.playable(track, censorYandex = { censor },
+                            routeCurrent = { censorYandex() == censor })
+                        if (track.ref.startsWith("ym:") && censorYandex() != censor) throw CancellationException()
+                        result.source
+                    },
                     downloadSource = { ref -> core.downloadSource(ref) },
                     files = HttpFileDownloader(),
                 ),

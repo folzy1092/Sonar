@@ -50,6 +50,9 @@ class MusicCoreFallbackTest {
     private var yandexHasTwin = true
 
     @Volatile
+    private var yandexExplicit = false
+
+    @Volatile
     private var yandexPreview = false
 
     @Volatile
@@ -107,7 +110,7 @@ class MusicCoreFallbackTest {
 
     private fun yandexSearch(): String {
         val items = if (yandexHasTwin) {
-            """{"id": 77, "title": "Song", "durationMs": 100500, "available": true, "artists": [{"id": 1, "name": "A"}]}"""
+            """{"id": 77, "title": "Song", "durationMs": 100500, "available": true, "contentWarning": "${if (yandexExplicit) "explicit" else ""}", "artists": [{"id": 1, "name": "A"}]}"""
         } else {
             ""
         }
@@ -140,6 +143,20 @@ class MusicCoreFallbackTest {
     private val song = Track(ref = "sc:9", title = "Song", artist = "A", durationMs = 100_000)
 
     private val scStream = StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160")
+
+    @Test
+    fun yandexSafeRetryRetainsVerifiedOriginalWithRoundedProviderDuration() = runBlocking<Unit> {
+        yandexExplicit = true
+        val client = core()
+        val selected = Track(ref = "ym:1", title = "Song", artist = "A",
+            artists = listOf(com.folzy.sonar.core.model.ArtistRef("yma:1", "A")), durationMs = 100250)
+        val first = client.playable(selected, censorYandex = { false })
+        assertEquals("ym:77", first.via?.ref)
+        val safe = client.playable(selected, fresh = true, safe = true, censorYandex = { false })
+        assertEquals("ym:77", safe.via?.ref)
+        assertEquals(0, count("/ym/tracks/1/download-info"))
+        assertTrue(count("/ym/tracks/77/download-info") >= 1)
+    }
 
     @Test
     fun ownStreamPlaysWithoutFallback() = runBlocking<Unit> {
