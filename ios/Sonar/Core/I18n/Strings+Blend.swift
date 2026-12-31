@@ -2,6 +2,8 @@
 
 extension I18n {
     static let blendEN: [String: String] = [
+        "Подготовка звука для AirPods": "AirPods audio preparation",
+        "При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом.": "Use if sound drops out during a mix. Briefly starts the next track muted before the transition.",
         "Закончить сет": "End set",
         "Поток этого сервиса не разобрать": "Can’t read this service’s stream",
         "Офлайн — у трека нет своего файла": "Offline — this track has no file of its own",
@@ -26,6 +28,8 @@ extension I18n {
     ]
 
     static let blendUK: [String: String] = [
+        "Подготовка звука для AirPods": "Підготовка звуку для AirPods",
+        "При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом.": "Якщо звук зникає під час зведення. Перед переходом наступний трек коротко запускається без звуку.",
         "Закончить сет": "Завершити сет",
         "Поток этого сервиса не разобрать": "Потік цього сервісу не розібрати",
         "Офлайн — у трека нет своего файла": "Офлайн — у треку немає власного файлу",
@@ -50,6 +54,8 @@ extension I18n {
     ]
 
     static let blendES: [String: String] = [
+        "Подготовка звука для AirPods": "Preparación de audio para AirPods",
+        "При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом.": "Úsalo si el sonido se corta durante la mezcla. Inicia brevemente la siguiente pista en silencio antes de la transición.",
         "Переход": "Transición",
         "Следующий переход": "Siguiente transición",
         "Другой момент": "Otro momento",
@@ -67,6 +73,8 @@ extension I18n {
     ]
 
     static let blendDE: [String: String] = [
+        "Подготовка звука для AirPods": "Audiovorbereitung für AirPods",
+        "При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом.": "Bei Tonaussetzern beim Mixen. Startet den nächsten Titel vor dem Übergang kurz stumm.",
         "Переход": "Übergang",
         "Следующий переход": "Nächster Übergang",
         "Другой момент": "Anderer Moment",
@@ -84,6 +92,8 @@ extension I18n {
     ]
 
     static let blendPL: [String: String] = [
+        "Подготовка звука для AirPods": "Przygotowanie dźwięku dla AirPods",
+        "При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом.": "Włącz, gdy dźwięk zanika podczas miksowania. Przed przejściem następny utwór jest na krótko uruchamiany bez dźwięku.",
         "Переход": "Przejście",
         "Следующий переход": "Następne przejście",
         "Другой момент": "Inny moment",
