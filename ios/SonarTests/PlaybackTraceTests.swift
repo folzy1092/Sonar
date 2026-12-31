@@ -186,6 +186,21 @@ final class PlaybackTraceTests: XCTestCase {
         XCTAssertEqual(PlaybackRouteTrace.nextPoint(after: 1_000, elapsed: 6_000), 5_000)
     }
 
+    func testPinnedRouteKeepsSeveralSnapshotsWithinIncidentSecond() {
+        var ring = PlaybackTrace.Ring()
+        ring.limit = 20 * 1024
+        for i in 0..<5 {
+            ring.route("burst-\(i) " + String(repeating: "a", count: 1000), uptime: 10.1 + Double(i) * 0.1, priority: 2, pin: false)
+        }
+        ring.route("incident-marker", uptime: 10.9, priority: 4, pin: true)
+        // Force normal ring eviction after the incident.
+        for i in 0..<40 { ring.add("later-\(i) " + String(repeating: "b", count: 1000)) }
+        let output = ring.text
+        for i in 0..<5 { XCTAssertTrue(output.contains("burst-\(i) ")) }
+        XCTAssertTrue(output.contains("incident-marker"))
+        XCTAssertLessThanOrEqual(output.utf8.count, ring.limit)
+    }
+
     func testRouteHistoryIsClearedOnAccountChange() {
         let journal = Journal()
         journal.route("marker", [.init("routeGeneration", 23)], priority: 4, pin: true)

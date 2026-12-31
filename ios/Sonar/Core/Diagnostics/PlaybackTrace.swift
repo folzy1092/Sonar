@@ -153,8 +153,11 @@ enum PlaybackTrace {
             mutating func append(_ row: Row, tick: Int) {
                 if self.tick != tick { self = Second(tick: tick) }
                 let cost = row.line.utf8.count + 1
-                guard cost <= 3072 else { return }
-                while bytes + cost > 3072 {
+                // A short handoff/marker burst may contain several full two-deck snapshots.
+                // Bound each second (and the export) even when multiple probes coincide.
+                let secondLimit = 8 * 1024
+                guard cost <= secondLimit else { return }
+                while bytes + cost > secondLimit {
                     guard let index = rows.indices.min(by: { rows[$0].priority < rows[$1].priority }),
                           rows[index].priority <= row.priority else { return }
                     bytes -= rows.remove(at: index).line.utf8.count + 1

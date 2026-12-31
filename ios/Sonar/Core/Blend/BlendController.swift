@@ -190,6 +190,8 @@ final class BlendController {
     static let playLeadSec = 0.25
     /// Deadline to abandon an unconfirmed start. Never used as evidence.
     static let outputWaitSec = 0.9
+    /// Do not jump into a materially elapsed curve when first PCM arrives late.
+    static let outputMusicalGraceSec = 0.30
     /// Ignore one missed observation; a sustained loss must restore A before handoff.
     static let outputLossGraceSec = 0.45
     static let rateStartupGuardSec = 0.45
@@ -892,6 +894,24 @@ final class BlendController {
                 return
             }
             if after.bRolling && !after.seeking && deckB.outputConfirmed() {
+                // Starting the A curve at its *current* media time can otherwise
+                // jump straight to its muted segment, even though B just started.
+                let plannedStart = max(0, pair.bStartBar)
+                let lateSec = max(0, (after.bar - plannedStart) * secPerBar)
+                let lateMs = Int((lateSec * 1000).rounded())
+                let waitedMs = Int(((now - after.bStartedAt) * 1000).rounded())
+                let gainA = BlendTimeline.deckValue(pair.curves, side: .a, .gain, bar: after.bar, gainMul: pair.gainMul)
+                let gain = gainB(pair, bar: after.bar)
+                let reject = lateSec > Self.outputMusicalGraceSec
+                event("TRANSITION_OUTPUT_GATE", """
+                decision=\(reject ? "plain" : "accept") bar=\(String(format: "%.2f", after.bar)) \
+                plannedBBar=\(String(format: "%.2f", plannedStart)) lateMs=\(lateMs) waitedMs=\(waitedMs) \
+                plannedGainA=\(String(format: "%.2f", gainA)) plannedGainB=\(String(format: "%.2f", gain))
+                """)
+                if reject {
+                    fallBackToPlainNext("поздний_вывод_B")
+                    return
+                }
                 pair.deckA.blendStart(
                     BlendDeckProgram(curves: pair.curves, side: .a, gainMul: pair.gainMul,
                                      map: .a(pair.plan, pair.anA)),

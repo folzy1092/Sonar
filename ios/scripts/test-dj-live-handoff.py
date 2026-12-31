@@ -103,6 +103,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  func traceAttempt(_ l:Lane,ref:String)->Trace{Trace()};func beginClockTrace(_ t:Trace){};func expectClock(_ t:Trace){}
  static func traceItem(_ i:Item)->[PlaybackTrace.Field]{[]};func announce(_ v:Via?,ref:String){}
  func applyTrackSound(for ref:String){applyTempo()};func attach(_ item:Item){currentItem=item}
+ func recordRoute(_ stage:StaticString,_ extra:[PlaybackTrace.Field]=[],priority:Int=1){};func armHandoffRouteProbe(_ trace:Trace,item:Item){}
  func armOutputWatch(){};func currentFlight(_ p:Flight){};func outputSnapshot(_ s:String){}
  func saveSnapshot(force:Bool){snapshots.append(position)};func topUpAutoplay(){};func refreshWaveCache(){}
  func handoff(){promote(b,listenedMs:10_000){handed+=1};hold(false)}
