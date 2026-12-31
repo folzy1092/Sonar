@@ -47,11 +47,32 @@ data class DeepSubscriptionState(
     val via: String? = null,
     val owner: DeepSeatMember? = null,
     val seats: DeepSeats? = null,
+    // Informational schedule from live API, optional on older servers.
+    @SerialName("plan_ends_at") val planEndsAt: Long? = null,
+    @SerialName("subscription_ends_at") val subscriptionEndsAt: Long? = null,
+    @SerialName("next_plan") val nextPlan: String? = null,
+    @SerialName("next_plan_starts_at") val nextPlanStartsAt: Long? = null,
 ) {
     val isSeat: Boolean get() = via == "seat" && owner != null
 }
 
 object DeepSeatsCore {
+    data class Timeline(val planEndsAt: Long? = null, val totalEndsAt: Long? = null,
+                        val nextPlan: String? = null, val nextStartsAt: Long? = null)
+
+    /** Never label a legacy overall expiry as the end of today's tier. */
+    fun timeline(state: DeepSubscriptionState): Timeline {
+        fun valid(value: Long?) = value?.takeIf { it in 1L..253_402_300_799_999L }
+        if (!state.deep) return Timeline()
+        val total = valid(state.subscriptionEndsAt) ?: valid(state.endsAt)
+        val current = valid(state.planEndsAt)?.takeIf { total == null || it <= total }
+        val next = state.nextPlan?.takeIf { it != state.plan && SonarDeep.plan(it) != null }
+        val start = valid(state.nextPlanStartsAt)
+        return if (current != null && total != null && total > current && next != null && start == current)
+            Timeline(current, total, next, start)
+        else Timeline(current, total)
+    }
+
     /** Что написать, когда отдавать некому: нет друзей, у всех друзей уже есть Deep или мы не знаем (список друзей не загрузился). */
     enum class Empty { NoFriends, AllDeep, Unknown }
 

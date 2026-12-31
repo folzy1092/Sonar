@@ -30,6 +30,26 @@ class DeepSeatsTest {
     """.trimIndent()
 
     @Test
+    fun planScheduleSeparatesCurrentEchoAndRemainingPingWithoutGuessingLegacyEnd() {
+        val state = parse("""{"deep":true,"plan":"echo","via":"own","ends_at":1803628800000,"plan_ends_at":1802592000000,"subscription_ends_at":1803628800000,"next_plan":"ping","next_plan_starts_at":1802592000000}""")
+        val timeline = DeepSeatsCore.timeline(state)
+        assertEquals(1_802_592_000_000L, timeline.planEndsAt)
+        assertEquals(1_803_628_800_000L, timeline.totalEndsAt)
+        assertEquals("ping", timeline.nextPlan)
+        assertEquals(timeline.planEndsAt, timeline.nextStartsAt)
+        val legacy = parse("""{"deep":true,"plan":"echo","ends_at":1803628800000}""")
+        assertNull(DeepSeatsCore.timeline(legacy).planEndsAt)
+        assertEquals(timeline.totalEndsAt, DeepSeatsCore.timeline(legacy).totalEndsAt)
+        assertNull(DeepSeatsCore.timeline(legacy).nextPlan)
+        val seat = state.copy(via = "seat", subscriptionEndsAt = timeline.planEndsAt)
+        assertNull(DeepSeatsCore.timeline(seat).nextPlan)
+        assertEquals(DeepSeatsCore.timeline(seat).planEndsAt, DeepSeatsCore.timeline(seat).totalEndsAt)
+        val malformed = state.copy(planEndsAt = 1_804_000_000_000L)
+        assertNull(DeepSeatsCore.timeline(malformed).planEndsAt)
+        assertNull(DeepSeatsCore.timeline(malformed).nextPlan)
+    }
+
+    @Test
     fun parsesOwnSubscriptionWithMembersAndCandidates() {
         val state = parse(own)
         assertTrue(state.deep && !state.isSeat)

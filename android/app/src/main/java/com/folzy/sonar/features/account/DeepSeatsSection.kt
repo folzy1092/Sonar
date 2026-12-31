@@ -79,7 +79,14 @@ internal fun DeepSeatsSection(state: DeepSubscriptionState, store: DeepSeatsStor
 @Composable
 private fun SeatsHeader(state: DeepSubscriptionState, store: DeepSeatsStore, run: SeatAction) {
     val planName = SonarDeep.plan(state.plan)?.name.orEmpty()
-    val until = state.endsAt?.let { t("до {date}", mapOf("date" to SonarDeep.dateText(it, Locale.forLanguageTag(I18n.lang.code)))) }
+    val timeline = DeepSeatsCore.timeline(state)
+    fun dateText(date: Long) = SonarDeep.dateText(date, Locale.forLanguageTag(I18n.lang.code))
+    val current = timeline.planEndsAt?.let { t("Текущий тариф до {date}", mapOf("date" to dateText(it))) }
+    val next = timeline.nextPlan?.let { SonarDeep.plan(it)?.name }?.let { name ->
+        timeline.nextStartsAt?.let { t("Затем {plan} с {date}", mapOf("plan" to name, "date" to dateText(it))) }
+    }
+    val total = timeline.totalEndsAt?.takeIf { it != timeline.planEndsAt }
+        ?.let { t("Общий срок подписки до {date}", mapOf("date" to dateText(it))) }
     val owner = state.owner
     val shape = RoundedCornerShape(Theme.cardRadius)
     Row(
@@ -95,11 +102,12 @@ private fun SeatsHeader(state: DeepSubscriptionState, store: DeepSeatsStore, run
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
             if (state.isSeat && owner != null) {
                 Title(t("Место в подписке @{u}", mapOf("u" to owner.username)))
-                Caption(listOf("${SonarDeep.NAME} $planName".trim(), until))
+                Caption(listOf("${SonarDeep.NAME} $planName".trim()))
             } else {
                 Title("${SonarDeep.NAME} $planName".trim())
-                Caption(listOf(until, t("продлишь раньше, дни прибавятся")))
             }
+            for (line in listOfNotNull(current, next, total)) Caption(listOf(line))
+            if (!state.isSeat) Caption(listOf(t("продлишь раньше, дни прибавятся")))
         }
         if (state.isSeat) {
             val busy by store.busy.collectAsState()

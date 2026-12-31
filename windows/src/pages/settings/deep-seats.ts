@@ -17,3 +17,37 @@ export function seatsEmpty(friendsCount: number | null): SeatsEmpty {
   if (friendsCount === null) return 'unknown'
   return friendsCount === 0 ? 'no_friends' : 'all_deep'
 }
+
+/** Display-only fields from the authenticated subscription endpoint. Legacy end is total coverage. */
+export interface SubscriptionSchedule {
+  deep: boolean
+  plan?: string | null
+  ends_at?: number | null
+  plan_ends_at?: number | null
+  subscription_ends_at?: number | null
+  next_plan?: string | null
+  next_plan_starts_at?: number | null
+}
+
+type Timeline = {
+  planEnd: number | null
+  totalEnd: number | null
+  nextPlan: 'ping' | 'echo' | 'pod' | 'fleet' | null
+  nextStart: number | null
+}
+
+export function subscriptionTimeline(state: SubscriptionSchedule | null | undefined): Timeline {
+  const valid = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value)
+    && value > 0 && value <= 253402300799999 ? value : null
+  if (!state?.deep) return { planEnd: null, totalEnd: null, nextPlan: null, nextStart: null }
+  const totalEnd = valid(state.subscription_ends_at) ?? valid(state.ends_at)
+  const candidate = valid(state.plan_ends_at)
+  const planEnd = candidate !== null && (totalEnd === null || candidate <= totalEnd) ? candidate : null
+  const next = state.next_plan
+  const nextPlan = next === 'ping' || next === 'echo' || next === 'pod' || next === 'fleet' ? next : null
+  if (nextPlan && nextPlan !== state.plan && planEnd !== null && totalEnd !== null
+      && totalEnd > planEnd && valid(state.next_plan_starts_at) === planEnd) {
+    return { planEnd, totalEnd, nextPlan, nextStart: planEnd }
+  }
+  return { planEnd, totalEnd, nextPlan: null, nextStart: null }
+}

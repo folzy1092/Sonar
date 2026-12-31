@@ -7,6 +7,28 @@ final class DeepSeatsTests: XCTestCase {
         try JSONDecoder().decode(DeepSubscriptionState.self, from: Data(json.utf8))
     }
 
+    func testPlanScheduleSeparatesCurrentEchoFromRemainingPingAndLegacyTotal() throws {
+        let state = try decode(#"{"deep":true,"plan":"echo","via":"own","ends_at":1803628800000,"plan_ends_at":1802592000000,"subscription_ends_at":1803628800000,"next_plan":"ping","next_plan_starts_at":1802592000000}"#)
+        let timeline = DeepSeatsCore.timeline(state)
+        XCTAssertEqual(timeline.planEndsAt, 1_802_592_000_000)
+        XCTAssertEqual(timeline.totalEndsAt, 1_803_628_800_000)
+        XCTAssertEqual(timeline.nextPlan, "ping")
+        XCTAssertEqual(timeline.nextStartsAt, timeline.planEndsAt)
+
+        let legacy = try decode(#"{"deep":true,"plan":"echo","ends_at":1803628800000}"#)
+        XCTAssertNil(DeepSeatsCore.timeline(legacy).planEndsAt)
+        XCTAssertEqual(DeepSeatsCore.timeline(legacy).totalEndsAt, timeline.totalEndsAt)
+        XCTAssertNil(DeepSeatsCore.timeline(legacy).nextPlan)
+
+        // A seat that has no future entitlement must not promise a lower tier.
+        let seat = try decode(#"{"deep":true,"plan":"echo","via":"seat","ends_at":1802592000000,"plan_ends_at":1802592000000,"subscription_ends_at":1802592000000,"next_plan":"ping","next_plan_starts_at":1802592000000}"#)
+        XCTAssertNil(DeepSeatsCore.timeline(seat).nextPlan)
+        XCTAssertEqual(DeepSeatsCore.timeline(seat).planEndsAt, DeepSeatsCore.timeline(seat).totalEndsAt)
+        let malformed = try decode(#"{"deep":true,"plan":"echo","ends_at":1802592000000,"plan_ends_at":1803628800000,"next_plan":"ping","next_plan_starts_at":1802592000000}"#)
+        XCTAssertNil(DeepSeatsCore.timeline(malformed).planEndsAt)
+        XCTAssertNil(DeepSeatsCore.timeline(malformed).nextPlan)
+    }
+
     func testDecodeOwnerWithCandidates() throws {
         let state = try decode("""
         {"deep":true,"plan":"pod","ends_at":1790000000000,"via":"own","owner":null,"balance":0,"payments_enabled":true,

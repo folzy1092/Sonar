@@ -24,8 +24,23 @@ struct DeepSeatsSection: View {
         SonarDeep.plans.first { $0.id == state.plan }?.name ?? ""
     }
 
-    private var until: String? {
-        state.endsAt.map { Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .long, time: .omitted) }
+    private var timeline: DeepSeatsCore.Timeline { DeepSeatsCore.timeline(state) }
+
+    private func dateText(_ date: Int64) -> String {
+        Date(timeIntervalSince1970: Double(date) / 1000).formatted(date: .long, time: .omitted)
+    }
+
+    @ViewBuilder private var timelineCaption: some View {
+        if let end = timeline.planEndsAt {
+            caption([t("Текущий тариф до {date}", ["date": dateText(end)])])
+        }
+        if let plan = timeline.nextPlan, let start = timeline.nextStartsAt,
+           let name = SonarDeep.plans.first(where: { $0.id == plan })?.name {
+            caption([t("Затем {plan} с {date}", ["plan": name, "date": dateText(start)])])
+        }
+        if let total = timeline.totalEndsAt, total != timeline.planEndsAt {
+            caption([t("Общий срок подписки до {date}", ["date": dateText(total)])])
+        }
     }
 
     private var header: some View {
@@ -36,12 +51,14 @@ struct DeepSeatsSection: View {
                     Text(t("Место в подписке @{u}", ["u": owner.username]))
                         .sonarFont(.body, weight: .semibold)
                         .foregroundStyle(Theme.text)
-                    caption(["\(SonarDeep.name) \(planName)", until.map { t("до {date}", ["date": $0]) }])
+                    caption(["\(SonarDeep.name) \(planName)"])
+                    timelineCaption
                 } else {
                     Text(verbatim: "\(SonarDeep.name) \(planName)")
                         .sonarFont(.body, weight: .semibold)
                         .foregroundStyle(Theme.text)
-                    caption([until.map { t("до {date}", ["date": $0]) }, t("продлишь раньше, дни прибавятся")])
+                    timelineCaption
+                    caption([t("продлишь раньше, дни прибавятся")])
                 }
             }
             Spacer(minLength: 0)

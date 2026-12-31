@@ -28,7 +28,7 @@
       : paid.seat
         ? t('Место в подписке {plan}', { plan: planName(paid.plan) })
         : paid.until
-          ? t('Sonar Deep {plan} до {date}', { plan: planName(paid.plan), date: paid.until })
+          ? `${t('Sonar Deep {plan}', { plan: planName(paid.plan) })} · ${t('Общий срок подписки до {date}', { date: paid.until })}`
           : t('Sonar Deep {plan}', { plan: planName(paid.plan) }),
   )
 </script>

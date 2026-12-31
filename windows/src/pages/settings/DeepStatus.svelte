@@ -14,7 +14,7 @@
   import { dateLong, localDay } from '../../lib/format'
   import { friends } from '../../lib/friends.svelte'
   import { offline } from '../../lib/offline.svelte'
-  import { candidatesOf, seatsEmpty } from './deep-seats'
+  import { candidatesOf, seatsEmpty, subscriptionTimeline, type SubscriptionSchedule } from './deep-seats'
 
   interface Member {
     username: string
@@ -22,7 +22,7 @@
     avatar_url: string | null
     active?: boolean
   }
-  interface SubState {
+  interface SubState extends SubscriptionSchedule {
     deep: boolean
     plan: PlanId | null
     ends_at: number | null
@@ -45,7 +45,8 @@
   let busy = $state(false)
 
   const planName = (id: PlanId | null) => PLANS.find((p) => p.id === id)?.name ?? ''
-  const until = $derived(info?.ends_at ? dateLong(localDay(info.ends_at)) : '')
+  const timeline = $derived(subscriptionTimeline(info))
+  const until = (date: number) => dateLong(localDay(date))
   const freeSeats = $derived(info?.seats ? info.seats.total - info.seats.members.length : 0)
   const candidates = $derived(candidatesOf(info?.seats))
   const empty = $derived(seatsEmpty(friends.list ? friends.list.length : null))
@@ -118,11 +119,18 @@
         <div class="text">
           {#if info.via === 'seat' && info.owner}
             <b>{t('Место в подписке @{u}', { u: info.owner.username })}</b>
-            <small>{SUB_NAME} {planName(info.plan)} · {t('до {date}', { date: until })}</small>
+            <small>{SUB_NAME} {planName(info.plan)}</small>
           {:else}
             <b>{SUB_NAME} {planName(info.plan)}</b>
-            <small>{t('до {date}', { date: until })} · {t('продлишь раньше, дни прибавятся')}</small>
           {/if}
+          {#if timeline.planEnd !== null}<small>{t('Текущий тариф до {date}', { date: until(timeline.planEnd) })}</small>{/if}
+          {#if timeline.nextPlan && timeline.nextStart !== null}
+            <small>{t('Затем {plan} с {date}', { plan: planName(timeline.nextPlan), date: until(timeline.nextStart) })}</small>
+          {/if}
+          {#if timeline.totalEnd !== null && timeline.totalEnd !== timeline.planEnd}
+            <small>{t('Общий срок подписки до {date}', { date: until(timeline.totalEnd) })}</small>
+          {/if}
+          {#if info.via !== 'seat'}<small>{t('продлишь раньше, дни прибавятся')}</small>{/if}
         </div>
         {#if info.via === 'seat'}
           <button class="ghost press" disabled={busy} onclick={leave}>{t('Уйти с места')}</button>

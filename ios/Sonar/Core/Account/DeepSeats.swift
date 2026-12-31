@@ -59,16 +59,53 @@ struct DeepSubscriptionState: Decodable, Sendable {
     var via: String?
     var owner: DeepSeatMember?
     var seats: DeepSeats?
+    // Informational live schedule; optional for legacy servers, never entitlement.
+    var planEndsAt: Int64? = nil
+    var subscriptionEndsAt: Int64? = nil
+    var nextPlan: String? = nil
+    var nextPlanStartsAt: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case deep, plan, via, owner, seats
         case endsAt = "ends_at"
+        case planEndsAt = "plan_ends_at"
+        case subscriptionEndsAt = "subscription_ends_at"
+        case nextPlan = "next_plan"
+        case nextPlanStartsAt = "next_plan_starts_at"
     }
 
     var isSeat: Bool { via == "seat" && owner != nil }
 }
 
 enum DeepSeatsCore {
+    struct Timeline: Equatable, Sendable {
+        var planEndsAt: Int64? = nil
+        var totalEndsAt: Int64? = nil
+        var nextPlan: String? = nil
+        var nextStartsAt: Int64? = nil
+    }
+
+    /// The legacy end is total coverage, never proof of the current tier expiry.
+    static func timeline(_ state: DeepSubscriptionState) -> Timeline {
+        func valid(_ value: Int64?) -> Int64? {
+            guard let value, value > 0, value <= 253_402_300_799_999 else { return nil }
+            return value
+        }
+        guard state.deep else { return Timeline() }
+        let total = valid(state.subscriptionEndsAt) ?? valid(state.endsAt)
+        let current: Int64? = valid(state.planEndsAt).flatMap { date in
+            if let total, date > total { return nil }
+            return date
+        }
+        let nextStart = valid(state.nextPlanStartsAt)
+        if let plan = state.nextPlan, plan != state.plan,
+           SonarDeep.plans.contains(where: { $0.id == plan }),
+           let current, let total, total > current, nextStart == current {
+            return Timeline(planEndsAt: current, totalEndsAt: total, nextPlan: plan, nextStartsAt: current)
+        }
+        return Timeline(planEndsAt: current, totalEndsAt: total)
+    }
+
     /// Что написать, когда отдавать некому: нет друзей, у всех друзей уже есть Deep или мы не знаем (список друзей не загрузился).
     enum Empty: Equatable, Sendable {
         case noFriends, allDeep, unknown
