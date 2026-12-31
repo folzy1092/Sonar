@@ -1009,6 +1009,15 @@ impl Core {
       .is_some_and(|route| !crate::track_cache::is_pinned(&route.original))
   }
 
+  pub(crate) fn touch_edition_ticket(&self, token: &str) -> bool {
+    let scope = (self.ym_generation(), crate::account::playback_generation());
+    if crate::offline::is_on() { return false }
+    let mut routes = self.ym_edition_routes.lock().unwrap();
+    let now = Instant::now();
+    routes.get(token, scope, now).is_some_and(|route| !crate::track_cache::is_pinned(&route.original))
+      && routes.touch(token, scope, now)
+  }
+
   pub(crate) async fn resolve_edition_ticket(&self, token: &str, fresh: bool) -> Result<Source> {
     crate::offline::guard().map_err(anyhow::Error::msg)?;
     if !self.edition_ticket_current(token) { bail!("Редакция больше недоступна"); }

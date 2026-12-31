@@ -825,6 +825,8 @@ mod tests {
 
   #[tokio::test]
   async fn edition_ticket_ignores_stale_routed_alias_and_rejects_preview() {
+    let _lock = crate::offline::tests::FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    crate::offline::set_on(false);
     let core = Core::new_empty();
     let actual = Source::File { url: "https://example.invalid/selected".into(), quality: "synthetic".into() };
     let stale = Source::File { url: "https://example.invalid/old".into(), quality: "synthetic".into() };

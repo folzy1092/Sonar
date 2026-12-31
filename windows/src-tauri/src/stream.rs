@@ -258,7 +258,7 @@ pub async fn start(core: Arc<Core>) -> std::io::Result<u16> {
   let port = listener.local_addr()?.port();
   let app = Router::new()
     .route("/file", get(file))
-    .route("/edition", get(edition_file))
+    .route("/edition", get(edition_file).layer(axum::middleware::from_fn(edition_no_store)))
     .route("/hls", get(hls))
     .route("/seg", get(seg))
     .route("/cover", get(cover))
@@ -722,6 +722,14 @@ async fn blend_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<B
   }
 }
 
+// Include extractor failures and all successful/error media replies. A
+// browser or intermediary must never reuse this process-local capability.
+async fn edition_no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response<Body> {
+  let mut response = next.run(request).await;
+  response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+  response
+}
+
 #[derive(Deserialize)]
 struct EditionQuery { ticket: String }
 
@@ -771,7 +779,8 @@ fn edition_body(core: Arc<Core>, ticket: String, response: Response<Body>) -> Re
       return Some((Err(std::io::Error::other("Редакция больше недоступна")), None));
     }
     match item {
-      Ok(bytes) => Some((Ok(bytes), Some((core, ticket, body)))),
+      Ok(bytes) if core.touch_edition_ticket(&ticket) => Some((Ok(bytes), Some((core, ticket, body)))),
+      Ok(_) => Some((Err(std::io::Error::other("Редакция больше недоступна")), None)),
       Err(_) => Some((Err(std::io::Error::other("Редакция больше недоступна")), None)),
     }
   });
@@ -1138,6 +1147,61 @@ mod tests {
     assert_eq!(&axum::body::to_bytes(part.into_body(), 2).await.unwrap()[..], b"fL");
     assert_eq!(std::fs::read(&path).unwrap(), b"fLaC");
     std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[tokio::test]
+  async fn authorized_edition_range_seek_and_revocation_never_cache() {
+    use crate::offline::{set_on, tests::FLAG};
+    let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    set_on(false);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = requests.clone();
+    let router = Router::new().route("/synthetic", get(move |headers: HeaderMap| {
+      let observed = observed.clone();
+      async move {
+        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (body, range) = match headers.get(header::RANGE).and_then(|h| h.to_str().ok()) {
+          Some("bytes=0-2") => ("abc", "bytes 0-2/6"),
+          Some("bytes=3-5") => ("def", "bytes 3-5/6"),
+          _ => return Response::builder().status(416).body(Body::empty()).unwrap(),
+        };
+        Response::builder().status(206)
+          .header(header::CONTENT_TYPE, "audio/wav")
+          .header(header::CONTENT_LENGTH, "3")
+          .header(header::CONTENT_RANGE, range)
+          .header(header::ACCEPT_RANGES, "bytes")
+          .header(header::CACHE_CONTROL, "public, max-age=3600")
+          .body(Body::from(body)).unwrap()
+      }
+    }));
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let core = Arc::new(Core::new_empty_for_tests());
+    core.stub_own("ym:2", Source::File { url: format!("http://{upstream}/synthetic"), quality: "test".into() }, false);
+    let ticket = core.issue_edition_route("ym:1", "ym:2", core.ym_generation(),
+      crate::account::playback_generation(), core.edition_route_revision()).unwrap();
+    let port = start(core.clone()).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = edition_url(port, &ticket);
+    for (range, expected_range, bytes) in [("bytes=0-2", "bytes 0-2/6", b"abc"), ("bytes=3-5", "bytes 3-5/6", b"def")] {
+      let r = client.get(&url).header("Range", range).send().await.unwrap();
+      assert_eq!(r.status(), 206);
+      assert_eq!(r.headers()["cache-control"], "no-store");
+      assert_eq!(r.headers()["content-range"], expected_range);
+      assert_eq!(r.headers()["content-length"], "3");
+      assert_eq!(r.headers()["accept-ranges"], "bytes");
+      assert_eq!(r.bytes().await.unwrap().as_ref(), bytes);
+    }
+    core.invalidate_edition_preference();
+    let r = client.get(&url).header("Range", "bytes=0-2").send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let r = client.get(format!("http://127.0.0.1:{port}/edition")).send().await.unwrap();
+    assert!(!r.status().is_success());
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    upstream_task.abort();
   }
 
   #[tokio::test]

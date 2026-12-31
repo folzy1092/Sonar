@@ -39,6 +39,14 @@ impl EditionRoutes {
     self.routes.push_back((token.clone(), Route { original: original.into(), alternate: alternate.into(), scope, until: now + TTL }));
     Some(token)
   }
+  /// An already valid ticket stays available while its authorized stream
+  /// actually delivers bytes. An expired/revoked ticket can never revive.
+  pub(super) fn touch(&mut self, token: &str, scope: (u64, u64), now: Instant) -> bool {
+    if let Some((_, route)) = self.routes.iter_mut().find(|(key, route)| key == token && route.scope == scope && route.until > now) {
+      route.until = now + TTL;
+      true
+    } else { false }
+  }
   pub(super) fn get(&self, token: &str, scope: (u64, u64), now: Instant) -> Option<Route> {
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) { return None }
     self.routes.iter().find(|(key, route)| key == token && route.scope == scope && route.until > now)
@@ -63,6 +71,20 @@ mod tests {
     map.invalidate();
     assert!(map.get(&token, (7, 1), now).is_none());
     assert!(map.issue("ym:1", "ym:2", (7, 1), revision, now).is_none());
+  }
+  #[test]
+  fn only_current_active_delivery_extends_idle_expiry() {
+    let now = Instant::now();
+    let mut map = EditionRoutes::default();
+    let token = map.issue("ym:1", "ym:2", (7, 1), 0, now).unwrap();
+    let near = now + TTL - Duration::from_secs(1);
+    assert!(!map.touch(&token, (8, 1), near));
+    assert!(map.touch(&token, (7, 1), near));
+    assert!(map.get(&token, (7, 1), now + TTL).is_some());
+    assert!(!map.touch(&token, (7, 1), near + TTL));
+    assert!(map.get(&token, (7, 1), near + TTL).is_none());
+    map.invalidate();
+    assert!(!map.touch(&token, (7, 1), near));
   }
   #[test]
   fn pin_revocation_and_capacity() {

@@ -672,6 +672,14 @@ mod tests {
   }
 
   #[test]
+  fn edition_ids_are_positive_bounded_decimal() {
+    for id in ["ym:1", "ym:18446744073709551615"] { assert!(numeric_yandex_track_ref(id)); }
+    for id in ["ym:", "ym:0", "ym:000", "ym:-1", "ym:１", "ym:123456789012345678901", "sp:1"] {
+      assert!(!numeric_yandex_track_ref(id));
+    }
+  }
+
+  #[test]
   fn unmarked_lookup_limits_and_revokes() {
     use std::time::{Duration, Instant};
     let now = Instant::now();
@@ -858,7 +866,8 @@ fn edition_normalize(value: &str) -> String {
 }
 
 pub(crate) fn numeric_yandex_track_ref(r: &str) -> bool {
-  r.strip_prefix("ym:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+  r.strip_prefix("ym:").is_some_and(|id| (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+    && id.bytes().any(|b| b != b'0'))
 }
 
 fn same_edition_metadata(a: &Track, b: &Track) -> bool {
