@@ -90,7 +90,7 @@ struct AppleCatalogSearch: View {
         busy = true
         task = Task { @MainActor in
             defer { busy = false }
-            func current() -> Bool {
+            @MainActor func current() -> Bool {
                 !Task.isCancelled && offlineRevision == OfflineFlag.revision && owner == RemoteLibraryScope.ownerKey
                     && account.sessionToken == token
             }
