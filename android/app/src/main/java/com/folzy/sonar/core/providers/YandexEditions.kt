@@ -58,7 +58,10 @@ internal object YandexEditions {
     }.toSet()
 
     /** Marker-free is unknown; only probe a simple title with strict provider identity. */
-    fun needsUnmarkedProbe(track: Track): Boolean = track.ref.startsWith("ym:") && !track.explicit && track.durationMs > 0 &&
+    private fun numericTrackRef(ref: String): Boolean = ref.startsWith("ym:") && ref.drop(3).length in 1..20 &&
+        ref.drop(3).all { it in '0'..'9' }
+
+    fun needsUnmarkedProbe(track: Track): Boolean = numericTrackRef(track.ref) && !track.explicit && track.durationMs > 0 &&
         normalize(track.title).isNotEmpty() && normalize(track.artist).isNotEmpty() &&
         track.title.none { it in "()[]" } && artistIDs(track).isNotEmpty() && artistIDs(track).size == track.artists.size
 
@@ -88,7 +91,7 @@ internal object YandexEditions {
             it.ref.startsWith("ym:") && it.ref != track.ref && it.available && it.explicit &&
                 it.durationMs > 0 && abs(it.durationMs.toLong() - track.durationMs) <= (if (unmarked) 250 else 2000) &&
                 normalize(it.artist) == artist && artistIDsAgree(track, it) &&
-                (!unmarked || (artistIDs(track) == artistIDs(it) && artistIDs(it).size == it.artists.size)) &&
+                (!unmarked || (numericTrackRef(it.ref) && artistIDs(track) == artistIDs(it) && artistIDs(it).size == it.artists.size)) &&
                 !clean.containsMatchIn(it.title) && normalize(it.title.replace(explicit, "")) == title
         }
         if (unmarked) {

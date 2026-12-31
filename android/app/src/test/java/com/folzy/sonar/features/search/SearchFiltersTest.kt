@@ -46,6 +46,8 @@ class SearchFiltersTest {
         assertNull(YandexEditions.originalVersion(clean, listOf(unknown, wrongArtist, long, ambiguous, sameName)))
         val unmarked = clean.copy(title = "Море")
         assertTrue(YandexEditions.needsUnmarkedProbe(unmarked))
+        assertFalse(YandexEditions.needsUnmarkedProbe(unmarked.copy(ref = "ym:invalid")))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(ref = "ym:invalid"))))
         assertEquals(original, YandexEditions.originalVersion(unmarked, listOf(original)))
         assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(ref = "ym:8"), original)))
         for (delta in listOf(1, 250, -250)) {

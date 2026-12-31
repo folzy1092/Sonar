@@ -88,6 +88,11 @@ final class TrackVersionSearchTests: XCTestCase {
         unavailable.available = false
         XCTAssertTrue(YandexEditions.needsUnmarkedProbe(unknown))
         XCTAssertFalse(YandexEditions.needsAlternate(original, censor: false))
+        var invalidRef = original
+        invalidRef.ref = "ym:invalid"
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [invalidRef]))
+        invalidRef.explicit = false
+        XCTAssertFalse(YandexEditions.needsUnmarkedProbe(invalidRef))
         XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [unknownCandidate, wrong, differentDuration, unavailable]))
         XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [differentDuration])?.ref, original.ref)
         differentDuration.durationMs = unknown.durationMs + 250

@@ -69,8 +69,13 @@ enum YandexEditions {
 
     /// A marker-free row is unknown, not certified clean. Probe catalog
     /// only when it has a strict provider identity, simple title and duration.
+    private static func numericTrackRef(_ ref: String) -> Bool {
+        ref.hasPrefix("ym:") && (1...20).contains(ref.dropFirst(3).utf8.count) &&
+            ref.dropFirst(3).utf8.allSatisfy { (48...57).contains($0) }
+    }
+
     static func needsUnmarkedProbe(_ track: Track) -> Bool {
-        track.ref.hasPrefix("ym:") && !track.explicit && track.durationMs > 0 &&
+        numericTrackRef(track.ref) && !track.explicit && track.durationMs > 0 &&
             !normalized(track.title).isEmpty && !normalized(track.artist).isEmpty &&
             track.title.rangeOfCharacter(from: CharacterSet(charactersIn: "()[]")) == nil &&
             !artistIDs(track).isEmpty && artistIDs(track).count == track.artists.count
@@ -119,7 +124,7 @@ enum YandexEditions {
             $0.ref.hasPrefix("ym:") && $0.ref != track.ref && $0.available && $0.explicit &&
                 $0.durationMs > 0 && abs($0.durationMs - track.durationMs) <= (unmarked ? 250 : 2000) &&
                 normalized($0.artist) == artist && artistIDsAgree(track, $0) &&
-                (!unmarked || (artistIDs(track) == artistIDs($0) && artistIDs($0).count == $0.artists.count)) &&
+                (!unmarked || (numericTrackRef($0.ref) && artistIDs(track) == artistIDs($0) && artistIDs($0).count == $0.artists.count)) &&
                 $0.title.range(of: clean, options: .regularExpression) == nil &&
                 normalized($0.title.replacingOccurrences(of: explicit, with: "", options: .regularExpression)) == title
         }
