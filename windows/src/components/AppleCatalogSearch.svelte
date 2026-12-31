@@ -72,7 +72,7 @@
       const storefrontField = provider === 'apple' ? { storefront } : {}
       const body = id ? { id, kind: 'artist', ...storefrontField } : { query, kind: next, ...storefrontField }
       const result = await serverApi<{items?: Entry[]; item?: Entry & { albums: Entry[] } }>(
-        'POST', provider === 'deezer' ? 'catalog/deezer' : 'catalog/itunes', body,
+        'POST', provider === 'deezer' ? 'catalog/deezer' : 'catalog/itunes', body, stamp,
       )
       if (request !== revision || offline.on || stamp !== settings.verifiedProfileStamp()) return
       rows = [...new Map((result.items ?? result.item?.albums ?? []).map(row => [row.id, row])).values()]
@@ -101,7 +101,7 @@
     busy = true
     status = ''
     try {
-      const item = await serverApi<Collection>('POST', 'catalog/import', { url })
+      const item = await serverApi<Collection>('POST', 'catalog/import', { url }, stamp)
       if (request !== revision || offline.on || stamp !== settings.verifiedProfileStamp()) return
       if (item.provider !== 'deezer' || item.source !== url || item.tracks.length > 2000 ||
           item.total < item.tracks.length || !item.title.trim() ||

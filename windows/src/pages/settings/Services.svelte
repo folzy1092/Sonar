@@ -81,7 +81,7 @@
     if (!scope || offline.on) return
     let current = true
     catalogLoading = true
-    void serverApi<CatalogCapabilities>('GET', 'catalog/capabilities').then(next => {
+    void serverApi<CatalogCapabilities>('GET', 'catalog/capabilities', undefined, scope).then(next => {
       if (current && !offline.on && settings.verifiedProfileStamp() === scope) catalogCaps = next
     }).catch(() => {
       if (current && !offline.on && settings.verifiedProfileStamp() === scope) catalogFailed = true

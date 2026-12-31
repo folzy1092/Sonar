@@ -1117,6 +1117,14 @@ pub fn social_path_ok(path: &str) -> bool {
   }
 }
 
+fn catalog_method_ok(route: &str, method: &reqwest::Method, has_body: bool) -> bool {
+  if route == "catalog/capabilities" {
+    method == reqwest::Method::GET && !has_body
+  } else {
+    matches!(route, "catalog/itunes" | "catalog/deezer" | "catalog/import") && method == reqwest::Method::POST && has_body
+  }
+}
+
 /// Общий мост к API для социальной части (API.md «Друзья», «Личные сообщения», «Комнаты»…): метод, путь, тело.
 #[tauri::command]
 pub async fn account_api(
@@ -1125,6 +1133,7 @@ pub async fn account_api(
   method: String,
   path: String,
   body: Option<Value>,
+  scope_token: Option<String>,
 ) -> Res<Value> {
   if !social_path_ok(&path) {
     return Err("bad_path".into());
@@ -1137,10 +1146,12 @@ pub async fn account_api(
     "DELETE" => reqwest::Method::DELETE,
     _ => return Err("bad_method".into()),
   };
-  // Catalog capabilities are read-only, with an exact route and no request body.
-  if path.strip_prefix('/').unwrap_or(&path) == "catalog/capabilities" &&
-      (m != reqwest::Method::GET || body.is_some()) {
-    return Err("bad_method".into());
+  // Catalog text can only be sent under the same verified profile that initiated it.
+  let route = path.strip_prefix('/').unwrap_or(&path);
+  if route.starts_with("catalog/") {
+    let Some(expected) = scope_token.as_deref() else { return Err("Сессия сменилась — повтори".into()); };
+    if !catalog_method_ok(route, &m, body.is_some()) { return Err("bad_method".into()); }
+    return scoped_request(&core, &db.0, m, &path, body, expected).await;
   }
   let stamp = profile_auth_begin(&db.0);
   let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
@@ -1993,6 +2004,12 @@ mod tests {
 
   #[test]
   fn social_bridge_only_whitelisted_paths() {
+    assert!(catalog_method_ok("catalog/capabilities", &reqwest::Method::GET, false));
+    assert!(!catalog_method_ok("catalog/capabilities", &reqwest::Method::POST, false));
+    assert!(!catalog_method_ok("catalog/capabilities", &reqwest::Method::GET, true));
+    assert!(catalog_method_ok("catalog/itunes", &reqwest::Method::POST, true));
+    assert!(!catalog_method_ok("catalog/itunes", &reqwest::Method::GET, false));
+    assert!(!catalog_method_ok("catalog/other", &reqwest::Method::POST, true));
     assert!(social_path_ok("catalog/capabilities"));
     assert!(social_path_ok("/catalog/capabilities"));
     assert!(!social_path_ok("catalog/capabilities/other"));
