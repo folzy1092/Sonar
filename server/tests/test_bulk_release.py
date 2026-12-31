@@ -93,3 +93,11 @@ def test_cohort_only_accepts_same_main_or_marker_changes(monkeypatch):
     files.append({"filename": "ios/Sonar/Playback/PlaybackEngine.swift"})
     with pytest.raises(builds.BuildError):
         asyncio.run(gh.candidate_train(TAGS))
+
+def test_bulk_cleanup_failure_keeps_published_row(prepared, con, monkeypatch):
+    def failed(*args, **kwargs):
+        raise OSError("fixture disk")
+    monkeypatch.setattr(builds, "prune", failed)
+    press(prepared, preview(prepared))
+    assert all(public(con))
+    assert "очистка старых файлов не завершена" in prepared.shower.shown[-1].html

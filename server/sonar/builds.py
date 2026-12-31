@@ -469,6 +469,9 @@ class GitHub:
                            or (f.get("previous_filename") and f["previous_filename"] not in markers)
                            for f in files)):
                 raise BuildError("bad_target")
+        latest = await self._json(f"{API}/commits/main")
+        if not isinstance(latest, dict) or latest.get("sha") != sha:
+            raise BuildError("bad_target")
         return sha
 
     async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
@@ -1107,7 +1110,7 @@ def open_to_all(con: sqlite3.Connection, build_id: int) -> Build:
 
 
 def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release",
-            deep: bool = False, *, tester_audience: list[str] | None = None) -> Build:
+            deep: bool = False, *, tester_audience: list[str] | None = None, prune_after: bool = True) -> Build:
     """Сборку — выше по каналам: dev → beta, dev → release, beta → release. Те же файлы (жёсткие ссылки), описание и
     «обязательность», аудитория — все. Понижение и тот же канал — `bad_target`. Без `target` — в релиз (прежняя
     кнопка «Бета → релиз»). `deep=True` и релиз — выпуск только подписчикам Deep (потом `open_to_all`)."""
@@ -1147,7 +1150,8 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
             "published_by = excluded.published_by, revoked = 0, audience_json = excluded.audience_json, minimum = excluded.minimum",
             (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
              b.size, b.sha256, b.published_at, admin, audience_json, b.minimum))
-    prune(con, data_dir, b.platform, target, published_tag=b.tag)
+    if prune_after:
+        prune(con, data_dir, b.platform, target, published_tag=b.tag)
     out = pinned(con, b.platform, target, b.tag)
     assert out is not None
     return out

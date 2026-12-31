@@ -390,10 +390,17 @@ async def _bulk_release_confirmed(ctx, q, token):
                 if existing:
                     results.append((b, "Уже выпущена"))
                     continue
-                _published = builds.promote(con, ctx.settings.data_dir, b.id, who, "release")
+                builds.promote(con, ctx.settings.data_dir, b.id, who, "release", prune_after=False)
                 admin_users.audit(con, who, "promote_build", b.tag, channel="release", to="release",
                                   version=b.version, via="bot", bulk=True)
-            results.append((b, "Выпущена"))
+            # Cleanup is after the public row and its audit commit. Never roll back
+            # a successful promotion because old-package retention failed.
+            try:
+                builds.prune(con, ctx.settings.data_dir, b.platform, "release", published_tag=b.tag)
+            except (OSError, sqlite3.Error):
+                results.append((b, "Выпущена (очистка старых файлов не завершена)"))
+            else:
+                results.append((b, "Выпущена"))
         except (builds.BuildError, OSError, sqlite3.Error) as err:
             results.append((b, "Не выпущена: " + MESSAGES.get(getattr(err, "code", "no_file"), "Ошибка файла.")))
     return S.bulk_release_result(results)
