@@ -218,6 +218,11 @@ pub fn track_url(port: u16, kind: &str, track_ref: &str) -> String {
   }
 }
 
+/// Opaque local capability, not a provider URL or persistent recording identity.
+pub fn edition_url(port: u16, ticket: &str) -> String {
+  format!("http://127.0.0.1:{port}/edition?ticket={ticket}")
+}
+
 /// Откуда может прийти окно Sonar: WebView2 (`http(s)://tauri.localhost`), macOS/Linux
 /// (`tauri://localhost`), а в отладке — dev-сервер Vite.
 fn app_origin(origin: &str) -> bool {
@@ -253,6 +258,7 @@ pub async fn start(core: Arc<Core>) -> std::io::Result<u16> {
   let port = listener.local_addr()?.port();
   let app = Router::new()
     .route("/file", get(file))
+    .route("/edition", get(edition_file))
     .route("/hls", get(hls))
     .route("/seg", get(seg))
     .route("/cover", get(cover))
@@ -714,6 +720,62 @@ async fn blend_file(Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<B
     Some((path, mime, _)) => serve_cached(&path, &mime, headers.get(header::RANGE)).await,
     None => plain(StatusCode::NOT_FOUND, "Файл не найден"),
   }
+}
+
+#[derive(Deserialize)]
+struct EditionQuery { ticket: String }
+
+/// A confirmed alternate must not enter the normal cache/alias route. All
+/// range requests resolve the same exact provider recording under current rights.
+async fn edition_file(State(core): State<Arc<Core>>, Query(q): Query<EditionQuery>, headers: HeaderMap) -> Response<Body> {
+  if headers.get(header::ORIGIN).is_some_and(|o| !o.to_str().is_ok_and(app_origin))
+    || !core.edition_ticket_current(&q.ticket) {
+    return local_plain(StatusCode::FORBIDDEN, "Редакция больше недоступна", &headers);
+  }
+  let mut response = online_response(async {
+    for fresh in [false, true] {
+      let url = match core.resolve_edition_ticket(&q.ticket, fresh).await {
+        Ok(Source::File { url, .. }) => url,
+        _ => return plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна"),
+      };
+      match proxy(&core, &url, headers.get(header::RANGE)).await {
+        Ok(r) if !core.edition_ticket_current(&q.ticket) => {
+          drop(r);
+          return plain(StatusCode::FORBIDDEN, "Редакция больше недоступна");
+        }
+        Ok(r) if !fresh && retry_status(r.status()) => continue,
+        Ok(r) => return edition_body(core.clone(), q.ticket.clone(), r),
+        Err(_) => return plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна"),
+      }
+    }
+    plain(StatusCode::BAD_GATEWAY, "Редакция больше недоступна")
+  }).await;
+  response.headers_mut().remove(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+  response.headers_mut().remove(header::ACCESS_CONTROL_EXPOSE_HEADERS);
+  app_cors(response, &headers)
+}
+
+/// Never deliver bytes from a revoked profile/preference, including when a
+/// request was open before the provider or current profile changed.
+fn edition_body(core: Arc<Core>, ticket: String, response: Response<Body>) -> Response<Body> {
+  use futures_util::StreamExt;
+  let (parts, body) = response.into_parts();
+  let state = (core, ticket, body.into_data_stream());
+  let checked = futures_util::stream::unfold(Some(state), |state| async move {
+    let (core, ticket, mut body) = state?;
+    if !core.edition_ticket_current(&ticket) {
+      return Some((Err(std::io::Error::other("Редакция больше недоступна")), None));
+    }
+    let item = body.next().await?;
+    if !core.edition_ticket_current(&ticket) {
+      return Some((Err(std::io::Error::other("Редакция больше недоступна")), None));
+    }
+    match item {
+      Ok(bytes) => Some((Ok(bytes), Some((core, ticket, body)))),
+      Err(_) => Some((Err(std::io::Error::other("Редакция больше недоступна")), None)),
+    }
+  });
+  Response::from_parts(parts, Body::from_stream(checked))
 }
 
 async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers: HeaderMap) -> Response<Body> {

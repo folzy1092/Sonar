@@ -510,6 +510,9 @@ pub(crate) fn profile_origin_changed() {
   state.generation=state.generation.wrapping_add(1);
 }
 
+/// Non-secret generation used to revoke local playback capabilities on a profile switch.
+pub(crate) fn playback_generation() -> u64 { SESSION_CACHE.state().generation }
+
 struct ProfileAuthStamp { namespace:String,generation:u64 }
 impl ProfileAuthStamp {
   fn matches(&self,namespace:&str,generation:u64)->bool {

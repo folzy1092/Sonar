@@ -405,7 +405,7 @@ async fn playable_url(
   core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool, ended_preview: Option<&str>,
   edition_only: bool,
 ) -> Res<StreamUrl> {
-  let (known, meta, pin, censor) = {
+  let (known, meta, pin, censor, edition_revision, edition_profile) = {
     let db = db.0.lock().unwrap();
     let known = db.track_aliases(track_ref).unwrap_or_else(|e| {
       log::warn!("[fallback] track_alias {track_ref}: {e}");
@@ -417,7 +417,7 @@ async fn playable_url(
       None
     });
     let censor = db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
-    (known, meta, pin, censor)
+    (known, meta, pin, censor, core.edition_route_revision(), crate::account::playback_generation())
   };
   let epoch = core.ym_generation();
   core.fallback.remember(&known);
@@ -437,7 +437,7 @@ async fn playable_url(
           !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
             .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) == censor
         }) {
-          if let Ok(src) = core.resolve_own_retrying_at(&alternate.ref_, Some(epoch)).await {
+          if let Ok(src @ Source::File { .. }) = core.resolve_own_retrying_at(&alternate.ref_, Some(epoch)).await {
             if !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
               .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) == censor {
               edition = Some((alternate, src));
@@ -465,6 +465,7 @@ async fn playable_url(
   // Protect any Yandex source/alias result and linearize pending positive offline mappings.
   let ym_related = track_ref.starts_with("ym:") || ended_preview.is_some_and(|r|r.starts_with("ym:")) || played.as_ref().is_ok_and(|p| p.via.as_ref().is_some_and(|v| v.service == ServiceId::Ym));
   let _ym = core.ym_write_fence(ym_related.then_some(epoch)).await.map_err(err)?;
+  let mut edition_ticket = None;
   if ym_related {
     let db = db.0.lock().unwrap();
     let current_censor = db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
@@ -472,6 +473,13 @@ async fn playable_url(
     if !crate::providers::yandex::edition_request_current(censor, current_censor, current_pin == pin,
       crate::offline::is_on(), alternate_ref.is_some()) {
       return Err("Настройка источника изменилась, повтори загрузку.".into());
+    }
+    if let Some(alternate) = alternate_ref.as_deref() {
+      if crate::track_cache::is_pinned(track_ref) {
+        return Err("Настройка источника изменилась, повтори загрузку.".into());
+      }
+      edition_ticket = Some(core.issue_edition_route(track_ref, alternate, epoch, edition_profile, edition_revision).map_err(err)?);
+      log::debug!("[ym-edition] selected {track_ref} -> {alternate}");
     }
   }
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
@@ -501,7 +509,10 @@ async fn playable_url(
   };
   let own = crate::providers::registry::parse_ref(track_ref).map(|(i, _)| i.id);
   let source = pin.and_then(|_| played.via.as_ref().map(|v| v.service).or(own));
-  let mut url = crate::stream::track_url(port, path, alternate_ref.as_deref().unwrap_or(track_ref));
+  let mut url = match edition_ticket {
+    Some(ticket) => crate::stream::edition_url(port, &ticket),
+    None => crate::stream::track_url(port, path, track_ref),
+  };
   // Под исходным ref уже мог лежать прослушанный отрывок.
   if ended_preview.is_some() { url.push_str("&continuation=true"); }
   let service = played.via.as_ref().map(|v| v.service).or(own);
@@ -609,9 +620,11 @@ pub async fn preferred_twins(
 /// Закрепить сервис за треком (`service` — ключ, None — «Авто»). Поменялось — копия в автокэше уходит:
 /// в ней звук прежнего сервиса.
 #[tauri::command]
-pub fn set_track_source(db: State<'_, Db>, track_ref: String, service: Option<String>) -> Res<()> {
+pub fn set_track_source(core: State<'_, Arc<Core>>, db: State<'_, Db>, track_ref: String, service: Option<String>) -> Res<()> {
   let pin = service.as_deref().and_then(crate::services::fallback::pin_of);
-  if db.0.lock().unwrap().set_track_source(&track_ref, pin).map_err(err)? {
+  let store = db.0.lock().unwrap();
+  if store.set_track_source(&track_ref, pin).map_err(err)? {
+    core.invalidate_edition_source(&track_ref);
     crate::track_cache::forget(&track_ref);
   }
   Ok(())
@@ -852,7 +865,10 @@ pub fn set_setting(
   }
   {
     let store = db.0.lock().unwrap();
+    let edition_changed = matches!(key.as_str(), "service.yandex.censor_tracks" | crate::offline::KEY)
+      && store.setting(&key).ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) != value.as_bool().unwrap_or(false);
     store.set_device_option(&key, &value).map_err(err)?;
+    if edition_changed { core.invalidate_edition_preference(); }
     // Keep write and native effect ordered, including rapid Ctrl +/- keystrokes.
     // Profile edits have their own scoped transaction and apply_profile_runtime.
     if key == "appearance.scale_window" {
@@ -2823,6 +2839,7 @@ pub fn reset_settings(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: Sta
   {
     let store = db.0.lock().unwrap();
     store.reset_settings().map_err(err)?;
+    core.invalidate_edition_preference();
     // офлайн-режим сброс не выключает: в роуминге «Сбросить всё» не должно молча пустить в сеть
     if crate::offline::is_on() {
       store.set_setting(crate::offline::KEY, &serde_json::json!(true)).map_err(err)?;

@@ -23,6 +23,7 @@ pub mod fallback;
 pub mod import;
 pub mod priority;
 pub mod share;
+mod edition_route;
 mod local;
 mod provider;
 mod starter;
@@ -146,6 +147,7 @@ pub struct Core {
   ym: RwLock<Option<Stored<yandex::Creds>>>,
   ym_lifecycle: ym_lifecycle::Lifecycle,
   ym_edition_lookup: Mutex<yandex::EditionLookup>,
+  ym_edition_routes: Mutex<edition_route::EditionRoutes>,
   /// Cookie входа YouTube Music (каталог и поток работают и без него).
   yt: RwLock<Option<Stored<youtube::Creds>>>,
   /// `visitorData` гостя YouTube Music для `player` — одна на сессию.
@@ -239,6 +241,7 @@ impl Core {
       ym: RwLock::new(secrets::load(ServiceId::Ym.key())),
       ym_lifecycle: ym_lifecycle::Lifecycle::default(),
       ym_edition_lookup: Mutex::default(),
+      ym_edition_routes: Mutex::default(),
       yt: RwLock::new(secrets::load(ServiceId::Yt.key())),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(secrets::load(ServiceId::Sp.key())),
@@ -332,6 +335,7 @@ impl Core {
       ym: RwLock::new(None),
       ym_lifecycle: ym_lifecycle::Lifecycle::default(),
       ym_edition_lookup: Mutex::default(),
+      ym_edition_routes: Mutex::default(),
       yt: RwLock::new(None),
       yt_visitor: RwLock::new(None),
       sp: RwLock::new(None),
@@ -573,6 +577,7 @@ impl Core {
   }
 
   fn invalidate_yandex_online(&self) {
+    self.invalidate_edition_preference();
     *self.ym_edition_lookup.lock().unwrap() = yandex::EditionLookup::default();
     self.streams.lock().unwrap().retain(|r, _| !r.starts_with("ym:"));
     self.fallback.invalidate_ym();
@@ -976,6 +981,50 @@ impl Core {
   }
 
   pub(crate) fn ym_generation(&self) -> u64 { self.ym_lifecycle.generation() }
+
+  pub(crate) fn edition_route_revision(&self) -> u64 { self.ym_edition_routes.lock().unwrap().revision() }
+
+  pub(crate) fn invalidate_edition_preference(&self) { self.ym_edition_routes.lock().unwrap().invalidate(); }
+
+  pub(crate) fn invalidate_edition_source(&self, original: &str) {
+    self.ym_edition_routes.lock().unwrap().invalidate_source(original);
+  }
+
+  /// Caller has already verified the full authorized own source and final preference
+  /// while holding the provider generation fence. Never accept arbitrary URLs.
+  pub(crate) fn issue_edition_route(&self, original: &str, alternate: &str, epoch: u64, profile: u64, revision: u64) -> Result<String> {
+    self.check_ym_generation(Some(epoch))?;
+    crate::offline::guard().map_err(anyhow::Error::msg)?;
+    if !yandex::numeric_yandex_track_ref(original) || !yandex::numeric_yandex_track_ref(alternate) {
+      bail!("Недопустимая редакция трека");
+    }
+    if profile != crate::account::playback_generation() { bail!("Профиль изменился"); }
+    self.ym_edition_routes.lock().unwrap().issue(original, alternate, (epoch, profile), revision, Instant::now())
+      .ok_or_else(|| anyhow!("Настройка источника изменилась, повтори загрузку."))
+  }
+
+  pub(crate) fn edition_ticket_current(&self, token: &str) -> bool {
+    let scope = (self.ym_generation(), crate::account::playback_generation());
+    !crate::offline::is_on() && self.ym_edition_routes.lock().unwrap().get(token, scope, Instant::now())
+      .is_some_and(|route| !crate::track_cache::is_pinned(&route.original))
+  }
+
+  pub(crate) async fn resolve_edition_ticket(&self, token: &str, fresh: bool) -> Result<Source> {
+    crate::offline::guard().map_err(anyhow::Error::msg)?;
+    if !self.edition_ticket_current(token) { bail!("Редакция больше недоступна"); }
+    let scope = (self.ym_generation(), crate::account::playback_generation());
+    let route = self.ym_edition_routes.lock().unwrap().get(token, scope, Instant::now())
+      .ok_or_else(|| anyhow!("Редакция больше недоступна"))?;
+    // Own-source resolution bypasses fallback.routed_ref and the downloaded
+    // audio cache. Its provider rights, generation and preview checks still apply.
+    let src = self.resolve_own_at(&route.alternate, fresh, Some(route.scope.0)).await
+      .map_err(|_| anyhow!("Редакция больше недоступна"))?;
+    if !self.edition_ticket_current(token) || !matches!(&src, Source::File { .. }) {
+      bail!("Редакция больше недоступна");
+    }
+    Ok(src)
+  }
+
 
   pub(crate) async fn unmarked_edition_rows(&self, query: &str, epoch: u64) -> Result<Vec<Track>> {
     use yandex::EditionAdmission;

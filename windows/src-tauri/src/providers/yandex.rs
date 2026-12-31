@@ -650,7 +650,7 @@ mod tests {
     let mut wrong = original.clone();
     wrong.artists[0].ref_ = "yma:9".into();
     let mut near = original.clone();
-    near.duration_ms += 1;
+    near.duration_ms += 251;
     let mut unknown = original.clone();
     unknown.explicit = false;
     let mut unavailable = original.clone();
@@ -659,6 +659,15 @@ mod tests {
     assert!(!needs_edition(&original, false));
     assert!(original_edition(&source, vec![wrong, near, unknown, unavailable]).is_none());
     assert!(original_edition(&source, vec![original.clone(), other]).is_none());
+    let mut rounded = original.clone();
+    rounded.duration_ms += 250;
+    assert_eq!(original_edition(&source, vec![rounded.clone(), rounded]).unwrap().ref_, "ym:2");
+    let mut art = original.clone();
+    art.cover_url = Some("unrelated-cover".into());
+    assert_eq!(original_edition(&source, vec![original.clone(), art]).unwrap().ref_, "ym:2");
+    let mut contradictory = original.clone();
+    contradictory.release_year = Some(2020);
+    assert!(original_edition(&source, vec![original.clone(), contradictory]).is_none());
     assert_eq!(original_edition(&source, vec![original]).unwrap().ref_, "ym:2");
   }
 
@@ -821,7 +830,7 @@ fn edition_artist_ids(track: &Track) -> std::collections::BTreeSet<&str> {
 
 pub(crate) fn needs_unmarked_probe(track: &Track) -> bool {
   let ids = edition_artist_ids(track);
-  track.ref_.starts_with("ym:") && !track.explicit && track.duration_ms > 0 &&
+  numeric_yandex_track_ref(&track.ref_) && !track.explicit && track.duration_ms > 0 &&
     !track.title.trim().is_empty() && !track.artist.trim().is_empty() &&
     !track.title.contains(['(', ')', '[', ']']) && !ids.is_empty() && ids.len() == track.artists.len()
 }
@@ -844,25 +853,60 @@ pub(crate) fn preferred_edition(track: &Track, rows: Vec<Track>, censor: bool) -
   if censor { clean_edition(track, rows) } else { original_edition(track, rows) }
 }
 
+fn edition_normalize(value: &str) -> String {
+  value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+pub(crate) fn numeric_yandex_track_ref(r: &str) -> bool {
+  r.strip_prefix("ym:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn same_edition_metadata(a: &Track, b: &Track) -> bool {
+  let artists = |t: &Track| {
+    t.artists.iter().map(|a| (a.ref_.clone(), edition_normalize(&a.name))).collect::<Vec<_>>()
+  };
+  let album = |t: &Track| t.album.as_ref().map(|a| (a.ref_.clone(), edition_normalize(&a.title)));
+  edition_normalize(&a.title) == edition_normalize(&b.title) &&
+    edition_normalize(&a.artist) == edition_normalize(&b.artist) &&
+    artists(a) == artists(b) && a.duration_ms == b.duration_ms &&
+    a.explicit == b.explicit && a.available == b.available &&
+    album(a) == album(b) && a.release_year == b.release_year
+}
+
 pub(crate) fn original_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
-  fn normalize(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-  }
   if !needs_edition(track, false) { return None }
-  let title = normalize(&edition_suffix(true).replace(&track.title, ""));
-  let artist = normalize(&track.artist);
+  let title = edition_normalize(&edition_suffix(true).replace(&track.title, ""));
+  let artist = edition_normalize(&track.artist);
   if title.is_empty() || artist.is_empty() { return None }
   let unmarked = needs_unmarked_probe(track);
-  let matches: Vec<_> = rows.iter().filter(|row| {
-    row.ref_.starts_with("ym:") && row.ref_ != track.ref_ && row.available && row.explicit &&
-      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= (if unmarked { 0 } else { 2000 }) &&
-      normalize(&row.artist) == artist && edition_artist_ids_agree(track, row) &&
+  let eligible = |row: &Track| {
+    numeric_yandex_track_ref(&row.ref_) && row.ref_ != track.ref_ && row.available && row.explicit &&
+      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= (if unmarked { 250 } else { 2000 }) &&
+      edition_normalize(&row.artist) == artist && edition_artist_ids_agree(track, row) &&
       (!unmarked || (edition_artist_ids(track) == edition_artist_ids(row) && edition_artist_ids(row).len() == row.artists.len())) &&
       !edition_suffix(true).is_match(&row.title) &&
-      normalize(&edition_suffix(false).replace(&row.title, "")) == title
-  }).collect();
-  if unmarked && (matches.len() != 1 || rows.iter().filter(|row| row.ref_ == matches[0].ref_).count() != 1) { return None }
-  matches.into_iter().min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms)).cloned()
+      edition_normalize(&edition_suffix(false).replace(&row.title, "")) == title
+  };
+  if !unmarked {
+    return rows.into_iter().filter(eligible).min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms));
+  }
+  // Repeated catalogue rows are harmless only when all recording metadata
+  // agrees. Conflicting metadata is not evidence for a unique edition.
+  let mut distinct: std::collections::BTreeMap<&str, &Track> = std::collections::BTreeMap::new();
+  for row in &rows {
+    if !numeric_yandex_track_ref(&row.ref_) { continue }
+    if let Some(old) = distinct.insert(&row.ref_, row) && !same_edition_metadata(old, row) {
+      log::debug!("[ym-edition] duplicate-conflict");
+      return None;
+    }
+  }
+  let mut matches = distinct.into_values().filter(|row| eligible(row));
+  let first = matches.next()?;
+  if matches.next().is_some() {
+    log::debug!("[ym-edition] ambiguous-explicit-edition");
+    return None;
+  }
+  Some((*first).clone())
 }
 
 pub(crate) fn clean_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
