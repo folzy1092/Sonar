@@ -86,6 +86,12 @@ struct SearchHit: Identifiable, Equatable, Sendable {
         list.enumerated().map { Self(id: .init(row: $0.offset, ref: $0.element.ref), track: $0.element) }
     }
 
+    /// Preference for ordinary online search only. No metadata rewrite or audio substitution.
+    static func yandexFiltered(_ rows: [Self], censor: Bool, localOnly: Bool, versionLookup: Bool) -> [Self] {
+        guard censor, !localOnly, !versionLookup else { return rows }
+        return rows.filter { !($0.track.ref.hasPrefix("ym:") && $0.track.explicit) }
+    }
+
     static func move(_ selection: ID?, in values: [Self], by step: Int) -> ID? {
         guard let index = values.firstIndex(where: { $0.id == selection }) else {
             return step < 0 ? values.last?.id : values.first?.id

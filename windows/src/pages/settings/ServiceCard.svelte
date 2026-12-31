@@ -19,6 +19,8 @@
   // и ручной ввод ключей — всё из реестра lib/services.ts. Значения полей не уходят ни в ошибки, ни в
   // интерфейс: после успеха поля очищаются, ошибку показываем ту, что вернул Rust.
   import SourceIcon from '../../components/SourceIcon.svelte'
+  import Switch from '../../components/settings/Switch.svelte'
+  import { settings } from '../../lib/settings.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { account } from '../../lib/account.svelte'
   import { firstArtists } from '../../lib/first-artists.svelte'
@@ -315,6 +317,11 @@
         <button class="primary" disabled={disabled || missingRequired}>{submitText}</button>
       </form>
     </div>
+  {/if}
+  {#if info.id === 'ym'}
+    <Switch title={t('Цензурить треки')} hint={t('В обычном поиске скрывать треки Яндекса с меткой E.')}
+      on={settings.get('service.yandex.censor_tracks')} disabled={offline.on}
+      onchange={value => settings.set('service.yandex.censor_tracks', value)} />
   {/if}
 </section>
 

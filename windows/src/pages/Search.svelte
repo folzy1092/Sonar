@@ -29,7 +29,7 @@
   import { t, tn } from '../lib/i18n.svelte'
   import { byId, serviceOf } from '../lib/services'
   import SonarSelect from '../components/SonarSelect.svelte'
-  import { orderMore, recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
+  import { orderMore, recordingGroups, searchOrder, upgradeCandidates, yandexSearchTracks } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
   import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
@@ -63,7 +63,7 @@
   let picks = $state.raw<string[]>([])
   const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
   let localRows = $state.raw<Track[]>([])
-  const tracks = $derived(more.tracks)
+  const tracks = $derived(yandexSearchTracks(more.tracks, settings.get('service.yandex.censor_tracks'), localOnly, versions))
   const groups = $derived(search.source === 'all' && !localOnly && !versions
     ? recordingGroups(tracks, priority) : tracks.map(track => [track]))
   const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
@@ -305,9 +305,13 @@
     }
   }
 
+  function hasVisiblePage(kind: 'tracks' | 'artists' | 'albums' | 'playlists') {
+    return kind === 'tracks' ? results.length > 0 : more[kind].length > 0
+  }
+
   function nearEnd(node: HTMLElement) {
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting || !kind || !more[kind].length) return
+      if (!entry.isIntersecting || !kind || !hasVisiblePage(kind)) return
       for (const job of next) if (job.cursor !== 0) void fetchPage(job)
     })
     observer.observe(node)
@@ -439,17 +443,17 @@
   {#if !all && !failed.length && !next.length && !loading && ((view === 'Треки' && !results.length && !localHits.length) || (view === 'Артисты' && !more.artists.length) || (view === 'Альбомы' && !more.albums.length) || (view === 'Плейлисты' && !more.playlists.length))}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('{what} по запросу «{query}» не нашлись.', { what: t(view), query: search.query.trim() })} />
   {/if}
-  {#if !localOnly && next.length && (!all || empty || next.some(job => job.kind !== 'more' && !more[job.kind].length))}
+  {#if !localOnly && next.length && (!all || empty || next.some(job => job.kind !== 'more' && !hasVisiblePage(job.kind)))}
     <div class="degraded" use:nearEnd>
       {#each next as job (job.src + job.kind)}
-        {#if job.kind !== 'more' && (!all || !more[job.kind].length) && (job.cursor !== 0 || !loading)}
+        {#if job.kind !== 'more' && (!all || !hasVisiblePage(job.kind)) && (job.cursor !== 0 || !loading)}
           <button class="chip" disabled={job.busy} onclick={() => fetchPage(job)}>
             {[job.busy ? t('Ищу…') : t('Показать ещё'), search.source === 'all' && byId(job.src)?.name, all && t(labels[job.kind])].filter(Boolean).join(' · ')}
           </button>
         {/if}
       {/each}
     </div>
-  {:else if !all && !localOnly && !loading && !failed.length && kind && more[kind].length}
+  {:else if !all && !localOnly && !loading && !failed.length && kind && hasVisiblePage(kind)}
     <p class="degraded" role="status">{t('Больше результатов нет')}</p>
   {/if}
   </div>{/key}

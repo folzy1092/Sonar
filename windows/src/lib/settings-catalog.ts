@@ -156,7 +156,10 @@ export const CATALOG: readonly CatalogEntry[] = [
     ['Высота', undefined, 'overlay.height', 'оверлей размер'],
     ['Показать сейчас', 'Открыть или закрыть оверлей, не сворачивая Sonar', undefined, 'оверлей открыть горячая клавиша'],
   ]),
-  ...rows('services', 'services', [['Сервисы', 'Вход в музыкальные сервисы и проверка доступа', undefined, 'soundcloud яндекс spotify youtube music токен вход аккаунт']]),
+  ...rows('services', 'services', [
+    ['Сервисы', 'Вход в музыкальные сервисы и проверка доступа', undefined, 'soundcloud яндекс spotify youtube music токен вход аккаунт'],
+    ['Цензурить треки', 'В обычном поиске скрывать треки Яндекса с меткой E.', 'service.yandex.censor_tracks', 'яндекс цензура explicit'],
+  ]),
   ...rows('integrations', 'apps', [
     ['Активность в Discord', 'Показывать в профиле, что ты слушаешь', 'integrations.discord.enabled', 'discord rpc статус'],
     ['Формат статуса', 'Что видно в заголовке «Слушает …»', 'integrations.discord.status_format', 'discord'],

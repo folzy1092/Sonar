@@ -11,6 +11,7 @@ struct ServicesView: View {
     /// Только один сервис (Профиль → SoundCloud / Яндекс Музыка / YouTube Music — каждый на свой экран);
     /// nil — все.
     var only: Service?
+    @AppStorage("service.yandex.censor_tracks") private var censorTracks = false
     @State private var status = MusicCore.Status()
     @State private var clientId = ""
     @State private var oauth = ""
@@ -118,6 +119,9 @@ struct ServicesView: View {
                         try await MusicCore.shared.connectYandex(token: yandexToken)
                     }
                 }
+                RowDivider()
+                SystemToggle(icon: .info, title: t("Цензурить треки"),
+                             subtitle: t("В обычном поиске скрывать треки Яндекса с меткой E."), isOn: $censorTracks)
             }
             .cascade(1)
             }

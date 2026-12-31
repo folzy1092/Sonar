@@ -32,6 +32,7 @@ const LOCAL_SETTINGS: &[&str] = &[
   "general.language",
   "general.offline",
   "general.offline_suggest",
+  "service.yandex.censor_tracks",
   // Устаревшие параметры из синка старых клиентов остаются без влияния.
   "audio.quality",
   "audio.yt_quality",

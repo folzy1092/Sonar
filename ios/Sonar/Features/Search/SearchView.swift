@@ -87,6 +87,7 @@ private struct SearchSession: View {
     @Environment(Router.self) private var router
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
+    @AppStorage("service.yandex.censor_tracks") private var censorYandex = false
     @State private var query = ""
     @State private var versionLookup = false
     @State private var versionSource: Source?
@@ -160,8 +161,10 @@ private struct SearchSession: View {
     }
 
     private var visibleHits: [SearchHit] {
-        guard let projection else { return SearchHit.rows(tracks) }
-        return projected == projection ? filtered : []
+        let rows: [SearchHit]
+        if let projection { rows = projected == projection ? filtered : [] }
+        else { rows = SearchHit.rows(tracks) }
+        return SearchHit.yandexFiltered(rows, censor: censorYandex, localOnly: localOnly, versionLookup: versionLookup)
     }
 
     private var activeSource: String { localOnly ? localSource : source.rawValue }
