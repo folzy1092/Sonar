@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.search
 
 import android.view.KeyEvent
+import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.SoundCloud
@@ -27,6 +28,24 @@ class SearchFiltersTest {
         assertNull(YandexEditions.cleanVersion(original, listOf(unmarked)))
         assertNull(YandexEditions.cleanVersion(original, listOf(clean.copy(durationMs = 119_000 - 1))))
         assertEquals(clean, YandexEditions.cleanVersion(original, listOf(unmarked, clean)))
+    }
+
+    @Test
+    fun yandexOriginalRequiresNamedCleanAndConfirmedExplicitCandidate() {
+        val clean = track.copy(ref = "ym:1", title = "Море (Clean)", available = true,
+            artists = listOf(ArtistRef("yma:1", track.artist)))
+        val original = clean.copy(ref = "ym:2", title = "Море (Explicit)", explicit = true)
+        val unknown = original.copy(ref = "ym:3", explicit = false)
+        val wrongArtist = original.copy(artist = "Другой")
+        val long = original.copy(durationMs = clean.durationMs + 2001)
+        val ambiguous = original.copy(title = "Море (Clean)")
+        val sameName = original.copy(artists = listOf(ArtistRef("yma:9", track.artist)))
+        assertTrue(YandexEditions.needsAlternate(clean, false))
+        assertFalse(YandexEditions.needsAlternate(clean, true))
+        assertEquals("Маяк Море", YandexEditions.query(clean))
+        assertNull(YandexEditions.originalVersion(clean, listOf(unknown, wrongArtist, long, ambiguous, sameName)))
+        assertNull(YandexEditions.originalVersion(clean.copy(title = "Море"), listOf(original)))
+        assertEquals(original, YandexEditions.preferredVersion(clean, listOf(unknown, original), false))
     }
 
     @Test
