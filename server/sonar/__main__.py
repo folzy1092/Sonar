@@ -30,6 +30,7 @@ from .bot.publishing import router as publishing_router
 from .bot.restore import router as restore_router
 from .bot.support import Support
 from .bot.ui import Shower
+from .bot.timing import trace_request, trace_update
 from .db import connect, now_ms
 from .logs import LogGroup, bot_error_detail
 from .gift_campaign_worker import campaign_loop
@@ -315,6 +316,8 @@ async def main() -> Updater:
               status=status, support=Support(bot, con, settings), logs=logs, releases=Releases(con),
               bot_username=me.username or "SonarMusicApp")
     dp = Dispatcher(storage=MemoryStorage())
+    bot.session.middleware(trace_request)
+    dp.update.outer_middleware(trace_update)
     ctx.updater = Updater(settings.data_dir, dp)
     ctx.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))
     dp["ctx"] = ctx
