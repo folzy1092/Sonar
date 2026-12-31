@@ -173,6 +173,56 @@ def effective_seat(con: sqlite3.Connection, user_id: str, now: int | None = None
     return Deep(owner.plan, end, "seat", owner_id)
 
 
+def schedule_json(con: sqlite3.Connection, user_id: str, now: int, deep: Deep | None) -> dict:
+    """Display dates only: keep legacy effective()/active() and signed entitlement unchanged.
+
+    Follow the existing current row and contiguous non-overlapping periods. Coalesce
+    adjacent identical plans; a gap, overlap, or lost seat is not a promised renewal.
+    """
+    result = {"plan_ends_at": None, "subscription_ends_at": None,
+              "next_plan": None, "next_plan_starts_at": None}
+    if deep is None:
+        return result
+    owner = user_id if deep.via == "own" else deep.owner_id
+    if owner is None:
+        return result
+    rank = 0
+    if deep.via == "seat":
+        members = seat_members(con, owner)
+        if user_id not in members:
+            return result
+        rank = members.index(user_id) + 1
+    rows = con.execute("SELECT plan, started_at, ends_at FROM subscriptions WHERE user_id = ?"
+                       " AND ends_at > ? AND started_at < ends_at ORDER BY started_at, id",
+                       (owner, now)).fetchall()
+    current = [r for r in rows if r["started_at"] <= now]
+    if len(current) != 1 or current[0]["plan"] != deep.plan:
+        return result
+    end = plan_end = min(current[0]["ends_at"], deep.ends_at)
+    next_plan = next_start = None
+    for row in rows:
+        start, stop, plan = row["started_at"], row["ends_at"], row["plan"]
+        if start <= now:
+            continue
+        if start < end:
+            # Data overlapping this promised interval is ambiguous; never advertise it.
+            end = start
+            plan_end = min(plan_end, end)
+            if next_start is not None and next_start >= end:
+                next_plan = next_start = None
+            break
+        if start != end or start >= deep.ends_at or plan not in PLANS or seats_of(plan) < rank:
+            break
+        if next_plan is None:
+            if plan == deep.plan:
+                plan_end = min(stop, deep.ends_at)
+            else:
+                next_plan, next_start = plan, start
+        end = min(stop, deep.ends_at)
+    return {"plan_ends_at": plan_end, "subscription_ends_at": end,
+            "next_plan": next_plan, "next_plan_starts_at": next_start}
+
+
 def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[str]:
     """У кого из этих людей сейчас Sonar Deep (своя подписка или место) — одним проходом для списков."""
     ids = sorted(set(user_ids))

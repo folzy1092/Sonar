@@ -21,7 +21,7 @@ const DAY = 24 * 60 * 60 * 1000
 const own = (plan: PlanId, until = NOW + 30 * DAY): DeepStatus => ({ deep: true, plan, until, via: 'own' })
 const seat: DeepStatus = { deep: true, plan: 'pod', until: NOW + 10 * DAY, via: 'seat' }
 
-const tpl = { own: 'Sonar Deep {plan} до {date}', seat: 'Место в подписке друга до {date}', none: 'Подписки нет' }
+const tpl = { own: 'Sonar Deep до {date}', active: 'Sonar Deep активна', current: 'Текущий тариф {plan} до {date}', currentUnknown: 'Текущий тариф: {plan}', next: 'Затем {plan} с {date}', seat: 'Место в подписке друга до {date}', none: 'Подписки нет' }
 
 describe('разбор подписки из /api/web/me', () => {
   it('читает свою подписку', () => {
@@ -91,12 +91,14 @@ describe('какие тарифы закрыты', () => {
 describe('строка контекста', () => {
   it('своя подписка — тариф и дата', () => {
     const line = contextLine(own('echo', Date.UTC(2027, 0, 15, 12)), NOW, 'ru', tpl)
-    expect(line).toContain('Sonar Deep Echo до')
+    expect(line).toContain('Текущий тариф: Echo')
+    expect(line).toContain('Sonar Deep до')
+    expect(line).not.toContain('Echo до')
     expect(line).toContain('2027')
   })
 
   it('место в чужой — про друга', () => {
-    expect(contextLine(seat, NOW, 'ru', tpl)).toMatch(/^Место в подписке друга до .*2026/)
+    expect(contextLine(seat, NOW, 'ru', tpl)).toMatch(/Место в подписке друга до .*2026/)
   })
 
   it('нет подписки или она кончилась — «Подписки нет»', () => {
@@ -130,4 +132,24 @@ describe('ошибки заказа', () => {
     expect(orderErrorKey('provider_error')).toBe('generic')
     expect(orderErrorKey('')).toBe('generic')
   })
+})
+
+
+it('shows actual current plan, next plan and overall dates separately', () => {
+  const end = NOW + 42*DAY
+  const current = NOW + 30*DAY
+  const status = readDeepStatus({ deep: true, plan: 'echo', until: end, via: 'own',
+    plan_ends_at: current, subscription_ends_at: end, next_plan: 'ping', next_plan_starts_at: current })
+  const line = contextLine(status, NOW, 'ru', tpl)
+  expect(line).toContain('Текущий тариф Echo до')
+  expect(line).toContain('Затем Ping с')
+  expect(line).toContain('Sonar Deep до')
+  expect(status.planUntil).toBe(current)
+  expect(status.subscriptionUntil).toBe(end)
+  expect(activeOwn(status, NOW)?.until).toBe(end)
+  const bad = readDeepStatus({ deep: true, plan: 'echo', until: end, via: 'own',
+    plan_ends_at: end + 1, subscription_ends_at: end, next_plan: 'ping', next_plan_starts_at: current })
+  expect(contextLine(bad, NOW, 'ru', tpl)).not.toContain('Echo до')
+  expect(contextLine(bad, NOW, 'ru', tpl)).not.toContain('Затем Ping')
+  expect(contextLine(bad, NOW, 'ru', tpl)).toContain('Sonar Deep активна')
 })

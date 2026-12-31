@@ -45,6 +45,19 @@ def date_ru(ms: int) -> str:
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
 
 
+def _schedule_lines(con, user_id: str, deep: subs.Deep, now: int) -> list[str]:
+    shown = subs.schedule_json(con, user_id, now, deep)
+    plan_end, total_end = shown["plan_ends_at"], shown["subscription_ends_at"]
+    lines = []
+    if plan_end is not None:
+        lines.append(f"Текущий тариф {subs.PLANS[deep.plan][0]} до: {date_ru(plan_end)}")
+    if shown["next_plan"] is not None:
+        lines.append(f"Затем {subs.PLANS[shown['next_plan']][0]} с: {date_ru(shown['next_plan_starts_at'])}")
+    if total_end is not None:
+        lines.append(f"Действует до: {date_ru(total_end)} (Sonar Deep в целом)")
+    return lines
+
+
 def status_btn(settings, user) -> Btn:
     """Единственная кнопка про подписку: бот не продаёт Deep и не зовёт оплатить (правила Telegram), только ведёт на сайт."""
     return Btn("Статус подписки", "web", url=f"{settings.site_url}/account#subscription")
@@ -119,12 +132,13 @@ async def payment_notice(ctx, order_id: str, outcome: str) -> None:
             log.exception("владельцу об оплате %s", order_id)
     if outcome != "paid" or user is None or not user.tg_id:
         return
-    deep = subs.effective(con, user.id)
+    now = now_ms()
+    deep = subs.effective(con, user.id, now)
     receipt = [f"Заказ: <code>{h(order.id[-8:])}</code>", f"Тариф: {subs.PLANS[order.plan][0]}",
                f"Срок: {order.months} мес.", f"Сумма: {order.amount} ₽",
                f"Способ: {METHOD_NAMES.get(order.method, 'Platega')}", f"Дата: {date_ru(now_ms())}"]
     if deep:
-        receipt.append(f"Действует до: {date_ru(deep.ends_at)}")
+        receipt.extend(_schedule_lines(con, user.id, deep, now))
     text = f"{e('success')} <b>Sonar Deep подключена</b>\n" + quote("\n".join(receipt), "Чек")
     kb = []
     link = await invite(ctx, user)
@@ -195,7 +209,7 @@ async def sub_notice(ctx, user_id: str, kind: str, by: str | None = None, *,
         if period:
             months = max(1, round((period["ends_at"] - period["started_at"]) / (subs.MONTH_DAYS * DAY_MS)))
             lines.append(f"Срок: {months} мес.")
-    lines.append(f"Действует до: {date_ru(deep.ends_at)}")
+    lines.extend(_schedule_lines(con, user.id, deep, now_ms()))
     text = f"{e('success')} <b>{title}</b>\n" + (quote("\n".join(lines)) if lines else "")
     kb = []
     try:

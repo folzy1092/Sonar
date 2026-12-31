@@ -1,10 +1,9 @@
 // Живая часть /pay: выбор из `?plan=&period=&u=`, пересчёт цен с анимацией, адрес страницы в такт выбору
 // (ссылкой можно поделиться), шторка сводки на телефоне. Логика цен — `lib/plans.ts` (покрыта тестами).
-import { dayLabel, fillDate } from '../lib/account'
+import { fillDate } from '../lib/account'
 import { allowedPlan, isPlanLocked, readAccountSession, type AccountSession } from '../lib/account-subscription'
 import { readWho } from '../lib/header-session'
 import { blockReason, ownStatus, type BlockReason } from '../lib/pay-block'
-import type { Lang } from '../i18n'
 import {
   PERIODS,
   findPeriod,
@@ -424,7 +423,7 @@ function enableForm(
   const reasonText = (r: BlockReason): string => {
     if (r.kind === 'user') return strings.needUser
     if (r.kind === 'agree') return strings.needAgree
-    return strings.lower.replace('{plan}', findPlan(r.plan).name).replace('{date}', dayLabel(r.until, strings.locale as Lang))
+    return strings.lower.replace('{plan}', findPlan(r.plan).name)
   }
   const sync = () => {
     renderPromo()

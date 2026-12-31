@@ -1086,3 +1086,58 @@ def test_access_follows_the_request_even_on_the_same_device(client, con, monkeyp
     check("own", owner)
     check("dev", dev, developer=True)
     assert client.get("/api/me").status_code == 401
+
+
+def test_subscription_dates_distinguish_current_upgrade_and_paid_tail(client, con, monkeypatch):
+    from sonar import subsign
+    from sonar.api import pay
+    uid = add_user(con, "dateowner", token="date-owner")
+    now = now_ms()
+    day = subs.DAY_MS
+    subs.grant(con, uid, "ping", 30, now=now - 18 * day)
+    subs.grant(con, uid, "echo", 30, now=now)
+    monkeypatch.setattr(pay, "now_ms", lambda: now)
+    monkeypatch.setattr(subs, "now_ms", lambda: now)
+    auth = {"Authorization": "Bearer date-owner"}
+    status = client.get("/api/me/subscription", headers=auth).json()
+    profile = client.get("/api/me", headers=auth).json()["subscription"]
+    expected = {"plan_ends_at": now + 30 * day, "subscription_ends_at": now + 42 * day,
+                "next_plan": "ping", "next_plan_starts_at": now + 30 * day}
+    for key, value in expected.items():
+        assert status[key] == profile[key] == value
+    assert status["plan"] == profile["plan"] == "echo"
+    assert status["ends_at"] == profile["until"] == now + 42 * day
+    assert subsign.verify(subsign.public_key(con), uid, profile)
+    # The display-only fields deliberately do not change the legacy signed message.
+    old = {k: v for k, v in profile.items() if k not in expected}
+    assert subsign.verify(subsign.public_key(con), uid, old)
+
+
+def test_subscription_schedule_repeated_upgrades_same_tier_and_gaps(con):
+    uid = add_user(con, "sched")
+    now = now_ms()
+    d = subs.DAY_MS
+    def grant(plan, days, at=now, source="manual"):
+        return subs.grant(con, uid, plan, days, source=source, now=at)
+    def schedule(at):
+        return subs.schedule_json(con, uid, at, subs.effective(con, uid, at))
+    grant("ping", 12, source="trial")
+    grant("ping", 18, source="promo")
+    assert schedule(now) == {"plan_ends_at": now + 30*d, "subscription_ends_at": now + 30*d,
+                             "next_plan": None, "next_plan_starts_at": None}
+    grant("echo", 30, now + d)
+    grant("pod", 5, now + 2*d)
+    result = schedule(now + 2*d)
+    assert result == {"plan_ends_at": now + 7*d, "subscription_ends_at": now + 65*d,
+                      "next_plan": "echo", "next_plan_starts_at": now + 7*d}
+    assert schedule(now + 7*d)["next_plan"] == "ping"
+    assert schedule(now + 36*d)["plan_ends_at"] == now + 65*d
+    # A refund/cancellation may leave a gap before a previously bought future period.
+    con.execute("UPDATE subscriptions SET started_at = started_at + ? WHERE user_id = ? AND plan='ping' AND started_at > ?",
+                (2*d, uid, now))
+    result = schedule(now + 7*d)
+    assert result["plan_ends_at"] == result["subscription_ends_at"] == now + 36*d
+    assert result["next_plan"] is None
+    assert subs.effective(con, uid, now + 7*d).ends_at == now + 65*d
+    assert schedule(now + 65*d) == {"plan_ends_at": None, "subscription_ends_at": None,
+                                  "next_plan": None, "next_plan_starts_at": None}

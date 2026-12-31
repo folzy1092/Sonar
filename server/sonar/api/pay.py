@@ -583,7 +583,7 @@ def subscription_json(request: Request, user_id: str) -> dict:
                  "candidates": _seat_candidates(con, user_id, now) if len(members) < total else []}
     return {"deep": deep is not None, "plan": deep.plan if deep else None, "ends_at": deep.ends_at if deep else None,
             "via": deep.via if deep else None, "owner": _member(con, deep.owner_id) if deep and deep.owner_id else None,
-            "seats": seats, "balance": payments.balance(con, user_id),
+            **subs.schedule_json(con, user_id, now, deep), "seats": seats, "balance": payments.balance(con, user_id),
             "payments_enabled": prefs.pay_available(request.app.state)}
 
 

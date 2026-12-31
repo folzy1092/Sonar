@@ -14,6 +14,11 @@ export interface DeepStatus {
   readonly until: number | null
   /** `own` — своя подписка, `seat` — место в чужой. */
   readonly via: DeepVia | null
+  /** Display only, never changes entitlement or purchase blocking. */
+  readonly planUntil?: number | null
+  readonly subscriptionUntil?: number | null
+  readonly nextPlan?: PlanId | null
+  readonly nextPlanStart?: number | null
 }
 
 export const NO_DEEP: DeepStatus = { deep: false, plan: null, until: null, via: null }
@@ -29,7 +34,17 @@ export function readDeepStatus(raw: unknown): DeepStatus {
   const plan = typeof raw.plan === 'string' && planIds.has(raw.plan) ? (raw.plan as PlanId) : null
   const via = raw.via === 'own' || raw.via === 'seat' ? raw.via : null
   if (until === null || via === null) return NO_DEEP
-  return { deep: true, plan, until, via }
+  const base = { deep: true, plan, until, via } as const
+  if (!("plan_ends_at" in raw || "subscription_ends_at" in raw)) return base
+  const date = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v <= until ? v : null
+  const planUntil = date(raw.plan_ends_at)
+  const subscriptionUntil = date(raw.subscription_ends_at)
+  const valid = planUntil !== null && subscriptionUntil !== null && planUntil <= subscriptionUntil
+  const nextPlan = typeof raw.next_plan === "string" && planIds.has(raw.next_plan) && raw.next_plan !== plan ? raw.next_plan as PlanId : null
+  const nextPlanStart = date(raw.next_plan_starts_at)
+  const nextValid = valid && nextPlan !== null && nextPlanStart !== null && subscriptionUntil !== null && nextPlanStart === planUntil && nextPlanStart < subscriptionUntil
+  return { ...base, planUntil: valid ? planUntil : null, subscriptionUntil: valid ? subscriptionUntil : null,
+    nextPlan: nextValid ? nextPlan : null, nextPlanStart: nextValid ? nextPlanStart : null }
 }
 
 export interface AccountSession {
@@ -74,8 +89,12 @@ export function allowedPlan(id: PlanId, status: DeepStatus, now: number): PlanId
 }
 
 export interface ContextTemplates {
-  /** «Sonar Deep {plan} до {date}» */
+  /** Overall coverage, never the active plan’s expiry. */
   readonly own: string
+  readonly active: string
+  readonly current: string
+  readonly currentUnknown: string
+  readonly next: string
   /** «Место в подписке друга до {date}» */
   readonly seat: string
   /** «Подписки нет» */
@@ -85,10 +104,17 @@ export interface ContextTemplates {
 /** Строка над тарифами: своя подписка, место в чужой или «подписки нет». */
 export function contextLine(status: DeepStatus, now: number, lang: Lang, tpl: ContextTemplates): string {
   if (!status.deep || status.until === null || status.until <= now) return tpl.none
-  const date = dayLabel(status.until, lang)
-  if (status.via === 'seat') return tpl.seat.replace('{date}', date)
-  if (status.plan === null) return tpl.none
-  return tpl.own.replace('{plan}', findPlan(status.plan).name).replace('{date}', date)
+  const total = status.subscriptionUntil === undefined ? status.until : status.subscriptionUntil
+  const lines: string[] = []
+  if (status.plan !== null) {
+    const current = status.planUntil != null && status.planUntil > now ? tpl.current.replace('{date}', dayLabel(status.planUntil, lang)) : tpl.currentUnknown
+    lines.push(current.replace('{plan}', findPlan(status.plan).name))
+  }
+  if (status.nextPlan != null && status.nextPlanStart != null && status.nextPlanStart > now) {
+    lines.push(tpl.next.replace('{plan}', findPlan(status.nextPlan).name).replace('{date}', dayLabel(status.nextPlanStart, lang)))
+  }
+  lines.push(total != null && total > now ? (status.via === 'seat' ? tpl.seat : tpl.own).replace('{date}', dayLabel(total, lang)) : tpl.active)
+  return lines.join(' · ')
 }
 
 /** Плашка снизу: «Echo · 1 месяц · 285 ₽». `periodLabel` — уже переведённое «1 месяц». */

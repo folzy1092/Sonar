@@ -531,3 +531,22 @@ def test_method_names_cover_payments_methods():
 def test_dates_are_moscow_time():
     ms = 1_767_218_400_000      # 2025-12-31 22:00 UTC = 1 января 2026, 01:00 МСК
     assert bot_deep.date_ru(ms) == "1 января 2026"
+
+
+
+def test_receipt_separates_upgrade_expiry_and_paid_tail(con, acc, monkeypatch):
+    uid = add_user(con, "ann")
+    now = now_ms()
+    day = subs.DAY_MS
+    subs.grant(con, uid, "ping", 30, now=now - 18*day)
+    order = paid_order(con, uid, plan="echo", period="1m")
+    # paid_order uses real now; freeze the notice at the actual new row start.
+    started = con.execute("SELECT started_at FROM subscriptions WHERE user_id=? AND plan='echo'",
+                          (uid,)).fetchone()[0]
+    monkeypatch.setattr(bot_deep, "now_ms", lambda: started)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
+    (_, screen), = ctx.shower.sent
+    assert f"Текущий тариф Echo до: {bot_deep.date_ru(started + 30*day)}" in screen.html
+    assert f"Затем Ping с: {bot_deep.date_ru(started + 30*day)}" in screen.html
+    assert f"Действует до: {bot_deep.date_ru(now + 42*day)} (Sonar Deep в целом)" in screen.html
