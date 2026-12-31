@@ -121,7 +121,7 @@
       Object.assign(normalized.head, { owner: item.owner, album: item.album, total: item.total, partial: !item.complete })
       openAppleFile(normalized, stamp)
     } catch (error) {
-      if (request === revision && !offline.on) status = errorText(error)
+      if (request === revision && !offline.on && stamp === settings.verifiedProfileStamp()) status = errorText(error)
     } finally {
       if (request === revision) busy = false
     }

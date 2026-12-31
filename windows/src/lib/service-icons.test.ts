@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { APPLE_MUSIC_ICON, ICONS, uniquifyIds } from './service-icons'
+import { APPLE_MUSIC_ICON, CATALOG_ICONS, ICONS, uniquifyIds } from './service-icons'
 import { SERVICES } from './services'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -25,6 +25,10 @@ const SOURCES: Record<string, string> = {
   // Apple Music — не сервис Sonar, только источник импорта по ссылке (этап 5)
   'am.svg': 'apple-music.svg',
   'am-mono.svg': 'apple-music-mono.svg',
+  'dz.svg': 'deezer.svg',
+  'dz-mono.svg': 'deezer-mono.svg',
+  'vk-music.svg': 'vk-music.svg',
+  'vk-music-mono.svg': 'vk-music-mono.svg',
 }
 
 const assets = readdirSync(ASSETS).filter((f) => f.endsWith('.svg'))
@@ -115,5 +119,17 @@ describe('ICONS', () => {
     expect(ICONS.ym?.badge).toContain('fill="#ffbc0d" transform="translate(2.5 4.62) scale(0.76)"')
     expect(ICONS.ym?.plain).toContain('fill="#ffbc0d" transform="translate(1.25 3.65) scale(0.86)"')
     expect(ICONS.ym?.mono).toContain('fill="currentColor" transform="translate(1.25 3.65) scale(0.86)"')
+  })
+})
+
+describe('CATALOG_ICONS', () => {
+  it('metadata catalog badges are available without extending the playback registry', () => {
+    for (const icon of Object.values(CATALOG_ICONS)) for (const svg of [icon.badge, icon.plain, icon.mono]) {
+      const root = /^<svg\b[^>]*>/.exec(svg)?.[0] ?? ''
+      expect(root).not.toMatch(/\s(?:width|height)=/)
+      expect(root).toContain('aria-hidden="true"')
+    }
+    expect(SERVICES.map(s => s.id)).not.toContain('deezer')
+    expect(SERVICES.map(s => s.id)).not.toContain('vk-music')
   })
 })
