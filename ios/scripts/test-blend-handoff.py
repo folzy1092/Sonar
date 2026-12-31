@@ -207,23 +207,7 @@ swift+=r"""
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
  }
  if !baseline {
-   // Stale policy must reject a prepared B, but never interrupt an audible handoff.
-   let policy=Host(); _=policy.seed(0,hls:false); _=policy.cue()
-   for phase in [Blend.BlendPhase.idle,.planned,.prerolling,.running,.promoting,.fallback] {
-     policy.blend.phase=phase
-     UserDefaults.standard.censor=false; OfflineFlag.isOn=false; policy.editionPreferenceRevision=7
-     policy.preloaded?.editionStamp = .init(censor:false,revision:7)
-     ok(policy.matchesCue(),"current edition in \(phase)")
-     let audible=phase == .running || phase == .promoting
-     UserDefaults.standard.censor=true
-     ok(policy.matchesCue()==audible,"changed edition in \(phase)")
-     UserDefaults.standard.censor=false; policy.editionPreferenceRevision=8
-     ok(policy.matchesCue()==audible,"returned value with stale revision in \(phase)")
-     OfflineFlag.isOn=true
-     ok(policy.matchesCue(),"offline local edition in \(phase)")
-     policy.preloaded?.editionStamp=nil; OfflineFlag.isOn=false
-     ok(policy.matchesCue(),"unaffected provider in \(phase)")
-   }
+   // EDITION_CASES
    for slot in 0...1 {
      for emptied in [false,true] {
        let e=Host(), a=e.seed(slot,hls:false), b=e.cue()
@@ -368,6 +352,27 @@ swift+=r"""
  print("\(n) command checks passed, physical sound unknown")
  }}
 """
+
+if not baseline:
+    swift=swift.replace('   // EDITION_CASES',r"""
+   // Stale policy must reject a prepared B, but never interrupt an audible handoff.
+   let policy=Host(); _=policy.seed(0,hls:false); _=policy.cue()
+   for phase in [Blend.BlendPhase.idle,.planned,.prerolling,.running,.promoting,.fallback] {
+     policy.blend.phase=phase
+     UserDefaults.standard.censor=false; OfflineFlag.isOn=false; policy.editionPreferenceRevision=7
+     policy.preloaded?.editionStamp = .init(censor:false,revision:7)
+     ok(policy.matchesCue(),"current edition in \(phase)")
+     let audible=phase == .running || phase == .promoting
+     UserDefaults.standard.censor=true
+     ok(policy.matchesCue()==audible,"changed edition in \(phase)")
+     UserDefaults.standard.censor=false; policy.editionPreferenceRevision=8
+     ok(policy.matchesCue()==audible,"returned value with stale revision in \(phase)")
+     OfflineFlag.isOn=true
+     ok(policy.matchesCue(),"offline local edition in \(phase)")
+     policy.preloaded?.editionStamp=nil; OfflineFlag.isOn=false
+     ok(policy.matchesCue(),"unaffected provider in \(phase)")
+   }
+""")
 
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
