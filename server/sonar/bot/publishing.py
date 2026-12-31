@@ -250,6 +250,20 @@ def _confirm_release(ctx, b: builds.Build) -> S.Screen:
     return S.build_release_confirm(b, token)
 
 
+def _file_matches(path, b):
+    try:
+        before = path.stat()
+        if before.st_size != b.size:
+            return False
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = path.stat()
+        return digest == b.sha256 and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) == (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+    except OSError:
+        return False
+
+
 async def _package_matches(ctx, channel, tag, digest):
     """Сверяем выбранный файл без транзакции SQLite и без блокировки бота."""
     b = builds.pinned(ctx.accounts.con, builds.platform_of(tag), channel, tag)
@@ -270,6 +284,19 @@ async def _package_matches(ctx, channel, tag, digest):
             after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
     except OSError:
         return False
+
+
+def _bulk_packages_now(ctx, rows):
+    """Final no-await integrity fence after provenance I/O, before any public writes."""
+    for b in rows:
+        for channel in ("beta", "release"):
+            current = builds.pinned(ctx.accounts.con, b.platform, channel, b.tag)
+            if channel == "release" and current is None:
+                continue
+            if (not current or current.sha256 != b.sha256 or current.size != b.size
+                    or not _file_matches(builds.file_path(ctx.settings.data_dir, current), current)):
+                return False
+    return True
 
 
 async def _release_confirmed(ctx, q, token: str) -> S.Screen | None:
@@ -336,7 +363,7 @@ async def _bulk_verify(ctx, rows):
             if builds.pinned(ctx.accounts.con, b.platform, "release", b.tag):
                 if not await _package_matches(ctx, "release", b.tag, b.sha256):
                     raise builds.BuildError("no_file")
-        main = await ctx.github.candidate_train(tuple(b.tag for b in rows))
+        main = await ctx.github.candidate_train(rows)
     return main
 
 
@@ -354,7 +381,9 @@ async def _confirm_bulk_release(ctx, q):
             return None
         if _bulk_candidates(ctx) != rows:
             raise builds.BuildError("bad_target")
-    except (TimeoutError, builds.BuildError) as err:
+        if not _bulk_packages_now(ctx, rows):
+            raise builds.BuildError("no_file")
+    except (TimeoutError, builds.BuildError, OSError, UnicodeError, KeyError, TypeError, ValueError) as err:
         return _bulk_error(err)
     token = secrets.token_urlsafe(12)
     ctx.bulk_release_preview = (token, monotonic() + 300, rows, main)
@@ -370,7 +399,7 @@ async def _bulk_release_confirmed(ctx, q, token):
     try:
         if _bulk_candidates(ctx) != rows or await _bulk_verify(ctx, rows) != main:
             raise builds.BuildError("bad_target")
-    except (TimeoutError, builds.BuildError) as err:
+    except (TimeoutError, builds.BuildError, OSError, UnicodeError, KeyError, TypeError, ValueError) as err:
         if ctx.bulk_release_preview is preview:
             ctx.bulk_release_preview = None
         return _bulk_error(err)
@@ -379,6 +408,8 @@ async def _bulk_release_confirmed(ctx, q, token):
     ctx.bulk_release_preview = None  # one-shot even after a partial failure
     if expiry < monotonic() or not ctx.is_owner(q.from_user.id):
         return S.build_failed("Подтверждение устарело. Открой выпуск сборок ещё раз.")
+    if not _bulk_packages_now(ctx, rows):
+        return _bulk_error(builds.BuildError("no_file"))
     con, who = ctx.accounts.con, f"telegram:{q.from_user.id}"
     results = []
     for b in rows:
@@ -386,6 +417,8 @@ async def _bulk_release_confirmed(ctx, q, token):
             with tx(con):
                 if _bulk_candidates(ctx) != rows:
                     raise builds.BuildError("bad_target")
+                if not _bulk_packages_now(ctx, (b,)):
+                    raise builds.BuildError("no_file")
                 existing = builds.pinned(con, b.platform, "release", b.tag)
                 if existing:
                     results.append((b, "Уже выпущена"))

@@ -1,6 +1,7 @@
 """Four-platform owner release is a separate preview/confirmation; no live GitHub."""
 import asyncio
 import hashlib
+from types import SimpleNamespace
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 from sonar import builds, update_keys, update_signing
@@ -29,9 +30,9 @@ def prepared(ctx, con, monkeypatch):
                                            "sha256": digest, "published_at": 1000}, key)
         con.execute("INSERT INTO update_artifacts (tag, sha256, size, published_at, envelope) VALUES (?, ?, ?, 1000, ?)",
                     (tag, digest, len(payload), env))
-    async def train(tags):
-        assert tags == TAGS
-        return "a" * 40
+    async def train(rows):
+        assert tuple(b.tag for b in rows) == TAGS
+        return "a" * 40, tuple((b.tag, "a" * 40) for b in rows)
     ctx.github.candidate_train = train
     return ctx
 
@@ -69,8 +70,8 @@ def test_bulk_blocks_all_before_any_publication(prepared, con, change):
     elif change == "missing":
         con.execute("UPDATE builds SET file='' WHERE tag=?", (TAGS[3],))
     elif change == "stale":
-        async def changed(tags):
-            return "b" * 40
+        async def changed(rows):
+            return "b" * 40, tuple((b.tag, "b" * 40) for b in rows)
         prepared.github.candidate_train = changed
     else:
         row=builds.pinned(con, "ios", "beta", TAGS[1])
@@ -88,11 +89,15 @@ def test_cohort_only_accepts_same_main_or_marker_changes(monkeypatch):
             return {"sha": tip}
         return {"status": "ahead", "base_commit": {"sha": old}, "merge_base_commit": {"sha": old},
                 "total_commits": 1, "commits": [{"sha": tip}], "files": files}
+    async def origin(b):
+        return b.tag, old
     monkeypatch.setattr(gh, "_json", answer)
-    assert asyncio.run(gh.candidate_train(TAGS)) == tip
+    monkeypatch.setattr(gh, "_candidate_origin", origin)
+    rows=tuple(SimpleNamespace(tag=tag) for tag in TAGS)
+    assert asyncio.run(gh.candidate_train(rows)) == (tip, tuple((tag, old) for tag in TAGS))
     files.append({"filename": "ios/Sonar/Playback/PlaybackEngine.swift"})
     with pytest.raises(builds.BuildError):
-        asyncio.run(gh.candidate_train(TAGS))
+        asyncio.run(gh.candidate_train(rows))
 
 def test_bulk_cleanup_failure_keeps_published_row(prepared, con, monkeypatch):
     def failed(*args, **kwargs):
@@ -101,3 +106,79 @@ def test_bulk_cleanup_failure_keeps_published_row(prepared, con, monkeypatch):
     press(prepared, preview(prepared))
     assert all(public(con))
     assert "очистка старых файлов не завершена" in prepared.shower.shown[-1].html
+
+def test_bulk_rechecks_bytes_after_last_network_await(prepared, con):
+    confirm=preview(prepared)
+    original=prepared.github.candidate_train
+    async def mutate(rows):
+        result=await original(rows)
+        p=builds.file_path(prepared.settings.data_dir, rows[0])
+        data=p.read_bytes()
+        p.write_bytes(data[:-1]+b"!")
+        return result
+    prepared.github.candidate_train=mutate
+    press(prepared, confirm)
+    assert not any(public(con))
+
+
+def test_bulk_same_main_changed_tag_identity_rejected(prepared, con):
+    confirm=preview(prepared)
+    async def changed(rows):
+        return "a"*40, tuple((b.tag, "b"*40) for b in rows)
+    prepared.github.candidate_train=changed
+    press(prepared, confirm)
+    assert not any(public(con))
+
+
+def test_bulk_partial_failure_replay_and_new_confirmation(prepared, con, monkeypatch):
+    original=builds.promote
+    def fail_android(con, data_dir, build_id, *args, **kwargs):
+        if builds.get(con, build_id).platform=="android":
+            raise OSError("fixture disk")
+        return original(con, data_dir, build_id, *args, **kwargs)
+    monkeypatch.setattr(builds, "promote", fail_android)
+    confirm=preview(prepared)
+    press(prepared, confirm)
+    assert [b is not None for b in public(con)] == [True, True, False, True]
+    assert "Не выпущена" in prepared.shower.shown[-1].html
+    press(prepared, confirm)
+    assert "устарело" in prepared.shower.shown[-1].html
+    monkeypatch.setattr(builds, "promote", original)
+    press(prepared, preview(prepared))
+    assert all(public(con))
+    assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='promote_build'").fetchone()[0] == 4
+
+
+def test_candidate_origin_pins_signed_bytes_tag_and_run(prepared, con, monkeypatch):
+    gh=builds.GitHub()
+    b=builds.pinned(con, "android", "beta", TAGS[2])
+    source="a"*40
+    envelope=con.execute("SELECT envelope FROM update_artifacts WHERE tag=?", (b.tag,)).fetchone()[0].encode("ascii")
+    base="https://api.github.com/repos/folzy1092/Sonar/releases/assets/"
+    release={"tag_name":b.tag,"prerelease":True,"id":2,"target_commitish":source,
+             "published_at":"2026-12-31T12:00:00Z","name":"Sonar 1.2.0 (42) для Android",
+             "assets":[{"name":builds.FILES["android"],"id":3,"state":"uploaded","size":b.size,
+                        "digest":"sha256:"+b.sha256,"url":base+"3"},
+                       {"name":builds.ARTIFACT_SIGNATURE,"id":4,"state":"uploaded","size":len(envelope),
+                        "digest":"sha256:"+hashlib.sha256(envelope).hexdigest(),"url":base+"4"}]}
+    tag_object={"type":"commit","sha":source}
+    async def rel(tag):
+        assert tag==b.tag
+        return release
+    async def download(url, path, limit):
+        assert url==base+"4" and len(envelope)<=limit
+        path.write_bytes(envelope)
+        return len(envelope),hashlib.sha256(envelope).hexdigest()
+    async def api(url):
+        if "/git/ref/tags/" in url:
+            return {"object":tag_object}
+        return {"total_count":1,"workflow_runs":[{"event":"workflow_dispatch","head_branch":"main",
+                 "head_sha":source,"path":".github/workflows/android.yml","display_title":f"Sonar candidate {source}",
+                 "status":"completed","conclusion":"success","repository":{"full_name":builds.REPO},
+                 "head_repository":{"full_name":builds.REPO},"created_at":"2026-12-31T11:00:00Z",
+                 "updated_at":"2026-12-31T13:00:00Z","id":5,"run_attempt":1}]}
+    monkeypatch.setattr(gh,"release",rel);monkeypatch.setattr(gh,"download",download);monkeypatch.setattr(gh,"_json",api)
+    assert asyncio.run(gh._candidate_origin(b)) == (b.tag, source, 2, release["published_at"], 3, 4, None, 5, 1)
+    tag_object["sha"]="c"*40
+    with pytest.raises(builds.BuildError):
+        asyncio.run(gh._candidate_origin(b))
