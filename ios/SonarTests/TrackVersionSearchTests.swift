@@ -22,6 +22,35 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertEqual(YandexEditions.cleanVersion(of: original, in: [unmarked, clean])?.ref, "ym:2")
     }
 
+    func testYandexOriginalEditionRequiresBothPositiveMarkers() {
+        var clean = track("ym:1", title: "Song (Clean)")
+        clean.durationMs = 180_000
+        clean.available = true
+        var original = track("ym:2", title: "Song (Explicit)", explicit: true)
+        original.durationMs = 179_500
+        original.available = true
+        clean.artists = [ArtistRef(ref: "yma:1", name: clean.artist, avatarURL: nil)]
+        original.artists = clean.artists
+        var sameName = original
+        sameName.artists = [ArtistRef(ref: "yma:9", name: clean.artist, avatarURL: nil)]
+        var unmarked = original
+        unmarked.explicit = false
+        var wrongArtist = original
+        wrongArtist.artist = "Other"
+        var long = original
+        long.durationMs = 182_001
+        var ambiguous = original
+        ambiguous.title = "Song (Clean)"
+        var noSourceMarker = clean
+        noSourceMarker.title = "Song"
+        XCTAssertTrue(YandexEditions.needsAlternate(clean, censor: false))
+        XCTAssertFalse(YandexEditions.needsAlternate(clean, censor: true))
+        XCTAssertEqual(YandexEditions.query(clean), "\(clean.artist) Song")
+        XCTAssertNil(YandexEditions.originalVersion(of: clean, in: [unmarked, wrongArtist, long, ambiguous, sameName]))
+        XCTAssertNil(YandexEditions.originalVersion(of: noSourceMarker, in: [original]))
+        XCTAssertEqual(YandexEditions.preferredVersion(of: clean, in: [unmarked, original], censor: false)?.ref, "ym:2")
+    }
+
     func testEditionIsDistinctFromFallbackToAnotherService() {
         XCTAssertTrue(FallbackVia(ref: "ym:2", service: .ym, from: .ym, reason: .preferred).isEdition)
         XCTAssertFalse(FallbackVia(ref: "ym:2", service: .ym, from: .sc, reason: .preferred).isEdition)
