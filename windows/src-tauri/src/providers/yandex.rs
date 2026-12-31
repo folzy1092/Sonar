@@ -586,6 +586,24 @@ mod tests {
   }
 
   #[test]
+  fn clean_edition_requires_marker_same_artist_and_length() {
+    let row = |id: u64, title: &str, artist: &str, ms: u64, warning: &str| track_from_json(&json!({"id": id, "title": title,
+      "durationMs": ms, "contentWarning": warning, "artists": [{"id": 1, "name": artist}]})).unwrap();
+    let original = row(1, "Song (Explicit)", "Artist", 180_000, "explicit");
+    let clean = row(2, "song  (Clean Version)", "artist", 179_500, "");
+    let pick = |rows: &[&Track]| clean_edition(&original, rows.iter().map(|t| (*t).clone()).collect()).map(|t| t.ref_);
+    assert_eq!(edition_query(&original), "Artist Song");
+    // нет метки E — ещё не значит чистая версия
+    assert_eq!(pick(&[&row(3, "Song", "Artist", 180_000, "")]), None);
+    assert_eq!(pick(&[&row(4, "Song (Clean)", "Other", 180_000, "")]), None);
+    assert_eq!(pick(&[&row(5, "Song (Clean)", "Artist", 182_001, "")]), None);
+    assert_eq!(pick(&[&row(6, "Song (Clean)", "Artist", 180_000, "explicit")]), None);
+    assert_eq!(pick(&[&row(7, "Song (Clean)", "Artist", 178_500, ""), &clean]).as_deref(), Some("ym:2"));
+    // у трека без метки E искать нечего
+    assert!(clean_edition(&row(8, "Song", "Artist", 180_000, ""), vec![clean.clone()]).is_none());
+  }
+
+  #[test]
   fn picks_best_mp3_under_cap() {
     let infos = json!([
       {"codec": "mp3", "bitrateInKbps": 320}, {"codec": "mp3", "bitrateInKbps": 192},
