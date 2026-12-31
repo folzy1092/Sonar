@@ -78,8 +78,50 @@ advance=s[s.index('    private func advance(to next:'):].split('\n    }',1)[0]
 handoff='rememberPrimaryAtHandoff()' if 'rememberPrimaryAtHandoff()' in advance else '()'
 load=s[s.index('    private func load(autoplay:'):].split('\n    }',1)[0]
 beginLoad=load.split('let token = loadToken',1)[1].split('if !fresh',1)[0].strip()
+# New preparation snapshots must be sampled by the same extracted load path.
+# Historical checkouts without edition ownership retain their original fixture.
+edition_support = 'let edition = editionStamp(for: track.ref)' in beginLoad
+edition_types = edition_fields = edition_checks = ''
+if edition_support:
+    edit=(r/'ios/Sonar/Core/Providers/YandexEditions.swift').read_text()
+    start=edit.index('    struct PreferenceStamp:')
+    stamp=edit[start:edit.index('\n    }',start)+6]
+    edition_types='enum YandexEditions {\n'+stamp+'\n}\ntypealias EditionStamp=YandexEditions.PreferenceStamp\n'+r'''
+@MainActor final class UserDefaults {static let standard=UserDefaults();var censor=false
+ func bool(forKey key:String)->Bool {key=="service.yandex.censor_tracks" && censor}}
+'''
+    edition_fields=r'''
+ var editionPreferenceRevision:UInt64=0
+ var capturedEdition:EditionStamp?
+ func isCapturedEditionCurrent()->Bool {editionCurrent(capturedEdition)}
+'''
+    for name in ('    private func editionStamp(for ref:', '    private func editionCurrent('):
+        start=s.index(name);methods.append(s[start:s.index('\n    }',start)+6])
+    beginLoad='let track=current!\n'+beginLoad.replace(
+        'let edition = editionStamp(for: track.ref)',
+        'let edition = editionStamp(for: track.ref)\n        capturedEdition=edition')
+    edition_checks=r'''
+   do {
+     let previous=OfflineFlag.isOn
+     defer {OfflineFlag.isOn=previous;UserDefaults.standard.censor=false}
+     OfflineFlag.isOn=false;UserDefaults.standard.censor=false
+     let e=Engine();e.tracks[0]=Track(ref:"ym:1");e.editionPreferenceRevision=5
+     e.load(autoplay:false)
+     test("Yandex load captures exact preference and revision",e.capturedEdition == .init(censor:false,revision:5) && e.isCapturedEditionCurrent())
+     UserDefaults.standard.censor=true
+     test("preference change revokes old unresolved load",!e.isCapturedEditionCurrent())
+     UserDefaults.standard.censor=false;e.editionPreferenceRevision=6
+     test("same value but new revision also revokes old load",!e.isCapturedEditionCurrent())
+     OfflineFlag.isOn=true
+     test("existing offline edition remains eligible",e.isCapturedEditionCurrent())
+     e.tracks[0]=Track(ref:"A");e.load(autoplay:false)
+     test("other provider has no edition stamp",e.capturedEdition==nil && e.isCapturedEditionCurrent())
+   }
+'''
+
 swift=r'''
 import Foundation
+EDITION_TYPES
 @MainActor enum OfflineFlag {static var isOn=true}
 @MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){};func stopFollowing(){}}
 @MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
@@ -167,6 +209,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func resetPreview() { active = false }
 }
 @MainActor final class Engine {
+ EDITION_FIELDS
  struct MarkerSeek:Sendable {}
  func finishMarkedSeek(_ mark:MarkerSeek?,finished:Bool){}
  func recordItemSeek(_ ticket:Int,target:CMTime,finished:Bool?){}
@@ -305,6 +348,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("a newly cached ref cannot waive offline stop for its open network item",e.offlineFadeTask != nil)
      e.offlineFadeTask?.cancel()
    }
+   EDITION_CHECKS
    LYRIC_CHECKS
    do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
    do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}
@@ -649,7 +693,7 @@ lyric_checks = r'''
      test("real early end drops unreachable loop", e.lyricLoop==nil && e.seeks==0)
    }
 ''' if 'private func keepLyricLoop(' in s else ''
-(o/'sim.swift').write_text(swift.replace('LYRIC_CHECKS',lyric_checks).replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+(o/'sim.swift').write_text(swift.replace('EDITION_TYPES',edition_types).replace('EDITION_FIELDS',edition_fields).replace('EDITION_CHECKS',edition_checks).replace('LYRIC_CHECKS',lyric_checks).replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
 # The existing CI step also covers the pure seek/slot ownership policy and source integration.
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',
