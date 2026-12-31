@@ -41,6 +41,20 @@ on:
         description: 'Проверить допуск в пакете, когда запрошен автоматический кандидат'
         type: boolean
         default: false
+      ios_build_runner:
+        description: 'Mac для архива IPA (Intel — явный запасной вариант)'
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+        default: macos-15
+      ios_test_runner:
+        description: 'Mac для тестов (Intel только без publish)'
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+        default: macos-15
       expected_sha:
         description: 'Точный SHA проверенного main; при несовпадении не публиковать'
         type: string
@@ -68,7 +82,7 @@ jobs:
 
   # тесты и IPA — параллельно (ждать вдвое меньше); релиз — только когда прошли оба
   test:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.publish != true && inputs.ios_test_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 40
     defaults:
       run:
@@ -76,13 +90,30 @@ jobs:
         # с явным bash GitHub включает pipefail: падение xcodebuild не прячется за xcbeautify
         shell: bash
     steps:
+      - name: Проверка выбранного тестового раннера
+        env:
+          REQUESTED_TEST_RUNNER: ${{ inputs.ios_test_runner }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          case "${REQUESTED_TEST_RUNNER:-macos-15}" in
+            macos-15) test "$RUNNER_ARCH" = ARM64 ;;
+            macos-15-intel)
+              { test "$GITHUB_EVENT_NAME" = workflow_dispatch && test "$PUBLISH" != true && test "$RUNNER_ARCH" = X64; } || exit 1 ;;
+            *) echo '::error::Недопустимый тестовый раннер'; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Xcode 16
-        run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+            test "$(xcodebuild -version | head -1)" = 'Xcode 16.4'
+          else
+            sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+          fi
 
       - name: Регрессии аудиоперехода
         run: |
@@ -158,9 +189,9 @@ jobs:
         with:
           path: ios/build/DD
           # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же образа, Xcode и пакетов
-          key: ios-dd-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
+          key: ios-dd-${{ runner.arch }}-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            ios-dd-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
+            ios-dd-${{ runner.arch }}-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Тестовая пара для подписи
         # самоподписанный сертификат на два дня — только для SigningTests (zsign подписывает фиктивный
@@ -180,7 +211,11 @@ jobs:
           # переменные с префиксом TEST_RUNNER_ xcodebuild передаёт в процесс тестов без префикса
           TEST_RUNNER_SONAR_TEST_SIGNING: ${{ env.SONAR_TEST_SIGNING }}
         run: |
-          DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if k.endswith('iOS-18-5') for x in v if 'iPhone' in x['name']))")
+          else
+            DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          fi
           xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$DEST" \
             -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
 
@@ -225,7 +260,7 @@ jobs:
 
 
   build:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_build_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 40
     defaults:
       run:
@@ -233,13 +268,37 @@ jobs:
         # с явным bash GitHub включает pipefail: падение xcodebuild не прячется за xcbeautify
         shell: bash
     steps:
+      - name: Проверка выбранного раннера IPA
+        env:
+          REQUESTED_BUILD_RUNNER: ${{ inputs.ios_build_runner }}
+          PUBLISH: ${{ inputs.publish }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ANNOUNCE: ${{ inputs.announce }}
+          REFRESH_LATEST: ${{ inputs.refresh_latest }}
+          OWNER_REQUEST: ${{ github.repository == 'folzy1092/Sonar' && github.actor == github.repository_owner && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner }}
+        run: |
+          case "${REQUESTED_BUILD_RUNNER:-macos-15}" in
+            macos-15) test "$RUNNER_ARCH" = ARM64 ;;
+            macos-15-intel)
+              { test "$GITHUB_EVENT_NAME" = workflow_dispatch && test "$RUNNER_ARCH" = X64; } || exit 1
+              if [[ "$PUBLISH" == true ]]; then
+                { test "$OWNER_REQUEST" = true && test "$GITHUB_REF" = refs/heads/main && test "$EXPECTED_SHA" = "$GITHUB_SHA" && test "$ANNOUNCE" != true && test "$REFRESH_LATEST" != true; } || exit 1
+              fi ;;
+            *) echo '::error::Недопустимый раннер IPA'; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Xcode 16
-        run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+            test "$(xcodebuild -version | head -1)" = 'Xcode 16.4'
+          else
+            sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+          fi
 
       - name: XcodeGen
         run: |
@@ -275,14 +334,18 @@ jobs:
           print(f"даты: {len(seen)} файлов")
           PY
 
+      - name: Версия образа раннера
+        id: image
+        run: echo "v=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
       - name: Кэш релизной сборки (пакеты Zsign, ZipArchive)
         uses: actions/cache@v4
         with:
           path: ios/build/DDR
           # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же Xcode и тех же пакетов
-          key: ios-ddr-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
+          key: ios-ddr-${{ runner.arch }}-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            ios-ddr-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
+            ios-ddr-${{ runner.arch }}-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Сборка IPA
         env:
@@ -302,6 +365,12 @@ jobs:
             SONAR_UPDATE_DECISION_PUBLIC_KEYS="$SONAR_UPDATE_DECISION_PUBLIC_KEYS" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
+          # Архив с Intel-хоста всё равно должен содержать исполняемые файлы устройства arm64.
+          for bundle in build/Payload/Sonar.app build/Payload/Sonar.app/PlugIns/SonarWidget.appex; do
+            binary="$bundle/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+            test "$(lipo -archs "$binary")" = arm64
+            xcrun vtool -show-build "$binary" | grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$'
+          done
           # Не полагаемся на архив из кеша: сверяем фактический флаг и для кандидата, и для preview.
           ACCESS_FLAG="$(/usr/libexec/PlistBuddy -c 'Print :SonarEnforceBuildAccess' build/Payload/Sonar.app/Info.plist 2>/dev/null || true)"
           test "$ACCESS_FLAG" = "$SONAR_ENFORCE_BUILD_ACCESS"

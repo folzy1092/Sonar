@@ -561,8 +561,62 @@ class Workflow(unittest.TestCase):
                 self.assertIn("inputs.publish && 'release' || 'preview'",w["concurrency"]["group"])
                 self.assertIn("!(github.event_name == 'workflow_dispatch' && inputs.publish)",w["concurrency"]["cancel-in-progress"])
             inputs=w["on"]["workflow_dispatch"]["inputs"]
-            self.assertEqual({k:v.get("default") for k,v in inputs.items()},
-                             {"publish":"false","announce":"false","refresh_latest":"false","expected_sha":"","require_build_access":"false"})
+            defaults = {"publish":"false","announce":"false","refresh_latest":"false","expected_sha":"","require_build_access":"false"}
+            if p == "ios":
+                defaults.update(ios_build_runner="macos-15", ios_test_runner="macos-15")
+            self.assertEqual({k:v.get("default") for k,v in inputs.items()}, defaults)
+
+    def test_ios_explicit_runner_whitelist_and_unchanged_release_gate(self):
+        w = yaml.load((r.ROOT / ".github/workflows/ios.yml").read_text(), Loader=yaml.BaseLoader)
+        choices = w["on"]["workflow_dispatch"]["inputs"]
+        for key in ("ios_build_runner", "ios_test_runner"):
+            self.assertEqual(choices[key]["type"], "choice")
+            self.assertEqual(choices[key]["options"], ["macos-15", "macos-15-intel"])
+            self.assertEqual(choices[key]["default"], "macos-15")
+        build, test = w["jobs"]["build"], w["jobs"]["test"]
+        self.assertIn("inputs.ios_build_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15'", build["runs-on"])
+        self.assertIn("inputs.publish != true && inputs.ios_test_runner == 'macos-15-intel'", test["runs-on"])
+        self.assertIn("github.actor == github.repository_owner", build["steps"][0]["env"]["OWNER_REQUEST"])
+        self.assertIn("github.actor_id == github.repository_owner_id", build["steps"][0]["env"]["OWNER_REQUEST"])
+        self.assertIn("github.triggering_actor == github.repository_owner", build["steps"][0]["env"]["OWNER_REQUEST"])
+        for job in (build, test):
+            cache = next(s for s in job["steps"] if s.get("uses") == "actions/cache@v4")
+            for key in ("key", "restore-keys"):
+                for scope in ("runner.arch", "steps.image.outputs.v", "env.XCODE"):
+                    self.assertIn(scope, cache["with"][key])
+        archive = next(s["run"] for s in build["steps"] if s.get("name") == "Сборка IPA")
+        self.assertIn("-destination 'generic/platform=iOS'", archive)
+        self.assertIn('test "$(lipo -archs "$binary")" = arm64', archive)
+        self.assertIn("vtool -show-build", archive)
+        self.assertIn("platform[[:space:]]+IOS", archive)
+        self.assertEqual(w["jobs"]["release"]["needs"], ["test", "build"])
+        self.assertIn("inputs.expected_sha == github.sha", w["jobs"]["release"]["if"])
+        self.assertIn("sign-artifact.mjs ios", str(w["jobs"]["release"]["steps"]))
+
+    def test_ios_runner_shell_guards_fail_closed(self):
+        w = yaml.load((r.ROOT / ".github/workflows/ios.yml").read_text(), Loader=yaml.BaseLoader)
+        base = {"GITHUB_EVENT_NAME":"workflow_dispatch", "GITHUB_REF":"refs/heads/main", "GITHUB_SHA":SHA,
+                "EXPECTED_SHA":SHA, "OWNER_REQUEST":"true", "RUNNER_ARCH":"X64",
+                "PUBLISH":"true", "ANNOUNCE":"false", "REFRESH_LATEST":"false",
+                "REQUESTED_BUILD_RUNNER":"macos-15-intel", "REQUESTED_TEST_RUNNER":"macos-15-intel"}
+        def check(job, overrides, expected):
+            script = w["jobs"][job]["steps"][0]["run"]
+            env = dict(base, **overrides)
+            completed = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
+                                       env=env, capture_output=True, text=True)
+            self.assertEqual(completed.returncode == 0, expected, (job, overrides, completed.stdout, completed.stderr))
+        check("build", {}, True)
+        for override in ({"OWNER_REQUEST":"false"}, {"EXPECTED_SHA":OTHER}, {"GITHUB_REF":"refs/heads/dev"},
+                         {"ANNOUNCE":"true"}, {"REFRESH_LATEST":"true"}, {"RUNNER_ARCH":"ARM64"},
+                         {"GITHUB_EVENT_NAME":"push"}, {"REQUESTED_BUILD_RUNNER":"self-hosted"}):
+            check("build", override, False)
+        check("build", {"REQUESTED_BUILD_RUNNER":"", "RUNNER_ARCH":"ARM64", "GITHUB_EVENT_NAME":"push"}, True)
+        check("build", {"PUBLISH":"false", "OWNER_REQUEST":"false"}, True)
+        check("test", {"PUBLISH":"false"}, True)
+        check("test", {}, False)
+        check("test", {"PUBLISH":"false", "RUNNER_ARCH":"ARM64"}, False)
+        check("test", {"PUBLISH":"false", "REQUESTED_TEST_RUNNER":"unknown"}, False)
+        check("test", {"REQUESTED_TEST_RUNNER":"", "RUNNER_ARCH":"ARM64", "GITHUB_EVENT_NAME":"push"}, True)
 
 
 if __name__ == "__main__":
