@@ -194,8 +194,12 @@ internal fun localFirst(
         currentCoroutineContext().ensureActive()
         if (isOffline()) local(pick(forceDisk = true).first)
         else {
-            if (sources.editionPreference(track) != edition) throw CancellationException()
-            if (alternate != null) {
+            val (latest, nowDownloaded) = pick()
+            currentCoroutineContext().ensureActive()
+            if (isOffline()) local(pick(forceDisk = true).first)
+            else if (nowDownloaded && latest is SourcePick.Local) local(latest)
+            else if (sources.editionPreference(track) != edition) throw CancellationException()
+            else if (alternate != null) {
                 onEdition(alternate)
                 alternate.playbackSource
             } else local(first)

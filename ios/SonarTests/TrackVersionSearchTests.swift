@@ -75,6 +75,10 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertFalse(prepared.matches(censor: false, revision: 4, offline: false))
         XCTAssertFalse(prepared.matches(censor: true, revision: 5, offline: false))
         XCTAssertTrue(prepared.matches(censor: false, revision: 4, offline: true))
+        let stale = prepared.matches(censor: false, revision: 4, offline: false)
+        XCTAssertFalse(YandexEditions.allowsPreparedRoom(stampCurrent: stale, alreadyRunning: false))
+        XCTAssertTrue(YandexEditions.allowsPreparedRoom(stampCurrent: stale, alreadyRunning: true))
+        XCTAssertTrue(YandexEditions.allowsPreparedRoom(stampCurrent: true, alreadyRunning: false))
     }
 
     func testEditionIsDistinctFromFallbackToAnotherService() {

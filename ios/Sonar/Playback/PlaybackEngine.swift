@@ -496,6 +496,7 @@ final class PlaybackEngine {
         var editionStamp: EditionStamp? = nil
     }
     @ObservationIgnored private var roomDeck: RoomBlendDeck?
+    @ObservationIgnored private var roomEditionStamp: EditionStamp?
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloadLease = PlaybackPreloadLease()
     @ObservationIgnored private var editionPreferenceRevision: UInt64 = 0
@@ -2481,7 +2482,7 @@ final class PlaybackEngine {
     func setRate(_ value: Float) {
         // Завершение жеста из личного листа после входа не меняет скорость для всей комнаты.
         guard !inRoom else { return }
-        applyRate(value)
+        applyUserRate(value, origin: "speed")
         persistTempo()
     }
 
@@ -2543,6 +2544,44 @@ final class PlaybackEngine {
         if let saved { apply(saved.snapshot, mode: .queue, roomTempo: saved.tempo) }
         BlendPartyStore.shared.returnedFromRoom()
         nowPlaying.update()
+    }
+
+    /// Diagnostic-only wrapper around the existing manual rate write. A
+    /// positive PCM block still does not prove that the headphones were audible.
+    private func applyUserRate(_ value: Float, origin: StaticString) {
+        guard rendered == nil, let trace = currentTrace, trace.generation == loadToken,
+              let item = currentItem, player.currentItem === item else {
+            applyRate(value)
+            return
+        }
+        let marker = currentOutputMarker
+        let decision = routeTrace.manualRate(at: BlendClock.now(), marker: marker)
+        guard decision.record else {
+            applyRate(value)
+            return
+        }
+        if decision.markAction { logMarkedAction("rate") }
+        let route = routeTrace.generation
+        let physicalPlayer = player
+        let scope = outputEpoch
+        let owner = legacySelection
+        let before: [PlaybackTrace.Field] = [.init("origin", fixed: origin),
+            .init("marker", marker ?? 0), .init("requestedMilli", PlaybackTrace.rateMilli(value)),
+            .init("targetBeforeMilli", PlaybackTrace.rateMilli(rate))]
+        outputSnapshot("output.user_rate_before", before)
+        recordRoute("rate.user_before", before, priority: marker == nil ? 1 : 3)
+        applyRate(value)
+        let returnedAt = BlendClock.now()
+        guard currentTrace?.id == trace.id, trace.generation == loadToken, legacySelection == owner,
+              player === physicalPlayer, currentItem === item, player.currentItem === item,
+              routeTrace.generation == route, outputEpoch == scope else { return }
+        let block = blendDecks[ObjectIdentifier(item)]?.dsp.latestPCMBlock ?? 0
+        let after = before + [.init("targetAfterMilli", PlaybackTrace.rateMilli(rate)),
+            // Callback timestamp is its entry, not publication. An earlier
+            // block (even if it arrived during the setter) is not post-write PCM.
+            .init("pcmAfterWrite", block > 0 && BlendClock.seconds(ticks: block) > returnedAt)]
+        outputSnapshot("output.user_rate_after", after)
+        recordRoute("rate.user_after", after, priority: marker == nil ? 1 : 3)
     }
 
     /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
@@ -2608,7 +2647,7 @@ final class PlaybackEngine {
             // шаг тона 0.1 пт мельче шага скорости 0.01 — сдвигаем скорость хотя бы на 0.01 в ту же сторону
             let rounded = (min(2, max(0.5, next)) * 100).rounded() / 100
             if rounded == rate, value != self.semitones { next = rate + (value > self.semitones ? 0.01 : -0.01) }
-            applyRate(next)
+            applyUserRate(next, origin: "linked_pitch")
         } else {
             pitch = value
         }
@@ -3173,6 +3212,9 @@ final class PlaybackEngine {
         guard pin == LibraryStore.shared.source(for: track.ref),
               !track.ref.hasPrefix("ym:") || censor == UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks")
         else { throw CancellationError() }
+        // A manual download may have completed while the edition lookup
+        // was in flight. Its selected recording must still beat temporary audio.
+        if deferredCache != nil, let downloaded = try onDevice(opportunistic: false) { return downloaded }
         if case .failure(let error) = response, deferredCache != nil {
             if error is CancellationError { throw error }
             if let local = try onDevice() { return local }
@@ -3623,6 +3665,7 @@ final class PlaybackEngine {
     /// Drop only preloaded/preroll work so the next load reads the new setting.
     func editionPreferenceChanged() {
         editionPreferenceRevision &+= 1
+        if let pair = roomDeck, !roomEditionCurrent(pair) { discardRoomBlend() }
         if !OfflineFlag.isOn, isLoading, provisionalItem == nil, let track = current, track.ref.hasPrefix("ym:") {
             sourceChanged(track.ref)
             return
@@ -7010,17 +7053,25 @@ extension PlaybackEngine: RoomBlendPlayer {
         return plan.matches(room, lengths: (plan.aEnd, plan.bEnd))
     }
 
+    private func roomEditionCurrent(_ pair: RoomBlendDeck) -> Bool {
+        YandexEditions.allowsPreparedRoom(stampCurrent: editionCurrent(roomEditionStamp),
+                                        alreadyRunning: pair.frame?.runB == true)
+    }
+
     func prepareRoomBlend(_ room: Room, next: Track) async -> Bool {
+        let edition = editionStamp(for: next.ref)
         let generation = loadToken, network = OfflineFlag.revision, session = AccountStore.shared.buildAccessSessionEpoch
         guard acceptsRoomBlend(room), next.ref == room.nextEntry?.ref, next.available,
               let playable = try? await Self.source(for: next, fresh: false, blend: true),
               generation == loadToken, network == OfflineFlag.revision, !Task.isCancelled,
-              session == AccountStore.shared.buildAccessSessionEpoch else { return false }
-        return await installRoomBlend(room, next: next, playable: playable)
+              session == AccountStore.shared.buildAccessSessionEpoch, editionCurrent(edition) else { return false }
+        return await installRoomBlend(room, next: next, playable: playable, edition: edition)
     }
 
-    func installRoomBlend(_ room: Room, next: Track, playable: MusicCore.Playable) async -> Bool {
-        guard acceptsRoomBlend(room), let plan = room.blend, next.ref == room.nextEntry?.ref,
+    func installRoomBlend(_ room: Room, next: Track, playable: MusicCore.Playable,
+                          edition: EditionStamp? = nil) async -> Bool {
+        let stamp = edition ?? editionStamp(for: next.ref)
+        guard editionCurrent(stamp), acceptsRoomBlend(room), let plan = room.blend, next.ref == room.nextEntry?.ref,
               next.available, !playable.preview, playable.via == nil, !Task.isCancelled,
               let first = currentItem, player.currentItem === first, roomDeck == nil else { return false }
         let item = makeItem(playable.source)
@@ -7028,10 +7079,12 @@ extension PlaybackEngine: RoomBlendPlayer {
         let pair = RoomBlendDeck(room: room, plan: plan, first: first, second: item,
                                  output: second, track: next, quality: Self.label(playable.source),
                                  hls: Self.streamsHLS(playable.source))
+        roomEditionStamp = stamp
         roomDeck = pair
-        guard await Self.blendReady(first), await Self.blendReady(item),
+        guard await Self.blendReady(first), editionCurrent(stamp),
+              await Self.blendReady(item), editionCurrent(stamp),
               roomDeck === pair, currentItem === first, player.currentItem === first, standby === second,
-              await pair.position(room), roomDeck === pair, pair.lengths != nil, acceptsRoomBlend(room) else {
+              await pair.position(room), editionCurrent(stamp), roomDeck === pair, pair.lengths != nil, acceptsRoomBlend(room) else {
             if roomDeck === pair { discardRoomBlend() }
             return false
         }
@@ -7043,6 +7096,7 @@ extension PlaybackEngine: RoomBlendPlayer {
     }
 
     func applyRoomBlend(_ room: Room, now: Int, held: Bool, force: Bool) -> Bool {
+        if let pair = roomDeck, !roomEditionCurrent(pair) { discardRoomBlend(); return false }
         guard let pair = roomDeck, let plan = room.blend, pair.planID == plan.id,
               pair.roomID == room.id, acceptsRoomBlend(room), pair.output === standby,
               pair.a === currentItem, pair.track.ref == room.nextEntry?.ref,
@@ -7081,12 +7135,14 @@ extension PlaybackEngine: RoomBlendPlayer {
     func discardRoomBlend() {
         guard let pair = roomDeck else { return }
         roomDeck = nil
+        roomEditionStamp = nil
         pair.stop()
         blendDecks[ObjectIdentifier(pair.b)] = nil
         applyVolumes()
     }
 
     func promoteRoomBlend(_ room: Room, previous: Room, held: Bool) -> Bool {
+        if let pair = roomDeck, !roomEditionCurrent(pair) { discardRoomBlend(); return false }
         guard let pair = roomDeck, pair.frame != nil, pair.lengths != nil, pair.planID == previous.blend?.id,
               pair.roomID == room.id, acceptsRoomBlend(previous), pair.output === standby,
               pair.a === currentItem, pair.track.ref == RoomPlan.currentRef(room),
@@ -7094,6 +7150,7 @@ extension PlaybackEngine: RoomBlendPlayer {
         let pause = held || pausedOutsideRoom || sessionActivation.interrupted || !loadIntent.autoplay
         if pause { standby.pause() }
         roomDeck = nil
+        roomEditionStamp = nil
         finishPlay(skipped: false)
         player.pause()
         player.removeAllItems()

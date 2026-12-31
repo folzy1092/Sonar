@@ -87,6 +87,26 @@ class PlaybackSourceTest {
     }
 
     @Test
+    fun downloadCompletedWhileEditionLookupPendingKeepsExactSelectedFile() = runBlocking<Unit> {
+        val track = Track("ym:1", "Song (Explicit)", "Artist", durationMs = 180000, explicit = true)
+        val gate = CompletableDeferred<Unit>()
+        var newlyDownloaded: LocalAudio? = null
+        val disk = object : LocalSources by FakeSources(cached = mapOf(track.ref to cached)) {
+            override fun downloaded(ref: String) = newlyDownloaded
+            override fun editionPreference(track: Track) = true
+            override suspend fun preferredEdition(track: Track, censor: Boolean): Playable? {
+                gate.await()
+                return Playable(StreamSource.File("https://synthetic.invalid/edition","test"),null)
+            }
+        }
+        val resolver = localFirst({ _,_,_,_ -> error("selected file is now downloaded") },disk,{false},Dispatchers.Unconfined)
+        val pending = async(start=CoroutineStart.UNDISPATCHED) { resolver(track,false,false,false) }
+        newlyDownloaded = downloaded
+        gate.complete(Unit)
+        assertEquals(PlaybackSourcePlan.streamOf(downloaded),pending.await())
+    }
+
+    @Test
     fun onlinePlainAttemptPlaysDownloadedFile() {
         val pick = PlaybackSourcePlan.pick(offline = false, fresh = false, safe = false, downloaded = downloaded, waveCached = cached)
         assertEquals(SourcePick.Local(downloaded), pick)

@@ -12,6 +12,12 @@ enum YandexEditions {
         }
     }
 
+    /// A room's already-running B is the same scheduled recording. A stale
+    /// preparation may not activate, but do not stop a deck already audible.
+    static func allowsPreparedRoom(stampCurrent: Bool, alreadyRunning: Bool) -> Bool {
+        stampCurrent || alreadyRunning
+    }
+
     private static let clean = #"(?i)\s*(?:\((?:clean(?: version| edit)?|censored|без мата|цензура)\)|\[(?:clean(?: version| edit)?|censored|без мата|цензура)\])\s*$"#
     private static let explicit = #"(?i)\s*(?:\((?:explicit(?: version)?|uncensored|без цензуры)\)|\[(?:explicit(?: version)?|uncensored|без цензуры)\])\s*$"#
 

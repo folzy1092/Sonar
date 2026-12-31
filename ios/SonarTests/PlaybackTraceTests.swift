@@ -186,6 +186,24 @@ final class PlaybackTraceTests: XCTestCase {
         XCTAssertEqual(PlaybackRouteTrace.nextPoint(after: 1_000, elapsed: 6_000), 5_000)
     }
 
+    @MainActor
+    func testManualRateSamplesAreBoundedButFirstMarkedActionIsNeverLost() {
+        let trace = PlaybackRouteTrace()
+        XCTAssertTrue(trace.manualRate(at: 1, marker: nil).record)
+        XCTAssertFalse(trace.manualRate(at: 1.1, marker: nil).record)
+        let first = trace.manualRate(at: 1.2, marker: 1)
+        XCTAssertTrue(first.record)
+        XCTAssertTrue(first.markAction)
+        XCTAssertFalse(trace.manualRate(at: 1.3, marker: 1).record)
+        let later = trace.manualRate(at: 1.8, marker: 1)
+        XCTAssertTrue(later.record)
+        XCTAssertFalse(later.markAction)
+        let newMarker = trace.manualRate(at: 1.9, marker: 2)
+        XCTAssertTrue(newMarker.record)
+        XCTAssertTrue(newMarker.markAction)
+        XCTAssertFalse(trace.manualRate(at: .nan, marker: 3).record)
+    }
+
     func testPinnedRouteKeepsSeveralSnapshotsWithinIncidentSecond() {
         var ring = PlaybackTrace.Ring()
         ring.limit = 20 * 1024
