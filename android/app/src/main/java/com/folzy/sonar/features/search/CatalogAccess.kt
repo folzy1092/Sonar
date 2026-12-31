@@ -80,15 +80,23 @@ internal fun catalogIcon(brand: CatalogBrand): Int = when (brand) {
     CatalogBrand.VK -> R.drawable.ic_catalog_vk_music
 }
 
+internal data class CatalogAccessSnapshot(
+    val access: CatalogAccess?,
+    val checking: Boolean,
+    val signedIn: Boolean,
+    val offline: Boolean,
+)
+
 @Composable
-internal fun rememberCatalogAccess(): CatalogAccess? {
+internal fun rememberCatalogAccess(): CatalogAccessSnapshot {
     val app = LocalContext.current.applicationContext as SonarApp
     val owner by SonarApp.account.ownerGeneration.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
     val token = SonarApp.account.sessionToken
     var access by remember(owner, token, offline) { mutableStateOf<CatalogAccess?>(null) }
+    var checking by remember(owner, token, offline) { mutableStateOf(token != null && !offline) }
     LaunchedEffect(owner, token, offline) {
-        if (token == null || offline || OfflineFlag.isOn) return@LaunchedEffect
+        if (token == null || offline || OfflineFlag.isOn) { checking = false; return@LaunchedEffect }
         val generation = owner
         try {
             val reply = app.apiClient.sendForSession("GET", "catalog/capabilities", CatalogAccess.serializer(), token)
@@ -97,8 +105,10 @@ internal fun rememberCatalogAccess(): CatalogAccess? {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Unknown means unavailable, never connected.
+            // Unknown means unverified, never connected.
+        } finally {
+            checking = false
         }
     }
-    return access
+    return CatalogAccessSnapshot(access, checking, token != null, offline)
 }

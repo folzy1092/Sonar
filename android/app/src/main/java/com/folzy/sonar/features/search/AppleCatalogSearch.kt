@@ -26,6 +26,7 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -47,7 +48,8 @@ internal fun AppleCatalogSearch(
     artistId: String? = null,
     storefront: String = "us",
     selectedKind: CatalogKind = CatalogKind.Track,
-    access: CatalogAccess?,
+    availability: CatalogAccessSnapshot,
+    isCurrent: () -> Boolean,
     onImport: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -58,6 +60,7 @@ internal fun AppleCatalogSearch(
     var openedArtist by remember(provider, query, artistId, selectedKind, owner, token) { mutableStateOf(artistId) }
     val artist = openedArtist
     val kind = if (artist != null) CatalogKind.Album else selectedKind
+    val access = availability.access
     val enabled = access?.canSearch(provider) == true
     val requestable = enabled && !offline && token != null && (artist != null || !query.isNullOrBlank())
     var rows by remember(provider, query, artist, kind, owner, token, offline, enabled) { mutableStateOf(emptyList<AppleEntry>()) }
@@ -65,13 +68,16 @@ internal fun AppleCatalogSearch(
     var message by remember(provider, query, artist, kind, owner, token, offline, enabled) { mutableStateOf("") }
     val generation = owner
     fun current() = generation == SonarApp.account.ownerGeneration.value &&
-        token == SonarApp.account.sessionToken && !OfflineFlag.isOn && !offline
+        token == SonarApp.account.sessionToken && !OfflineFlag.isOn && !offline &&
+        openedArtist == artist && isCurrent()
 
     LaunchedEffect(provider, query, artist, kind, storefront, owner, token, offline, enabled) {
         if (!requestable || token == null) return@LaunchedEffect
         try {
             // A typed query uses the same debounce as ordinary Sonar search.
             if (artist == null) delay(350)
+            ensureActive()
+            if (!current()) return@LaunchedEffect
             val path = if (provider == CatalogBrand.Deezer) "catalog/deezer" else "catalog/itunes"
             val reply = app.apiClient.sendForSession("POST", path, AppleReply.serializer(), token,
                 buildJsonObject {
@@ -79,10 +85,11 @@ internal fun AppleCatalogSearch(
                     if (provider == CatalogBrand.Apple) put("storefront", storefront)
                     if (artist != null) put("id", artist) else put("query", query.orEmpty())
                 })
+            ensureActive()
             if (!current()) return@LaunchedEffect
-            rows = (reply.items ?: reply.item?.albums.orEmpty()).take(200).filter {
+            rows = (reply.items ?: reply.item?.albums.orEmpty()).asSequence().filter {
                 it.title.isNotBlank() && catalogResultLink(provider, kind, it.id, storefront) != null
-            }
+            }.distinctBy { it.id }.take(200).toList()
             if (rows.isEmpty()) message = t("Ничего не нашлось")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -104,6 +111,8 @@ internal fun AppleCatalogSearch(
         when {
             token == null -> HintCard(R.drawable.ic_info, t("Для импорта войди в аккаунт Sonar."))
             offline -> HintCard(R.drawable.ic_info, t("Выйди из офлайна, чтобы продолжить поиск."))
+            availability.checking -> HintCard(R.drawable.ic_info, t("Загрузка…"))
+            access == null -> HintCard(R.drawable.ic_info, t("Не удалось проверить каталог"))
             !enabled -> HintCard(R.drawable.ic_info, t("Импорт этого каталога сейчас недоступен."))
             query.isNullOrBlank() && artist == null -> Text(t("Поиск"), color = Theme.textSecondary, style = TypeScale.small.style())
             busy -> HintCard(R.drawable.ic_info, t("Загрузка…"))

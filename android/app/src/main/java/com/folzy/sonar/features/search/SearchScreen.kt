@@ -134,7 +134,8 @@ fun SearchScreen(
     val context = LocalContext.current
     val isCatalog = remember(state.query, state.versionLookup) { !state.versionLookup && CatalogLink.onCatalogHost(state.query) }
     val catalog = remember(state.query, isCatalog) { if (isCatalog) CatalogLink.parse(state.query.trim()) else null }
-    val access = rememberCatalogAccess()
+    val catalogAvailability = rememberCatalogAccess()
+    val access = catalogAvailability.access
     val catalogSource = state.catalog?.takeUnless { state.offline || state.versionLookup }
     val key = listOf(state.viewKey(), state.versionLookup, catalogSource, state.catalogKind)
     val listState = remember(controller, key) { LazyListState(controller.position.index, controller.position.offset) }
@@ -193,7 +194,13 @@ fun SearchScreen(
                     if (!state.versionLookup) for (brand in listOf(CatalogBrand.Apple, CatalogBrand.Deezer)) {
                         val enabled = access?.canSearch(brand) == true
                         DropdownMenuItem(
-                            text = { Text(brand.label + " · " + t(if (enabled) "Каталог" else "Недоступно"),
+                            text = { Text(brand.label + " · " + t(when {
+                                enabled -> "Каталог"
+                                catalogAvailability.checking -> "Загрузка…"
+                                !catalogAvailability.signedIn -> "Для импорта войди в аккаунт Sonar."
+                                access == null -> "Не удалось проверить каталог"
+                                else -> "Недоступно"
+                            }),
                                 color = if (enabled) Theme.text else Theme.textSecondary, fontWeight = if (catalogSource == brand) FontWeight.SemiBold else FontWeight.Normal) },
                             leadingIcon = { Icon(painterResource(catalogIcon(brand)), null, tint = Theme.textSecondary, modifier = Modifier.size(22.dp)) },
                             enabled = enabled,
@@ -212,7 +219,7 @@ fun SearchScreen(
                     val importUrl = catalog.importSourceUrl
                     if (!state.offline && catalog.brand != CatalogBrand.VK && catalog.kind == "artist") {
                         val parts = java.net.URI(catalog.url).path.split('/')
-                        key(catalog.url) { AppleCatalogSearch(provider = catalog.brand, artistId = parts.last(), storefront = if (catalog.brand == CatalogBrand.Apple) parts[1] else "us", access = access, onImport = { if (controller.current(state)) onImportCatalog(it) }) }
+                        key(catalog.url) { AppleCatalogSearch(provider = catalog.brand, artistId = parts.last(), storefront = if (catalog.brand == CatalogBrand.Apple) parts[1] else "us", availability = catalogAvailability, isCurrent = { controller.currentCatalog(state) }, onImport = onImportCatalog) }
                     }
                     Text(t(catalog.brand.label), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
                     if (catalog.brand == CatalogBrand.Apple && importUrl != null) {
@@ -257,7 +264,8 @@ fun SearchScreen(
                 item(key = "catalog:" + catalogSource.name) {
                     Column(SideGutter.padding(bottom = Sp.s3)) {
                         AppleCatalogSearch(provider = catalogSource, query = state.query.trim(),
-                            selectedKind = state.catalogKind, access = access, onImport = onImportCatalog)
+                            selectedKind = state.catalogKind, availability = catalogAvailability,
+                            isCurrent = { controller.currentCatalog(state) }, onImport = onImportCatalog)
                     }
                 }
             } else {

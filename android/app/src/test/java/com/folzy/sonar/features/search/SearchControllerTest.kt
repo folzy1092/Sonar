@@ -81,7 +81,10 @@ class SearchControllerTest {
         val search = SearchController(backgroundScope, backend, store, MutableStateFlow(both), offline = offline)
         search.selectCatalog(CatalogBrand.Apple)
         search.setQuery("metadata", immediately = true)
+        val staleTrack = search.state.value
         search.setCatalogKind(CatalogKind.Album)
+        assertTrue(!search.currentCatalog(staleTrack))
+        assertTrue(search.currentCatalog(search.state.value))
         runCurrent()
         assertTrue(backend.calls.isEmpty())
         assertEquals(CatalogBrand.Apple, search.state.value.catalog)
@@ -93,7 +96,9 @@ class SearchControllerTest {
         assertEquals(CatalogKind.Playlist, search.state.value.catalogKind)
         search.selectCatalog(CatalogBrand.VK)
         assertEquals(CatalogBrand.Deezer, search.state.value.catalog)
+        val staleCatalog = search.state.value
         search.selectService(Service.Yandex)
+        assertTrue(!search.currentCatalog(staleCatalog))
         runCurrent()
         assertNull(search.state.value.catalog)
         assertTrue(backend.calls.contains("tracks:metadata:Yandex"))

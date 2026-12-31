@@ -669,5 +669,6 @@
  "Импорт из файла": "Import z pliku",
  "Треки и альбомы": "Utwory i albumy",
  "Импорт метаданных из JSON и внешние ссылки. Прямое воспроизведение недоступно.": "Import metadanych z JSON i odnośniki zewnętrzne. Bezpośrednie odtwarzanie jest niedostępne.",
- "Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.": "Katalog i wyszukiwanie wersji w innych usługach. Bezpośrednie odtwarzanie jest niedostępne."
+ "Каталог и подбор версий из других сервисов. Прямое воспроизведение недоступно.": "Katalog i wyszukiwanie wersji w innych usługach. Bezpośrednie odtwarzanie jest niedostępne.",
+ "Не удалось проверить каталог": "Nie udało się sprawdzić katalogu"
 }

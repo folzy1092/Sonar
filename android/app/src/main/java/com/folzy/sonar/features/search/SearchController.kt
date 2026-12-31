@@ -79,6 +79,18 @@ class SearchController(
         return result
     }
 
+    /** Catalog rows outlive harmless status refreshes, never a changed query/source/kind or owner. */
+    internal fun currentCatalog(shown: SearchState): Boolean {
+        var result = false
+        withOwner {
+            val now = mutable.value
+            result = shown.query == now.query && shown.catalog == now.catalog &&
+                shown.catalogKind == now.catalogKind && shown.versionLookup == now.versionLookup &&
+                !now.offline && !offline.value && !now.versionLookup
+        }
+        return result
+    }
+
     fun applyFilters(shown: SearchState, filters: SearchFilters, service: Service, save: Boolean) = withOwner {
         if (mutable.value.catalog != null || shown.viewKey() != mutable.value.viewKey() || shown.versionLookup != mutable.value.versionLookup || shown.offline != offline.value || !filters.valid) return@withOwner
         val now = mutable.value

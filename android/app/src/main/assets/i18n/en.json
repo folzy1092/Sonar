@@ -1829,6 +1829,7 @@
  "Не удалось проверить доступ к бете. Попробуй позже.": "Could not check beta access. Try again later.",
  "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Couldn't check beta access: the Sonar server is not responding",
  "Не удалось проверить каналы": "Couldn’t test the channels",
+ "Не удалось проверить каталог": "Could not check the catalog",
  "Не удалось проверить обновления": "Couldn’t check for updates",
  "Не удалось проверить ответ каталога": "Could not verify the catalog response",
  "Не удалось проверить порядок плейлиста. Открой его заново.": "Couldn’t check the playlist order. Reopen the playlist.",
