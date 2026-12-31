@@ -3,12 +3,11 @@
   // Текст песни (LYRICS.md): синхронный — караоке с автопрокруткой; прозрачность, стили и анимации —
   // формулы из core/motion.ts, «•••» на проигрышах, клик по строке — перемотка. Наведение строку
   // не подсвечивает и размытие не снимает — акцент только на текущей. Обычный (Genius, plain) — просто текст с прокруткой. Правый клик — меню текста.
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { fade } from 'svelte/transition'
   import { formatTime, player } from '../player/player.svelte'
   import IconButton from '../components/IconButton.svelte'
   import { lineMatches, lineRange, selectLine, includesLine, type LineSelection } from './core/reading'
-  import { Clock } from './core/clock'
   import { findLine, firstVoice } from './core/find'
   import { progress } from './core/progress'
   import { USER_SCROLL_PAUSE, scrollsSmoothly, shouldAutoScroll, shouldPaint } from './core/follow'
@@ -40,7 +39,8 @@
     if (lines[i]?.text) lyricPick.toggle(i)
   }
 
-  const data = $derived(lyrics.data)
+  const data = $derived(lyrics.ref === player.current?.ref ? lyrics.data : null)
+  const entry = $derived(player.entryIds[player.order[player.pos]])
   const lines = $derived(data?.lines ?? [])
   const synced = $derived(!!data?.isSynced)
   /** Караоке по словам: настоящие тайминги, а где их нет — слова с временем по длине */
@@ -137,7 +137,6 @@
     if (lyricPick.on && tool) followMusic()
   })
 
-  const clock = new Clock()
   const reduced = reducedMotion()
   // Храним обе границы, чтобы снять подсветку и после замены текста.
   let painted = -1
@@ -150,18 +149,36 @@
   /** Перед первой строкой больше 2 с вступления — «•••» сверху. */
   const intro = $derived(synced && lines.length > 0 && lines[0].time > 2)
 
-  // новый текст (другой трек) — с начала
+  // Новый текст или другое вхождение того же трека — сброс просмотра и выбора.
   $effect(() => {
     data
+    entry
     active = -1
-    cancelAnimationFrame(glideRaf)
+    clearTimeout(resumeTimer)
+    clearTimeout(noteTimer)
+    noteOpen = null
     tool = null
     reading = false
     selection = null
     query = ''
-    const a = player.media
-    if (a) clock.seek(a.currentTime)
-    void tick().then(() => scroller?.scrollTo({ top: 0 }))
+    // Не подписываем сброс на DOM-узлы: они меняются и при обычной подсветке.
+    untrack(() => {
+      for (let j = paintedFirst; j >= 0 && j <= painted; j++) {
+        clearWords(j)
+        const line = els[j]
+        if (line?.classList.contains('pause')) {
+          line.style.removeProperty('--p')
+          countdown(line, -1)
+        }
+      }
+      painted = paintedFirst = -1
+      const intro = scroller?.querySelector<HTMLElement>('.intro')
+      if (intro) {
+        intro.style.removeProperty('--p')
+        countdown(intro, -1)
+      }
+      jump(0)
+    })
   })
 
   // смена строки — прокрутка к ней: в анимации «Лесенка» на шаг вперёд — «магнитом», иначе плавным переездом блоком
@@ -366,29 +383,6 @@
     if (n) box.classList.add('tick')
   }
 
-  // часы текста — от активного <audio>; после кроссфейда играет другой дек — переподписываемся
-  $effect(() => {
-    const a = player.media
-    if (!a) return
-    clock.duration = Number.isFinite(a.duration) ? a.duration : Infinity
-    if (a.paused) clock.hold(a.currentTime)
-    else clock.play(a.currentTime, performance.now(), a.playbackRate)
-    const on: [string, () => void][] = [
-      ['timeupdate', () => clock.sample(a.currentTime, performance.now())],
-      ['playing', () => clock.play(a.currentTime, performance.now(), a.playbackRate)],
-      ['pause', () => clock.hold(a.currentTime)],
-      ['waiting', () => clock.hold(a.currentTime)],
-      ['seeking', () => clock.seek(a.currentTime)],
-      ['seeked', () => (a.paused ? clock.hold(a.currentTime) : clock.play(a.currentTime, performance.now(), a.playbackRate))],
-      ['ratechange', () => clock.setRate(a.playbackRate, a.currentTime, performance.now())],
-      ['durationchange', () => (clock.duration = Number.isFinite(a.duration) ? a.duration : Infinity)],
-    ]
-    for (const [ev, fn] of on) a.addEventListener(ev, fn)
-    return () => {
-      for (const [ev, fn] of on) a.removeEventListener(ev, fn)
-    }
-  })
-
   onMount(() => {
     let raf = 0
 
@@ -396,7 +390,9 @@
       raf = requestAnimationFrame(frame)
       // аннотацию Genius читают — подсветка строк и слов идёт дальше, стоит только прокрутка (core/follow.ts)
       if (!shouldPaint({ synced, lineCount: lines.length, hidden: document.hidden })) return
-      const t = clock.read(ts) + lyrics.offset
+      // Один таймлайн с транспортом: старые события переиспользованного дека
+      // и HLS до метаданных уже отфильтрованы в player.
+      const t = player.frameMs(ts) / 1000 + lyrics.offset
       const i = findLine(lines, t, active)
       if (i !== active) active = i
       if (i === -1) introProgress(t)

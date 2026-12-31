@@ -223,3 +223,108 @@ def test_revoked_session_after_reading_body_cannot_mutate_room(client, db, monke
         monkeypatch.setattr(api_rooms, "small_body", original)
         assert client.post(path, json=payload, headers=replacement[0]).is_success
         assert sent == ([] if endpoint == PART else ["lev"])
+
+
+def active_part(client, rid, refs, key=KEY, index=0, **kwargs):
+    return client.post(f"/api/rooms/{rid}/queue/part", json=part(refs,index,request_id=key), **kwargs)
+
+
+def active_finish(client, room, refs, key=KEY, mode="append", **kwargs):
+    return client.post(f"/api/rooms/{room['id']}/queue/finish",
+                       json={"request_id":key,"total":len(refs),"rev":room["rev"],"mode":mode}, **kwargs)
+
+
+def test_append_existing_room_atomic_anchor_and_exact_replay(client, db):
+    room = client.post("/api/rooms", json={"invite":[]}).json()
+    rid = room["id"]
+    room, _ = rooms.apply(db, rid, "mira", {"type":"queue.add","ref":"sc:1"},client_rev=room["rev"])
+    room, _ = rooms.apply(db, rid, "mira", {"type":"play"},client_rev=room["rev"])
+    refs = ["sc:2"]*101
+    assert active_part(client,rid,refs).is_success
+    assert active_finish(client,room,refs).status_code == 409
+    assert rooms.load(db,rid) == room
+    assert active_part(client,rid,refs,index=1).is_success
+    response = active_finish(client,room,refs)
+    assert response.status_code == 200
+    updated = response.json()["room"]
+    assert response.json()["status"] == "appended"
+    assert updated["anchor"] == room["anchor"]
+    assert updated["playing"] == room["playing"] and updated["pos"] == room["pos"]
+    assert updated["rev"] == room["rev"] + 1
+    assert [r["ref"] for r in updated["queue"]] == ["sc:1"]+refs
+    assert len({r["entry_id"] for r in updated["queue"]}) == 102
+    assert active_part(client,rid,refs).is_success
+    assert active_finish(client,room,refs).json()["room"] == updated
+    assert active_part(client,rid,["sc:3"]*101).status_code == 409
+    assert active_part(client,rid,["sc:3"],key="second_request_123456").is_success
+    second = active_finish(client,updated,["sc:3"],key="second_request_123456")
+    assert second.json()["room"]["queue"][-1]["ref"] == "sc:3"
+    assert active_finish(client,room,refs).json()["room"] == second.json()["room"]
+
+
+def test_active_queue_requires_member_rev_and_capacity(client, db):
+    room = client.post("/api/rooms", json={"invite":[]}).json()
+    rid = room["id"]
+    refs = ["sc:2"]*1000
+    assert active_part(client,rid,refs,headers=bearer(db,"anya")).status_code == 404
+    assert active_part(client,rid,["local:/private"]).status_code == 400
+    for i in range(10):
+        assert active_part(client,rid,refs,index=i).is_success
+    newer,_=rooms.apply(db,rid,"mira",{"type":"queue.add","ref":"sc:1"},client_rev=room["rev"])
+    assert active_finish(client,room,refs).status_code == 409
+    assert active_finish(client,newer,refs).status_code == 409
+    assert rooms.load(db,rid) == newer
+
+
+def test_guest_proposal_is_one_moderated_batch(client, db):
+    room = client.post("/api/rooms", json={"invite":["lev"]}).json()
+    rid=room["id"]
+    guest=bearer(db,"lev")
+    joined=client.post(f"/api/rooms/{rid}/enter",json={},headers=guest)
+    assert joined.is_success
+    room=joined.json()
+    refs=["sc:2"]*101
+    for i in range(2):
+        assert active_part(client,rid,refs,index=i,headers=guest).is_success
+    assert active_finish(client,room,refs,headers=guest).status_code == 403
+    response=active_finish(client,room,refs,mode="propose",headers=guest)
+    assert response.is_success and response.json()["status"]=="proposed"
+    assert rooms.load(db,rid)==room
+    route=f"/api/rooms/{rid}/queue/proposals"
+    assert client.get(route,headers=guest).status_code==403
+    proposals=client.get(route).json()
+    assert len(proposals)==1 and proposals[0]["refs"]==refs and proposals[0]["by"]=="lev"
+    resolve=f"/api/rooms/{rid}/queue/resolve"
+    decision={"proposal":proposals[0]["id"],"rev":room["rev"],"accept":True}
+    assert client.post(resolve,json=decision,headers=guest).status_code==403
+    accepted=client.post(resolve,json=decision).json()
+    assert accepted["status"]=="accepted"
+    assert [q["ref"] for q in accepted["room"]["queue"]]==refs
+    assert all(q["added_by"]=="lev" for q in accepted["room"]["queue"])
+    assert accepted["room"]["anchor"]==room["anchor"]
+    assert client.post(resolve,json=decision).json()==accepted
+    assert client.post(resolve,json={**decision,"accept":False}).status_code==409
+    assert client.get(route).json()==[]
+    assert active_finish(client,room,refs,mode="propose",headers=guest).json()["status"]=="accepted"
+
+
+def test_rejected_proposal_never_adds_and_lost_membership_cannot_accept(client, db):
+    room=client.post("/api/rooms",json={"invite":["lev"]}).json()
+    rid=room["id"]
+    guest=bearer(db,"lev")
+    room=client.post(f"/api/rooms/{rid}/enter",json={},headers=guest).json()
+    refs=["sc:2"]
+    assert active_part(client,rid,refs,headers=guest).is_success
+    assert active_finish(client,room,refs,mode="propose",headers=guest).is_success
+    route=f"/api/rooms/{rid}/queue/proposals"
+    pid=client.get(route).json()[0]["id"]
+    resolve=f"/api/rooms/{rid}/queue/resolve"
+    rejected=client.post(resolve,json={"proposal":pid,"rev":room["rev"],"accept":False}).json()
+    assert rejected["status"]=="rejected" and rejected["room"]==room
+    assert active_part(client,rid,refs,key="another_request_12345",headers=guest).is_success
+    assert active_finish(client,room,refs,key="another_request_12345",mode="propose",headers=guest).is_success
+    pid=client.get(route).json()[0]["id"]
+    newer,_=rooms.apply(db,rid,"lev",{"type":"leave"},client_rev=room["rev"])
+    assert client.get(route).json()==[]
+    assert client.post(resolve,json={"proposal":pid,"rev":newer["rev"],"accept":True}).status_code==404
+    assert rooms.load(db,rid)==newer

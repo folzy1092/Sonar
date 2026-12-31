@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from .. import friends as F
-from .. import accounts, room_seeds, rooms
+from .. import accounts, room_queue_batches, room_seeds, rooms
 from ..db import now_ms
 from ..sessions import Session
 from .auth import body as small_body
@@ -78,6 +78,51 @@ async def create_with_queue(request: Request, s: Session = Depends(session)):
     if peers:
         _invite_event(request, room["id"], s.user_id, peers)
     return room
+
+
+@router.post("/rooms/{room_id}/queue/part")
+async def stage_active_queue(room_id: str, request: Request, s: Session = Depends(session)):
+    data = await small_body(request)
+    try:
+        with session_write(request, s) as con:
+            return room_queue_batches.put_part(con, room_id, s.user_id, data)
+    except rooms.RoomError as e:
+        raise _err(e) from None
+
+
+@router.post("/rooms/{room_id}/queue/finish")
+async def finish_active_queue(room_id: str, request: Request, s: Session = Depends(session)):
+    data = await small_body(request)
+    try:
+        with session_write(request, s) as con:
+            result, publish = room_queue_batches.finish(con, room_id, s.user_id, data)
+    except rooms.RoomError as e:
+        raise _err(e) from None
+    if publish is not None:
+        await rooms.publish(request.app.state.hub, publish)
+    return result
+
+
+@router.get("/rooms/{room_id}/queue/proposals")
+async def active_queue_proposals(room_id: str, request: Request, s: Session = Depends(session)):
+    try:
+        with session_write(request, s) as con:
+            return room_queue_batches.proposals(con, room_id, s.user_id)
+    except rooms.RoomError as e:
+        raise _err(e) from None
+
+
+@router.post("/rooms/{room_id}/queue/resolve")
+async def resolve_active_queue(room_id: str, request: Request, s: Session = Depends(session)):
+    data = await small_body(request)
+    try:
+        with session_write(request, s) as con:
+            result, publish = room_queue_batches.resolve(con, room_id, s.user_id, data)
+    except rooms.RoomError as e:
+        raise _err(e) from None
+    if publish is not None:
+        await rooms.publish(request.app.state.hub, publish)
+    return result
 
 
 @router.get("/rooms")

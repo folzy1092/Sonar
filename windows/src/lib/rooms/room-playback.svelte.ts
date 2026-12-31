@@ -7,6 +7,7 @@ import type { Track } from '../api'
 import { anchorPosition, roomSpeed, type Room } from './room-core'
 import { currentRef, planPlayback } from './room-playback'
 import { roomContext, isRoomContext } from './room-context'
+import { batchInput, type BatchInput } from './room-batch'
 
 export const TICK_MS = 1000
 
@@ -60,6 +61,12 @@ export class RoomPlayback {
   constructor(private deps: PlaybackDeps) {}
 
   get intentVersion() { return player.recommendationIntentGeneration }
+
+  /** Personal queue before the shared room takes the playback slot. Only catalogue refs survive. */
+  personalBatch(): BatchInput | null {
+    if (!player.current || player.privateQueue || isRoomContext(player.context)) return null
+    return batchInput(player.order.map(i => player.tracks[i]))
+  }
 
   follow(room: Room, intent = this.intentVersion) {
     if (room.closed) {

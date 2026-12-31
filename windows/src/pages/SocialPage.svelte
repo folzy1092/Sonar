@@ -191,6 +191,7 @@
           {room}
           viewer={roomLive.me}
           byRef={roomLive.tracks}
+          displayByRef={roomLive.displayTracks}
           {names}
           title={roomTitle}
           {capacity}

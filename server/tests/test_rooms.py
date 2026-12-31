@@ -1636,3 +1636,59 @@ def test_shared_blend_socket_negotiation_and_unavailable_guest(client, tok, con)
     host.send_json({**message, "client_rev": again["room"]["rev"], "op": {"type": "blend.start", "id": key}})
     assert host.receive_json()["code"] == "incompatible"
     assert host.receive_json() == again
+
+
+def test_delegated_leader_can_return_only_to_host_without_anchor_jump():
+    live = ok(op(fresh(), "mira", "play"))
+    handed = ok(op(live, "mira", "leader.set", now=NOW + 2000, username="lev"))
+    assert err(op(handed, "lev", "leader.set", username="kostya")) == "forbidden"
+    assert err(op(handed, "lev", "leader.set", username="lev")) == "forbidden"
+    assert err(op(handed, "kostya", "leader.set", username="mira")) == "forbidden"
+    assert err(op(handed, "dasha", "leader.set", username="mira")) == "forbidden"
+    assert err(op(handed, "stranger", "leader.set", username="mira")) == "not_member"
+    returned = ok(op(handed, "lev", "leader.set", now=NOW + 4500, username="mira"))
+    assert returned["leader"] == "mira" and returned["rev"] == handed["rev"] + 1
+    assert returned["playing"] and returned["anchor"] == {"server_ts_ms": NOW + 4500, "position_ms": 4500}
+    assert returned["queue"] == handed["queue"] and returned["djs"] == handed["djs"]
+    assert err(op(returned, "lev", "leader.set", username="mira")) == "forbidden"
+    assert err(op(handed, "lev", "dj.set", username="lev", on=True)) == "forbidden"
+    assert err(op(handed, "lev", "queue.editor.set", username="dasha", on=True)) == "forbidden"
+    for kind in ("speed.set", "blend.offer", "blend.start", "blend.cancel"):
+        assert rooms.can(handed, "mira", kind)
+    assert not rooms.can(handed, "lev", "speed.set")
+    assert rooms.can(handed, "kostya", "speed.set")
+    assert not rooms.can(handed, "kostya", "blend.offer")
+
+
+def test_leader_return_requires_current_revision_and_current_authority(client, tok, con):
+    r = make_room(client, tok, ["kostya"])
+    rid = r["id"]
+    guest, host = uid(con, "kostya"), uid(con, "mira")
+    assert rooms.join(con, rid, guest)[2]
+    handed = ok(rooms.apply(con, rid, host, {"type": "leader.set", "username": "kostya"}))
+    ret = {"type": "leader.set", "username": "mira"}
+    for rev in (None, 0, handed["rev"] - 1):
+        assert rooms.apply(con, rid, guest, ret, client_rev=rev) == (None, "stale")
+    assert rooms.load(con, rid) == handed
+    returned = ok(rooms.apply(con, rid, guest, ret, client_rev=handed["rev"]))
+    assert returned["leader"] == "mira" and rooms.load(con, rid) == returned
+    assert rooms.apply(con, rid, guest, ret, client_rev=handed["rev"]) == (None, "forbidden")
+
+
+def test_delegated_leader_returns_host_over_actual_room_socket(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    rid = room["id"]
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, rid)
+    join(wk, rid)
+    wm.receive_json()
+    send_op(wm, rid, type="leader.set", username="kostya")
+    handed = wm.receive_json()["room"]
+    assert wk.receive_json()["room"] == handed
+    assert handed["leader"] == "kostya"
+    wk.send_json({"type": "room.op", "room": rid, "op": {"type": "leader.set", "username": "mira"},
+                  "client_rev": handed["rev"]})
+    returned = wk.receive_json()["room"]
+    assert wm.receive_json()["room"] == returned
+    assert returned["leader"] == "mira" and returned["rev"] == handed["rev"] + 1
+    assert rooms.load(con, rid) == returned
