@@ -604,6 +604,26 @@ mod tests {
   }
 
   #[test]
+  fn original_edition_requires_explicit_candidate_and_clean_source_marker() {
+    let row = |id: u64, title: &str, artist: &str, ms: u64, warning: &str| track_from_json(&json!({"id": id, "title": title,
+      "durationMs": ms, "contentWarning": warning, "artists": [{"id": 1, "name": artist}]})).unwrap();
+    let clean = row(1, "Song (Clean)", "Artist", 180_000, "");
+    let original = row(2, "Song (Explicit)", "Artist", 179_500, "explicit");
+    assert_eq!(edition_query(&clean), "Artist Song");
+    assert!(needs_edition(&clean, false));
+    assert!(!needs_edition(&clean, true));
+    assert!(original_edition(&clean, vec![row(3, "Song", "Artist", 180_000, "")]).is_none());
+    assert!(original_edition(&clean, vec![row(4, "Song", "Other", 180_000, "explicit")]).is_none());
+    assert!(original_edition(&clean, vec![row(5, "Song", "Artist", 182_001, "explicit")]).is_none());
+    assert!(original_edition(&clean, vec![row(6, "Song (Clean)", "Artist", 180_000, "explicit")]).is_none());
+    let mut same_name = original.clone();
+    same_name.artists[0].ref_ = "yma:999".into();
+    assert!(original_edition(&clean, vec![same_name]).is_none());
+    assert_eq!(preferred_edition(&clean, vec![original.clone()], false).map(|t| t.ref_).as_deref(), Some("ym:2"));
+    assert!(original_edition(&row(7, "Song", "Artist", 180_000, ""), vec![original]).is_none());
+  }
+
+  #[test]
   fn picks_best_mp3_under_cap() {
     let infos = json!([
       {"codec": "mp3", "bitrateInKbps": 320}, {"codec": "mp3", "bitrateInKbps": 192},
@@ -687,7 +707,42 @@ fn edition_suffix(clean: bool) -> &'static regex::Regex {
 }
 
 pub(crate) fn edition_query(track: &Track) -> String {
-  format!("{} {}", track.artist, edition_suffix(false).replace(&track.title, ""))
+  let title = edition_suffix(false).replace(&track.title, "");
+  format!("{} {}", track.artist, edition_suffix(true).replace(&title, ""))
+}
+
+fn edition_artist_ids_agree(left: &Track, right: &Track) -> bool {
+  fn ids(track: &Track) -> std::collections::BTreeSet<&str> {
+    track.artists.iter().map(|artist| artist.ref_.as_str())
+      .filter(|id| id.starts_with("yma:") && id.len() > 4).collect()
+  }
+  let (a, b) = (ids(left), ids(right));
+  a.is_empty() || b.is_empty() || a == b
+}
+
+pub(crate) fn needs_edition(track: &Track, censor: bool) -> bool {
+  track.ref_.starts_with("ym:") && track.duration_ms > 0 &&
+    if censor { track.explicit } else { !track.explicit && edition_suffix(true).is_match(&track.title) }
+}
+
+pub(crate) fn preferred_edition(track: &Track, rows: Vec<Track>, censor: bool) -> Option<Track> {
+  if censor { clean_edition(track, rows) } else { original_edition(track, rows) }
+}
+
+pub(crate) fn original_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
+  fn normalize(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+  }
+  if !needs_edition(track, false) { return None }
+  let title = normalize(&edition_suffix(true).replace(&track.title, ""));
+  let artist = normalize(&track.artist);
+  if title.is_empty() || artist.is_empty() { return None }
+  rows.into_iter().filter(|row| {
+    row.ref_.starts_with("ym:") && row.ref_ != track.ref_ && row.available && row.explicit &&
+      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= 2000 &&
+      normalize(&row.artist) == artist && edition_artist_ids_agree(track, &row) && !edition_suffix(true).is_match(&row.title) &&
+      normalize(&edition_suffix(false).replace(&row.title, "")) == title
+  }).min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms))
 }
 
 pub(crate) fn clean_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
@@ -702,7 +757,7 @@ pub(crate) fn clean_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
   rows.into_iter().filter(|row| {
     row.ref_.starts_with("ym:") && row.ref_ != track.ref_ && row.available && !row.explicit &&
       row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= 2000 &&
-      normalize(&row.artist) == artist && suffix.is_match(&row.title) &&
+      normalize(&row.artist) == artist && edition_artist_ids_agree(track, &row) && suffix.is_match(&row.title) &&
       normalize(&suffix.replace(&row.title, "")) == title
   }).min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms))
 }
