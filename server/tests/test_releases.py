@@ -158,7 +158,10 @@ def test_rel_admin_screen_reads_published_builds_from_db(con, rels):
     rels.add("windows", "restricted", WIN, audience="except", targets=["l:foo"])
     assert _admin_rows(H.rel_admin_screen(ctx))["Windows"].startswith("windows-v0.1.42")
     rels.add("macos", "1.2.0", "https://downloads.example.test/Sonar.dmg")
-    assert _admin_rows(H.rel_admin_screen(ctx))["macOS"] == "нет закрепленного DMG"
+    screen = H.rel_admin_screen(ctx)
+    assert _admin_rows(screen)["macOS"] == "нет публичной сборки с проверенным DMG"
+    assert "https://downloads.example.test/Sonar.dmg" not in screen.html
+    assert "/downloads/release/Sonar.dmg" not in screen.html
 
 
 def test_post_template_fixed_four_platform_order():
