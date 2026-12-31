@@ -62,7 +62,7 @@ internal object ApplePlaylistFile {
     private data class VKList(val provider: String, val title: String, val tracks: List<VKRow>)
 
     @Serializable
-    private data class VKRow(val id: String, val title: String, val artist: String, val duration_ms: Int = 0)
+    private data class VKRow(val id: String, val title: String, val artist: String, val duration_ms: Int? = null)
 
     private fun readVK(text: String): ImportSource {
         val invalid = ServiceError("Не удалось прочитать плейлист ВК Музыки.")
@@ -77,9 +77,10 @@ internal object ApplePlaylistFile {
         val title = clean(list.title)
         val pair = Regex("-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}")
         val tracks = list.tracks.map { row ->
-            if (!pair.matches(row.id) || row.duration_ms !in 0..86_400_000) throw invalid
+            val duration = row.duration_ms ?: 0
+            if (!pair.matches(row.id) || duration !in 0..86_400_000) throw invalid
             Track(ref = "catalog:vk-file:${row.id}", title = clean(row.title), artist = clean(row.artist),
-                durationMs = row.duration_ms, available = false)
+                durationMs = duration, available = false)
         }
         val digest = MessageDigest.getInstance("SHA-256")
         fun field(value: String) { digest.update(value.toByteArray()); digest.update(0.toByte()) }

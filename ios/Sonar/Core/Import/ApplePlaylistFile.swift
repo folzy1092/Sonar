@@ -66,8 +66,9 @@ enum ApplePlaylistFile {
 
     static func parse(_ raw: Data) throws -> [ImportSource] {
         try Task.checkCancellation()
-        if raw.count <= maxBytes, raw.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 {
-            return [try readVK(raw)]
+        let payload = raw.prefix(3) == Data([0xef, 0xbb, 0xbf]) ? raw.dropFirst(3) : raw
+        if raw.count <= maxBytes, payload.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 {
+            return [try readVK(payload)]
         }
         guard raw.count <= maxBytes else { throw ServiceError(message: tooLarge) }
         // Music exports a standard XML property list. Reject binary plists, entity declarations

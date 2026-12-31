@@ -21,6 +21,15 @@ class ApplePlaylistFileTest {
 <dict><key>Track ID</key><integer>11</integer></dict><dict><key>Track ID</key><integer>10</integer></dict>
 <dict><key>Track ID</key><integer>11</integer></dict></array></dict></array></dict></plist>"""
     private fun read(s: String) = ApplePlaylistFile.read(s.byteInputStream()).single()
+    @Test fun vkListPreservesRepeatsAndIgnoresAudioFields() {
+        val src = read("""{"provider":"vk","title":"List","tracks":[
+            {"id":"-12_34","title":"Song","artist":"Artist","url":"https://example.invalid/audio"},
+            {"id":"-12_34","title":"Song","artist":"Artist"}]}""")
+        assertTrue(src.head.defaultKeepRepeats())
+        assertEquals(listOf("catalog:vk-file:-12_34", "catalog:vk-file:-12_34"), src.tracks.map { it.ref })
+        assertTrue(src.tracks.all { !it.available && it.url == null && !ImportMatcher.keepsOwn(it.ref) })
+    }
+
     @Test fun appleDeclarationIsInertAndOnlyMetadataIsReadInPlaylistOrder() {
         val src = read(plist)
         assertEquals("My list", src.head.title)

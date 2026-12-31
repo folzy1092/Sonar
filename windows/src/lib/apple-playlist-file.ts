@@ -109,7 +109,9 @@ export async function materializeFileList(list:FileList):Promise<FileSource>{
 export function parseVKPlaylistJson(bytes: Uint8Array): FileList[] {
   const invalid = () => { throw Error('Не удалось прочитать плейлист ВК Музыки.') }
   if (bytes.length > APPLE_XML_MAX_BYTES) return limit()
-  const file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  let file
+  try { file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch { return invalid() }
   const valid = (value: unknown) => typeof value === 'string' && value.trim().length > 0 &&
     value.length <= 300 && !/[\u0000-\u001f\u007f]/.test(value)
   if (file?.provider !== 'vk' || !valid(file.title) || !Array.isArray(file.tracks) || !file.tracks.length) return invalid()

@@ -1,3 +1,4 @@
+import { parseVKPlaylistJson } from './apple-playlist-file'
 import { describe, expect, it } from 'vitest'
 import { catalogExternalLink, sameCatalogSource, appleCollectionUrl, blockedCatalogInput, isCatalogInput } from './catalog-external'
 import { isCollectionLink } from './import'
@@ -61,4 +62,13 @@ it('canonicalizes only valid public Apple collections; ordinary text remains sea
   expect(appleCollectionUrl('MUSIC.APPLE.COM/US/album/sample/123?l=de#title')).toBe('https://music.apple.com/us/album/sample/123')
   expect(blockedCatalogInput('https://music.apple.com/us/album/sample/123?l=de')).toBe(false)
   expect(isCatalogInput('deezering with Apple Music')).toBe(false)
+})
+
+it('preserves local VK occurrence order without accepting audio fields', () => {
+  const song = { id: '-12_34', title: 'Song', artist: 'Artist', url: 'https://example.invalid/audio' }
+  const bytes = new TextEncoder().encode(JSON.stringify({ provider: 'vk', title: 'List', tracks: [song, song] }))
+  const [list] = parseVKPlaylistJson(bytes)
+  expect(list.provider).toBe('vk')
+  expect(list.rows.map(row => row?.ref)).toEqual(['catalog:vk-file:-12_34', 'catalog:vk-file:-12_34'])
+  expect(list.rows.every(row => row?.url === null && !row.available)).toBe(true)
 })
