@@ -26,6 +26,8 @@ vi.mock('../api', () => ({api:{
 vi.mock('../../app/router.svelte', () => ({router:{finishRoom:vi.fn(),go:vi.fn()}}))
 vi.mock('./room-playback.svelte', () => ({RoomPlayback:class{
   get intentVersion(){return 0}
+  // The display-only fixture enters without a personal playback queue.
+  personalBatch(){return null}
   follow=h.follow
   stop=h.stop
   resyncNow=vi.fn()
@@ -66,6 +68,7 @@ it('only uncached current/next and explicitly visible room rows request display 
   await roomLive.accept('r1')
   live(room())
   await flush()
+  expect(roomLive.personalBatch).toBeNull()
   expect(h.display).toHaveBeenCalledTimes(1)
   expect(h.display).toHaveBeenCalledWith([A])
   expect(roomLive.displayTracks.get(A)?.title).toBe('Public metadata')
