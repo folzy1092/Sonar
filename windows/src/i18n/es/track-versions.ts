@@ -7,4 +7,6 @@ export default {
   "Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.": "Al reproducir en línea, prioriza la versión limpia etiquetada de Yandex.",
   "Выбрать файл плейлиста": "Elegir archivo de lista de reproducción",
   "Не удалось прочитать JSON плейлиста.": "No se pudo leer el JSON de la lista.",
+  "Проверить и перенести": "Comprobar e importar",
+  "Не удалось проверить ответ каталога": "No se pudo verificar la respuesta del catálogo",
 }

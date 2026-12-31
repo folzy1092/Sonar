@@ -55,7 +55,7 @@ class AppleCatalogTransportTest {
     @Test fun noNetworkWhenGuestOfflineOrExternal() = runBlocking {
         assertEquals(CATALOG_LOGIN, assertFailsWith<ServiceError> { importAppleCatalog(link, api()) { null } }.message)
         assertEquals(CATALOG_EXTERNAL, assertFailsWith<ServiceError> {
-            importAppleCatalog(CatalogLink.parse("https://deezer.com/album/43")!!, api()) { session.token }
+            importAppleCatalog(CatalogLink.parse("https://vk.com/music/album/-1_43")!!, api()) { session.token }
         }.message)
         OfflineFlag.set(true)
         assertFailsWith<ServiceError> { importAppleCatalog(link, api()) { session.token } }

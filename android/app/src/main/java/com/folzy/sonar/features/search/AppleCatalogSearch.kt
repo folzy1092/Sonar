@@ -13,6 +13,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ListenCapsule
 import com.folzy.sonar.ui.theme.Sp
@@ -23,7 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 private enum class AppleKind(val label: String) {
-    track("Треки"), album("Альбомы"), artist("Артисты"),
+    track("Треки"), album("Альбомы"), artist("Артисты"), playlist("Плейлисты"),
 }
 
 @Serializable
@@ -37,6 +38,7 @@ private data class AppleReply(val items: List<AppleEntry>? = null, val item: App
 
 @Composable
 internal fun AppleCatalogSearch(
+    provider: CatalogBrand = CatalogBrand.Apple,
     query: String? = null,
     artistId: String? = null,
     storefront: String = "us",
@@ -68,10 +70,11 @@ internal fun AppleCatalogSearch(
         busy = true
         scope.launch {
             try {
-                val reply = app.apiClient.sendForSession("POST", "catalog/itunes", AppleReply.serializer(), token,
+                val path = if (provider == CatalogBrand.Deezer) "catalog/deezer" else "catalog/itunes"
+                val reply = app.apiClient.sendForSession("POST", path, AppleReply.serializer(), token,
                     buildJsonObject {
                         put("kind", if (id == null) next.name else "artist")
-                        put("storefront", storefront)
+                        if (provider == CatalogBrand.Apple) put("storefront", storefront)
                         if (id != null) put("id", id) else put("query", query.orEmpty())
                     })
                 if (!current()) return@launch
@@ -80,7 +83,7 @@ internal fun AppleCatalogSearch(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (current()) message = t("Каталог Apple Music недоступен на сервере Sonar")
+                if (current()) message = t(if (provider == CatalogBrand.Apple) "Каталог Apple Music недоступен на сервере Sonar" else "Импорт этого каталога сейчас недоступен.")
             } finally {
                 busy = false
             }
@@ -89,12 +92,12 @@ internal fun AppleCatalogSearch(
 
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         if (!expanded) {
-            ListenCapsule("Apple Music", R.drawable.ic_search, onClick = {
+            ListenCapsule(provider.label, R.drawable.ic_search, onClick = {
                 load(if (artistId == null) AppleKind.track else AppleKind.album, artistId)
             })
         } else {
             if (query != null) Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                for (choice in AppleKind.entries) {
+                for (choice in AppleKind.entries.filter { provider == CatalogBrand.Deezer || it != AppleKind.playlist }) {
                     ListenCapsule(t(choice.label), R.drawable.ic_search, onClick = { load(choice) },
                         modifier = Modifier.weight(1f).widthIn(min = 60.dp), enabled = !busy, wrapLabel = true)
                 }
@@ -105,6 +108,7 @@ internal fun AppleCatalogSearch(
                 ListenCapsule(title, R.drawable.ic_transfer, onClick = {
                     if (!OfflineFlag.isOn && row.id.matches(Regex("[0-9]{1,24}"))) {
                         if (kind == AppleKind.artist) load(AppleKind.album, row.id)
+                        else if (provider == CatalogBrand.Deezer) onImport("https://www.deezer.com/${kind.name}/${row.id}")
                         else {
                             val path = if (kind == AppleKind.track) "song" else "album"
                             onImport("https://music.apple.com/$storefront/$path/-/${row.id}")

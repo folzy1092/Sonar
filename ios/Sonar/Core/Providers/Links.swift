@@ -200,11 +200,13 @@ struct ExternalCatalogLink: Equatable, Sendable {
     }
 
     var collectionSource: String? {
+        if provider == .deezer { return collectionKey == nil ? nil : url }
         guard collectionKey != nil, let parts = URL(string: url)?.pathComponents else { return nil }
         return "https://music.apple.com/\(parts[1])/\(kind)/-/\(parts[4])"
     }
 
     var collectionKey: String? {
+        if provider == .deezer, ["album", "playlist", "track"].contains(kind) { return url }
         guard provider == .apple, ["album", "playlist", "song"].contains(kind), let parts = URL(string: url)?.pathComponents,
               parts.count == 5 else { return nil }
         return "apple:" + parts[1] + ":" + kind + ":" + parts[4]

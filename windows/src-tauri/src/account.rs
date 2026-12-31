@@ -1105,7 +1105,7 @@ pub fn social_path_ok(path: &str) -> bool {
   }
   // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
-    "catalog" => segs == ["catalog", "itunes"] && query.is_empty(),
+    "catalog" => segs.len() == 2 && matches!(segs[1], "itunes" | "deezer" | "import") && query.is_empty(),
     "public" => segs.get(1) == Some(&"users"),
     "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды

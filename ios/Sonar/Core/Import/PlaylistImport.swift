@@ -273,7 +273,7 @@ enum PlaylistImport {
         case .notCollection:
             throw ServiceError(message: "Перенести можно только плейлист или альбом")
         case let .external(link):
-            guard link.provider == .apple else { throw ServiceError(message: AppleCatalogImport.unavailable) }
+            guard link.collectionKey != nil else { throw ServiceError(message: AppleCatalogImport.unavailable) }
             return try await backend.catalog(link)
         case let .collection(ref):
             return try await collection(ref, backend: backend)

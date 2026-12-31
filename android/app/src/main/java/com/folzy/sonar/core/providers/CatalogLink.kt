@@ -8,7 +8,11 @@ import java.util.Locale
 enum class CatalogBrand(val label: String) { Apple("Apple Music"), Deezer("Deezer"), VK("VK Музыка") }
 
 data class CatalogLink(val brand: CatalogBrand, val kind: String, val url: String) {
-    val importable: Boolean get() = brand == CatalogBrand.Apple && kind in setOf("album", "playlist", "song")
+    val importable: Boolean get() = when (brand) {
+        CatalogBrand.Apple -> kind in setOf("album", "playlist", "song")
+        CatalogBrand.Deezer -> kind in setOf("album", "playlist", "track")
+        CatalogBrand.VK -> false
+    }
     val importSourceUrl: String? get() {
         if (importable) return url
         if (brand != CatalogBrand.Apple || kind != "track") return null
@@ -19,7 +23,7 @@ data class CatalogLink(val brand: CatalogBrand, val kind: String, val url: Strin
 
     /** Readable, reusable public import source; different storefronts/collection IDs never collide.
      * Apple localizes the slug. Neither tracking params nor that display label identify the list. */
-    val sourceRef: String get() = if (!importable) url else
+    val sourceRef: String get() = if (!importable || brand != CatalogBrand.Apple) url else
         url.substringBeforeLast('/').substringBeforeLast('/') + "/-/" + url.substringAfterLast('/')
 
     companion object {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
+  import AppleCatalogSearch from '../components/AppleCatalogSearch.svelte'
   import { appleFileSource } from '../lib/apple-playlist-file'
   import CatalogExternalCard from '../components/CatalogExternalCard.svelte'
   import { catalogExternalLink, appleCollectionUrl, blockedCatalogInput } from '../lib/catalog-external'
@@ -142,6 +143,9 @@
 {#if blocked}
   <EmptyState icon="link" title={t('Не открылось')} text={t('Это не ссылка на плейлист или альбом')} />
 {:else if external}
+  {#if external.service === 'Deezer' && !external.url.includes('/artist/')}
+    <AppleCatalogSearch provider="deezer" source={external.url} />
+  {/if}
   <CatalogExternalCard link={external} />
 {:else if job.recovered}
   <section class="sum">

@@ -214,7 +214,19 @@ async def import_by_link(request: Request, response: Response, s: Session = Depe
     if host in deezer.HOSTS:
         if deezer.parse_external_link(url) is None:
             raise _invalid()
-        raise _unavailable(deezer.APPROVAL_REQUIRED)
+        try:
+            if not deezer.approved():
+                raise _unavailable(deezer.APPROVAL_REQUIRED)
+            with request.app.state.catalog_budget.reserve(s.user_id):
+                result = await deezer.import_playlist(url)
+        except deezer.DeezerCatalogUnavailable:
+            raise _unavailable(deezer.APPROVAL_REQUIRED) from None
+        except apple.AppleCatalogError as exc:
+            raise _apple_error(exc) from None
+        except TimeoutError:
+            raise _unavailable("upstream_unavailable") from None
+        response.headers.update(NO_STORE)
+        return result
     if host in ("vk.com", "www.vk.com", "m.vk.com"):
         try:
             vk.parse_link(url)
@@ -268,6 +280,16 @@ async def search(request: Request, response: Response, s: Session = Depends(_aut
     cap = _caps()["providers"][provider]
     if not cap["search"]:
         raise _unavailable(cap["reason"])
+    if provider == "deezer":
+        try:
+            with request.app.state.catalog_budget.reserve(s.user_id):
+                rows = await deezer.search(query, limit=limit)
+        except deezer.DeezerCatalogUnavailable:
+            raise _unavailable(deezer.APPROVAL_REQUIRED) from None
+        except apple.AppleCatalogError as exc:
+            raise _apple_error(exc) from None
+        response.headers.update(NO_STORE)
+        return {"provider": "deezer", "tracks": rows}
     token = apple.configured_developer_token()
     if not token:
         raise _unavailable("catalog_not_configured")
@@ -306,5 +328,37 @@ async def itunes_discover(request: Request, response: Response, s: Session = Dep
                 result = {"item": await itunes.lookup(store, kind, identifier)}
     except apple.AppleCatalogError as exc:
         raise _apple_error(exc) from None
+    response.headers.update(NO_STORE)
+    return result
+
+
+@router.post("/deezer")
+async def deezer_discover(request: Request, response: Response, s: Session = Depends(_auth)):
+    """Search or open a typed Deezer object. No client-controlled upstream URL."""
+    invalid = ApiError(400, "invalid_query", "Проверь параметры поиска.", NO_STORE)
+    body = await _body(request, {"query", "id", "kind"}, invalid)
+    query, identifier, kind = body.get("query"), body.get("id"), body.get("kind", "track")
+    if not isinstance(kind, str) or kind not in deezer.KINDS or ("query" in body) == ("id" in body):
+        raise invalid
+    if "query" in body:
+        if (not isinstance(query, str) or not query.strip() or len(query) > 200
+                or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in query)):
+            raise invalid
+    elif not isinstance(identifier, str) or not deezer._id(identifier):
+        raise invalid
+    if not deezer.approved():
+        raise _unavailable(deezer.APPROVAL_REQUIRED)
+    try:
+        with request.app.state.catalog_budget.reserve(s.user_id):
+            if identifier is not None:
+                result = {"item": await deezer.lookup(deezer.DeezerExternalLink(kind, identifier))}
+            else:
+                result = {"items": await deezer.search(query, kind=kind)}
+    except deezer.DeezerCatalogUnavailable:
+        raise _unavailable(deezer.APPROVAL_REQUIRED) from None
+    except apple.AppleCatalogError as exc:
+        raise _apple_error(exc) from None
+    except TimeoutError:
+        raise _unavailable("upstream_unavailable") from None
     response.headers.update(NO_STORE)
     return result

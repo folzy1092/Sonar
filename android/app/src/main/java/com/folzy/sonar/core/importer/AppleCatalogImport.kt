@@ -36,17 +36,18 @@ internal data class CatalogResponse(
 ) {
     fun asSource(requested: CatalogLink): ImportSource {
         val canonical = CatalogLink.parse(source)
-        if (!requested.importable || provider != "apple" || canonical?.sourceRef != requested.sourceRef || album != (requested.kind == "album") ||
+        val expected = if (requested.brand == CatalogBrand.Deezer) "deezer" else "apple"
+        if (!requested.importable || provider != expected || canonical?.sourceRef != requested.sourceRef || album != (requested.kind == "album") ||
             title.isBlank() || total < tracks.size || tracks.size > 2000 || (complete && total != tracks.size)
         ) throw ServiceError(CATALOG_INVALID)
         val rows = tracks.map {
             if (!ID.matches(it.id) || it.title.isBlank() || it.durationMs < 0) throw ServiceError(CATALOG_INVALID)
-            Track(ref = "catalog:apple:${it.id}", title = it.title, artist = it.artist,
+            Track(ref = "catalog:$provider:${it.id}", title = it.title, artist = it.artist,
                 durationMs = it.durationMs, coverUrl = safeArtwork(it.coverUrl), available = false)
         }
         // Rows are *only* matching input. Only independently found, playable refs can get saved.
         return ImportSource(ImportHead(null, album, title, owner, safeArtwork(coverUrl), total, requested.sourceRef,
-            catalog = CatalogBrand.Apple, complete = complete), rows)
+            catalog = requested.brand, complete = complete), rows)
     }
 
     companion object {

@@ -1826,6 +1826,7 @@
  "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Beta-Zugang konnte nicht geprüft werden: Der Sonar-Server antwortet nicht",
  "Не удалось проверить каналы": "Kanäle konnten nicht getestet werden",
  "Не удалось проверить обновления": "Updates konnten nicht geprüft werden",
+ "Не удалось проверить ответ каталога": "Die Katalogantwort konnte nicht geprüft werden",
  "Не удалось проверить порядок плейлиста. Открой его заново.": "Die Reihenfolge konnte nicht geprüft werden. Öffne die Playlist erneut.",
  "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.": "Das Zertifikat des Sonar-Servers konnte nicht geprüft werden. Prüfe Datum und Uhrzeit deines Geräts.",
  "Не удалось проверить состояние синхронизации": "Synchronisierungsstatus konnte nicht abgerufen werden",

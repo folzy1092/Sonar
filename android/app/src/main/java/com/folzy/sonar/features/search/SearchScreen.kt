@@ -73,6 +73,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.core.providers.CatalogLink
 import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
 import com.folzy.sonar.features.account.openExternal
@@ -180,12 +181,16 @@ fun SearchScreen(
                     HintCard(R.drawable.ic_link, t("Это не ссылка на плейлист или альбом"))
                 } else {
                     val importUrl = catalog.importSourceUrl
-                    if (!state.offline && catalog.brand == com.folzy.sonar.core.providers.CatalogBrand.Apple && catalog.kind == "artist") {
+                    if (!state.offline && catalog.brand != CatalogBrand.VK && catalog.kind == "artist") {
                         val parts = java.net.URI(catalog.url).path.split('/')
-                        key(catalog.url) { AppleCatalogSearch(artistId = parts.last(), storefront = parts[1], onImport = onImportCatalog) }
+                        key(catalog.url) { AppleCatalogSearch(provider = catalog.brand, artistId = parts.last(), storefront = parts[1], onImport = onImportCatalog) }
                     }
                     Text(t(catalog.brand.label), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
-                    HintCard(R.drawable.ic_link, if (importUrl != null) t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.") else t(CATALOG_EXTERNAL))
+                    if (catalog.brand == CatalogBrand.Apple && importUrl != null) {
+                        HintCard(R.drawable.ic_link, t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music."))
+                    } else if (importUrl == null && catalog.brand != CatalogBrand.Deezer) {
+                        HintCard(R.drawable.ic_link, t(CATALOG_EXTERNAL))
+                    }
                     if (state.offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
                     ListenCapsule(if (importUrl != null) t("Проверить и перенести") else t("Открыть в {service}", mapOf("service" to t(catalog.brand.label))),
                         if (importUrl != null) R.drawable.ic_transfer else R.drawable.ic_external_link,
@@ -195,7 +200,7 @@ fun SearchScreen(
                                 if (importUrl != null) onImportCatalog(importUrl) else openExternal(context, catalog.url)
                             }
                         }, modifier = Modifier.fillMaxWidth(), enabled = !state.offline)
-                    if (importUrl != null) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
+                    if (importUrl != null) Text(t("Открыть в {service}", mapOf("service" to catalog.brand.label)), color = Theme.accent,
                         modifier = Modifier.pressable(role = androidx.compose.ui.semantics.Role.Button, enabled = !state.offline,
                             onClick = { if (controller.current(state) && !OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
                 }
@@ -221,6 +226,7 @@ fun SearchScreen(
                 item(key = "apple-catalog:" + state.query) {
                     Column(SideGutter.padding(bottom = Sp.s3)) {
                         AppleCatalogSearch(query = state.query.trim(), onImport = onImportCatalog)
+                        AppleCatalogSearch(provider = CatalogBrand.Deezer, query = state.query.trim(), onImport = onImportCatalog)
                     }
                 }
             }

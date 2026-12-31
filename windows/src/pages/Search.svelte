@@ -367,7 +367,10 @@
 {/if}
 
 {#if !link && !versions && !localOnly && search.query.trim() && account.user}
-  {#key identity}<AppleCatalogSearch query={search.query.trim()} />{/key}
+  {#key identity}
+    <AppleCatalogSearch query={search.query.trim()} />
+    <AppleCatalogSearch provider="deezer" query={search.query.trim()} />
+  {/key}
 {/if}
 
 {#if versions}

@@ -41,9 +41,10 @@ enum AppleCatalogImport {
         let reply: Collection
         do {
             let caps: Capabilities = try await client.send("GET", "catalog/capabilities")
-            let provider = caps.providers["apple"]
-            guard provider?.playlist_import == true || (link.kind != "playlist" && provider?.itunes == true) else {
-                throw ServiceError(message: appleUnavailable)
+            let provider = caps.providers[link.provider.rawValue]
+            let publicITunes = link.provider == .apple && link.kind != "playlist" && provider?.itunes == true
+            guard provider?.playlist_import == true || publicITunes else {
+                throw ServiceError(message: link.provider == .apple ? appleUnavailable : unavailable)
             }
             try Task.checkCancellation()
             var requestClient = client
@@ -52,7 +53,7 @@ enum AppleCatalogImport {
         } catch let error as APIError {
             if error.isUnauthorized { throw ServiceError(message: login) }
             switch error.code {
-            case "catalog_unavailable", "not_found": throw ServiceError(message: appleUnavailable)
+            case "catalog_unavailable", "not_found": throw ServiceError(message: link.provider == .apple ? appleUnavailable : unavailable)
             case "bad_response", "invalid_response": throw ServiceError(message: invalid)
             case "invalid_link": throw ServiceError(message: "Перенести можно только плейлист или альбом")
             default: throw error
@@ -63,7 +64,7 @@ enum AppleCatalogImport {
     }
 
     static func convert(_ item: Collection, expected: ExternalCatalogLink) throws -> ImportSource {
-        guard expected.provider == .apple, item.provider == "apple",
+        guard item.provider == expected.provider.rawValue,
               let key = expected.collectionKey, let stableSource = expected.collectionSource,
               ExternalCatalogLink.parse(item.source)?.collectionKey == key, item.album == (expected.kind == "album"),
               !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -75,13 +76,13 @@ enum AppleCatalogImport {
                   row.id.utf8.allSatisfy({ (48...57).contains($0) }),
                   !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   row.duration_ms >= 0 else { throw ServiceError(message: invalid) }
-            return Track(ref: "catalog:apple:" + row.id, title: row.title, artist: row.artist,
+            return Track(ref: "catalog:\(item.provider):" + row.id, title: row.title, artist: row.artist,
                          artists: [], album: nil, durationMs: row.duration_ms, coverURL: cover(row.cover_url),
                          url: nil, explicit: false, available: false)
         }
         let head = ImportHead(service: nil, album: item.album, title: item.title, owner: item.owner,
                               coverURL: cover(item.cover_url), total: item.total, source: stableSource,
-                              catalog: .apple, partial: !item.complete)
+                              catalog: expected.provider, partial: !item.complete)
         return ImportSource(head: head, tracks: rows)
     }
 

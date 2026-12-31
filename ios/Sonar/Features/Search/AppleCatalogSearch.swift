@@ -17,17 +17,19 @@ struct AppleCatalogSearch: View {
     }
 
     private enum Kind: String, CaseIterable {
-        case track, album, artist
+        case track, album, artist, playlist
 
         var title: String {
             switch self {
             case .track: "Треки"
             case .album: "Альбомы"
             case .artist: "Артисты"
+            case .playlist: "Плейлисты"
             }
         }
     }
 
+    var provider: ExternalCatalogLink.Provider = .apple
     var query: String? = nil
     var artistID: String? = nil
     var storefront = "us"
@@ -44,11 +46,11 @@ struct AppleCatalogSearch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Sp.s2) {
             if !expanded {
-                SecondaryButton(title: "Apple Music") { load(artistID == nil ? .track : .album, artist: artistID) }
+                SecondaryButton(title: provider.name) { load(artistID == nil ? .track : .album, artist: artistID) }
             } else {
                 if query != nil {
                     HStack {
-                        ForEach(Kind.allCases, id: \.self) { kind in
+                        ForEach(Kind.allCases.filter { provider == .deezer || $0 != .playlist }, id: \.self) { kind in
                             SecondaryButton(title: t(kind.title)) { load(kind) }
                                 .disabled(busy)
                         }
@@ -61,6 +63,7 @@ struct AppleCatalogSearch: View {
                     SecondaryButton(title: row.artist.isEmpty ? row.title : row.title + " · " + row.artist) {
                         guard !OfflineFlag.isOn, row.id.range(of: "^[0-9]{1,24}$", options: .regularExpression) != nil else { return }
                         if kind == .artist { load(.album, artist: row.id) }
+                        else if provider == .deezer { openImport("https://www.deezer.com/\(kind.rawValue)/\(row.id)") }
                         else {
                             let path = kind == .track ? "song" : "album"
                             openImport("https://music.apple.com/\(storefront)/\(path)/-/\(row.id)")
@@ -84,7 +87,9 @@ struct AppleCatalogSearch: View {
             message = t(AppleCatalogImport.login)
             return
         }
-        var body = ["kind": artist == nil ? next.rawValue : "artist", "storefront": storefront]
+        let route = provider == .deezer ? "catalog/deezer" : "catalog/itunes"
+        var body = ["kind": artist == nil ? next.rawValue : "artist"]
+        if provider == .apple { body["storefront"] = storefront }
         if let artist { body["id"] = artist } else { body["query"] = query }
         let owner = RemoteLibraryScope.ownerKey, offlineRevision = OfflineFlag.revision
         busy = true
@@ -95,13 +100,13 @@ struct AppleCatalogSearch: View {
                     && account.sessionToken == token
             }
             do {
-                let reply: Reply = try await APIClient(base: base, token: token).send("POST", "catalog/itunes", body: body)
+                let reply: Reply = try await APIClient(base: base, token: token).send("POST", route, body: body)
                 guard current() else { return }
                 rows = reply.items ?? reply.item?.albums ?? []
                 heading = reply.item?.title ?? ""
                 if rows.isEmpty { message = t("Ничего не нашлось") }
             } catch {
-                if current() { message = t(AppleCatalogImport.appleUnavailable) }
+                if current() { message = t(provider == .apple ? AppleCatalogImport.appleUnavailable : AppleCatalogImport.unavailable) }
             }
         }
     }

@@ -273,9 +273,9 @@ private struct SearchSession: View {
                         historyList
                     } else if !versionLookup, !localOnly, let external = ExternalCatalogLink.parse(query) {
                         VStack(alignment: .leading, spacing: Sp.s3) {
-                            if external.provider == .apple, external.kind == "artist",
-                               let parts = URL(string: external.url)?.pathComponents, parts.count == 5 {
-                                AppleCatalogSearch(artistID: parts[4], storefront: parts[1]) {
+                            if external.provider != .vk, external.kind == "artist",
+                               let parts = URL(string: external.url)?.pathComponents, let id = parts.last, parts.count >= 3 {
+                                AppleCatalogSearch(provider: external.provider, artistID: id, storefront: parts[1]) {
                                     importRequest = ImportRequest(link: $0)
                                 }.id(external.url)
                             } else if let source = external.importSourceURL {
@@ -296,6 +296,9 @@ private struct SearchSession: View {
                             AppleCatalogSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) {
                                 importRequest = ImportRequest(link: $0)
                             }.id(query)
+                            AppleCatalogSearch(provider: .deezer, query: query.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                                importRequest = ImportRequest(link: $0)
+                            }.id("deezer:" + query)
                         }
                         if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
                             ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)

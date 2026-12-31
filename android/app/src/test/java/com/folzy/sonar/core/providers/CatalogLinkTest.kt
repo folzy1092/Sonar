@@ -38,7 +38,7 @@ class CatalogLinkTest {
     @Test fun deezerCatalogLinksAreExternalWithNoTracking() {
         val link = CatalogLink.parse("https://deezer.com/en-us/playlist/4162?share=example#test")!!
         assertEquals("https://www.deezer.com/playlist/4162", link.url)
-        assertFalse(link.importable)
+        assertTrue(link.importable)
         assertNull(CatalogLink.parse("https://www.deezer.com/album/9999999999999999999"))
         assertNull(CatalogLink.parse("https://link.deezer.com/s/abc"))
         assertNull(CatalogLink.parse("https://www.deezer.com/track/1/anything"))

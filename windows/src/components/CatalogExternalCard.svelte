@@ -19,7 +19,9 @@
   }
 </script>
 
+{#if link.service !== 'Deezer'}
 <EmptyState icon="link" title={name} text={link.service === 'Apple Music' ? t('Это отдельная песня. Для переноса списка нужна ссылка на альбом или плейлист.') : t('Импорт и воспроизведение из этого сервиса в Sonar пока недоступны.')} />
+{/if}
 <div class="external-action">
   <button class="btn playlist-btn press" onclick={open} disabled={opening || offline.on}>
     <Icon name="externalLink" size={16} /> {t('Открыть в {service}', { service: name })}

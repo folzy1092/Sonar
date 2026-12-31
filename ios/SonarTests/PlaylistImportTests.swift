@@ -225,9 +225,20 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(closed.count("POST /catalog/import"), 0)
     }
 
+    func testDeezerCatalogImportKeepsProviderIdentity() throws {
+        let url = "https://www.deezer.com/playlist/42"
+        let link = try XCTUnwrap(ExternalCatalogLink.parse(url))
+        let song = AppleCatalogImport.Row(id: "7", title: "Test", artist: "Artist", duration_ms: 1000)
+        let item = AppleCatalogImport.Collection(provider: "deezer", source: url, album: false, title: "List",
+                                                 owner: "", total: 1, complete: true, tracks: [song])
+        let source = try AppleCatalogImport.convert(item, expected: link)
+        XCTAssertEqual(source.tracks.map(\.ref), ["catalog:deezer:7"])
+        XCTAssertEqual(source.head.catalog, .deezer)
+    }
+
     func testExternalOnlyLinksAreCanonicalAndNeverStartImport() async throws {
         let links = [
-            ("https://www.deezer.com/fr/playlist/42?utm=abc#hello", "https://www.deezer.com/playlist/42"),
+            ("https://www.deezer.com/fr/artist/42?utm=abc#hello", "https://www.deezer.com/artist/42"),
             ("https://m.vk.com/music/album/-30_77", "https://vk.com/music/album/-30_77"),
             ("https://vk.com/music?z=audio_playlist-30_77", "https://vk.com/music/playlist/-30_77"),
             ("https://vk.com/music/track/1_2", "https://vk.com/audio1_2")

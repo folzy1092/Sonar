@@ -53,6 +53,7 @@ import com.folzy.sonar.core.importer.PlaylistImport
 import com.folzy.sonar.core.importer.defaultKeepRepeats
 import com.folzy.sonar.core.importer.rows
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.CatalogBrand
 import com.folzy.sonar.core.providers.CatalogLink
 import com.folzy.sonar.features.account.openExternal
 import com.folzy.sonar.core.importer.CATALOG_EXTERNAL
@@ -229,7 +230,7 @@ fun ImportScreen(
                 if (original?.importable == true) Column(Modifier.padding(horizontal = PageGutter), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
                     Text(t("Выбрать файл плейлиста"), color = Theme.accent,
                         modifier = Modifier.pressable(role = Role.Button, enabled = !offline, onClick = { pickFile() }).padding(vertical = Sp.s2))
-                    Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
+                    Text(t("Открыть в {service}", mapOf("service" to original.brand.label)), color = Theme.accent,
                         modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
                             onClick = { if (!OfflineFlag.isOn) openExternal(context, original.url) }).padding(vertical = Sp.s2))
                 }
@@ -303,7 +304,7 @@ private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, 
         Text(
             text = when {
                 external != null -> t(CATALOG_EXTERNAL)
-                catalog != null -> t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.")
+                catalog?.brand == CatalogBrand.Apple -> t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.")
                 else -> t("Каждому треку — пара в подключённых сервисах")
             },
             style = TypeScale.small.style(),
@@ -325,7 +326,7 @@ private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, 
             ListenCapsule(if (catalog?.importable == true) t("Проверить и перенести") else t("Перенести"), R.drawable.ic_transfer, onClick = { if (!OfflineFlag.isOn) onGo() },
                 modifier = Modifier.fillMaxWidth(), enabled = ok)
         }
-        if (catalog?.importable == true) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")),
+        if (catalog?.importable == true) Text(t("Открыть в {service}", mapOf("service" to catalog.brand.label)),
             color = Theme.accent, modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
                 onClick = { if (!OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
         Text(t("Выбрать файл плейлиста"), style = TypeScale.body.style(FontWeight.SemiBold),

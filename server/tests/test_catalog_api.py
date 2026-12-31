@@ -22,6 +22,7 @@ def client(con, tmp_path, monkeypatch):
     # Never use an operator's credentials in a test.
     monkeypatch.delenv("SONAR_APPLE_MUSIC_DEVELOPER_TOKEN", raising=False)
     monkeypatch.delenv("SONAR_APPLE_MUSIC_CATALOG_ENABLED", raising=False)
+    monkeypatch.delenv("SONAR_DEEZER_CATALOG_APPROVED", raising=False)
     return TestClient(create_app(con, Settings(data_dir=tmp_path)))
 
 
@@ -299,3 +300,25 @@ def test_itunes_is_metadata_only_and_album_lookup_preserves_total(client, auth, 
     assert all("preview" not in response.text for response in (album, song, artist))
     assert client.post(endpoint, json={"kind": "artist", "id": "../100"}, headers=auth).status_code == 400
     assert len(calls) == 6
+
+
+def test_deezer_discovery_and_import_share_catalog_access_gate(client, auth, monkeypatch):
+    url = "https://www.deezer.com/playlist/23"
+    payload = {"query": "Synthetic", "kind": "track"}
+    route = "/api/catalog/deezer"
+    assert code(client.post(route, json=payload, headers=auth)) == "catalog_unavailable"
+    monkeypatch.setenv("SONAR_DEEZER_CATALOG_APPROVED", "1")
+
+    async def fetch(_session, uri, _token, *, params, public):
+        assert public and uri.startswith("https://api.deezer.com/")
+        if uri.endswith("/playlist/23"):
+            return {"id": 23, "title": "List", "public": True, "nb_tracks": 1}
+        return {"data": [{"id": 111, "title": "Synthetic", "artist": {"name": "One"}, "duration": 30,
+                          "preview": "https://example.invalid/music"}], "total": 1}
+
+    monkeypatch.setattr(apple, "_get_json", fetch)
+    found = client.post(route, json=payload, headers=auth)
+    assert found.status_code == 200 and found.json()["items"][0]["id"] == "111"
+    result = post(client, auth, url)
+    assert result.status_code == 200 and result.json()["provider"] == "deezer"
+    assert result.json()["tracks"][0]["title"] == "Synthetic" and "preview" not in result.text

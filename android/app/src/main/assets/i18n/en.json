@@ -1826,6 +1826,7 @@
  "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Couldn't check beta access: the Sonar server is not responding",
  "Не удалось проверить каналы": "Couldn’t test the channels",
  "Не удалось проверить обновления": "Couldn’t check for updates",
+ "Не удалось проверить ответ каталога": "Could not verify the catalog response",
  "Не удалось проверить порядок плейлиста. Открой его заново.": "Couldn’t check the playlist order. Reopen the playlist.",
  "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.": "Could not verify the Sonar server certificate. Check the date and time on your device.",
  "Не удалось проверить состояние синхронизации": "Could not check sync status",

@@ -40,6 +40,7 @@
     return /\/song\//.test(song) ? song : null
   })
   const external = $derived(appleURL ? null : candidate)
+  const deezerArtist = $derived(external?.service === 'Deezer' ? /\/artist\/([0-9]+)$/.exec(external.url) : null)
   const blocked=$derived(blockedCatalogInput(url))
   let item = $state<LinkItem | null>(null)
   let error = $state<string | null>(null)
@@ -156,6 +157,12 @@
   <EmptyState icon="link" title={t('Не открылось')} text={t('Это не ссылка на плейлист или альбом')} />
 {:else if external}
   {#if appleArtist}<AppleCatalogSearch storefront={appleArtist[1]} artistId={appleArtist[2]} />{/if}
+  {#if external.service === 'Deezer'}
+    {#key external.url}
+      {#if deezerArtist}<AppleCatalogSearch provider="deezer" artistId={deezerArtist[1]} />
+      {:else}<AppleCatalogSearch provider="deezer" source={external.url} />{/if}
+    {/key}
+  {/if}
   <CatalogExternalCard link={external} />
 {:else if error}
   <EmptyState icon="link" title={t('Не открылось')} text={error} />

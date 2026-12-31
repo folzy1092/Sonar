@@ -1196,13 +1196,13 @@ class MusicCoreTest {
             assertEquals("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса",
                 assertFailsWith<ServiceError> { core.resolveLink(invalid) }.message)
         }
-        // Публичные списки Apple переносим только через отдельный экран импорта, не через resolveLink.
-        for (collection in listOf("https://music.apple.com/ru/album/example/123", "https://music.apple.com/ru/playlist/example/pl.test")) {
+        // Публичные списки Apple и Deezer переносим через экран импорта.
+        for (collection in listOf("https://music.apple.com/ru/album/example/123", "https://music.apple.com/ru/playlist/example/pl.test", "https://www.deezer.com/album/123")) {
             assertEquals(CATALOG_GUIDE, assertFailsWith<ServiceError> { core.resolveLink(collection) }.message)
         }
-        // Отдельная песня Apple, Deezer и VK открываются только в исходном сервисе.
+        // Ссылки на отдельную песню из альбома Apple и на VK обрабатывает экран поиска.
         for (external in listOf("https://music.apple.com/ru/album/example/123?i=456",
-            "https://www.deezer.com/album/123", "https://vk.com/music/playlist/1_2", "https://vk.com/audio1_2")) {
+            "https://vk.com/music/playlist/1_2", "https://vk.com/audio1_2")) {
             assertEquals(CATALOG_EXTERNAL, assertFailsWith<ServiceError> { core.resolveLink(external) }.message)
         }
         // трек Spotify открывается через ядро Spotify: без входа — просьба подключить; YouTube Music — пока заглушка

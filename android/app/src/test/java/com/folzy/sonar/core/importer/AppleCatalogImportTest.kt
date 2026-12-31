@@ -96,7 +96,7 @@ class AppleCatalogImportTest {
         val backend = object : ImportBackend by fake {
             override suspend fun catalog(link: CatalogLink): ImportSource = error("Unexpected catalog request")
         }
-        for (u in listOf("https://deezer.com/playlist/1", "https://vk.com/music/album/-1_2")) {
+        for (u in listOf("https://deezer.com/artist/1", "https://vk.com/music/album/-1_2")) {
             assertEquals(CATALOG_EXTERNAL, assertFailsWith<ServiceError> { PlaylistImport.source(u, backend) }.message)
         }
         assertTrue(fake.queries.isEmpty())

@@ -1561,7 +1561,9 @@ final class PlaybackEngine {
         // После приостановки процесса старые таймеры больше не доказывают владение выходом.
         observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.sessionActivation.interrupted || !self.loadIntent.autoplay ||
+                guard let self else { return }
+                self.recordRoute("app.foreground")
+                guard self.sessionActivation.interrupted || !self.loadIntent.autoplay ||
                     self.player.currentItem !== self.currentItem else { return }
                 self.blend.invalidateHandoff("восстановление")
                 self.rateReturn.cancel()
@@ -1576,9 +1578,15 @@ final class PlaybackEngine {
                 self.updateFades()
             }
         })
+        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordRoute("app.inactive") }
+        })
         // ушли в фон — запомнить, где остановились (iOS может выгрузить приложение)
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveSnapshot(force: true) }
+            MainActor.assumeIsolated {
+                self?.recordRoute("app.background")
+                self?.saveSnapshot(force: true)
+            }
         })
     }
 
