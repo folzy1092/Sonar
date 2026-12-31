@@ -1,4 +1,4 @@
-> [Sonar Mix, Яндекс и каталоги](SONAR_CATALOG_MIX_FOLLOWUP.md). Исправлен повтор Clean на iPhone и предел запросов iTunes. Дальше влить ветку в main, запросить четыре кандидата и проверить AirPods.
+> [Sonar Mix, Яндекс и каталоги](SONAR_CATALOG_MIX_FOLLOWUP.md). Исправлен повтор Clean на iPhone и предел запросов iTunes. Дальше запросить четыре кандидата и проверить AirPods.
 
 - [ ] 2026-12-30 · [Вход SoundCloud на iPhone](SONAR_SOUNDCLOUD_OPTIONAL_ACCOUNT_2026-12-24.md#sc-kb--30-декабря-вход-на-iphone). Вход открывается на весь экран. Окно провайдера и страница сервиса получают касания по очереди. Кандидат iPhone 1.2.0 (3204) проверен. Далее выбор владельца SC-KB11 и SC-KB2, SC-KB4 на iPhone с реальным входом.
 
