@@ -30,6 +30,14 @@ class ApplePlaylistFileTest {
         assertTrue(src.tracks.all { !it.available && it.url == null && !ImportMatcher.keepsOwn(it.ref) })
     }
 
+    @Test fun deezerFileKeepsItsOwnIdentity() {
+        val src = read("""{"provider":"deezer","title":"List","tracks":[
+            {"id":"1234","title":"Song","artist":"Artist","preview":"https://example.invalid/preview"}]}""")
+        assertTrue(src.head.defaultKeepRepeats())
+        assertEquals("catalog:deezer-file:1234", src.tracks.single().ref)
+        assertNull(src.tracks.single().url)
+    }
+
     @Test fun appleDeclarationIsInertAndOnlyMetadataIsReadInPlaylistOrder() {
         val src = read(plist)
         assertEquals("My list", src.head.title)

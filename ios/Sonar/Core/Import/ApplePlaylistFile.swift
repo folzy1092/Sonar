@@ -12,7 +12,7 @@ enum ApplePlaylistFile {
 
     /// Recognize older drafts without migrating or deleting older saved playlists.
     static func isSource(_ raw: String) -> Bool {
-        raw == "sonar:music-xml" || raw == sourceMarker || raw.hasPrefix(sourceMarker + ":") || raw.hasPrefix("local-import:vk-json:")
+        raw == "sonar:music-xml" || raw == sourceMarker || raw.hasPrefix(sourceMarker + ":") || raw.hasPrefix("local-import:vk-json:") || raw.hasPrefix("local-import:deezer-json:")
     }
 
     /// Same SHA-256 input as Android. Metadata only, ordered occurrences (including repeats).
@@ -68,7 +68,7 @@ enum ApplePlaylistFile {
         try Task.checkCancellation()
         let payload = raw.prefix(3) == Data([0xef, 0xbb, 0xbf]) ? raw.dropFirst(3) : raw
         if raw.count <= maxBytes, payload.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 {
-            return [try readVK(payload)]
+            return [try readCatalogJSON(payload)]
         }
         guard raw.count <= maxBytes else { throw ServiceError(message: tooLarge) }
         // Music exports a standard XML property list. Reject binary plists, entity declarations
@@ -157,7 +157,7 @@ enum ApplePlaylistFile {
         return sources
     }
 
-    private static func readVK(_ raw: Data) throws -> ImportSource {
+    private static func readCatalogJSON(_ raw: Data) throws -> ImportSource {
         struct List: Decodable {
             struct Row: Decodable {
                 let id: String
@@ -165,30 +165,32 @@ enum ApplePlaylistFile {
                 let artist: String
                 let duration_ms: Int?
             }
-            let provider: String
+            let provider: ExternalCatalogLink.Provider
             let title: String
             let tracks: [Row]
         }
-        let invalid = ServiceError(message: "Не удалось прочитать плейлист ВК Музыки.")
+        let invalid = ServiceError(message: "Не удалось прочитать JSON плейлиста.")
         func text(_ value: String) -> String? {
             guard value.utf16.count <= 300, !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return nil }
             let trimmed = value.trimmingCharacters(in: .whitespaces)
             return trimmed.isEmpty ? nil : trimmed
         }
         guard let list = try? JSONDecoder().decode(List.self, from: raw),
-              list.provider == "vk", let title = text(list.title), !list.tracks.isEmpty else { throw invalid }
+              list.provider != .apple, let title = text(list.title), !list.tracks.isEmpty else { throw invalid }
         guard list.tracks.count <= maxRows else { throw ServiceError(message: tooLarge) }
+        let idPattern = list.provider == .vk ? #"^-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}$"# : #"^[1-9][0-9]{0,18}$"#
+        let provider = list.provider.rawValue
         let tracks = try list.tracks.map { row in
             let duration = row.duration_ms ?? 0
-            guard row.id.range(of: #"^-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}$"#, options: .regularExpression) != nil,
+            guard row.id.range(of: idPattern, options: .regularExpression) != nil,
                   let name = text(row.title), let artist = text(row.artist), (0...86_400_000).contains(duration) else { throw invalid }
-            return Track(ref: "catalog:vk-file:" + row.id, title: name, artist: artist, artists: [], album: nil,
+            return Track(ref: "catalog:\(provider)-file:" + row.id, title: name, artist: artist, artists: [], album: nil,
                          durationMs: duration, coverURL: nil, url: nil, explicit: false, available: false)
         }
         let source = sourceRef(title: title, ordered: tracks.map(Optional.some))
-            .replacingOccurrences(of: sourceMarker, with: "local-import:vk-json")
+            .replacingOccurrences(of: sourceMarker, with: "local-import:\(provider)-json")
         return ImportSource(head: .init(service: nil, album: false, title: title, owner: "", coverURL: nil,
-                          total: tracks.count, source: source, catalog: .vk), tracks: tracks)
+                          total: tracks.count, source: source, catalog: list.provider), tracks: tracks)
     }
 
     private static func string(_ value: Any?) -> String? {

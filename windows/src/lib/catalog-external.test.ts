@@ -1,4 +1,4 @@
-import { parseVKPlaylistJson } from './apple-playlist-file'
+import { parseCatalogPlaylistJson } from './apple-playlist-file'
 import { describe, expect, it } from 'vitest'
 import { catalogExternalLink, sameCatalogSource, appleCollectionUrl, blockedCatalogInput, isCatalogInput } from './catalog-external'
 import { isCollectionLink } from './import'
@@ -64,11 +64,15 @@ it('canonicalizes only valid public Apple collections; ordinary text remains sea
   expect(isCatalogInput('deezering with Apple Music')).toBe(false)
 })
 
-it('preserves local VK occurrence order without accepting audio fields', () => {
-  const song = { id: '-12_34', title: 'Song', artist: 'Artist', url: 'https://example.invalid/audio' }
-  const bytes = new TextEncoder().encode(JSON.stringify({ provider: 'vk', title: 'List', tracks: [song, song] }))
-  const [list] = parseVKPlaylistJson(bytes)
-  expect(list.provider).toBe('vk')
-  expect(list.rows.map(row => row?.ref)).toEqual(['catalog:vk-file:-12_34', 'catalog:vk-file:-12_34'])
+it.each([
+  ['vk', '-12_34'],
+  ['deezer', '1234'],
+])('preserves local %s occurrences without accepting audio fields', (provider, id) => {
+  const song = { id, title: 'Song', artist: 'Artist', url: 'https://example.invalid/audio' }
+  const bytes = new TextEncoder().encode(JSON.stringify({ provider, title: 'List', tracks: [song, song] }))
+  const [list] = parseCatalogPlaylistJson(bytes)
+  expect(list.provider).toBe(provider)
+  const ref = 'catalog:' + provider + '-file:' + id
+  expect(list.rows.map(row => row?.ref)).toEqual([ref, ref])
   expect(list.rows.every(row => row?.url === null && !row.available)).toBe(true)
 })

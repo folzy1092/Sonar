@@ -68,7 +68,7 @@
   const saving = $derived(job.saving || refreshing)
   const editable = $derived(!job.running && !job.saved && !saving)
 
-  const serviceName = (s: ImportService) => (s === APPLE_MUSIC ? 'Apple Music' : t(byId(s as ServiceId)?.name ?? ''))
+  const serviceName = (s: ImportService) => (s === APPLE_MUSIC ? 'Apple Music' : s === 'deezer' ? 'Deezer' : t(byId(s as ServiceId)?.name ?? ''))
   const foundText = (n: number, total: number) =>
     tn(n, ['Нашёлся {n} из {total}', 'Нашлось {n} из {total}', 'Нашлось {n} из {total}']).replace('{n}', String(n)).replace('{total}', String(total))
 
@@ -171,7 +171,7 @@
   <header class="card">
     <Cover url={head.cover_url} size={120} radius="var(--radius-l)" />
     <div class="info">
-      <span class="kind"><SourceIcon service={head.service} size={14} /> {serviceName(head.service)} · {head.album ? t('Альбом') : t('Плейлист')}</span>
+      <span class="kind">{#if head.service !== 'deezer'}<SourceIcon service={head.service} size={14} />{/if} {serviceName(head.service)} · {head.album ? t('Альбом') : t('Плейлист')}</span>
       {#if head.service === APPLE_MUSIC && !appleFileSource(head.source)}<small>{t('Из Apple Music переносится список. Для прослушивания Sonar ищет версии в твоих сервисах.')}</small>{/if}
       <h1 class="selectable" title={head.title}>{head.title}</h1>
       <small>{head.owner ? `${head.owner} · ` : ''}{tracksText(head.total)}</small>

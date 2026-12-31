@@ -6,5 +6,5 @@ export default {
   "Цензурить треки": "Titel zensieren",
   "Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.": "Beim Streaming die gekennzeichnete zensierte Yandex-Version bevorzugen.",
   "Выбрать файл плейлиста": "Wiedergabelistendatei auswählen",
-  "Не удалось прочитать плейлист ВК Музыки.": "Die VK-Music-Wiedergabeliste konnte nicht gelesen werden.",
+  "Не удалось прочитать JSON плейлиста.": "Die JSON-Datei der Wiedergabeliste konnte nicht gelesen werden.",
 }

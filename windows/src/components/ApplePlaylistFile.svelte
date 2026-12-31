@@ -8,7 +8,7 @@
   import { offline } from '../lib/offline.svelte'
   import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { openAppleFile } from '../lib/import.svelte'
-  import { APPLE_XML_MAX_BYTES, parseApplePlaylistXml, parseVKPlaylistJson, materializeFileList, type FileList } from '../lib/apple-playlist-file'
+  import { APPLE_XML_MAX_BYTES, parseApplePlaylistXml, parseCatalogPlaylistJson, materializeFileList, type FileList } from '../lib/apple-playlist-file'
 
   let picker:HTMLInputElement
   let choices=$state.raw<FileList[]>([]), selection=$state(0), busy=$state(false), error=$state('')
@@ -24,7 +24,7 @@
     try {
       if(file.size>APPLE_XML_MAX_BYTES)throw Error('Файл превышает лимит: 2 МБ или 2000 треков.')
       const bytes = new Uint8Array(await file.arrayBuffer())
-      const rows = file.name.toLowerCase().endsWith('.json') ? parseVKPlaylistJson(bytes) : parseApplePlaylistXml(bytes)
+      const rows = file.name.toLowerCase().endsWith('.json') ? parseCatalogPlaylistJson(bytes) : parseApplePlaylistXml(bytes)
       if(n===generation && selectedEpoch===importScopeEpoch()) choices=rows
     } catch(e) {if(n===generation)error=e instanceof Error?e.message:'Нужен XML плейлиста из Apple Music или iTunes.'}
     finally {if(n===generation)busy=false}

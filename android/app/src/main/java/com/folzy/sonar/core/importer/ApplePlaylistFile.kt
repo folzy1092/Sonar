@@ -22,8 +22,8 @@ internal object ApplePlaylistFile {
     const val MAX_BYTES = 2 * 1024 * 1024
     const val MAX_ROWS = 2000
     const val MARKER = "local-import:apple-xml"
-    const val VK_MARKER = "local-import:vk-json"
-    fun isFileSource(source: String?) = source?.startsWith("$MARKER:") == true || source?.startsWith("$VK_MARKER:") == true
+    fun isFileSource(source: String?) = source != null &&
+        listOf("$MARKER:", "local-import:vk-json:", "local-import:deezer-json:").any { source.startsWith(it) }
     const val INVALID = "Выбери XML с плейлистом из Apple Music или iTunes."
     const val LIMIT = "Предел файла: 2 МБ и 2000 треков."
     private val id = Regex("[1-9][0-9]{0,18}")
@@ -42,7 +42,7 @@ internal object ApplePlaylistFile {
         }
         try {
             val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString().removePrefix("\uFEFF")
-            if (text.trimStart().startsWith("{")) return listOf(readVK(text))
+            if (text.trimStart().startsWith("{")) return listOf(readCatalogJson(text))
             // Typical Apple exports use a modern or legacy fixed public declaration. Neither is passed to the XML parser.
             val xml = prolog.replaceFirst(text, "").trimStart()
             if ("<!" in xml) throw ServiceError(INVALID) // no DTDs, entity definitions or internal subsets
@@ -59,27 +59,31 @@ internal object ApplePlaylistFile {
     }
 
     @Serializable
-    private data class VKList(val provider: String, val title: String, val tracks: List<VKRow>)
+    private data class CatalogList(val provider: String, val title: String, val tracks: List<CatalogRow>)
 
     @Serializable
-    private data class VKRow(val id: String, val title: String, val artist: String, val duration_ms: Int? = null)
+    private data class CatalogRow(val id: String, val title: String, val artist: String, val duration_ms: Int? = null)
 
-    private fun readVK(text: String): ImportSource {
-        val invalid = ServiceError("Не удалось прочитать плейлист ВК Музыки.")
-        val list = try { Json { ignoreUnknownKeys = true }.decodeFromString<VKList>(text) }
+    private fun readCatalogJson(text: String): ImportSource {
+        val invalid = ServiceError("Не удалось прочитать JSON плейлиста.")
+        val list = try { Json { ignoreUnknownKeys = true }.decodeFromString<CatalogList>(text) }
             catch (_: IllegalArgumentException) { throw invalid }
         fun clean(value: String): String {
             if (value.length > 300 || value.isBlank() || value.any { it.code < 32 || it.code == 127 }) throw invalid
             return value.trim()
         }
-        if (list.provider != "vk" || list.tracks.isEmpty()) throw invalid
+        val (brand, idPattern) = when (list.provider) {
+            "vk" -> CatalogBrand.VK to Regex("-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}")
+            "deezer" -> CatalogBrand.Deezer to Regex("[1-9][0-9]{0,18}")
+            else -> throw invalid
+        }
+        if (list.tracks.isEmpty()) throw invalid
         if (list.tracks.size > MAX_ROWS) throw ServiceError(LIMIT)
         val title = clean(list.title)
-        val pair = Regex("-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}")
         val tracks = list.tracks.map { row ->
             val duration = row.duration_ms ?: 0
-            if (!pair.matches(row.id) || duration !in 0..86_400_000) throw invalid
-            Track(ref = "catalog:vk-file:${row.id}", title = clean(row.title), artist = clean(row.artist),
+            if (!idPattern.matches(row.id) || duration !in 0..86_400_000) throw invalid
+            Track(ref = "catalog:${list.provider}-file:${row.id}", title = clean(row.title), artist = clean(row.artist),
                 durationMs = duration, available = false)
         }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -89,8 +93,7 @@ internal object ApplePlaylistFile {
             field(row.ref); field(row.title); field(row.artist); field(row.durationMs.toString())
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
-        return ImportSource(ImportHead(null, false, title, "", null, tracks.size, "$VK_MARKER:$hash",
-            CatalogBrand.VK, true), tracks)
+        return ImportSource(ImportHead(null, false, title, "", null, tracks.size, "local-import:${list.provider}-json:$hash", brand, true), tracks)
     }
 
     private enum class Role { ROOT, MAIN, TRACKS, TRACK, LISTS, LIST, ITEMS, ITEM, KEY, VALUE, SKIP }

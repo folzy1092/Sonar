@@ -50,7 +50,7 @@ object ImportMatcher {
         val wanted = TrackMatch.from(track)
         for (service in services(track, order)) {
             try {
-                twin(wanted, service, backend, knownExplicit = !(track.ref.startsWith("catalog:apple:") || track.ref.startsWith("catalog:apple-file:") || track.ref.startsWith("catalog:vk-file:")))?.let { return ImportStep(index, ImportStatus.Found, it) }
+                twin(wanted, service, backend, knownExplicit = !track.ref.startsWith("catalog:"))?.let { return ImportStep(index, ImportStatus.Found, it) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

@@ -3,8 +3,8 @@ import type { ImportHead } from './import'
 
 export const APPLE_XML_MAX_BYTES = 2 * 1024 * 1024
 export const APPLE_XML_MAX_ROWS = 2000
-export const appleFileSource = (s: string) => /^local-import:(?:apple-xml|vk-json):[a-f0-9]{64}$/.test(s)
-export interface FileList { title: string; rows: (Track | null)[]; provider?: "vk" }
+export const appleFileSource = (s: string) => /^local-import:(?:apple-xml|vk-json|deezer-json):[a-f0-9]{64}$/.test(s)
+export interface FileList { title: string; rows: (Track | null)[]; provider?: "vk" | "deezer" }
 export type FileSource = { head: ImportHead; tracks: Track[] }
 const INVALID = 'Нужен XML плейлиста из Apple Music или iTunes.'
 const LIMIT = 'Файл превышает лимит: 2 МБ или 2000 треков.'
@@ -102,27 +102,29 @@ export async function materializeFileList(list:FileList):Promise<FileSource>{
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
   const tracks=list.rows.filter((row):row is Track=>row!==null)
   return {head:{service:list.provider ?? 'am',album:false,title:list.title,owner:'',cover_url:null,total:list.rows.length,
-    partial:tracks.length!==list.rows.length, source:'local-import:'+(list.provider === 'vk' ? 'vk-json' : 'apple-xml')+':'+hash},tracks}
+    partial:tracks.length!==list.rows.length, source:'local-import:'+(list.provider ? list.provider + '-json' : 'apple-xml')+':'+hash},tracks}
 }
 
-/** VK list supplied by the listener. URLs and other file fields are ignored. */
-export function parseVKPlaylistJson(bytes: Uint8Array): FileList[] {
-  const invalid = () => { throw Error('Не удалось прочитать плейлист ВК Музыки.') }
+/** Catalog list supplied by the listener. URLs and other file fields are ignored. */
+export function parseCatalogPlaylistJson(bytes: Uint8Array): FileList[] {
+  const invalid = () => { throw Error('Не удалось прочитать JSON плейлиста.') }
   if (bytes.length > APPLE_XML_MAX_BYTES) return limit()
   let file
   try { file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
   catch { return invalid() }
   const valid = (value: unknown) => typeof value === 'string' && value.trim().length > 0 &&
     value.length <= 300 && !/[\u0000-\u001f\u007f]/.test(value)
-  if (file?.provider !== 'vk' || !valid(file.title) || !Array.isArray(file.tracks) || !file.tracks.length) return invalid()
+  const provider: unknown = file?.provider
+  if ((provider !== 'vk' && provider !== 'deezer') || !valid(file.title) || !Array.isArray(file.tracks) || !file.tracks.length) return invalid()
   if (file.tracks.length > APPLE_XML_MAX_ROWS) return limit()
+  const id = provider === 'vk' ? /^-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}$/ : /^[1-9][0-9]{0,18}$/
   const rows: Track[] = file.tracks.map((row: Record<string, unknown> | null) => {
-    if (!row || typeof row.id !== 'string' || !/^-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}$/.test(row.id)
+    if (!row || typeof row.id !== 'string' || !id.test(row.id)
       || !valid(row.title) || !valid(row.artist)) return invalid()
     const duration = row.duration_ms ?? 0
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < 0 || duration > 86400000) return invalid()
-    return { ref: 'catalog:vk-file:' + row.id, title: String(row.title).trim(), artist: String(row.artist).trim(),
+    return { ref: 'catalog:' + provider + '-file:' + row.id, title: String(row.title).trim(), artist: String(row.artist).trim(),
       duration_ms: duration, artists: [], album: null, cover_url: null, url: null, explicit: false, available: false }
   })
-  return [{ title: file.title.trim(), rows, provider: 'vk' }]
+  return [{ title: file.title.trim(), rows, provider }]
 }

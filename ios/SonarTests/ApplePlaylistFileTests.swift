@@ -10,6 +10,15 @@ final class ApplePlaylistFileTests: XCTestCase {
         XCTAssertTrue(source.tracks.allSatisfy { $0.url == nil && !$0.available })
     }
 
+    func testDeezerFileKeepsItsOwnIdentity() throws {
+        let data = Data(#"{"provider":"deezer","title":"List","tracks":[{"id":"1234","title":"Song","artist":"Artist","preview":"https://example.invalid/preview"}]}"#.utf8)
+        let source = try XCTUnwrap(ApplePlaylistFile.parse(data).first)
+        XCTAssertEqual(source.head.catalog, .deezer)
+        XCTAssertTrue(ApplePlaylistFile.isSource(source.head.source))
+        XCTAssertEqual(source.tracks.first?.ref, "catalog:deezer-file:1234")
+        XCTAssertNil(source.tracks.first?.url)
+    }
+
     func fixture(playlists: [[String: Any]]? = nil, rows: [String: Any]? = nil) throws -> Data {
         let own: [[String: Any]] = [
             ["Name": "Library", "Master": true, "Playlist Items": [["Track ID": 1]]],

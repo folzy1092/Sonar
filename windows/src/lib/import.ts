@@ -9,7 +9,7 @@ import { servicesQuery } from './local'
 /** Apple Music: своего сервиса в Sonar нет — только источник импорта (значок, подпись). */
 export const APPLE_MUSIC = 'am'
 /** Сервис источника импорта: сервис реестра или Apple Music. */
-export type ImportService = ServiceId | typeof APPLE_MUSIC
+export type ImportService = ServiceId | typeof APPLE_MUSIC | 'deezer'
 
 /** Откуда переносим (`ImportHead` в services/import.rs). */
 export interface ImportHead {
