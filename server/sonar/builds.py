@@ -348,11 +348,13 @@ def inbox_eligible(release: dict, tag: str) -> bool:
         return False
 
 
-def check_inbox_artifact(con, b: Build) -> None:
+def check_inbox_artifact(con, b: Build, *, required: bool = False) -> None:
     """An old CI copy can be admitted only under the same trust policy as a fresh import."""
     try:
         keys = update_keys.artifact_keys()
         if not keys:
+            if required:
+                raise BuildError("invalid_artifact_signature")
             return
         row = con.execute("SELECT envelope FROM update_artifacts WHERE tag = ?", (b.tag,)).fetchone()
         if row is not None:
@@ -432,6 +434,42 @@ class GitHub:
         platform_of(tag)
         data = await self._json(f"{API}/compare/main...{quote(tag, safe='')}")
         return isinstance(data, dict) and data.get("status") in ("identical", "behind")
+
+    async def candidate_train(self, tags: tuple[str, ...]) -> str:
+        """Verify all candidate trees against a single immutable current main.
+
+        Release-request marker commits do not change app source. A stale
+        candidate with any other tree difference is not a four-platform release.
+        """
+        markers = {".github/release-requests/all.txt", ".github/release-requests/macos.txt",
+                   ".github/release-requests/windows.txt"}
+        tip = await self._json(f"{API}/commits/main")
+        sha = tip.get("sha") if isinstance(tip, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
+            raise BuildError("github")
+        for tag in tags:
+            platform_of(tag)
+            data = await self._json(f"{API}/compare/{quote(tag, safe='')}...{sha}")
+            if not isinstance(data, dict):
+                raise BuildError("github")
+            base_commit, merge_commit = data.get("base_commit"), data.get("merge_base_commit")
+            if not isinstance(base_commit, dict) or not isinstance(merge_commit, dict):
+                raise BuildError("github")
+            base, merge = base_commit.get("sha"), merge_commit.get("sha")
+            count = data.get("total_commits")
+            commits, files = data.get("commits"), data.get("files")
+            if data.get("status") == "identical" and base == sha and merge == sha:
+                continue
+            if (data.get("status") != "ahead" or base != merge or not isinstance(base, str) or not re.fullmatch(r"[a-f0-9]{40}", base)
+                    or type(count) is not int or not 1 <= count <= 100
+                    or not isinstance(commits, list) or len(commits) != count
+                    or not isinstance(commits[-1], dict) or commits[-1].get("sha") != sha
+                    or not isinstance(files, list) or len(files) >= 300
+                    or any(not isinstance(f, dict) or f.get("filename") not in markers
+                           or (f.get("previous_filename") and f["previous_filename"] not in markers)
+                           for f in files)):
+                raise BuildError("bad_target")
+        return sha
 
     async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
         """One bounded page of official release candidates, no download or publication."""

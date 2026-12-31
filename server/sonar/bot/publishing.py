@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
+import sqlite3
 from time import monotonic
 
 from aiogram import F, Router
@@ -292,6 +293,112 @@ async def _release_confirmed(ctx, q, token: str) -> S.Screen | None:
         return _promote_checked(ctx, q, build_id, "release")
 
 
+def _bulk_candidates(ctx) -> tuple[builds.Build, ...]:
+    con = ctx.accounts.con
+    candidates = []
+    for platform in PLATFORMS:
+        newest = con.execute("SELECT id FROM builds WHERE platform=? AND channel='beta' "
+                             "ORDER BY published_at DESC, id DESC LIMIT 1", (platform,)).fetchone()
+        b = builds.get(con, newest[0]) if newest else None
+        if not b or b.revoked or b.removed or builds.is_paused(con, b.id):
+            raise builds.BuildError("no_build")
+        selected = builds.selected_id(con, platform, "beta")
+        dev = builds.selected_id(con, platform, "dev")
+        chosen = builds.get(con, dev) if dev is not None else None
+        if (selected is not None and selected != b.id) or (dev is not None and
+                (chosen is None or chosen.tag != b.tag or chosen.revoked or chosen.removed
+                 or builds.is_paused(con, chosen.id))):
+            raise builds.BuildError("bad_target")
+        existing = builds.pinned(con, platform, "release", b.tag, any_state=True)
+        if existing and (existing.revoked or existing.removed or builds.is_paused(con, existing.id)
+                         or existing.sha256 != b.sha256 or not builds.visible_to(existing, None, con)):
+            raise builds.BuildError("bad_target")
+        pinned_id = builds.selected_id(con, platform, "release")
+        if pinned_id is not None and (existing is None or pinned_id != existing.id):
+            raise builds.BuildError("bad_target")
+        public = builds.current(con, platform, "release")
+        if public and public.tag != b.tag and public.published_at >= b.published_at:
+            raise builds.BuildError("bad_target")
+        builds.check_inbox_artifact(con, b, required=True)
+        candidates.append(b)
+    if len({b.display_version for b in candidates}) != 1:
+        raise builds.BuildError("bad_target")
+    return tuple(candidates)
+
+
+async def _bulk_verify(ctx, rows):
+    if ctx.github is None:
+        raise builds.BuildError("github")
+    async with asyncio.timeout(90):
+        for b in rows:
+            if not await _package_matches(ctx, "beta", b.tag, b.sha256):
+                raise builds.BuildError("no_file")
+            if builds.pinned(ctx.accounts.con, b.platform, "release", b.tag):
+                if not await _package_matches(ctx, "release", b.tag, b.sha256):
+                    raise builds.BuildError("no_file")
+        main = await ctx.github.candidate_train(tuple(b.tag for b in rows))
+    return main
+
+
+def _bulk_error(err):
+    return S.build_failed("Нужны четыре актуальные подписанные сборки одной версии в бете. "
+                          + MESSAGES.get(getattr(err, "code", "github"), "Проверка не прошла."))
+
+
+async def _confirm_bulk_release(ctx, q):
+    action = ctx.build_action
+    try:
+        rows = _bulk_candidates(ctx)
+        main = await _bulk_verify(ctx, rows)
+        if ctx.build_action is not action or not ctx.is_owner(q.from_user.id):
+            return None
+        if _bulk_candidates(ctx) != rows:
+            raise builds.BuildError("bad_target")
+    except (TimeoutError, builds.BuildError) as err:
+        return _bulk_error(err)
+    token = secrets.token_urlsafe(12)
+    ctx.bulk_release_preview = (token, monotonic() + 300, rows, main)
+    return S.bulk_release_confirm(rows, token)
+
+
+async def _bulk_release_confirmed(ctx, q, token):
+    preview = getattr(ctx, "bulk_release_preview", None)
+    if not preview or preview[0] != token or preview[1] < monotonic():
+        return S.build_failed("Подтверждение устарело. Открой выпуск сборок ещё раз.")
+    action = ctx.build_action
+    _, expiry, rows, main = preview
+    try:
+        if _bulk_candidates(ctx) != rows or await _bulk_verify(ctx, rows) != main:
+            raise builds.BuildError("bad_target")
+    except (TimeoutError, builds.BuildError) as err:
+        if ctx.bulk_release_preview is preview:
+            ctx.bulk_release_preview = None
+        return _bulk_error(err)
+    if ctx.bulk_release_preview is not preview or ctx.build_action is not action:
+        return None
+    ctx.bulk_release_preview = None  # one-shot even after a partial failure
+    if expiry < monotonic() or not ctx.is_owner(q.from_user.id):
+        return S.build_failed("Подтверждение устарело. Открой выпуск сборок ещё раз.")
+    con, who = ctx.accounts.con, f"telegram:{q.from_user.id}"
+    results = []
+    for b in rows:
+        try:
+            with tx(con):
+                if _bulk_candidates(ctx) != rows:
+                    raise builds.BuildError("bad_target")
+                existing = builds.pinned(con, b.platform, "release", b.tag)
+                if existing:
+                    results.append((b, "Уже выпущена"))
+                    continue
+                _published = builds.promote(con, ctx.settings.data_dir, b.id, who, "release")
+                admin_users.audit(con, who, "promote_build", b.tag, channel="release", to="release",
+                                  version=b.version, via="bot", bulk=True)
+            results.append((b, "Выпущена"))
+        except (builds.BuildError, OSError, sqlite3.Error) as err:
+            results.append((b, "Не выпущена: " + MESSAGES.get(getattr(err, "code", "no_file"), "Ошибка файла.")))
+    return S.bulk_release_result(results)
+
+
 def _open(ctx, q, build_id: int) -> S.Screen:
     """«Открыть всем»: релизная сборка с аудиторией (Deep, люди, процент) становится сборкой для всех."""
     who = f"telegram:{q.from_user.id}"
@@ -452,6 +559,8 @@ def _begin_build_action(ctx, act=""):
         ctx.subscriber_beta_preview = None
     if act != "publish2":
         ctx.public_release_preview = None
+    if act != "publishall":
+        ctx.bulk_release_preview = None
     return ctx.build_action
 
 
@@ -502,6 +611,10 @@ async def bld_button(q: CallbackQuery, ctx):
 
     if act == "publish2":
         return await edit(await _release_confirmed(ctx, q, arg))
+    if act == "releaseall":
+        return await edit(await _confirm_bulk_release(ctx, q))
+    if act == "publishall":
+        return await edit(await _bulk_release_confirmed(ctx, q, arg))
     if act == "mine" and arg in PLATFORMS:
         return await edit(_personal(ctx, arg))
     if act == "private":
