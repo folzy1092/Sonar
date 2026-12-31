@@ -15,8 +15,11 @@ enum AppleCatalogImport {
     }
 
     struct Capabilities: Decodable, Sendable {
-        struct Provider: Decodable, Sendable { var playlist_import: Bool }
-        var providers: [String: Provider]
+        struct Provider: Decodable, Sendable {
+            let playlist_import: Bool
+            let itunes: Bool?
+        }
+        let providers: [String: Provider]
     }
 
     struct Row: Decodable, Sendable {
@@ -38,7 +41,10 @@ enum AppleCatalogImport {
         let reply: Collection
         do {
             let caps: Capabilities = try await client.send("GET", "catalog/capabilities")
-            guard caps.providers["apple"]?.playlist_import == true else { throw ServiceError(message: appleUnavailable) }
+            let provider = caps.providers["apple"]
+            guard provider?.playlist_import == true || (link.kind != "playlist" && provider?.itunes == true) else {
+                throw ServiceError(message: appleUnavailable)
+            }
             try Task.checkCancellation()
             var requestClient = client
             requestClient.requestTimeout = 45 // catalogue pagination has a total 35 s server deadline

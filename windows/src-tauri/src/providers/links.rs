@@ -193,7 +193,7 @@ fn youtube(host: &str, parts: &[&str], url: &Url) -> Option<Link> {
 
 /// `music.apple.com/<страна>/playlist|album/<имя>/<id>` — с id, без библиотеки пользователя.
 fn apple(parts: &[&str]) -> bool {
-  matches!(parts, [_, "playlist" | "album", _, id, ..] if !id.is_empty())
+  matches!(parts, [_, "playlist" | "album" | "song", _, id, ..] if !id.is_empty())
 }
 
 #[cfg(test)]

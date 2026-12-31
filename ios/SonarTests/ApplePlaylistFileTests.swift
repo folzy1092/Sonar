@@ -2,6 +2,14 @@ import XCTest
 @testable import Sonar
 
 final class ApplePlaylistFileTests: XCTestCase {
+    func testVKFilePreservesOccurrencesAndDiscardsMediaFields() throws {
+        let data = Data(#"{"provider":"vk","title":"List","tracks":[{"id":"-12_34","title":"Song","artist":"Artist","url":"https://example.invalid/audio"},{"id":"-12_34","title":"Song","artist":"Artist"}]}"#.utf8)
+        let source = try XCTUnwrap(ApplePlaylistFile.parse(data).first)
+        XCTAssertEqual(source.head.catalog, .vk)
+        XCTAssertEqual(source.tracks.map(\.ref), ["catalog:vk-file:-12_34", "catalog:vk-file:-12_34"])
+        XCTAssertTrue(source.tracks.allSatisfy { $0.url == nil && !$0.available })
+    }
+
     func fixture(playlists: [[String: Any]]? = nil, rows: [String: Any]? = nil) throws -> Data {
         let own: [[String: Any]] = [
             ["Name": "Library", "Master": true, "Playlist Items": [["Track ID": 1]]],

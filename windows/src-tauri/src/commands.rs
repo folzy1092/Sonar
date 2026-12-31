@@ -373,7 +373,7 @@ pub async fn share_twins(
 async fn playable_url(
   core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool, ended_preview: Option<&str>,
 ) -> Res<StreamUrl> {
-  let (known, meta, pin) = {
+  let (known, meta, pin, censor) = {
     let db = db.0.lock().unwrap();
     let known = db.track_aliases(track_ref).unwrap_or_else(|e| {
       log::warn!("[fallback] track_alias {track_ref}: {e}");
@@ -384,15 +384,40 @@ async fn playable_url(
       log::warn!("[fallback] track_prefs.source {track_ref}: {e}");
       None
     });
-    (known, meta, pin)
+    let censor = db.setting("service.yandex.censor_tracks").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+    (known, meta, pin, censor)
   };
   let epoch = core.ym_generation();
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
-  let played = match ended_preview {
+  let mut edition = None;
+  if censor && !broken && ended_preview.is_none() && (pin.is_none() || pin == Some(ServiceId::Ym)) {
+    if let Some(track) = meta.as_ref().filter(|t| t.ref_ == track_ref && t.ref_.starts_with("ym:") && t.explicit && t.duration_ms > 0) {
+      use crate::providers::yandex::{clean_edition, edition_query};
+      if let Ok(rows) = core.search_at(&edition_query(track), "ym", 12, Some(epoch)).await {
+        if let Some(clean) = clean_edition(track, rows) {
+          if let Ok(src) = core.resolve_own_retrying_at(&clean.ref_, Some(epoch)).await {
+            if !crate::offline::is_on() && db.0.lock().unwrap().setting("service.yandex.censor_tracks")
+              .ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false) {
+              edition = Some((clean, src));
+            }
+          }
+        }
+      }
+    }
+  }
+  let alternate_ref = edition.as_ref().map(|(track, _)| track.ref_.clone());
+  let played = if let Some((track, source)) = edition {
+    Ok(crate::services::fallback::Played {
+      source, preview: false,
+      via: Some(crate::services::fallback::Via { ref_: track.ref_.clone(), service: ServiceId::Ym,
+        from: ServiceId::Ym, reason: crate::providers::unplayable::Reason::Preferred }),
+      found: Some(track),
+    })
+  } else { match ended_preview {
     Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
     None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
-  };
+  }};
   // Protect any Yandex source/alias result and linearize pending positive offline mappings.
   let ym_related = track_ref.starts_with("ym:") || ended_preview.is_some_and(|r|r.starts_with("ym:")) || played.as_ref().is_ok_and(|p| p.via.as_ref().is_some_and(|v| v.service == ServiceId::Ym));
   let _ym = core.ym_write_fence(ym_related.then_some(epoch)).await.map_err(err)?;
@@ -423,7 +448,7 @@ async fn playable_url(
   };
   let own = crate::providers::registry::parse_ref(track_ref).map(|(i, _)| i.id);
   let source = pin.and_then(|_| played.via.as_ref().map(|v| v.service).or(own));
-  let mut url = crate::stream::track_url(port, path, track_ref);
+  let mut url = crate::stream::track_url(port, path, alternate_ref.as_deref().unwrap_or(track_ref));
   // Под исходным ref уже мог лежать прослушанный отрывок.
   if ended_preview.is_some() { url.push_str("&continuation=true"); }
   let service = played.via.as_ref().map(|v| v.service).or(own);

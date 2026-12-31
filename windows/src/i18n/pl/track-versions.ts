@@ -4,5 +4,7 @@ export default {
   "При прослушивании действуют обычные настройки источника и резерва.": "Podczas odtwarzania obowiązują zwykłe ustawienia źródła i źródła zapasowego.",
   "Укажи название и исполнителя без ссылок (до 512 символов).": "Wpisz tytuł i wykonawcę bez linków (do 512 znaków).",
   "Цензурить треки": "Cenzuruj utwory",
-  "В обычном поиске скрывать треки Яндекса с меткой E.": "Ukrywaj utwory Yandex oznaczone literą E w zwykłym wyszukiwaniu.",
+  "Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.": "Podczas odtwarzania online wybieraj oznaczoną ocenzurowaną wersję z Yandex.",
+  "Выбрать файл плейлиста": "Wybierz plik playlisty",
+  "Не удалось прочитать плейлист ВК Музыки.": "Nie udało się odczytać playlisty VK Music.",
 }

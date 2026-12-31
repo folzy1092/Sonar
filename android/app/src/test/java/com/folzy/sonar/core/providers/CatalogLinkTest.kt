@@ -4,18 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CatalogLinkTest {
-    @Test fun appleAcceptsOnlyACollectionAndStripsCampaigns() {
+    @Test fun appleAcceptsPublicCatalogLinksAndStripsCampaigns() {
         val link = CatalogLink.parse("https://music.apple.com/US/playlist/summer/pl.a123?l=en#x")!!
         assertEquals("https://music.apple.com/us/playlist/summer/pl.a123", link.url)
         assertTrue(link.importable)
         assertEquals(link.sourceRef, CatalogLink.parse("https://music.apple.com/us/playlist/otro/pl.a123")!!.sourceRef)
         assertEquals(link.sourceRef, CatalogLink.parse(link.sourceRef)!!.sourceRef)
         assertEquals("album", CatalogLink.parse("https://music.apple.com/us/album/demo/1234")?.kind)
+        assertTrue(CatalogLink.parse("https://music.apple.com/us/song/demo/123")!!.importable)
+        assertFalse(CatalogLink.parse("https://music.apple.com/us/artist/demo/123")!!.importable)
         for (u in listOf(
             "http://music.apple.com/us/album/demo/1", "https://music.apple.com:443/us/album/demo/1",
             "https://user@music.apple.com/us/album/demo/1", "https://music.apple.com.evil.example/us/album/demo/1",
             "https://music.apple.com/us/album/%2e%2e/123", "https://music.apple.com/us/album/%2f/123",
-            "https://music.apple.com/us/album/demo/123?i=", "https://music.apple.com/us/song/demo/123",
+            "https://music.apple.com/us/album/demo/123?i=",
             "https://music.apple.com/us/playlist/demo/991", "https://music.apple.com/us/album/demo/12/other",
         )) assertNull(u, CatalogLink.parse(u))
     }

@@ -187,7 +187,7 @@ internal fun YandexSection(
         }
         RowDivider()
         ToggleRow(R.drawable.ic_info, t("Цензурить треки"),
-            t("В обычном поиске скрывать треки Яндекса с меткой E."), censorTracks,
+            t("Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети."), censorTracks,
             onChange = { prefs.edit().putBoolean("service.yandex.censor_tracks", it).apply() }, enabled = !locked)
     }
 }

@@ -121,7 +121,7 @@ struct ServicesView: View {
                 }
                 RowDivider()
                 SystemToggle(icon: .info, title: t("Цензурить треки"),
-                             subtitle: t("В обычном поиске скрывать треки Яндекса с меткой E."), isOn: $censorTracks)
+                             subtitle: t("Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети."), isOn: $censorTracks)
             }
             .cascade(1)
             }

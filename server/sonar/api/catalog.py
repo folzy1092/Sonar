@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import catalog_apple as apple, catalog_deezer as deezer, catalog_vk as vk
+from .. import catalog_apple as apple, catalog_deezer as deezer, catalog_itunes as itunes, catalog_vk as vk
 from ..sessions import Session
 from .deps import session
 from .errors import ApiError
@@ -109,7 +109,7 @@ async def _body(request: Request, allowed: set[str], error: ApiError) -> dict:
 def _caps():
     a, d, v = apple.capabilities(), deezer.capabilities(), vk.capabilities()
     return {"providers": {
-        "apple": {"external_link": True, "playlist_import": a["catalog"] and a["import"], "search": a["catalog"],
+        "apple": {"itunes": True, "external_link": True, "playlist_import": a["catalog"] and a["import"], "search": a["catalog"],
                   "login": False, "playback": False, "reason": None if a["catalog"] else "catalog_not_configured"},
         "deezer": {k: d[k] for k in ("external_link", "playlist_import", "search", "login", "playback", "reason")},
         "vk": {"external_link": v["external_links"], "playlist_import": v["catalog_import_by_link"],
@@ -230,12 +230,23 @@ async def import_by_link(request: Request, response: Response, s: Session = Depe
     except ValueError:
         raise _invalid() from None
     try:
-        _, kind, _, canonical = apple.parse_collection_link(url)
+        song = re.fullmatch(r"/([a-z]{2})/song/[^/]+/([0-9]{1,24})/?", parts.path)
+        if song:
+            store, identifier = song.groups()
+            kind, canonical = "song", itunes._url(store, "song", identifier)
+        else:
+            store, kind, identifier, canonical = apple.parse_collection_link(url)
         token = apple.configured_developer_token()
-        if not token or not _caps()["providers"]["apple"]["playlist_import"]:
-            raise _unavailable("catalog_not_configured")
         with request.app.state.catalog_budget.reserve(s.user_id):
-            raw = await apple.import_collection(canonical, developer_token=token)
+            if kind == "song" or (kind == "album" and not token):
+                item = await itunes.lookup(store, "track" if kind == "song" else kind, identifier)
+                raw = apple._collection(kind, item["title"], item["artist"], item["cover_url"],
+                                        item["tracks"], item["total"], item["complete"])
+                raw["source"] = canonical
+            elif token:
+                raw = await apple.import_collection(canonical, developer_token=token)
+            else:
+                raise _unavailable("catalog_not_configured")
     except apple.AppleCatalogError as exc:
         raise _apple_error(exc) from None
     response.headers.update(NO_STORE)
@@ -267,3 +278,33 @@ async def search(request: Request, response: Response, s: Session = Depends(_aut
         raise _apple_error(exc) from None
     response.headers.update(NO_STORE)
     return {"provider": "apple", "tracks": _rows(rows, limit)}
+
+
+@router.post("/itunes")
+async def itunes_discover(request: Request, response: Response, s: Session = Depends(_auth)):
+    """Search or open a typed iTunes object. No client-controlled upstream URL."""
+    invalid = ApiError(400, "invalid_query", "Проверь параметры поиска.", NO_STORE)
+    body = await _body(request, {"query", "id", "kind", "storefront"}, invalid)
+    store, kind = body.get("storefront", "us"), body.get("kind", "track")
+    query, identifier = body.get("query"), body.get("id")
+    if (not isinstance(store, str) or not re.fullmatch(r"[a-zA-Z]{2}", store)
+            or not isinstance(kind, str) or kind not in itunes.ENTITIES
+            or ("query" in body) == ("id" in body)):
+        raise invalid
+    store = store.lower()
+    try:
+        if "query" in body:
+            if (not isinstance(query, str) or not query.strip() or len(query) > 200
+                    or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in query)):
+                raise invalid
+            with request.app.state.catalog_budget.reserve(s.user_id):
+                result = {"items": await itunes.search(query.strip(), store=store, kind=kind, limit=25)}
+        else:
+            if not isinstance(identifier, str) or not apple.TRACK_ID.fullmatch(identifier):
+                raise invalid
+            with request.app.state.catalog_budget.reserve(s.user_id):
+                result = {"item": await itunes.lookup(store, kind, identifier)}
+    except apple.AppleCatalogError as exc:
+        raise _apple_error(exc) from None
+    response.headers.update(NO_STORE)
+    return result

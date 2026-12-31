@@ -99,7 +99,7 @@ fun ImportScreen(
     }
     fun pickFile() {
         if (!OfflineFlag.isOn && session.requestFile())
-            picker.launch(arrayOf("application/xml", "text/xml", "application/x-plist", "application/octet-stream"))
+            picker.launch(arrayOf("application/json", "application/xml", "text/xml", "application/x-plist", "application/octet-stream"))
     }
     val progress = session.importer.progress.collectAsState().value
     val link by session.link.collectAsState()
@@ -227,7 +227,7 @@ fun ImportScreen(
                 Failed(screen.message, { if (link == ApplePlaylistFile.MARKER) pickFile() else session.start(link) }, Modifier.padding(horizontal = PageGutter))
                 val original = CatalogLink.parse(link)
                 if (original?.importable == true) Column(Modifier.padding(horizontal = PageGutter), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                    Text(t("Выбрать XML из Apple Music или iTunes"), color = Theme.accent,
+                    Text(t("Выбрать файл плейлиста"), color = Theme.accent,
                         modifier = Modifier.pressable(role = Role.Button, enabled = !offline, onClick = { pickFile() }).padding(vertical = Sp.s2))
                     Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
                         modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
@@ -264,6 +264,12 @@ fun ImportScreen(
                     }
                 },
                 onExport = export,
+                onPlay = if (progress.state.head?.catalog != null && !progress.running && preview.count > 0) ({
+                    if (session.isCurrent() && session.importer.progress.value === progress && !OfflineFlag.isOn) {
+                        val tracks = rows?.tracks.orEmpty().take(preview.count)
+                        com.folzy.sonar.playback.PlayerController.playFromSheet(tracks, 0, progress.state.head?.title.orEmpty())
+                    }
+                }) else null,
                 onSave = { if (preview.needsConfirmation) confirming = true else save() },
                 onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
                 onChoose = { index -> selection = session.importer.selection(index) },
@@ -322,7 +328,7 @@ private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, 
         if (catalog?.importable == true) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")),
             color = Theme.accent, modifier = Modifier.pressable(role = Role.Button, enabled = !offline,
                 onClick = { if (!OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
-        Text(t("Выбрать XML из Apple Music или iTunes"), style = TypeScale.body.style(FontWeight.SemiBold),
+        Text(t("Выбрать файл плейлиста"), style = TypeScale.body.style(FontWeight.SemiBold),
             color = if (offline) Theme.textSecondary else Theme.accent,
             modifier = Modifier.pressable(role = Role.Button, enabled = !offline, onClick = onFile).padding(vertical = Sp.s2))
         Text(t("Файл останется на устройстве. Для поиска совпадений будут использованы названия и исполнители."),
@@ -368,6 +374,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     onResume: () -> Unit,
     onRetryMissing: () -> Unit,
     onExport: () -> Unit,
+    onPlay: (() -> Unit)?,
     onSave: () -> Unit,
     onOpenSaved: (String) -> Unit,
     onChoose: (Int) -> Unit,
@@ -399,6 +406,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
                 style = TypeScale.small.style(), color = Theme.textSecondary,
             )
         }
+    }
+    if (onPlay != null && screen.savedId == null) item(key = "play-match") {
+        ListenCapsule(t("Слушать"), R.drawable.ic_play, onClick = onPlay, modifier = gutter.fillMaxWidth(), enabled = !offline)
     }
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
     if (!screen.running) item(key = "report") {

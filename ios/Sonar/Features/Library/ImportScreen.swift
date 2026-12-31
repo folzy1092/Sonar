@@ -392,6 +392,7 @@ extension View {
 struct ImportScreen: View {
     let link: String?
     let accountEpoch: UUID
+    @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
@@ -474,7 +475,7 @@ struct ImportScreen: View {
             document = nil
             if case .failure = result { router.say(t("Не удалось сохранить файл")) }
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.xml, .propertyList], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.xml, .propertyList, .json], allowsMultipleSelection: false) { result in
             guard accountEpoch == model.accountEpoch, let run = pickerRun, let scope = pickerScope,
                   run == model.runID, scope.isCurrent() else { return }
             pickerRun = nil
@@ -572,7 +573,7 @@ struct ImportScreen: View {
             AccentCapsuleButton(icon: .transfer, title: t("Перенести")) { go() }
                 .disabled(!inputOK)
                 .opacity(inputOK ? 1 : 0.5)
-            SecondaryButton(title: t("Импортировать XML из Apple Music")) { pickFile() }
+            SecondaryButton(title: t("Выбрать файл плейлиста")) { pickFile() }
                 .disabled(OfflineMode.shared.isOn)
             Text(t("Файл остается на устройстве. После выбора плейлиста названия и исполнители используются для поиска в доступных сервисах."))
                 .sonarFont(.small)
@@ -644,7 +645,7 @@ struct ImportScreen: View {
                let url = URL(string: link.url) {
                 if link.collectionKey != nil {
                     AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
-                    SecondaryButton(title: t("Импортировать XML из Apple Music")) { pickFile() }
+                    SecondaryButton(title: t("Выбрать файл плейлиста")) { pickFile() }
                         .disabled(OfflineMode.shared.isOn)
                     Text(t("Файл остается на устройстве. После выбора плейлиста названия и исполнители используются для поиска в доступных сервисах."))
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
@@ -652,7 +653,7 @@ struct ImportScreen: View {
                 Link(t("Открыть в {service}", ["service": t(link.provider.name)]), destination: url)
                     .foregroundStyle(Theme.text)
             } else if ApplePlaylistFile.isSource(model.link) {
-                AccentCapsuleButton(icon: .transfer, title: t("Импортировать XML из Apple Music")) { pickFile() }
+                AccentCapsuleButton(icon: .transfer, title: t("Выбрать файл плейлиста")) { pickFile() }
             } else {
                 AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
             }
@@ -753,6 +754,17 @@ struct ImportScreen: View {
         let limit = SonarDeep.myPlaylistLimit
         let fits = PlaylistAccess.fits(count, limit: limit)
         return VStack(spacing: Sp.s3) {
+            if head.catalog != nil, count > 0, !model.running, model.savedID == nil {
+                SecondaryButton(title: t("Слушать")) {
+                    guard model.accountEpoch == accountEpoch, model.report.revision == revision,
+                          count == model.previewCount, !OfflineFlag.isOn else { return }
+                    let tracks = Array(model.selectedTracks.prefix(count))
+                    guard !tracks.isEmpty else { return }
+                    engine.play(tracks, at: 0, context: head.title, tapped: true)
+                }
+                .disabled(OfflineFlag.isOn)
+            }
+
             TextField(head.title, text: $name)
                 .autocorrectionDisabled()
                 .foregroundStyle(Theme.text)

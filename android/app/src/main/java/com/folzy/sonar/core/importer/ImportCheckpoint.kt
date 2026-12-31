@@ -80,7 +80,7 @@ class ImportCheckpoint(directory: File, profile: String) {
     fun record(progress: ImportProgress) {
         val state = progress.state
         if (progress.saved != null) return clear()
-        if (state.head == null || state.head.source.startsWith(ApplePlaylistFile.MARKER + ":")) return
+        if (state.head == null || ApplePlaylistFile.isFileSource(state.head.source)) return
         val boundary = state.completedPrefix()
         if (progress.running && boundary == lastBoundary && lastHead === state.head) return
         lastHead = state.head

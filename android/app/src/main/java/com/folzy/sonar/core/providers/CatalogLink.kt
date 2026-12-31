@@ -8,14 +8,22 @@ import java.util.Locale
 enum class CatalogBrand(val label: String) { Apple("Apple Music"), Deezer("Deezer"), VK("VK Музыка") }
 
 data class CatalogLink(val brand: CatalogBrand, val kind: String, val url: String) {
-    val importable: Boolean get() = brand == CatalogBrand.Apple && kind in setOf("album", "playlist")
+    val importable: Boolean get() = brand == CatalogBrand.Apple && kind in setOf("album", "playlist", "song")
+    val importSourceUrl: String? get() {
+        if (importable) return url
+        if (brand != CatalogBrand.Apple || kind != "track") return null
+        val song = url.substringAfter("?i=", "")
+        val storefront = URI(url).path.split('/').getOrNull(1) ?: return null
+        return "https://music.apple.com/$storefront/song/-/$song"
+    }
+
     /** Readable, reusable public import source; different storefronts/collection IDs never collide.
      * Apple localizes the slug. Neither tracking params nor that display label identify the list. */
     val sourceRef: String get() = if (!importable) url else
         url.substringBeforeLast('/').substringBeforeLast('/') + "/-/" + url.substringAfterLast('/')
 
     companion object {
-        private val applePath = Regex("/([A-Za-z]{2})/(album|playlist)/([^/]{1,1024})/([a-zA-Z0-9._-]+)/?")
+        private val applePath = Regex("/([A-Za-z]{2})/(album|playlist|song|artist)/([^/]{1,1024})/([a-zA-Z0-9._-]+)/?")
         private val appleAlbum = Regex("[0-9]{1,24}")
         private val appleList = Regex("pl\\.[A-Za-z0-9._-]{1,160}")
         private val deezerPath = Regex("/(?:[a-z]{2}(?:-[a-z]{2})?/)?(track|artist|album|playlist)/([1-9][0-9]{0,18})/?", RegexOption.IGNORE_CASE)
@@ -43,7 +51,7 @@ data class CatalogLink(val brand: CatalogBrand, val kind: String, val url: Strin
                     val (_, storefront, kind, slug, id) = applePath.matchEntire(u.rawPath)?.groupValues ?: return null
                     val decoded = try { URLDecoder.decode(slug, "UTF-8") } catch (_: IllegalArgumentException) { return null }
                     if (decoded in setOf(".", "..") || decoded.any { it in "/\\?#" || it.code < 32 || it.code == 127 }) return null
-                    if (!(if (kind == "album") appleAlbum else appleList).matches(id)) return null
+                    if (!(if (kind == "playlist") appleList else appleAlbum).matches(id)) return null
                     val canonical = "https://music.apple.com/${storefront.lowercase(Locale.ROOT)}/$kind/$slug/$id"
                     // Decode each parameter individually: an escaped '&' inside tracking data is not a new selector.
                     val selectors = u.rawQuery.orEmpty().split('&').filter {

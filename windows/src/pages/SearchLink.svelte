@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AppleCatalogSearch from '../components/AppleCatalogSearch.svelte'
   import ApplePlaylistFile from '../components/ApplePlaylistFile.svelte'
   import CatalogExternalCard from '../components/CatalogExternalCard.svelte'
   import { catalogExternalLink, appleCollectionUrl, blockedCatalogInput } from '../lib/catalog-external'
@@ -30,8 +31,15 @@
 
   let { url }: { url: string } = $props()
 
-  const external = $derived(catalogExternalLink(url))
-  const appleURL=$derived(appleCollectionUrl(url))
+  const candidate = $derived(catalogExternalLink(url))
+  const appleArtist = $derived(candidate?.service === 'Apple Music' ? /\/([a-z]{2})\/artist\/[^/]+\/([0-9]+)$/.exec(candidate.url) : null)
+  const appleURL = $derived.by(() => {
+    const collection = appleCollectionUrl(url)
+    if (collection || candidate?.service !== 'Apple Music') return collection
+    const song = candidate.url.replace(/\/album\/[^/]+\/[0-9]+\?i=([0-9]+)$/, '/song/-/$1')
+    return /\/song\//.test(song) ? song : null
+  })
+  const external = $derived(appleURL ? null : candidate)
   const blocked=$derived(blockedCatalogInput(url))
   let item = $state<LinkItem | null>(null)
   let error = $state<string | null>(null)
@@ -147,6 +155,7 @@
 {#if blocked}
   <EmptyState icon="link" title={t('Не открылось')} text={t('Это не ссылка на плейлист или альбом')} />
 {:else if external}
+  {#if appleArtist}<AppleCatalogSearch storefront={appleArtist[1]} artistId={appleArtist[2]} />{/if}
   <CatalogExternalCard link={external} />
 {:else if error}
   <EmptyState icon="link" title={t('Не открылось')} text={error} />

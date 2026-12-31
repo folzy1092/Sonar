@@ -1325,11 +1325,13 @@ class SonarApp : Application() {
      * нужен, пока нет настроек (A7). Сервис может подняться раньше окна, поэтому хуки ставятся в `Application.onCreate`.
      */
     private fun connectPlayer() {
+        val playbackPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         PlaybackService.resolve = { track, fresh, safe, broken ->
             val owner = accountStore.ownerGeneration.value
             val pin = library.source(track.ref)
             fun current() = owner == accountStore.ownerGeneration.value && pin == library.source(track.ref) && !OfflineFlag.isOn
-            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = pin, routeCurrent = ::current)
+            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = pin,
+                censorYandex = { playbackPrefs.getBoolean("service.yandex.censor_tracks", false) }, routeCurrent = ::current)
             currentCoroutineContext().ensureActive()
             if (current()) announcer.resolved(track.ref, playable.via)?.let(::showToast)
             playable.playbackSource

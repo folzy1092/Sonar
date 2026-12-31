@@ -5,6 +5,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.SoundCloud
 import com.folzy.sonar.core.providers.Yandex
+import com.folzy.sonar.core.providers.YandexEditions
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -19,17 +20,13 @@ class SearchFiltersTest {
     private val found = SearchFacts(downloaded = true, year = 2024, bpm = 120.0, key = 0)
 
     @Test
-    fun yandexCensorSearchPreferencePreservesOtherSourcesAndOccurrenceIndices() {
-        val explicit = track.copy(ref = "ym:1", explicit = true)
-        val unmarked = track.copy(ref = "ym:2")
-        val other = track.copy(explicit = true)
-        val state = SearchState(tracks = listOf(explicit, unmarked, other, explicit))
-        assertEquals(state.tracks, SearchMatching.from(state) { found }.displayed.tracks)
-        val hidden = SearchMatching.from(state, true) { found }
-        assertEquals(listOf(unmarked, other), hidden.displayed.tracks)
-        assertEquals(listOf(1, 2), hidden.original)
-        assertEquals(state.tracks, SearchMatching.from(state.copy(offline = true), true) { found }.displayed.tracks)
-        assertEquals(state.tracks, SearchMatching.from(state.copy(versionLookup = true), true) { found }.displayed.tracks)
+    fun yandexCensorRequiresAnExplicitlyNamedCleanEdition() {
+        val original = track.copy(ref = "ym:1", explicit = true, available = true)
+        val unmarked = original.copy(ref = "ym:2", explicit = false)
+        val clean = unmarked.copy(ref = "ym:3", title = "Море (Clean)")
+        assertNull(YandexEditions.cleanVersion(original, listOf(unmarked)))
+        assertNull(YandexEditions.cleanVersion(original, listOf(clean.copy(durationMs = 119_000 - 1))))
+        assertEquals(clean, YandexEditions.cleanVersion(original, listOf(unmarked, clean)))
     }
 
     @Test

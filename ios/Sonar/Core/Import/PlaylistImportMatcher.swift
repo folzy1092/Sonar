@@ -46,7 +46,7 @@ enum ImportMatcher {
                     let candidates = results.filter { item in
                         guard keepsOwn(item.ref), ownService(item.ref) == service else { return false }
                         // Apple's metadata contract has no explicit flag; don't invent a clean edition.
-                        return (track.ref.hasPrefix("catalog:apple:") || track.ref.hasPrefix("catalog:apple-file:") || track.ref.hasPrefix("am:") || track.ref.hasPrefix("amfile:")) || item.explicit == track.explicit
+                        return (track.ref.hasPrefix("catalog:apple:") || track.ref.hasPrefix("catalog:apple-file:") || track.ref.hasPrefix("am:") || track.ref.hasPrefix("amfile:") || track.ref.hasPrefix("catalog:vk-file:")) || item.explicit == track.explicit
                     }
                     let found = wanted.best(candidates, reuploads: service == .sc)
                     for item in results where alternatives.count < PlaylistImport.searchLimit {

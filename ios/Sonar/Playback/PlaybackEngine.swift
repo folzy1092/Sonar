@@ -1205,6 +1205,7 @@ final class PlaybackEngine {
         let ahead = item.loadedTimeRanges.lazy.map { $0.timeRangeValue }.first(where: { CMTimeRangeContainsTime($0, time: current) })
             .map { CMTimeSubtract(CMTimeRangeGetEnd($0), current).seconds }
         return [.init("bufferAheadMs", ahead.flatMap { $0.isFinite ? Int(max(0, min(86_400, $0)) * 1000) : nil } ?? -1),
+                .init("pitchMode", fixed: item.audioTimePitchAlgorithm == .varispeed ? "varispeed" : "time_domain"),
                 .init("itemStatus", item.status.rawValue), .init("empty", item.isPlaybackBufferEmpty),
                 .init("keepUp", item.isPlaybackLikelyToKeepUp), .init("ranges", item.loadedTimeRanges.count)]
     }
@@ -2800,7 +2801,9 @@ final class PlaybackEngine {
         for item in player.items() where item.audioTimePitchAlgorithm != algorithm {
             item.audioTimePitchAlgorithm = algorithm
         }
-        if let item = preloaded?.item, item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
+        if let preload = preloaded, !preload.forBlend, preload.item.audioTimePitchAlgorithm != algorithm {
+            preload.item.audioTimePitchAlgorithm = algorithm
+        }
     }
 
     private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom ? .varispeed : .timeDomain }
@@ -5552,6 +5555,9 @@ extension PlaybackEngine: BlendHost {
             let item = self.makeItem(source)
             let hls = Self.streamsHLS(source)
             let gain = Loudness.gain(lufs: track.loudness, enabled: self.normalize)
+            // Preroll B with B's algorithm. Changing it after readiness/seek can rebuild
+            // the decoder between a successful seek and the first audible buffer.
+            item.audioTimePitchAlgorithm = self.sound(ref).linked && !self.inRoom ? .varispeed : .timeDomain
             let standby = self.installBlendStandby(item, gain: gain)
             self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
                                        via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner, slot: self.order[target])

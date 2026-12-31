@@ -153,7 +153,7 @@ class ImportJob {
 
   /** Начать импорт `link`; тот же, что уже открыт, — ничего не делать. */
   async start(link: string, force = false) {
-    if (catalogExternalLink(link) || blockedCatalogInput(link)) return // External-only card: no reads, drafts or requests.
+    if ((!appleCollectionUrl(link) && catalogExternalLink(link)) || blockedCatalogInput(link)) return // External-only card: no reads, drafts or requests.
     link = appleCollectionUrl(link) ?? link
     if (!force && link === this.link && !this.error) return
     this.stop()

@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.search
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -173,22 +175,27 @@ fun SearchScreen(
             )
         }
         if (isCatalog) {
-            Column(SideGutter.padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            Column(SideGutter.padding(top = Sp.s4).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
                 if (catalog == null) {
                     HintCard(R.drawable.ic_link, t("Это не ссылка на плейлист или альбом"))
                 } else {
+                    val importUrl = catalog.importSourceUrl
+                    if (!state.offline && catalog.brand == com.folzy.sonar.core.providers.CatalogBrand.Apple && catalog.kind == "artist") {
+                        val parts = java.net.URI(catalog.url).path.split('/')
+                        key(catalog.url) { AppleCatalogSearch(artistId = parts.last(), storefront = parts[1], onImport = onImportCatalog) }
+                    }
                     Text(t(catalog.brand.label), style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text)
-                    HintCard(R.drawable.ic_link, if (catalog.importable) t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.") else t(CATALOG_EXTERNAL))
+                    HintCard(R.drawable.ic_link, if (importUrl != null) t("Для импорта ссылки нужен вход в Sonar и доступ сервера к каталогу Apple Music. Без него выбери XML или открой ссылку в Apple Music.") else t(CATALOG_EXTERNAL))
                     if (state.offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
-                    ListenCapsule(if (catalog.importable) t("Проверить и перенести") else t("Открыть в {service}", mapOf("service" to t(catalog.brand.label))),
-                        if (catalog.importable) R.drawable.ic_transfer else R.drawable.ic_external_link,
+                    ListenCapsule(if (importUrl != null) t("Проверить и перенести") else t("Открыть в {service}", mapOf("service" to t(catalog.brand.label))),
+                        if (importUrl != null) R.drawable.ic_transfer else R.drawable.ic_external_link,
                         onClick = {
                             if (controller.current(state) && !OfflineFlag.isOn && !state.offline) {
                                 focus.clearFocus()
-                                if (catalog.importable) onImportCatalog(catalog.url) else openExternal(context, catalog.url)
+                                if (importUrl != null) onImportCatalog(importUrl) else openExternal(context, catalog.url)
                             }
                         }, modifier = Modifier.fillMaxWidth(), enabled = !state.offline)
-                    if (catalog.importable) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
+                    if (importUrl != null) Text(t("Открыть в {service}", mapOf("service" to "Apple Music")), color = Theme.accent,
                         modifier = Modifier.pressable(role = androidx.compose.ui.semantics.Role.Button, enabled = !state.offline,
                             onClick = { if (controller.current(state) && !OfflineFlag.isOn) openExternal(context, catalog.url) }).padding(vertical = Sp.s2))
                 }
@@ -210,6 +217,13 @@ fun SearchScreen(
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
+            if (!state.offline && !state.versionLookup && state.query.isNotBlank() && SonarApp.account.sessionToken != null) {
+                item(key = "apple-catalog:" + state.query) {
+                    Column(SideGutter.padding(bottom = Sp.s3)) {
+                        AppleCatalogSearch(query = state.query.trim(), onImport = onImportCatalog)
+                    }
+                }
+            }
             if (state.versionLookup) item(key = "versions-note") {
                 HintCard(R.drawable.ic_info, t("E — метка сервиса о нецензурной лексике. Без неё версия может быть как оригинальной, так и отредактированной."),
                     SideGutter.padding(bottom = Sp.s2))

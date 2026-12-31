@@ -1080,9 +1080,9 @@ pub fn valid_eq_id(id: &str) -> bool {
 /// Первые сегменты путей сервера, куда фронт ходит одним мостом `account_api` (друзья, совместные плейлисты, ЛС).
 /// `reactions`, `suggestions`, `inbox` — входящие от друзей (PACK_2 §12–§13).
 /// Остальное — своими командами: вход, сессии, ключ API, входы в сервисы не должны быть доступны из любого места фронта.
-pub const SOCIAL_ROOTS: [&str; 15] = [
+pub const SOCIAL_ROOTS: [&str; 16] = [
   "friends", "users", "blocks", "public", "playlists", "dm", "charts", "player", "reactions", "suggestions", "inbox", "community",
-  "groups", "share", "me",
+  "groups", "share", "me", "catalog",
 ];
 
 /// Путь допустим для моста. Проверка посегментно, а не подстрокой: `url` нормализует `%2e%2e` и `\` как `..` и `/`,
@@ -1105,6 +1105,7 @@ pub fn social_path_ok(path: &str) -> bool {
   }
   // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
+    "catalog" => segs == ["catalog", "itunes"] && query.is_empty(),
     "public" => segs.get(1) == Some(&"users"),
     "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды

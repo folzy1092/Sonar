@@ -82,7 +82,7 @@ enum ServiceLink: Equatable, Sendable {
         case "open.spotify.com", "play.spotify.com": return spotify(parts)
         case "youtube.com", "music.youtube.com", "youtu.be": return youtube(host: host, parts: parts, query: components.queryItems ?? [])
         case "music.apple.com":
-            guard let external = ExternalCatalogLink.parse(raw), external.provider == .apple, external.kind != "track" else { return nil }
+            guard let external = ExternalCatalogLink.parse(raw), external.provider == .apple, external.collectionKey != nil else { return nil }
             return .apple(external.url)
         default: break
         }
@@ -191,13 +191,21 @@ struct ExternalCatalogLink: Equatable, Sendable {
     let url: String
     let kind: String
 
+    var importSourceURL: String? {
+        if collectionKey != nil { return url }
+        guard provider == .apple, kind == "track", let components = URLComponents(string: url),
+              let song = components.queryItems?.first(where: { $0.name == "i" })?.value,
+              let store = components.path.split(separator: "/").first else { return nil }
+        return "https://music.apple.com/\(store)/song/-/\(song)"
+    }
+
     var collectionSource: String? {
         guard collectionKey != nil, let parts = URL(string: url)?.pathComponents else { return nil }
         return "https://music.apple.com/\(parts[1])/\(kind)/-/\(parts[4])"
     }
 
     var collectionKey: String? {
-        guard provider == .apple, kind != "track", let parts = URL(string: url)?.pathComponents,
+        guard provider == .apple, ["album", "playlist", "song"].contains(kind), let parts = URL(string: url)?.pathComponents,
               parts.count == 5 else { return nil }
         return "apple:" + parts[1] + ":" + kind + ":" + parts[4]
     }
@@ -229,7 +237,7 @@ struct ExternalCatalogLink: Equatable, Sendable {
                   !slug.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
                   parts[2].utf8.count <= 1024 else { return nil }
             let kind = parts[1], id = parts[3]
-            guard (kind == "album" && matches(id, "[0-9]{1,24}")) ||
+            guard (["album", "song", "artist"].contains(kind) && matches(id, "[0-9]{1,24}")) ||
                   (kind == "playlist" && matches(id, #"pl\.[a-zA-Z0-9._-]{1,160}"#)) else { return nil }
             let canonical = "https://music.apple.com/\(parts[0].lowercased())/\(kind)/\(parts[2])/\(id)"
             let selectors = (c.queryItems ?? []).filter { $0.name.lowercased() == "i" }

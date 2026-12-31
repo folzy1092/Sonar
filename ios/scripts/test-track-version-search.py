@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='sonar-track-versions-') as name:
 import PackageDescription
 let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
-    for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/SearchMatch', 'Search/Autocomplete', 'Search/SearchSeed', 'Search/SearchFilters', 'Search/SearchHistory'):
+    for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Providers/YandexEditions', 'Search/SearchMatch', 'Search/Autocomplete', 'Search/SearchSeed', 'Search/SearchFilters', 'Search/SearchHistory'):
         file = core / (path + '.swift')
         shutil.copyfile(file, src / file.name)
     # Some Linux Swift 6 distributions ship an unlinked Observation runtime.

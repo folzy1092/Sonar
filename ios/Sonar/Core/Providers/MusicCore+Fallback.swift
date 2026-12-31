@@ -33,6 +33,23 @@ extension MusicCore {
             try Task.checkCancellation()
             if let originYandexEpoch, originYandexEpoch != yandexSessionEpoch() { throw CancellationError() }
         }
+        if from == .ym, track.explicit, !safe, !broken, (pin == nil || pin == .ym),
+           UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") {
+            do {
+                let rows = try await withYandexMetadata { try await $0.search(YandexEditions.query(track), limit: 12) }
+                if let clean = YandexEditions.cleanVersion(of: track, in: rows) {
+                    let source = try await stream(clean.ref, fresh: fresh)
+                    try checkOrigin()
+                    if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") {
+                        return Playable(source: source, via: .init(ref: clean.ref, service: .ym, from: .ym,
+                                                                   reason: .preferred, url: clean.url))
+                    }
+                }
+            } catch {
+                try checkOrigin()
+                if OfflineFlag.isOn { throw CancellationError() }
+            }
+        }
         var skip: [ServiceID] = []
         var ownBroken = broken
         // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера

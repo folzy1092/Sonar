@@ -126,6 +126,7 @@ suspend fun MusicCore.playable(
     safe: Boolean = false,
     broken: Boolean = false,
     pin: ServiceID? = null,
+    censorYandex: () -> Boolean = { false },
     routeCurrent: () -> Boolean = { true },
 ): Playable {
     ready()
@@ -136,6 +137,23 @@ suspend fun MusicCore.playable(
     val state = fallbackState
     val requestGeneration = currentYandexGeneration()
     val sourceGeneration = requestGeneration.takeIf { from == ServiceID.Ym }
+    if (sourceGeneration != null && track.explicit && !safe && !broken &&
+        (pin == null || pin == ServiceID.Ym) && censorYandex()) {
+        val alternate = attempt {
+            withYandex(generation = sourceGeneration) { client ->
+                YandexEditions.cleanVersion(track, client.search(YandexEditions.query(track), 12))
+            }
+        }
+        if (alternate != null) {
+            val source = attempt { stream(alternate.ref, fresh, expectedYandexGeneration = sourceGeneration) }
+            if (source != null && routeCurrent() && censorYandex()) {
+                return withYandexGeneration(sourceGeneration) {
+                    Playable(source, FallbackVia(alternate.ref, ServiceID.Ym, ServiceID.Ym, FallbackReason.Preferred, alternate.url))
+                }
+            }
+        }
+        withYandexGeneration(sourceGeneration) { }
+    }
     val skip = mutableListOf<ServiceID>()
     var ownBroken = broken
     // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера (`fresh`)

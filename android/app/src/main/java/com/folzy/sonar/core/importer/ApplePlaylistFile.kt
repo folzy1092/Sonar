@@ -3,6 +3,9 @@ package com.folzy.sonar.core.importer
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.CatalogBrand
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.StringReader
@@ -19,6 +22,8 @@ internal object ApplePlaylistFile {
     const val MAX_BYTES = 2 * 1024 * 1024
     const val MAX_ROWS = 2000
     const val MARKER = "local-import:apple-xml"
+    const val VK_MARKER = "local-import:vk-json"
+    fun isFileSource(source: String?) = source?.startsWith("$MARKER:") == true || source?.startsWith("$VK_MARKER:") == true
     const val INVALID = "Выбери XML с плейлистом из Apple Music или iTunes."
     const val LIMIT = "Предел файла: 2 МБ и 2000 треков."
     private val id = Regex("[1-9][0-9]{0,18}")
@@ -37,6 +42,7 @@ internal object ApplePlaylistFile {
         }
         try {
             val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString().removePrefix("\uFEFF")
+            if (text.trimStart().startsWith("{")) return listOf(readVK(text))
             // Typical Apple exports use a modern or legacy fixed public declaration. Neither is passed to the XML parser.
             val xml = prolog.replaceFirst(text, "").trimStart()
             if ("<!" in xml) throw ServiceError(INVALID) // no DTDs, entity definitions or internal subsets
@@ -50,6 +56,40 @@ internal object ApplePlaylistFile {
         } catch (e: ServiceError) { throw e }
         catch (e: SAXException) { throw ServiceError(if (e.message == LIMIT) LIMIT else INVALID) }
         catch (_: Exception) { throw ServiceError(INVALID) }
+    }
+
+    @Serializable
+    private data class VKList(val provider: String, val title: String, val tracks: List<VKRow>)
+
+    @Serializable
+    private data class VKRow(val id: String, val title: String, val artist: String, val duration_ms: Int = 0)
+
+    private fun readVK(text: String): ImportSource {
+        val invalid = ServiceError("Не удалось прочитать плейлист ВК Музыки.")
+        val list = try { Json { ignoreUnknownKeys = true }.decodeFromString<VKList>(text) }
+            catch (_: IllegalArgumentException) { throw invalid }
+        fun clean(value: String): String {
+            if (value.length > 300 || value.isBlank() || value.any { it.code < 32 || it.code == 127 }) throw invalid
+            return value.trim()
+        }
+        if (list.provider != "vk" || list.tracks.isEmpty()) throw invalid
+        if (list.tracks.size > MAX_ROWS) throw ServiceError(LIMIT)
+        val title = clean(list.title)
+        val pair = Regex("-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}")
+        val tracks = list.tracks.map { row ->
+            if (!pair.matches(row.id) || row.duration_ms !in 0..86_400_000) throw invalid
+            Track(ref = "catalog:vk-file:${row.id}", title = clean(row.title), artist = clean(row.artist),
+                durationMs = row.duration_ms, available = false)
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun field(value: String) { digest.update(value.toByteArray()); digest.update(0.toByte()) }
+        field(title)
+        for (row in tracks) {
+            field(row.ref); field(row.title); field(row.artist); field(row.durationMs.toString())
+        }
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        return ImportSource(ImportHead(null, false, title, "", null, tracks.size, "$VK_MARKER:$hash",
+            CatalogBrand.VK, true), tracks)
     }
 
     private enum class Role { ROOT, MAIN, TRACKS, TRACK, LISTS, LIST, ITEMS, ITEM, KEY, VALUE, SKIP }

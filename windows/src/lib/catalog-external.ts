@@ -25,11 +25,11 @@ export function catalogExternalLink(raw: string): CatalogExternal | null {
   if (!s || s.length > 2048 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(s)) return null
   // Match the literal authority and path. URL normalisation must not silently accept
   // credentials, explicit ports, dot-segments, encoded separators or redirects.
-  const a = /^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|song)\/([^/?#]+)\/([0-9]{1,24})\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(s)
+  const a = /^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|song|artist)\/([^/?#]+)\/([0-9]{1,24})\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(s)
   if (a && !privateParams(a[5],a[6])) {
     // One song selected on its album page is not the whole album. Strip all tracking.
     const params = new URLSearchParams(a[5]), ids = params.getAll('i')
-    if (a[2].toLowerCase() === 'song' || (ids.length === 1 && /^[0-9]{1,24}$/.test(ids[0]))) {
+    if (a[2].toLowerCase() !== 'album' || (ids.length === 1 && /^[0-9]{1,24}$/.test(ids[0]))) {
       let slug: string
       try { slug = decodeURIComponent(a[3]) } catch { return null }
       if (!slug || slug === '.' || slug === '..' || /[/?#\\\u0000-\u001f\u007f]/.test(slug)) return null
@@ -53,10 +53,10 @@ export function catalogExternalLink(raw: string): CatalogExternal | null {
 
 /** An album/playlist on Apple's exact official host. Only canonicalized URLs may reach the external opener. */
 export function appleCollectionUrl(raw:string):string|null {
-  const match=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/([^/?#]+)\/([^/?#]+)\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(appleHttps(raw))
+  const match=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist|song)\/([^/?#]+)\/([^/?#]+)\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(appleHttps(raw))
   if(!match || raw.length>2048 || /[\u0000-\u0020\u007f\\]/.test(raw))return null
   const [,store,k,slug,id,query,fragment]=match, kind=k.toLowerCase()
-  if(!(kind==='album'?/^[0-9]{1,24}$/:/^pl\.[A-Za-z0-9_.-]{1,160}$/).test(id) || new URLSearchParams(query).has('i') || privateParams(query,fragment)) return null
+  if(!(kind==='playlist'?/^pl\.[A-Za-z0-9_.-]{1,160}$/:/^[0-9]{1,24}$/).test(id) || new URLSearchParams(query).has('i') || privateParams(query,fragment)) return null
   let label:string
   try {label=decodeURIComponent(slug)}catch{return null}
   if(!label || label==='.' || label==='..' || /[/?#\\\u0000-\u001f\u007f]/.test(label))return null
@@ -71,8 +71,8 @@ export function blockedCatalogInput(raw:string):boolean {
 export function sameCatalogSource(a: string, b: string): boolean {
   if (a === b) return true
   const identity = (raw:string) => {
-    const m=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist)\/[^/?#]+\/([^/?#]+)\/?$/.exec(raw)
-    if (!m || !(m[2] === 'album' ? /^[0-9]{1,24}$/ : /^pl\.[A-Za-z0-9_.-]{1,160}$/).test(m[3])) return null
+    const m=/^https:\/\/music\.apple\.com\/([a-z]{2})\/(album|playlist|song)\/[^/?#]+\/([^/?#]+)\/?$/.exec(raw)
+    if (!m || !(m[2] === 'playlist' ? /^pl\.[A-Za-z0-9_.-]{1,160}$/ : /^[0-9]{1,24}$/).test(m[3])) return null
     return m[1] + '/' + m[2] + '/' + m[3]
   }
   const key=identity(a)

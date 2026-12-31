@@ -192,7 +192,7 @@ def test_budget_concurrent_accounts_global_and_pruning():
 
 def test_missing_provider_setup_has_no_network_and_no_fallback(client, auth, monkeypatch):
     monkeypatch.setattr(apple, "import_collection", lambda *a, **k: pytest.fail("unconfigured catalog fetched"))
-    r = post(client, auth, ALBUM)
+    r = post(client, auth, "https://music.apple.com/us/playlist/demo/pl.synthetic")
     assert r.status_code == 503 and code(r) == "catalog_unavailable"
     assert r.json()["error"]["reason"] == "catalog_not_configured"
 
@@ -203,7 +203,7 @@ def test_developer_token_without_approved_access_remains_closed(client, auth, mo
     caps = client.get("/api/catalog/capabilities", headers=auth).json()["providers"]["apple"]
     assert not caps["search"] and not caps["playlist_import"]
     monkeypatch.setattr(apple, "import_collection", lambda *a, **k: pytest.fail("unapproved access"))
-    assert code(post(client, auth, ALBUM)) == "catalog_unavailable"
+    assert code(post(client, auth, "https://music.apple.com/us/playlist/demo/pl.synthetic")) == "catalog_unavailable"
 
 def test_unknown_total_never_forces_a_complete_import(client, auth, configured, monkeypatch):
     async def part(url, **kwargs):
@@ -265,3 +265,37 @@ def test_catalog_access_log_does_not_contain_provider_credentials_or_link(client
     assert any("/api/catalog/import -> 503" in line for line in lines)
     assert all(value not in repr(lines) and value not in r.text
                for value in (ALBUM, "synthetic-private-marker", "test.CATALOG.only", auth["Authorization"]))
+
+
+def test_itunes_is_metadata_only_and_album_lookup_preserves_total(client, auth, monkeypatch):
+    fixtures = {
+        "track": {"wrapperType": "track", "kind": "song", "trackId": 101, "collectionId": 100,
+                  "artistId": 99, "trackName": "Test song", "artistName": "Test artist", "trackTimeMillis": 12345,
+                  "previewUrl": "https://example.invalid/preview"},
+        "album": {"wrapperType": "collection", "collectionId": 100, "artistId": 99,
+                  "artistName": "Test artist", "collectionName": "Test album", "trackCount": 2},
+        "artist": {"wrapperType": "artist", "artistId": 99, "artistName": "Test artist"},
+    }
+    calls = []
+
+    async def transport(_session, url, **kwargs):
+        calls.append((url, kwargs))
+        assert kwargs["public"] is True and "token" not in kwargs
+        return json.dumps({"results": list(fixtures.values())}).encode()
+
+    monkeypatch.setattr(apple, "_body", transport)
+    endpoint = "/api/catalog/itunes"
+    for kind in fixtures:
+        search = client.post(endpoint, json={"kind": kind, "query": "Test"}, headers=auth)
+        assert search.status_code == 200 and len(search.json()["items"]) == 1
+        assert "preview" not in search.text
+    artist = client.post(endpoint, json={"kind": "artist", "id": "99"}, headers=auth)
+    assert artist.json()["item"]["albums"][0]["id"] == "100"
+    album = post(client, auth, ALBUM)
+    assert album.status_code == 200 and album.json()["total"] == 2 and not album.json()["complete"]
+    song = post(client, auth, "https://music.apple.com/us/song/-/101")
+    assert song.status_code == 200 and [row["id"] for row in song.json()["tracks"]] == ["101"]
+    assert all(url.startswith("https://itunes.apple.com/") for url, _ in calls)
+    assert all("preview" not in response.text for response in (album, song, artist))
+    assert client.post(endpoint, json={"kind": "artist", "id": "../100"}, headers=auth).status_code == 400
+    assert len(calls) == 6

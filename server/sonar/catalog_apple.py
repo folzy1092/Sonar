@@ -152,11 +152,12 @@ def _api_track(value) -> dict | None:
                   _cover(attr.get("artwork")), _track_url(attr.get("url")))
 
 
-async def _body(session, url, *, token=None, params=None) -> bytes:
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,8192}", token):
+async def _body(session, url, *, token=None, params=None, public=False) -> bytes:
+    if not public and (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,8192}", token)):
         raise AppleCatalogError("not_configured")
-    headers = {"Accept": "application/json", "User-Agent": USER_AGENT, "Accept-Language": "en",
-               "Authorization": f"Bearer {token}"}
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT, "Accept-Language": "en"}
+    if not public:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         async with session.get(url, params=params, headers=headers, allow_redirects=False, timeout=TIMEOUT) as res:
             if res.status in (401, 403):
@@ -177,9 +178,11 @@ async def _body(session, url, *, token=None, params=None) -> bytes:
         raise AppleCatalogError("unavailable") from None
 
 
-async def _get_json(session, url, token, *, params=None) -> dict:
+async def _get_json(session, url, token, *, params=None, public=False) -> dict:
     try:
-        result = json.loads(await _body(session, url, token=token, params=params))
+        body = await (_body(session, url, params=params, public=True) if public
+                      else _body(session, url, token=token, params=params))
+        result = json.loads(body)
     except (ValueError, UnicodeError, RecursionError) as err:
         if isinstance(err, AppleCatalogError):
             raise

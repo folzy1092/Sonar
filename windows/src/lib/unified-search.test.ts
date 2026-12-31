@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
-import { recordingGroups, mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey, upgradeCandidates, upgradeToPreferred, yandexSearchTracks } from './unified-search'
+import { recordingGroups, mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey, upgradeCandidates, upgradeToPreferred } from './unified-search'
 
 const tr = (ref: string, title: string, artist: string, duration_ms = 200_000): Track =>
   ({ ref, title, artist, artists: [], album: null, duration_ms, cover_url: null, url: null, explicit: false, available: true }) as Track
@@ -128,15 +128,4 @@ it('K06 · точное имя сохраняется при склейке с �
   expect(mergeTracks(tracks, ['sc', 'ym'], 'маяк')).toEqual([preferred])
   expect(mergeTracks(tracks, ['sc', 'ym'])).toEqual([preferred])
   expect(upgradeToPreferred([original], { 'ym:1': preferred }, 'север')).toEqual([original])
-})
-
-it('Yandex censor search preference preserves other providers, duplicates and deliberate version search', () => {
-  const marked = { ...tr('ym:1', 'A', 'B'), explicit: true }
-  const unmarked = tr('ym:2', 'A', 'B')
-  const other = { ...tr('sc:1', 'A', 'B'), explicit: true }
-  const rows = [marked, unmarked, other, marked]
-  expect(yandexSearchTracks(rows, false, false, false)).toBe(rows)
-  expect(yandexSearchTracks(rows, true, false, false)).toEqual([unmarked, other])
-  expect(yandexSearchTracks(rows, true, true, false)).toBe(rows)
-  expect(yandexSearchTracks(rows, true, false, true)).toBe(rows)
 })

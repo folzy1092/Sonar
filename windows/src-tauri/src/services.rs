@@ -1359,7 +1359,7 @@ impl Core {
   /// Как `resolve_own`, но YouTube Music, не открывшийся с первого раза, пробует ещё раз с новой
   /// visitorData; не помогло — причина в журнал ошибок. У остальных сервисов ошибки не временные
   /// (нет входа, нет трека) — повтор ничего не даст. В тексте ошибок нет ни cookie, ни подписанных ссылок.
-  async fn resolve_own_retrying_at(&self, track_ref: &str, expected:Option<u64>) -> Result<Source> {
+  pub(crate) async fn resolve_own_retrying_at(&self, track_ref: &str, expected:Option<u64>) -> Result<Source> {
     match self.resolve_own_at(track_ref, false, expected).await {
       Err(e) if retries_resolve(track_ref) => {
         log::warn!("поток {track_ref}: {e}; пробую ещё раз");

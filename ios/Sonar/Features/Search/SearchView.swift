@@ -87,7 +87,6 @@ private struct SearchSession: View {
     @Environment(Router.self) private var router
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
-    @AppStorage("service.yandex.censor_tracks") private var censorYandex = false
     @State private var query = ""
     @State private var versionLookup = false
     @State private var versionSource: Source?
@@ -164,7 +163,7 @@ private struct SearchSession: View {
         let rows: [SearchHit]
         if let projection { rows = projected == projection ? filtered : [] }
         else { rows = SearchHit.rows(tracks) }
-        return SearchHit.yandexFiltered(rows, censor: censorYandex, localOnly: localOnly, versionLookup: versionLookup)
+        return rows
     }
 
     private var activeSource: String { localOnly ? localSource : source.rawValue }
@@ -274,12 +273,15 @@ private struct SearchSession: View {
                         historyList
                     } else if !versionLookup, !localOnly, let external = ExternalCatalogLink.parse(query) {
                         VStack(alignment: .leading, spacing: Sp.s3) {
-                            if external.collectionKey != nil {
-                                Text(t("Перенос Apple Music доступен при настроенном каталоге Sonar."))
-                                    .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                            if external.provider == .apple, external.kind == "artist",
+                               let parts = URL(string: external.url)?.pathComponents, parts.count == 5 {
+                                AppleCatalogSearch(artistID: parts[4], storefront: parts[1]) {
+                                    importRequest = ImportRequest(link: $0)
+                                }.id(external.url)
+                            } else if let source = external.importSourceURL {
                                 AccentCapsuleButton(icon: .transfer, title: t("Проверить и перенести")) {
                                     guard ownsSearch, !localOnly else { return }
-                                    importRequest = ImportRequest(link: external.url)
+                                    importRequest = ImportRequest(link: source)
                                 }
                             } else {
                                 HintCard(icon: .info, text: t(external.provider == .apple ? "Перенести можно только плейлист или альбом" : AppleCatalogImport.unavailable))
@@ -289,23 +291,30 @@ private struct SearchSession: View {
                                     .foregroundStyle(Theme.text)
                             }
                         }.padding(.top, Sp.s3)
-                    } else if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
-                        ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
-                    } else if let error {
-                        HintCard(icon: .info, text: error).padding(.top, 10)
-                        if versionLookup, SearchSeed.isVersionText(query) {
-                            SecondaryButton(title: t("Повторить")) { retryVersionLookup() }
-                                .disabled(offline.isOn)
-                        }
-                    } else if let link {
-                        LinkCard(item: link, open: { open(link) }, play: { play(link) },
-                                 transfer: {
-                                     guard ownsSearch, yandexResultCurrent, !offline.isOn, onlineRevision == offline.revision else { return }
-                                     importRequest = ImportRequest(link: $0)
-                                 })
-                            .padding(.top, 6)
                     } else {
-                        results
+                        if !versionLookup, !localOnly, !isLink, AccountStore.shared.sessionToken != nil {
+                            AppleCatalogSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                                importRequest = ImportRequest(link: $0)
+                            }.id(query)
+                        }
+                        if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
+                            ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
+                        } else if let error {
+                            HintCard(icon: .info, text: error).padding(.top, 10)
+                            if versionLookup, SearchSeed.isVersionText(query) {
+                                SecondaryButton(title: t("Повторить")) { retryVersionLookup() }
+                                    .disabled(offline.isOn)
+                            }
+                        } else if let link {
+                            LinkCard(item: link, open: { open(link) }, play: { play(link) },
+                                     transfer: {
+                                         guard ownsSearch, yandexResultCurrent, !offline.isOn, onlineRevision == offline.revision else { return }
+                                         importRequest = ImportRequest(link: $0)
+                                     })
+                                .padding(.top, 6)
+                        } else {
+                            results
+                        }
                     }
                 }
                 .padding(.horizontal, Sp.gutter)

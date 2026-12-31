@@ -12,7 +12,7 @@ enum ApplePlaylistFile {
 
     /// Recognize older drafts without migrating or deleting older saved playlists.
     static func isSource(_ raw: String) -> Bool {
-        raw == "sonar:music-xml" || raw == sourceMarker || raw.hasPrefix(sourceMarker + ":")
+        raw == "sonar:music-xml" || raw == sourceMarker || raw.hasPrefix(sourceMarker + ":") || raw.hasPrefix("local-import:vk-json:")
     }
 
     /// Same SHA-256 input as Android. Metadata only, ordered occurrences (including repeats).
@@ -66,6 +66,9 @@ enum ApplePlaylistFile {
 
     static func parse(_ raw: Data) throws -> [ImportSource] {
         try Task.checkCancellation()
+        if raw.count <= maxBytes, raw.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 {
+            return [try readVK(raw)]
+        }
         guard raw.count <= maxBytes else { throw ServiceError(message: tooLarge) }
         // Music exports a standard XML property list. Reject binary plists, entity declarations
         // and alternate encodings; strip Apple's fixed DTD so neither parser can resolve it.
@@ -151,6 +154,40 @@ enum ApplePlaylistFile {
         }
         guard !sources.isEmpty else { throw ServiceError(message: invalid) }
         return sources
+    }
+
+    private static func readVK(_ raw: Data) throws -> ImportSource {
+        struct List: Decodable {
+            struct Row: Decodable {
+                let id: String
+                let title: String
+                let artist: String
+                let duration_ms: Int?
+            }
+            let provider: String
+            let title: String
+            let tracks: [Row]
+        }
+        let invalid = ServiceError(message: "Не удалось прочитать плейлист ВК Музыки.")
+        func text(_ value: String) -> String? {
+            guard value.utf16.count <= 300, !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard let list = try? JSONDecoder().decode(List.self, from: raw),
+              list.provider == "vk", let title = text(list.title), !list.tracks.isEmpty else { throw invalid }
+        guard list.tracks.count <= maxRows else { throw ServiceError(message: tooLarge) }
+        let tracks = try list.tracks.map { row in
+            let duration = row.duration_ms ?? 0
+            guard row.id.range(of: #"^-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}$"#, options: .regularExpression) != nil,
+                  let name = text(row.title), let artist = text(row.artist), (0...86_400_000).contains(duration) else { throw invalid }
+            return Track(ref: "catalog:vk-file:" + row.id, title: name, artist: artist, artists: [], album: nil,
+                         durationMs: duration, coverURL: nil, url: nil, explicit: false, available: false)
+        }
+        let source = sourceRef(title: title, ordered: tracks.map(Optional.some))
+            .replacingOccurrences(of: sourceMarker, with: "local-import:vk-json")
+        return ImportSource(head: .init(service: nil, album: false, title: title, owner: "", coverURL: nil,
+                          total: tracks.count, source: source, catalog: .vk), tracks: tracks)
     }
 
     private static func string(_ value: Any?) -> String? {

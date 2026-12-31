@@ -25,6 +25,9 @@
   import { importJob } from '../lib/import.svelte'
   import { APPLE_MUSIC, IMPORT_PAGE, importPage, importSelection, importStep, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
   import { receiptText } from '../lib/playlist-receipt'
+  import { importCap } from '../lib/subscription'
+  import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
+  import { player } from '../player/player.svelte'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -34,11 +37,11 @@
   import { t, tn } from '../lib/i18n.svelte'
 
   const link = router.param ?? ''
-  const external = catalogExternalLink(link)
+  const appleURL=appleCollectionUrl(link)
+  const external = appleURL ? null : catalogExternalLink(link)
   const blocked=blockedCatalogInput(link)
   if (!external && !blocked) void importJob.start(link)
 
-  const appleURL=appleCollectionUrl(link)
   const appleEntry=appleFileSource(link) || !!appleURL
   const job = importJob
   const head = $derived(job.state.head)
@@ -236,6 +239,16 @@
         </span>
       {/key}
     </button>
+    {#if !job.running && !job.saved && selection?.tracks.length && (head.service === APPLE_MUSIC || appleFileSource(head.source))}
+      <button type="button" class="btn playlist-btn ghost press" disabled={offline.on}
+        onclick={() => {
+          if (!selection || offline.on) return
+          const tracks = selection.tracks.slice(0, importCap(selection.tracks.length, mySubscription(), myQuotasOn()))
+          if (tracks.length) void player.playList(tracks, 0, 'search', head?.title)
+        }}>
+        <Icon name="play" size={16} /> {t('Слушать')}
+      </button>
+    {/if}
     {#if job.saved}
       <button type="button" class="btn playlist-btn ghost press" onclick={() => history = job.saved?.id ?? ''}>{t('История импорта')}</button>
     {/if}

@@ -158,7 +158,7 @@ export const CATALOG: readonly CatalogEntry[] = [
   ]),
   ...rows('services', 'services', [
     ['Сервисы', 'Вход в музыкальные сервисы и проверка доступа', undefined, 'soundcloud яндекс spotify youtube music токен вход аккаунт'],
-    ['Цензурить треки', 'В обычном поиске скрывать треки Яндекса с меткой E.', 'service.yandex.censor_tracks', 'яндекс цензура explicit'],
+    ['Цензурить треки', 'Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.', 'service.yandex.censor_tracks', 'яндекс цензура explicit'],
   ]),
   ...rows('integrations', 'apps', [
     ['Активность в Discord', 'Показывать в профиле, что ты слушаешь', 'integrations.discord.enabled', 'discord rpc статус'],

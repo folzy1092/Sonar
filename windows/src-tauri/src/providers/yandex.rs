@@ -656,3 +656,35 @@ mod tests {
     }
   }
 }
+
+fn edition_suffix(clean: bool) -> &'static regex::Regex {
+  use std::sync::OnceLock;
+  static CLEAN: OnceLock<regex::Regex> = OnceLock::new();
+  static EXPLICIT: OnceLock<regex::Regex> = OnceLock::new();
+  if clean {
+    CLEAN.get_or_init(|| regex::Regex::new(r"(?i)\s*[\[(](?:clean(?: version| edit)?|censored|без мата|цензура)[\])]\s*$").unwrap())
+  } else {
+    EXPLICIT.get_or_init(|| regex::Regex::new(r"(?i)\s*[\[(](?:explicit(?: version)?|uncensored|без цензуры)[\])]\s*$").unwrap())
+  }
+}
+
+pub(crate) fn edition_query(track: &Track) -> String {
+  format!("{} {}", track.artist, edition_suffix(false).replace(&track.title, ""))
+}
+
+pub(crate) fn clean_edition(track: &Track, rows: Vec<Track>) -> Option<Track> {
+  fn normalize(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+  }
+  if !track.ref_.starts_with("ym:") || !track.explicit || track.duration_ms == 0 { return None }
+  let title = normalize(&edition_suffix(false).replace(&track.title, ""));
+  let artist = normalize(&track.artist);
+  if title.is_empty() || artist.is_empty() { return None }
+  let suffix = edition_suffix(true);
+  rows.into_iter().filter(|row| {
+    row.ref_.starts_with("ym:") && row.ref_ != track.ref_ && row.available && !row.explicit &&
+      row.duration_ms > 0 && row.duration_ms.abs_diff(track.duration_ms) <= 2000 &&
+      normalize(&row.artist) == artist && suffix.is_match(&row.title) &&
+      normalize(&suffix.replace(&row.title, "")) == title
+  }).min_by_key(|row| row.duration_ms.abs_diff(track.duration_ms))
+}

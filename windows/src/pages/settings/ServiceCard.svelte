@@ -319,7 +319,7 @@
     </div>
   {/if}
   {#if info.id === 'ym'}
-    <Switch title={t('Цензурить треки')} hint={t('В обычном поиске скрывать треки Яндекса с меткой E.')}
+    <Switch title={t('Цензурить треки')} hint={t('Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.')}
       on={settings.get('service.yandex.censor_tracks')} disabled={offline.on}
       onchange={value => settings.set('service.yandex.censor_tracks', value)} />
   {/if}

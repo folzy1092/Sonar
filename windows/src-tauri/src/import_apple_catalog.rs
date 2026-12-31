@@ -29,7 +29,7 @@ pub(crate) fn identity(raw: &str) -> Option<(String, String, String)> {
   let [store,kind,slug,id]=path.as_slice() else {return None};
   if store.len()!=2 || !store.bytes().all(|c|c.is_ascii_alphabetic()) || slug.is_empty(){return None}
   if !match *kind {
-    "album"=> !id.is_empty() && id.len()<=24 && id.bytes().all(|c|c.is_ascii_digit()),
+    "album" | "song"=> !id.is_empty() && id.len()<=24 && id.bytes().all(|c|c.is_ascii_digit()),
     "playlist"=> id.strip_prefix("pl.").is_some_and(|id|!id.is_empty() && id.len()<=160 &&
         id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'.'|b'_'))),
     _=>false,

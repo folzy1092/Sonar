@@ -21,6 +21,7 @@
   import { settingsPanel } from './settings-section.svelte'
   import { api, errorText, onLocalFilesChanged, looksLikeLink, rawError, type SearchItems, type Track } from '../lib/api'
   import SearchLink from './SearchLink.svelte'
+  import AppleCatalogSearch from '../components/AppleCatalogSearch.svelte'
   import { listShareCode } from '../lib/list-share'
   import { player } from '../player/player.svelte'
   import { playStation } from '../player/autoplay.svelte'
@@ -29,7 +30,7 @@
   import { t, tn } from '../lib/i18n.svelte'
   import { byId, serviceOf } from '../lib/services'
   import SonarSelect from '../components/SonarSelect.svelte'
-  import { orderMore, recordingGroups, searchOrder, upgradeCandidates, yandexSearchTracks } from '../lib/unified-search'
+  import { orderMore, recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
   import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
@@ -63,7 +64,7 @@
   let picks = $state.raw<string[]>([])
   const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
   let localRows = $state.raw<Track[]>([])
-  const tracks = $derived(yandexSearchTracks(more.tracks, settings.get('service.yandex.censor_tracks'), localOnly, versions))
+  const tracks = $derived(more.tracks)
   const groups = $derived(search.source === 'all' && !localOnly && !versions
     ? recordingGroups(tracks, priority) : tracks.map(track => [track]))
   const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
@@ -363,6 +364,10 @@
       <button class="chip" class:on={tab === tb} onclick={() => { if (tb !== 'Треки') search.versions = false; search.tab = tb }}>{t(tb)}</button>
     {/each}
   </div>
+{/if}
+
+{#if !link && !versions && !localOnly && search.query.trim() && account.user}
+  {#key identity}<AppleCatalogSearch query={search.query.trim()} />{/key}
 {/if}
 
 {#if versions}

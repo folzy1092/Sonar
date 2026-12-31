@@ -4,5 +4,7 @@ export default {
   "При прослушивании действуют обычные настройки источника и резерва.": "The usual source and fallback settings apply to playback.",
   "Укажи название и исполнителя без ссылок (до 512 символов).": "Enter the title and artist without links (up to 512 characters).",
   "Цензурить треки": "Censor tracks",
-  "В обычном поиске скрывать треки Яндекса с меткой E.": "Hide Yandex tracks marked E in ordinary search.",
+  "Предпочитать отмеченную чистую версию Яндекса при воспроизведении из сети.": "Prefer a labeled clean Yandex version when streaming.",
+  "Выбрать файл плейлиста": "Choose playlist file",
+  "Не удалось прочитать плейлист ВК Музыки.": "Could not read the VK Music playlist.",
 }

@@ -8,7 +8,7 @@
   import { offline } from '../lib/offline.svelte'
   import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { openAppleFile } from '../lib/import.svelte'
-  import { APPLE_XML_MAX_BYTES, parseApplePlaylistXml, materializeFileList, type FileList } from '../lib/apple-playlist-file'
+  import { APPLE_XML_MAX_BYTES, parseApplePlaylistXml, parseVKPlaylistJson, materializeFileList, type FileList } from '../lib/apple-playlist-file'
 
   let picker:HTMLInputElement
   let choices=$state.raw<FileList[]>([]), selection=$state(0), busy=$state(false), error=$state('')
@@ -23,7 +23,8 @@
     busy=true
     try {
       if(file.size>APPLE_XML_MAX_BYTES)throw Error('Файл превышает лимит: 2 МБ или 2000 треков.')
-      const rows=parseApplePlaylistXml(new Uint8Array(await file.arrayBuffer()))
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const rows = file.name.toLowerCase().endsWith('.json') ? parseVKPlaylistJson(bytes) : parseApplePlaylistXml(bytes)
       if(n===generation && selectedEpoch===importScopeEpoch()) choices=rows
     } catch(e) {if(n===generation)error=e instanceof Error?e.message:'Нужен XML плейлиста из Apple Music или iTunes.'}
     finally {if(n===generation)busy=false}
@@ -42,11 +43,11 @@
   }
 </script>
 
-<section class="xml-choice" aria-label="Apple Music XML">
-  <input hidden type="file" accept=".xml,application/xml,text/xml" bind:this={picker}
+<section class="xml-choice" aria-label={t("Выбрать файл плейлиста")}>
+  <input hidden type="file" accept=".xml,.json,application/xml,text/xml,application/json" bind:this={picker}
     onchange={() => { const f=picker.files?.[0]; picker.value=''; void pick(f) }} />
   <button type="button" class="btn playlist-btn ghost press" disabled={busy} onclick={() => picker.click()}>
-    <Icon name="playlist" size={16}/> {t('Выбрать XML из Apple Music или iTunes')}
+    <Icon name="playlist" size={16}/> {t('Выбрать файл плейлиста')}
   </button>
   {#if choices.length}
     {#if choices.length>1}
