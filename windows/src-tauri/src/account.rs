@@ -1105,7 +1105,7 @@ pub fn social_path_ok(path: &str) -> bool {
   }
   // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
-    "catalog" => segs.len() == 2 && matches!(segs[1], "itunes" | "deezer" | "import") && query.is_empty(),
+    "catalog" => p == "catalog/capabilities" || (segs.len() == 2 && matches!(segs[1], "itunes" | "deezer" | "import") && query.is_empty()),
     "public" => segs.get(1) == Some(&"users"),
     "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды
@@ -1137,6 +1137,11 @@ pub async fn account_api(
     "DELETE" => reqwest::Method::DELETE,
     _ => return Err("bad_method".into()),
   };
+  // Catalog capabilities are read-only, with an exact route and no request body.
+  if path.strip_prefix('/').unwrap_or(&path) == "catalog/capabilities" &&
+      (m != reqwest::Method::GET || body.is_some()) {
+    return Err("bad_method".into());
+  }
   let stamp = profile_auth_begin(&db.0);
   let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
   if !stamp.current(&db.0) { return Err("Сессия сменилась — повтори".into()); }
@@ -1988,6 +1993,12 @@ mod tests {
 
   #[test]
   fn social_bridge_only_whitelisted_paths() {
+    assert!(social_path_ok("catalog/capabilities"));
+    assert!(social_path_ok("/catalog/capabilities"));
+    assert!(!social_path_ok("catalog/capabilities/other"));
+    assert!(!social_path_ok("catalog/capabilities?x=1"));
+    assert!(!social_path_ok("catalog/capabilities?"));
+    assert!(!social_path_ok("//catalog/capabilities"));
     assert!(social_path_ok("friends/requests"));
     assert!(social_path_ok("/users/mira/relation"));
     assert!(social_path_ok("dm/threads/t1/messages?before=5"));

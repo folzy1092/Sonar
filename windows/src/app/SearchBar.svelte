@@ -6,7 +6,9 @@
   import { IMPLEMENTED } from '../lib/services'
   import { offline } from '../lib/offline.svelte'
   import { t } from '../lib/i18n.svelte'
+  import { account } from '../lib/account.svelte'
   import { fly } from '../lib/motion'
+  const catalogs = [{ id: 'apple', icon: 'am', title: 'Apple Music' }, { id: 'deezer', icon: 'deezer', title: 'Deezer' }] as const
   let { sourcesOnly = false }: { sourcesOnly?: boolean } = $props()
   // label / title — ключи перевода, t() — при выводе; источники — реализованные сервисы с поиском
   const sources: { id: Source; label: string; title: string }[] = IMPLEMENTED.filter((s) => s.caps.search).map((s) => ({
@@ -34,9 +36,9 @@
     <div class="sources" role="radiogroup" aria-label={t('Источник поиска')}>
       <button
         class="src all"
-        class:on={!search.localOnly && search.source === 'all'}
+        class:on={!search.localOnly && !search.catalog && search.source === 'all'}
         role="radio"
-        aria-checked={!search.localOnly && search.source === 'all'}
+        aria-checked={!search.localOnly && !search.catalog && search.source === 'all'}
         title={t('Все сервисы сразу')}
         onclick={() => search.submit('all')}
       >
@@ -45,15 +47,26 @@
       {#each sources as s (s.id)}
         <button
           class="src"
-          class:on={!search.localOnly && search.source === s.id}
+          class:on={!search.localOnly && !search.catalog && search.source === s.id}
           role="radio"
-          aria-checked={!search.localOnly && search.source === s.id}
+          aria-checked={!search.localOnly && !search.catalog && search.source === s.id}
           title={t(s.title)}
           onclick={() => search.submit(s.id)}
         >
           <SourceIcon service={s.id} size={16} plain />
         </button>
       {/each}
+      {#if account.user && !search.versions}
+        {#each catalogs as catalog (catalog.id)}
+          <button class="src" class:on={!search.localOnly && search.catalog === catalog.id}
+            role="radio" aria-checked={!search.localOnly && search.catalog === catalog.id}
+            title={catalog.title + ' · ' + t('catalog::Каталог и импорт')}
+            aria-label={catalog.title + ' · ' + t('catalog::Каталог и импорт')}
+            onclick={() => search.submitCatalog(catalog.id)}>
+            <SourceIcon service={catalog.icon} size={16} plain />
+          </button>
+        {/each}
+      {/if}
     </div>
   {/if}
 
@@ -69,9 +82,9 @@
     border: 1px solid var(--border);
   }
   .src {
-    min-width: 38px;
+    min-width: 32px;
     height: 32px;
-    padding: 0 10px;
+    padding: 0 7px;
     border-radius: 999px;
     font-size: calc(12px * var(--fs, 1));
     font-weight: 700;

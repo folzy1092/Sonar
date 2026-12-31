@@ -74,3 +74,36 @@ describe('other versions', () => {
     expect([search.query, search.versions]).toEqual(['', false])
   })
 })
+
+describe('metadata-only catalogs use the same search source controls', () => {
+  it('keeps catalog selection out of the native provider field and normalizes categories', () => {
+    search.tab = 'Плейлисты'
+    search.submitCatalog('apple')
+    expect([search.source, search.catalog, search.tab]).toEqual(['all', 'apple', 'Треки'])
+    search.query = 'Synthetic query'
+    search.submit()
+    expect(search.catalog).toBe('apple')
+    search.submit('sc')
+    expect([search.source, search.catalog]).toEqual(['sc', null])
+    search.submitCatalog('deezer')
+    search.tab = 'Плейлисты'
+    expect(search.snapshot().catalog).toBe('deezer')
+    search.forArtist('Another artist')
+    expect(search.catalog).toBeNull()
+  })
+  it('restores selected catalog but not across account changes or version comparisons', () => {
+    search.query = 'Synthetic query'
+    search.submitCatalog('deezer')
+    search.tab = 'Альбомы'
+    const snapshot = search.snapshot()
+    search.clear()
+    search.restore(snapshot)
+    expect([search.catalog, search.tab]).toEqual(['deezer', 'Альбомы'])
+    expect(search.forTrackVersions({ ref:'ym:9', artist:'A', title:'T' })).toBe(true)
+    expect(search.catalog).toBeNull()
+    search.query = 'other'
+    search.submitCatalog('apple')
+    accountScopeChanged(true)
+    expect(search.catalog).toBeNull()
+  })
+})

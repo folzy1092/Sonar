@@ -55,6 +55,9 @@
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
   const localOnly = $derived(search.localOnly)
   const view = $derived(localOnly || versions ? 'Треки' : tab)
+  const catalog = $derived(!localOnly && !versions && account.user ? search.catalog : null)
+  const catalogTabs = $derived(SEARCH_TABS.filter(tb => tb !== 'Все' && (catalog !== 'apple' || tb !== 'Плейлисты')))
+  const catalogKind = $derived(view === 'Артисты' ? 'artist' : view === 'Альбомы' ? 'album' : view === 'Плейлисты' && catalog === 'deezer' ? 'playlist' : 'track')
   const sourceName = $derived(search.source === 'all' ? t('подключённых сервисах') : t(byId(search.source)?.nameIn ?? 'Яндекс Музыке'))
 
   const categories = { Треки: 'tracks', Артисты: 'artists', Альбомы: 'albums', Плейлисты: 'playlists' } as const
@@ -151,7 +154,7 @@
   })
   const link = $derived(!versions && !artistLookup && !localOnly && !listCode && (looksLikeLink(search.query) || isCatalogInput(search.query)) ? search.query.trim() : null)
 
-  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup, versions, search.serviceGeneration]))
+  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup, versions, search.serviceGeneration, catalog]))
   $effect(() => {
     const key = identity
     const q = search.query.trim()
@@ -170,7 +173,7 @@
     localRows = []
     more = emptyItems()
     loading = false
-    if (!q || link || listCode || invalidVersionQuery) return
+    if (!q || link || listCode || invalidVersionQuery || catalog) return
     const current = () => my === seq && identity === key
     const scroller = chips?.closest('.scroll')
     if (cached) {
@@ -360,17 +363,10 @@
   </div>
 {:else if !link && !localOnly}
   <div class="chips" bind:this={chips} use:indicator={{ key: tab, kind: 'pill' }}>
-    {#each SEARCH_TABS as tb (tb)}
+    {#each catalog ? catalogTabs : SEARCH_TABS as tb (tb)}
       <button class="chip" class:on={tab === tb} onclick={() => { if (tb !== 'Треки') search.versions = false; search.tab = tb }}>{t(tb)}</button>
     {/each}
   </div>
-{/if}
-
-{#if !link && !versions && !localOnly && search.query.trim() && account.user}
-  {#key identity}
-    <AppleCatalogSearch query={search.query.trim()} />
-    <AppleCatalogSearch provider="deezer" query={search.query.trim()} />
-  {/key}
 {/if}
 
 {#if versions}
@@ -390,6 +386,10 @@
   <EmptyState icon="search" title={t('Не получилось')} text={t('Укажи название и исполнителя без ссылок (до 512 символов).')} />
 {:else if link}
   {#key search.serviceGeneration}<SearchLink url={link} />{/key}
+{:else if catalog && search.query.trim()}
+  {#key identity}
+    <AppleCatalogSearch provider={catalog} query={search.query.trim()} autoKind={catalogKind} />
+  {/key}
 {:else if localOnly && !error && (!search.query.trim() || (!loading && !results.length))}
   <EmptyState
     icon="wifiOff"
