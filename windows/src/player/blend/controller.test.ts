@@ -9,6 +9,7 @@ import {
   BLEND_DEFAULTS,
   type BlendDeck,
   BlendController,
+  type OwnSound,
   type BlendEventInfo,
   type BlendSettings,
   type BlendVocalSnapshot,
@@ -138,6 +139,7 @@ interface Setup {
   keyB?: number
   /** Свой звук B («Для этого трека»). */
   soundB?: { rate: number; pitch: number; linked: boolean }
+  readSound?: () => Promise<OwnSound>
 }
 
 interface Ev {
@@ -194,7 +196,7 @@ function setup(over: Setup = {}) {
     settings: () => ({ ...BLEND_DEFAULTS, type: 'bass', ...over.settings }),
     analysis: (ref) => analyses.get(ref) ?? null,
     vocals: (ref) => ref === 'a' ? vocal : undefined,
-    sound: async () => over.soundB ?? { rate: 1, pitch: 0, linked: false },
+    sound: over.readSound ?? (async () => over.soundB ?? { rate: 1, pitch: 0, linked: false }),
     load: (_t, startSec) => {
       log.loads++
       const deck = makeDeck()
@@ -1347,8 +1349,23 @@ describe('BLEND-PREVIEW-01: decoded analysis is not the active stream extent', (
     s.deckA.el.currentTime = 16.27
     await s.advance(14)
     expect(s.ctl.next).toBeNull()
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.ctl.failedFor('a', 'c')).toBe(false)
     expect(s.log.loads).toBe(0)
     expect(s.log.promoted).toHaveLength(0)
+  })
+
+  it('lets the same pair recover when the cached extent is corrected', async () => {
+    const s = setup({ settings: { type: 'drop' } })
+    const matching = s.analysis('a')
+    s.replaceAnalysis(track('a', 128, 16))
+    s.deckA.el.currentTime = 16
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    s.replaceAnalysis(matching)
+    await s.advance(STEP)
+    expect(s.ctl.failedFor('a', 'b')).toBe(false)
+    expect(s.ctl.next?.plan.kind).toBe('drop')
   })
 
   it('drops a cached plan if the active duration is revised before B becomes audible', async () => {
@@ -1378,4 +1395,49 @@ describe('BLEND-PREVIEW-01: decoded analysis is not the active stream extent', (
     expect(s.ctl.finishNow()).toBe(false)
   })
 
+})
+
+describe('ожидание плана «На дроп»', () => {
+  it('сообщает об отсутствии плана для короткого исходящего трека', () => {
+    const s = setup({ settings: { type: 'drop' } })
+    s.setDuration(55_000)
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+  })
+
+  it('передаёт управление обычному переходу, если карта B готова после последней точки входа', async () => {
+    const s = setup({ settings: { type: 'drop' } })
+    s.setNext('c')
+    s.deckA.el.currentTime = 121
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.failedFor('a', 'c')).toBe(false)
+    s.replaceAnalysis(track('c'))
+    await s.advance(STEP)
+    expect(s.ctl.next).toBeNull()
+    expect(s.ctl.failedFor('a', 'c')).toBe(true)
+    expect(s.consider()).toBe(false)
+    expect(s.log.loads).toBe(0)
+  })
+
+  it('оставляет обычный переход, если локальные настройки B не ответили', async () => {
+    const sound = { rate: 1, pitch: 0, linked: false }
+    let reply!: (value: OwnSound) => void
+    const readSound = vi.fn(() => new Promise<OwnSound>(resolve => { reply = resolve }))
+    const s = setup({ settings: { type: 'drop' }, readSound })
+    s.deckA.el.currentTime = 16
+    expect(s.consider()).toBe(true)
+    await s.advance(3)
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(false)
+    reply(sound)
+    await s.advance(STEP)
+    expect(s.ctl.next).toBeNull()
+    expect(readSound).toHaveBeenCalledTimes(1)
+
+    readSound.mockResolvedValue(sound)
+    s.ctl.abort()
+    await s.advance(STEP)
+    expect(s.ctl.next?.plan.kind).toBe('drop')
+  })
 })

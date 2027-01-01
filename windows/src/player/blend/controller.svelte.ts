@@ -144,6 +144,8 @@ const PREROLL_SEC = 8
 const MIN_LEAD_SEC = 1.5
 const PLAY_LEAD_SEC = 0.15
 const START_TIMEOUT_MS = 750
+/** Карты уже готовы. Здесь ждём только локальный звук B и заметки о паре. */
+const PLAN_INPUT_TIMEOUT_MS = 2_000
 const HAVE_CURRENT_DATA = 2 // HTMLMediaElement.HAVE_CURRENT_DATA
 /** На сколько тактов раньше входа B начинает играть молча (синк успевает сойтись). */
 const LEAD_BARS = 2
@@ -278,8 +280,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private pair: Pair<T, D> | null = null
   private live: Live<T, D> | null = null
-  private preparing: string | null = null
+  private preparing: { key: string; timer: ReturnType<typeof setTimeout> } | null = null
   private failed = $state<string | null>(null)
+  private blockedPair = $state<string | null>(null)
   // Only for this playback of A: a failed DJ start must not immediately launch another overlap.
   private straightFallback = $state<string | null>(null)
   private noPlan = $state.raw<{ pair: string; key: string; preservePause: boolean } | null>(null)
@@ -297,6 +300,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** Переход ведёт контроллер (плееру не надо делать кроссфейд)? Зовётся на каждом `timeupdate`. */
   consider(c: Consider<T, D>): boolean {
+    const pairKey = c.enabled && c.b ? `${c.a.ref}>${c.b.ref}` : null
     // The logical ref can resolve to a different file on playback or analysis.
     // Never use a short cached map as the end of a much longer active deck.
     if (c.enabled && c.b && c.durMs >= MIN_TRACK_MS && !this.live?.promoted) {
@@ -305,6 +309,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       if (anA && !this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) {
         if (p && this.live) this.failStart(p, this.live, 'extent_A')
         else if (p || this.preparing) this.drop()
+        this.blockedPair = pairKey
         return false
       }
     }
@@ -320,11 +325,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
     if (this.previewPreference && (c.manualScope !== this.previewPreference.scope ||
         c.manualGeneration !== this.previewPreference.generation)) this.previewPreference = null
-    if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) {
+    if (pairKey === null || !c.b || c.durMs < MIN_TRACK_MS) {
       this.noPlan = null
+      this.blockedPair = pairKey
       return this.drop()
     }
-    const pairKey = `${c.a.ref}>${c.b.ref}`
+    this.blockedPair = null
     if (this.failed !== null && this.failed !== pairKey) this.failed = null
     if (this.failed === pairKey || this.straightFallback === pairKey) return false
     const settings = this.host.settings()
@@ -338,8 +344,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const key = this.revisionKey(intent, c.a.ref, c.b.ref, ratings, vocals, vocalsB)
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
-    if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
-    if (this.preparing === key) return true
+    if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing.key !== key)) this.drop()
+    if (this.preparing?.key === key) return true
     if (!this.pair) return this.prepare(c, key, pairKey, settings, vocals?.timing, vocalsB?.timing)
     if (this.phase === 'planned' && this.prerollDue(c.posMs)) this.preroll()
     return true
@@ -403,6 +409,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Перемотка, «Предыдущий», клик, новая очередь (§6.4). */
   cancel() {
     this.noPlan = null
+    this.blockedPair = null
     this.cancelWith('отмена')
   }
 
@@ -450,6 +457,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   abort() {
     this.rejectedExtentKey = null
     this.failed = null // a fresh playback must retry a transient preroll failure
+    this.blockedPair = null
     this.noPlan = null
     this.straightFallback = null
     const { pair, live } = this
@@ -489,24 +497,33 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const anA = this.host.analysis(c.a.ref)
     const anB = this.host.analysis(b.ref)
     if (!anA || !anB || !this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) return false
-    this.preparing = key
-    const token = this.token
+    const noPlan = () => {
+      const pause = settings.type === 'auto' && settings.timing?.mode === 'auto' ? protectedPauseEnd(anA) : undefined
+      // Максимум 12 с кроссфейда и один шаг timeupdate до начала.
+      this.noPlan = { pair: pairKey, key, preservePause: pause !== undefined && anA.durationMs - pause <= 12_300 * c.rateA }
+      this.onFallback?.(statOf(null, anA, anB))
+    }
+    const pending = { key, timer: setTimeout(() => {
+      if (this.preparing !== pending) return
+      this.preparing = null
+      noPlan()
+    }, PLAN_INPUT_TIMEOUT_MS) }
+    this.preparing = pending
     void Promise.all([
       this.host.sound(b.ref).catch(() => NO_SOUND),
       this.host.feedback?.(anA, anB).catch(() => undefined),
     ]).then(([soundB, binding]) => {
-      if (token !== this.token || this.preparing !== key) return
+      if (this.preparing !== pending) return
+      clearTimeout(pending.timer)
       this.preparing = null
-      if (!this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) return
+      if (!this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) {
+        this.blockedPair = pairKey
+        return
+      }
       const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA, vocalsB, binding?.current() ? binding : undefined)
       this.setPair(pair)
       if (pair) this.phase = 'planned'
-      else {
-        const pause = settings.type === 'auto' && settings.timing?.mode === 'auto' ? protectedPauseEnd(anA) : undefined
-        // Максимум 12 с кроссфейда и один шаг timeupdate до начала.
-        this.noPlan = { pair: pairKey, key, preservePause: pause !== undefined && anA.durationMs - pause <= 12_300 * c.rateA }
-        this.onFallback?.(statOf(null, anA, anB))
-      }
+      else noPlan()
     })
     return true
   }
@@ -650,7 +667,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** Не удалось подготовить сведение для пары. */
   failedFor(a: string, b: string): boolean {
-    return this.failed === `${a}>${b}` || this.noPlan?.pair === `${a}>${b}` || this.needsStraightHandoff(a, b)
+    const key = `${a}>${b}`
+    return this.failed === key || this.blockedPair === key || this.noPlan?.pair === key || this.needsStraightHandoff(a, b)
   }
 
   /** A plays out; player takes the existing ordinary `ended` → `next` path. */
@@ -1225,6 +1243,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.stopTimer()
     this.setPair(null)
     this.live = null
+    if (this.preparing) clearTimeout(this.preparing.timer)
     this.preparing = null
     this.current = null
     this.phase = 'idle'
