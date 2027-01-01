@@ -1,5 +1,6 @@
 // Испанский словарь (pack2): строки из docs/PACK_2.md.
 export default {
+  "Другая версия трека": "Otra versión de la pista",
   // сет-билдер
   'Собрать сет': 'Armar un set',
   'Сет · {name}': 'Set · {name}',

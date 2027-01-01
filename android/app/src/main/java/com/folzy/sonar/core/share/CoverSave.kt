@@ -15,6 +15,8 @@ import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 
 // Скачать обложку трека, плейлиста, альбома (`docs/COVER_SAVE.md`) — порт `ios/Sonar/Core/Share/CoverSave.swift`: сначала
 // крупная копия, не ответила картинкой — исходная ссылка; сохраняем в галерею, папка «Pictures/Sonar».
@@ -127,10 +129,21 @@ object CoverSave {
         return withContext(Dispatchers.IO) { if (store(context, data, kind)) Outcome.Saved else Outcome.Failed }
     }
 
-    private fun store(context: Context, data: ByteArray, kind: Kind): Boolean {
+    /** Already-rendered PNG from the lyric card, no HTTP request. Reuse scoped gallery write. */
+    internal suspend fun saveGeneratedPng(context: Context, data: ByteArray, valid: () -> Boolean): Outcome {
+        if (data.size > MAX_BYTES || Kind.of(data) != Kind.Png) return Outcome.Failed
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || needsWritePermission(context)) return Outcome.Denied
+        return withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()[Job]
+            val current = { job?.isActive != false && valid() }
+            if (store(context, data, Kind.Png, current)) Outcome.Saved else Outcome.Failed
+        }
+    }
+
+    private fun store(context: Context, data: ByteArray, kind: Kind, current: () -> Boolean = { true }): Boolean {
         val name = "Sonar-${System.currentTimeMillis()}.${kind.extension}"
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) storeInMediaStore(context, data, kind, name) else storeInFile(context, data, name)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) storeInMediaStore(context, data, kind, name, current) else storeInFile(context, data, name)
             true
         } catch (e: Exception) {
             Log.w(TAG, "картинку не приняла галерея: ${e.javaClass.simpleName}")
@@ -139,7 +152,7 @@ object CoverSave {
     }
 
     // API 29+: запись в общую «Pictures/Sonar» через MediaStore без разрешений; пока пишем — IS_PENDING, чтобы галерея не видела огрызок
-    private fun storeInMediaStore(context: Context, data: ByteArray, kind: Kind, name: String) {
+    private fun storeInMediaStore(context: Context, data: ByteArray, kind: Kind, name: String, current: () -> Boolean) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -147,15 +160,23 @@ object CoverSave {
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM_DIR")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore не дал адрес")
-        try {
-            (resolver.openOutputStream(uri) ?: error("нет потока записи")).use { it.write(data) }
-            val published = resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-            check(published > 0) { "MediaStore не опубликовал картинку" }
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null)
-            throw e
-        }
+        LyricCardWrite.pending(
+            current = current,
+            create = { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore не дал адрес") },
+            write = { uri ->
+                LyricCardWrite.checkCurrent(current)
+                (resolver.openOutputStream(uri) ?: error("нет потока записи")).use {
+                    LyricCardWrite.checkCurrent(current)
+                    it.write(data)
+                }
+            },
+            publish = { uri ->
+                val published = resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                check(published > 0) { "MediaStore не опубликовал картинку" }
+            },
+            // Only the newly allocated pending URI; never delete existing user documents.
+            discard = { uri -> resolver.delete(uri, null, null) },
+        )
     }
 
     // API 26–28: файл в общей папке (нужно WRITE_EXTERNAL_STORAGE) и сообщить галерее

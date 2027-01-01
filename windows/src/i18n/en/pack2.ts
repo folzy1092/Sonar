@@ -1,5 +1,6 @@
 // Английский словарь (pack2): строки из docs/PACK_2.md.
 export default {
+  "Другая версия трека": "Different track version",
   // сет-билдер
   'Собрать сет': 'Build a set',
   'Сет · {name}': 'Set · {name}',

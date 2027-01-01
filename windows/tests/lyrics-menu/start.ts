@@ -9,6 +9,7 @@ import { lyricPick } from '../../src/lyrics/lyric-pick.svelte'
 import { settings } from '../../src/lib/settings.svelte'
 import { hotkeys } from '../../src/lib/hotkeys.svelte'
 import { theme } from '../../src/theme/theme.svelte'
+import { clips } from '../../src/lib/clips/session.svelte'
 
 const track = { ref: 'sc:42', title: 'After the rain', artist: 'Example artist', artists: [], duration_ms: 80_000, cover_url: null } as Track
 player.tracks = [track]
@@ -41,7 +42,14 @@ api.lyrics = async (_track, refresh) => {
 api.lyricsAnnotations = async () => []
 api.lyricsTranslate = async (lines) => ({ lines: lines.map((_, i) => `Translation ${i + 1}`), source: 'en' })
 theme.init()
-Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings, account } })
+// Только стенд: отображаем колонку текста в локально смоделированном состоянии без видео.
+// Реальный флаг выпуска клипов не меняем; поиск и iframe не должны открываться.
+if (location.search === '?card-clip') {
+  Object.defineProperty(clips, 'unavailable', { get: () => false, configurable: true })
+  clips.view = { kind: 'none', ref: track.ref, reason: 'not_found', options: [] }
+  api.clipSearch = async () => { calls.clipSearch = true; return { items: [] } }
+}
+Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings, account, api, clips } })
 mount(FullPlayer, { target: document.querySelector('#fixture')! })
 
 // Управляем ответами IPC, оставляя реальные смену трека, кеш, повтор и экран.

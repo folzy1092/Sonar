@@ -43,6 +43,31 @@ final class LyricPickTests: XCTestCase {
         XCTAssertEqual(pick.texts(in: lines), ["Первая", "  Третья "])
     }
 
+    func testEligibilityMatchesExportedRows() {
+        let lines = [line(0, ""), line(1, " \n "), line(2, "Синтетическая строка")]
+        XCTAssertEqual(lines.map(LyricPick.eligible), [false, false, true])
+        let pick = LyricPick()
+        pick.start()
+        for index in lines.indices { pick.toggle(index) }
+        XCTAssertEqual(pick.texts(in: lines), ["Синтетическая строка"])
+    }
+
+    func testIdenticalDisplayNamesKeepDistinctImmutableShareFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = Data([0x89, 0x50, 0x4E, 0x47, 1])
+        let second = Data([0x89, 0x50, 0x4E, 0x47, 2])
+        let name = "Sonar - Synthetic Artist - Same Title"
+        let one = try LyricCardRender.writeUniquePNG(first, name: name, root: root)
+        let two = try LyricCardRender.writeUniquePNG(second, name: name, root: root)
+        XCTAssertNotEqual(one, two)
+        XCTAssertEqual(one.lastPathComponent, name + ".png")
+        XCTAssertEqual(two.lastPathComponent, one.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: one), first)
+        XCTAssertEqual(try Data(contentsOf: two), second)
+    }
+
     func testCardFileNameDropsForbiddenSigns() {
         XCTAssertEqual(LyricCardRender.name(artist: "AC/DC", title: "What?  Now: \"Live\""),
                        "Sonar - AC DC - What Now Live")

@@ -71,6 +71,9 @@ struct FullPlayerView: View {
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
     @State private var readingTools = false
+    @State private var cardPickLyrics: Lyrics?
+    @State private var cardPickOwner: ListeningSession?
+    @State private var cardPickGeneration: Int?
     /// Т зажата — кнопка чуть проседает, как остальные.
     @State private var lyricsPressed = false
     @Environment(ChromeState.self) private var chrome
@@ -174,7 +177,12 @@ struct FullPlayerView: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         case .track(let item):
-            TrackSheet(item: item, fromFullPlayer: true)
+            TrackSheet(item: item, fromFullPlayer: true, onLyricCard:
+                lyricsStore.trackRef == engine.current?.ref &&
+                lyricsStore.lyrics?.lines.contains(where: LyricPick.eligible) == true ? {
+                    guard dialogs.close(route.id), engine.current?.ref == lyricsStore.trackRef else { return }
+                    startPick()
+                } : nil)
         case .add(let track):
             AddToPlaylistSheet(tracks: [track]) { message in
                 guard dialogs.close(route.id) else { return }
@@ -198,7 +206,8 @@ struct FullPlayerView: View {
         }
     }
 
-    private var localPlayer: some View {
+    // Отдельные opaque View ограничивают размер выражения для компилятора SwiftUI.
+    private var localPlayerInteractiveSurface: some View {
         ZStack {
             if showLyrics {
                 lyricsBackground
@@ -274,6 +283,10 @@ struct FullPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.45), value: showLyrics)
         .animation(.easeInOut(duration: 0.6), value: chromeHidden)
+    }
+
+    private var localPlayerLyricsLifecycle: some View {
+        localPlayerInteractiveSurface
         .task(id: engine.current?.ref) {
             if let track = engine.current { await lyricsStore.load(for: track) }
             // Нужна только первая запись после текущей, не массив всех следующих треков.
@@ -304,6 +317,20 @@ struct FullPlayerView: View {
             LyricPick.shared.cancel()
         }
         .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
+        .onChange(of: lyricsStore.lyrics) { _, _ in LyricPick.shared.cancel() }
+        .onChange(of: engine.timelineGeneration) { _, _ in LyricPick.shared.cancel() }
+        .onChange(of: ListeningSession.current) { _, _ in LyricPick.shared.cancel() }
+        .onChange(of: LyricPick.shared.on) { _, on in
+            if !on {
+                cardPickLyrics = nil
+                cardPickOwner = nil
+                cardPickGeneration = nil
+            }
+        }
+    }
+
+    private var localPlayer: some View {
+        localPlayerLyricsLifecycle
         .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
         .onChange(of: style) { _, _ in cancelCoverTaps() }
         .onDisappear {
@@ -887,6 +914,12 @@ struct FullPlayerView: View {
 
     /// Из меню текста: меню закрывается, кнопки возвращаются, тап по строке теперь её отмечает.
     private func startPick() {
+        guard let track = engine.current, lyricsStore.trackRef == track.ref,
+              let lyrics = lyricsStore.lyrics, lyrics.lines.contains(where: LyricPick.eligible) else { return }
+        cardPickLyrics = lyrics
+        cardPickOwner = ListeningSession.current
+        cardPickGeneration = engine.timelineGeneration
+        showLyrics = true
         readingTools = false
         chromeHidden = false
         lastTouch = Date()
@@ -894,11 +927,17 @@ struct FullPlayerView: View {
     }
 
     private func makeCard() {
-        guard let track = engine.current, let lyrics = lyricsStore.lyrics, lyricsStore.trackRef == track.ref else { return }
+        guard LyricPick.shared.on, showLyrics, let track = engine.current, let lyrics = lyricsStore.lyrics,
+              lyricsStore.trackRef == track.ref, lyrics == cardPickLyrics,
+              ListeningSession.current == cardPickOwner, engine.timelineGeneration == cardPickGeneration else {
+            LyricPick.shared.cancel()
+            return
+        }
         let lines = LyricPick.shared.texts(in: lyrics.lines)
         guard !lines.isEmpty else { return }
         LyricPick.shared.cancel()
-        present(.card(LyricCardRequest(lines: lines, track: track)), from: .lyrics)
+        present(.card(LyricCardRequest(lines: lines, track: track, owner: ListeningSession.current,
+                                       generation: engine.timelineGeneration, lyrics: lyrics)), from: .lyrics)
     }
 
     /// Низ плеера в выборе строк: сколько выбрано, «Отмена» и «Сделать карточку».

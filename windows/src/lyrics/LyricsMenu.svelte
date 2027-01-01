@@ -14,6 +14,7 @@
   import { formatTime, player } from '../player/player.svelte'
   import type { Mark } from './core/drift'
   import type { LyricsRefreshOutcome } from './core/types'
+  import { lyricPick } from './lyric-pick.svelte'
   import { lyrics, lyricsAnimations, lyricsSizes, lyricsStyles, type LyricsViewMode, type LyricsAnimation, type LyricsStyle } from './lyrics.svelte'
 
   import OffsetSlider from '../components/OffsetSlider.svelte'
@@ -31,6 +32,13 @@
   const sampleSize = { S: 15, M: 17, L: 20, XL: 24 }
   // Неподвижный образец: меняется от настройки или нового текста, а не с каждой строкой в плеере.
   const hasText = $derived(lyrics.hasText)
+  const showSearch = $derived(!hasText || lyrics.checking || !!lyrics.checkResult)
+  function startCard() {
+    if (!lyrics.hasText) return
+    const hint = lyricPick.hint
+    lyricPick.start(hint !== null && Number.isInteger(hint) && lyrics.data?.lines[hint]?.text.trim() ? hint : null)
+    onclose(false)
+  }
   const sample = $derived(lyrics.data?.lines.find(l => l.text.trim() && !l.isBackground)?.text
     ?? lyrics.data?.lines.find(l => l.text.trim())?.text)
   const note = $derived(offline.on ? t('Нет сети для поиска текста')
@@ -317,8 +325,14 @@
         {/if}
       </section>
     {/if}
-    {#if !hasText || lyrics.checking || lyrics.checkResult}
-    <div class="text-actions single" role="group" aria-label={t('Действия с текстом')}>
+    <div class="text-actions" class:single={!hasText || !showSearch} role="group" aria-label={t('Действия с текстом')}>
+      {#if hasText}
+        <button class="line act search" title={t('Выбери до четырёх строк, и получится картинка, как у Genius')} onclick={startCard}>
+          <span class="ic"><Icon name="photo" size={16} /></span>
+          <span class="name">{t('Карточка со строками')}</span>
+        </button>
+      {/if}
+      {#if showSearch}
       <button class="line act search" onclick={() => void lyrics.reload()}
         aria-label={!hasText ? searchLabel : offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
         aria-busy={lyrics.checking}
@@ -327,8 +341,8 @@
         <span class="name" role="status">{hasText && offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
         {#if hasText && lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
       </button>
+      {/if}
     </div>
-    {/if}
   </div>
 </div>
 

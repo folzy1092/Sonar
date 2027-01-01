@@ -24,9 +24,6 @@ import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.home.HomeSection
 import com.folzy.sonar.features.home.KeepHomeReading
-import com.folzy.sonar.playback.Recording
-import com.folzy.sonar.playback.TrackBookmarks
-import com.folzy.sonar.playback.bookmarkWork
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executor
@@ -87,11 +84,7 @@ internal suspend fun checkStudioLibrary(directory: File): String {
         val a = checkNotNull(store.createSetCopy("A", left))
         val b = checkNotNull(store.createSetCopy("B", right))
         check(lists().playlist(a)?.tracks == left && lists().playlist(b)?.tracks == right)
-        val marks = TrackBookmarks(root, "demo", "one")
-        val mark = marks.add(emptyList(), Recording(original.ref, 90_000),
-            bookmarkWork(original.title, original.artist), 14_789, "Река") { true }
-        check(TrackBookmarks(root, "demo", "one").read() == mark && TrackBookmarks(root, "demo", null).read().isEmpty())
-        return "N04 retry=1/2, N05 split, reopened duplicate+unavailable, N08 404/429/offline, I08 reopened"
+        return "N04 retry=1/2, N05 split, reopened duplicate+unavailable, N08 404/429/offline"
     } finally {
         root.deleteRecursively()
     }

@@ -1,5 +1,6 @@
 // Польский словарь (pack2): строки из docs/PACK_2.md.
 export default {
+  "Другая версия трека": "Inna wersja utworu",
   // сет-билдер
   'Собрать сет': 'Zbuduj set',
   'Сет · {name}': 'Set · {name}',

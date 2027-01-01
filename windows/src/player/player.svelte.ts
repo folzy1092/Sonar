@@ -570,11 +570,6 @@ class Player {
   private masterVolume: GainNode | null = null
   private callVolume: GainNode | null = null
 
-  private get bookmarkOwner() {
-    return settings.verifiedProfileStamp() && !this.privateQueue && !isRoomContext(this.context)
-      ? queueOwner(account.server, this.accountKey()) : null
-  }
-
   get previewBus() {
     if (!this.ctx || !this.audio?.paused || this.audio.muted || this.playing || this.loading || this.sharedSessionProtected) return null
     return this.mix
@@ -1903,15 +1898,6 @@ class Player {
   lyricLoop = $state.raw<{
     startMs: number; endMs: number; entry: number; ref: string; deck: HTMLAudioElement
   } | null>(null)
-
-  /** Закладки принадлежат фактически звучащей версии и подтверждённому владельцу на этом устройстве. */
-  get bookmarkSource() {
-    const owner = this.bookmarkOwner, row = this.current, deck = this.speedDeck
-    const entry = this.entryIds[this.order[this.pos]]
-    if (!owner || !row || !deck || !entry || !this.canLoopLyrics || !this.permits(row) ||
-        this.explicitPreview || this.provisionalRef || this.error || !Number.isFinite(this.durationMs)) return null
-    return {owner,entry,deck,ref:this.via?.ref ?? row.ref,duration:Math.round(this.durationMs)}
-  }
 
   get canLoopLyrics() {
     return !!this.speedDeck && !this.loading && !this.transitioning && !isRoomContext(this.context)

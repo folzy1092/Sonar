@@ -364,7 +364,7 @@ struct LyricsView: View {
             Haptics.select()
             if picking {
                 // проигрыш и пустые строки в карточку не идут
-                if !line.isPause, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                if LyricPick.eligible(line) {
                     LyricPick.shared.toggle(index)
                 }
                 return

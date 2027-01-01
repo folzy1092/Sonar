@@ -153,7 +153,12 @@
   /** Выбирают строки для карточки (меню текста): клик отмечает строку, а не перематывает. */
   function rowClick(i: number, time: number) {
     if (!lyricPick.on) { reading = false; return seek(time) }
-    if (lines[i]?.text) lyricPick.toggle(i)
+    if (text(i)) lyricPick.toggle(i)
+  }
+  function onContext(e: MouseEvent) {
+    const row = (e.target as Element | null)?.closest?.('[data-i]')
+    const i = row ? Number(row.getAttribute('data-i')) : NaN
+    lyricPick.hint = Number.isInteger(i) && text(i) ? i : null
   }
 </script>
 
@@ -192,16 +197,17 @@
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="full" class:picking={lyricPick.on} bind:this={list} tabindex="0"
-    onwheel={read} ontouchmove={read}
+    data-lyric-card-selection-keys={lyricPick.on ? "" : undefined}
+    onwheel={read} ontouchmove={read} oncontextmenu={onContext}
     onkeydown={e => { if (['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown', 'Home', 'End', 'Tab'].includes(e.key)) read() }}
     role="region" aria-label={t('Текст песни')}>
     {#each lines as l, i (i)}
-      {#if synced || (lyricPick.on && l.text)}
+      {#if synced || (lyricPick.on && text(i))}
         <button type="button" class="row" class:on={synced && i === active} class:past={synced && i < active} class:unsynced={!synced} class:picked={lyricPick.picked.includes(i)}
-          aria-pressed={lyricPick.on && l.text ? lyricPick.picked.includes(i) : undefined} aria-current={synced && i === active ? 'true' : undefined} data-i={i} onclick={() => rowClick(i, l.time)}
+          aria-pressed={lyricPick.on && text(i) ? lyricPick.picked.includes(i) : undefined} aria-current={synced && i === active ? 'true' : undefined} data-i={i} onclick={() => rowClick(i, l.time)}
           >{l.text || '• • •'}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</button>
       {:else}
-        <p class="row">{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>
+        <p class="row" data-i={i}>{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>
       {/if}
     {/each}
   </div>

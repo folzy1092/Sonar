@@ -377,14 +377,7 @@
     trackMenu.close()
     await library.createPlaylist(newName.trim(), tracks)
   }
-  import TrackBookmarks from '../player/TrackBookmarks.svelte'
-  let bookmarks = $state(false)
-  $effect(() => { if (bookmarks && !player.bookmarkSource) bookmarks = false })
 </script>
-
-{#if bookmarks && player.bookmarkSource}
-  <TrackBookmarks onclose={() => bookmarks = false} />
-{/if}
 
 <svelte:window onpointerdown={onPointerDown} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
 
@@ -503,9 +496,6 @@
         {@render item('trash', t('Убрать из плейлиста'), opened.remove)}
       {/if}
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
-      {#if opened.track.ref === player.current?.ref && player.bookmarkSource}
-        {@render item('bookmark', t('Закладки трека'), () => { bookmarks = true })}
-      {/if}
       {#if canPickSource}
         {@const tr = opened.track}
         {@render sub('source', 'headphones', t('Играть из'), () => openSources(tr))}

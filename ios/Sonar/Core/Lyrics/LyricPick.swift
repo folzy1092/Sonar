@@ -33,9 +33,12 @@ final class LyricPick {
         picked = []
     }
 
+    nonisolated static func eligible(_ line: LyricLine) -> Bool {
+        !line.isPause && !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Тексты выбранных строк; пустые и вышедшие за текст — мимо.
     func texts(in lines: [LyricLine]) -> [String] {
-        picked.compactMap { lines.indices.contains($0) ? lines[$0].text : nil }
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        picked.compactMap { lines.indices.contains($0) && Self.eligible(lines[$0]) ? lines[$0].text : nil }
     }
 }

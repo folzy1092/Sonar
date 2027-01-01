@@ -11,6 +11,7 @@ class LyricPick {
 
   start(first: number | null = this.hint) {
     this.picked = first === null ? [] : [first]
+    this.hint = null
     this.on = true
   }
 

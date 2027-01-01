@@ -115,6 +115,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
                         "studio-library" -> checkStudioLibrary(directory)
+                        "lyric-card" -> checkLyricCard(targetContext)
                         "settings-transfer", "settings-reopen" -> {
                             // Instrumentation стартует в отдельном потоке до окончания Application.onCreate.
                             waitForIdleSync()

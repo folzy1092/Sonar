@@ -27,7 +27,7 @@
   function onContext(e: MouseEvent) {
     const el = (e.target as Element | null)?.closest?.('[data-line]')
     const i = el ? Number(el.getAttribute('data-line')) : NaN
-    lyricPick.hint = Number.isInteger(i) && lines[i]?.text ? i : null
+    lyricPick.hint = Number.isInteger(i) && lines[i]?.text.trim() ? i : null
     oncontextmenu?.(e)
   }
   function lineClick(i: number, time: number) {
@@ -36,7 +36,7 @@
       return
     }
     if (!lyricPick.on) return seekTo(time)
-    if (lines[i]?.text) lyricPick.toggle(i)
+    if (lines[i]?.text.trim()) lyricPick.toggle(i)
   }
 
   const data = $derived(lyrics.ref === player.current?.ref ? lyrics.data : null)
@@ -417,6 +417,7 @@
   class:paused={!player.playing}
   class:words={wordsOn}
   class:picking={lyricPick.on || tool === 'select'}
+  data-lyric-card-selection-keys={lyricPick.on ? "" : undefined}
   class:reading={!!tool && !lyricPick.on}
   style:--lyrics-size="{sizeRem[lyrics.size]}rem"
   role="region"
@@ -479,7 +480,7 @@
           data-line={i}
           class:match={found === i}
           class:picked={lyricPick.on ? lyricPick.picked.includes(i) : includesLine(selection, i)}
-          aria-pressed={lyricPick.on && line.text ? lyricPick.picked.includes(i)
+          aria-pressed={lyricPick.on && line.text.trim() ? lyricPick.picked.includes(i)
             : tool === 'select' && line.text ? includesLine(selection, i) : undefined}
           onclick={() => lineClick(i, line.time)}
           class:noted={noteOpen === i && i <= active}
@@ -523,7 +524,7 @@
     {:else}
       <div class="plain selectable">
         {#each lines as line, i (i)}
-          {#if line.text && lyricPick.on}<button class="pick" class:bg={line.isBackground} class:picked={lyricPick.picked.includes(i)} aria-pressed={lyricPick.picked.includes(i)} onclick={() => lyricPick.toggle(i)}>{line.text}</button>
+          {#if line.text.trim() && lyricPick.on}<button data-line={i} class="pick" class:bg={line.isBackground} class:picked={lyricPick.picked.includes(i)} aria-pressed={lyricPick.picked.includes(i)} onclick={() => lyricPick.toggle(i)}>{line.text}</button>
           {:else if line.text}<p bind:this={els[i]} class:match={found === i} class:bg={line.isBackground} data-line={i}>{line.text}{#if lyrics.translitOn && lyrics.transliteration?.[i]}<span class="tr tl">{lyrics.transliteration[i]}</span>{/if}{#if lyrics.translateOn && lyrics.translation?.[i]}<span class="tr">{lyrics.translation[i]}</span>{/if}</p>{:else}<p class="gap"></p>{/if}
         {/each}
         {#if data?.source === 'genius'}<p class="src">{t('Текст: Genius')}</p>{/if}
