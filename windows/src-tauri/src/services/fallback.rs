@@ -824,6 +824,28 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn edition_ticket_ignores_stale_routed_alias_and_rejects_preview() {
+    let _lock = crate::offline::tests::FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    crate::offline::set_on(false);
+    let core = Core::new_empty();
+    let actual = Source::File { url: "https://example.invalid/selected".into(), quality: "synthetic".into() };
+    let stale = Source::File { url: "https://example.invalid/old".into(), quality: "synthetic".into() };
+    core.stub_own("ym:2", actual, false);
+    core.stub_own("ym:3", stale, false);
+    core.fallback.routed.lock().unwrap().insert("ym:2".into(), Via {
+      ref_: "ym:3".into(), service: ServiceId::Ym, from: ServiceId::Ym, reason: Reason::Preferred,
+    });
+    let epoch = core.ym_generation();
+    let ticket = core.issue_edition_route("ym:1", "ym:2", epoch, crate::account::playback_generation(), core.edition_route_revision()).unwrap();
+    assert!(matches!(core.resolve_edition_ticket(&ticket, false).await.unwrap(), Source::File { url, .. } if url.ends_with("/selected")));
+    assert!(matches!(core.resolve_edition_ticket(&ticket, true).await.unwrap(), Source::File { url, .. } if url.ends_with("/selected")));
+    core.stub_own("ym:2", Source::File { url: "https://example.invalid/preview".into(), quality: "synthetic".into() }, true);
+    assert!(core.resolve_edition_ticket(&ticket, true).await.is_err());
+    core.invalidate_edition_preference();
+    assert!(core.resolve_edition_ticket(&ticket, false).await.is_err());
+  }
+
+  #[tokio::test]
   async fn routed_alias_feeds_plain_resolve() {
     let core = Core::new_empty();
     let via = Via { ref_: "local:x".into(), service: ServiceId::Ym, from: ServiceId::Sp, reason: Reason::Premium };
