@@ -103,16 +103,17 @@
     router.go('search')
   }
 
-  function activate(e?: Event) {
-    if (hasSelection()) return
-    if (selecting) return onselect?.((e as MouseEvent | KeyboardEvent | undefined)?.shiftKey ?? false)
+  function activate(e: MouseEvent | KeyboardEvent) {
+    // Выделение за пределами строки остаётся в WebView после клика по ней.
+    if (e instanceof MouseEvent && e.currentTarget instanceof Node && hasSelection(e.currentTarget)) return
+    if (selecting) return onselect?.(e.shiftKey)
     if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
     if (canAct && !canAct(track)) return
     if (missing) return findInServices()
     if (preview) return onplay()
     if (!isCurrent && track.available && variant==='list') {
       const ref = track.ref
-      moveCover('list',()=>player.current?.ref===ref,e?.currentTarget)
+      moveCover('list',()=>player.current?.ref===ref,e.currentTarget)
     }
     if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
