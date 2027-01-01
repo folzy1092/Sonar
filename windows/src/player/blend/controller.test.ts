@@ -1440,4 +1440,15 @@ describe('ожидание плана «На дроп»', () => {
     await s.advance(STEP)
     expect(s.ctl.next?.plan.kind).toBe('drop')
   })
+
+  it('готовит план с настройками B, если к дедлайну нет только заметки о паре', async () => {
+    const soundB = { rate: 1, pitch: 2, linked: false }
+    const s = setup({ settings: { type: 'drop' }, soundB, feedback: () => new Promise(() => {}) })
+    s.deckA.el.currentTime = 16
+    expect(s.consider()).toBe(true)
+    await s.advance(3)
+    expect(s.ctl.failedFor('a', 'b')).toBe(false)
+    expect(s.ctl.next?.plan.kind).toBe('drop')
+    expect(s.ctl.next?.feedback).toBeUndefined()
+  })
 })

@@ -503,19 +503,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.noPlan = { pair: pairKey, key, preservePause: pause !== undefined && anA.durationMs - pause <= 12_300 * c.rateA }
       this.onFallback?.(statOf(null, anA, anB))
     }
-    const pending = { key, timer: setTimeout(() => {
-      if (this.preparing !== pending) return
-      this.preparing = null
-      noPlan()
-    }, PLAN_INPUT_TIMEOUT_MS) }
-    this.preparing = pending
-    void Promise.all([
-      this.host.sound(b.ref).catch(() => NO_SOUND),
-      this.host.feedback?.(anA, anB).catch(() => undefined),
-    ]).then(([soundB, binding]) => {
+    let resolvedSound: OwnSound | undefined
+    const finish = (soundB: OwnSound | undefined, binding?: PairBinding) => {
       if (this.preparing !== pending) return
       clearTimeout(pending.timer)
       this.preparing = null
+      if (!soundB) return noPlan()
       if (!this.compatibleExtent(c.a, c.deckA, anA, c.durMs)) {
         this.blockedPair = pairKey
         return
@@ -524,7 +517,16 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.setPair(pair)
       if (pair) this.phase = 'planned'
       else noPlan()
+    }
+    // Заметка о паре необязательна. Если звук B уже готов, успеваем запланировать без неё.
+    const pending = { key, timer: setTimeout(() => finish(resolvedSound), PLAN_INPUT_TIMEOUT_MS) }
+    this.preparing = pending
+    const sound = this.host.sound(b.ref).catch(() => NO_SOUND).then(value => {
+      resolvedSound = value
+      return value
     })
+    void Promise.all([sound, this.host.feedback?.(anA, anB).catch(() => undefined)])
+      .then(([soundB, binding]) => finish(soundB, binding))
     return true
   }
 
