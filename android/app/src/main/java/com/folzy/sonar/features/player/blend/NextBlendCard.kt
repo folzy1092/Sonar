@@ -7,8 +7,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.blend.BlendAnalysisState
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendView
@@ -48,12 +51,21 @@ internal fun NextBlendCard(player: PlayerController, remote: Boolean) {
                     modifier = Modifier.weight(1f)) { player.previewBlend(playback, plan) }
             }
         } else {
+            val analysis = SonarApp.blend
+            val tick by analysis.tick.collectAsState()
+            val analysisStates = remember(tick, from?.ref, to?.ref) {
+                Pair(from?.let { analysis.state(it.ref) }, to?.let { analysis.state(it.ref) })
+            }
             val message = when {
                 remote -> "Играет ПК: переходами управляет он"
                 from == null -> "Ничего не играет"
                 playback.repeat == RepeatMode.One -> "Повтор трека — сведение не работает"
                 to == null -> "Последний трек — перехода не будет"
-                blend.failed -> "Нет подходящего момента — будет кроссфейд"
+                blend.failed -> "Не удалось подготовить переход"
+                analysisStates.first == BlendAnalysisState.FAILED || analysisStates.second == BlendAnalysisState.FAILED ->
+                    "Нет анализа для сведения"
+                analysisStates.first != BlendAnalysisState.READY || analysisStates.second != BlendAnalysisState.READY ->
+                    "Считаю следующий трек…"
                 else -> "Подбираю момент…"
             }
             Text(t(message), style = TypeScale.small.style(), color = Theme.textSecondary)

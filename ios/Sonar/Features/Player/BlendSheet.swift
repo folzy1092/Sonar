@@ -81,7 +81,7 @@ struct BlendSheet: View {
                 if let reason = engine.blend.plainTransitionHint(a.ref, b.ref) {
                     message(reason)
                 } else if engine.blend.failedFor(a.ref, b.ref) {
-                    message("Нет подходящего момента, будет кроссфейд")
+                    message("Не удалось подготовить переход")
                 } else if let planned, planned.from == a.ref, planned.to == b.ref {
                     planLines(planned, a: a, b: b)
                     let selection = engine.manualBlendSelection(planned)
@@ -100,10 +100,15 @@ struct BlendSheet: View {
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else if hub.state(a.ref) == .failed || hub.state(b.ref) == .failed {
-                    message("Нет анализа, будет кроссфейд")
                 } else {
-                    message("Подбираю момент…")
+                    let from = hub.state(a.ref), to = hub.state(b.ref)
+                    if from == .failed || to == .failed {
+                        message("Нет анализа для сведения")
+                    } else if from != .ready || to != .ready {
+                        message("Считаю следующий трек…")
+                    } else {
+                        message("Подбираю момент…")
+                    }
                 }
             } else {
                 message("Последний трек, перехода не будет")
