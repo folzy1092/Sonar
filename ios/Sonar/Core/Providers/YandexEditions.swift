@@ -69,8 +69,13 @@ enum YandexEditions {
 
     /// A marker-free row is unknown, not certified clean. Probe catalog
     /// only when it has a strict provider identity, simple title and duration.
+    private static func numericTrackRef(_ ref: String) -> Bool {
+        ref.hasPrefix("ym:") && (1...20).contains(ref.dropFirst(3).utf8.count) &&
+            ref.dropFirst(3).utf8.allSatisfy { (48...57).contains($0) }
+    }
+
     static func needsUnmarkedProbe(_ track: Track) -> Bool {
-        track.ref.hasPrefix("ym:") && !track.explicit && track.durationMs > 0 &&
+        numericTrackRef(track.ref) && !track.explicit && track.durationMs > 0 &&
             !normalized(track.title).isEmpty && !normalized(track.artist).isEmpty &&
             track.title.rangeOfCharacter(from: CharacterSet(charactersIn: "()[]")) == nil &&
             !artistIDs(track).isEmpty && artistIDs(track).count == track.artists.count
@@ -100,6 +105,15 @@ enum YandexEditions {
 
     /// The clean marker identifies the source edition; the provider's E flag
     /// identifies a candidate explicit edition. Unknown metadata is not evidence.
+    private static func sameEditionEvidence(_ lhs: Track, _ rhs: Track) -> Bool {
+        lhs.ref == rhs.ref && normalized(lhs.title) == normalized(rhs.title) && normalized(lhs.artist) == normalized(rhs.artist) &&
+            lhs.durationMs == rhs.durationMs && lhs.explicit == rhs.explicit && lhs.available == rhs.available &&
+            lhs.artists.count == rhs.artists.count && zip(lhs.artists, rhs.artists).allSatisfy {
+                $0.0.ref == $0.1.ref && normalized($0.0.name) == normalized($0.1.name)
+            } && lhs.album?.ref == rhs.album?.ref && lhs.album.map { normalized($0.title) } == rhs.album.map { normalized($0.title) } &&
+            lhs.releaseYear == rhs.releaseYear
+    }
+
     static func originalVersion(of track: Track, in rows: [Track]) -> Track? {
         guard needsAlternate(track, censor: false) else { return nil }
         let title = normalized(track.title.replacingOccurrences(of: clean, with: "", options: .regularExpression))
@@ -108,17 +122,20 @@ enum YandexEditions {
         let unmarked = needsUnmarkedProbe(track)
         let matches = rows.filter {
             $0.ref.hasPrefix("ym:") && $0.ref != track.ref && $0.available && $0.explicit &&
-                $0.durationMs > 0 && abs($0.durationMs - track.durationMs) <= (unmarked ? 0 : 2000) &&
+                $0.durationMs > 0 && abs($0.durationMs - track.durationMs) <= (unmarked ? 250 : 2000) &&
                 normalized($0.artist) == artist && artistIDsAgree(track, $0) &&
-                (!unmarked || (artistIDs(track) == artistIDs($0) && artistIDs($0).count == $0.artists.count)) &&
+                (!unmarked || (numericTrackRef($0.ref) && artistIDs(track) == artistIDs($0) && artistIDs($0).count == $0.artists.count)) &&
                 $0.title.range(of: clean, options: .regularExpression) == nil &&
                 normalized($0.title.replacingOccurrences(of: explicit, with: "", options: .regularExpression)) == title
         }
         // Unknown source metadata is never clean evidence. Only a unique
-        // distinct explicit candidate with exact identity and duration wins.
+        // distinct explicit candidate with exact identity and bounded provider duration rounding wins.
         if unmarked {
-            guard matches.count == 1, let match = matches.first,
-                  rows.filter({ $0.ref == match.ref }).count == 1 else { return nil }
+            let groups = Dictionary(grouping: rows.filter { $0.ref.hasPrefix("ym:") }, by: \.ref)
+            guard groups.values.allSatisfy({ group in group.allSatisfy { sameEditionEvidence($0, group[0]) } }) else { return nil }
+            guard let match = matches.first, matches.allSatisfy({ $0.ref == match.ref }),
+                  rows.filter({ $0.ref == match.ref }).allSatisfy({ sameEditionEvidence($0, match) }) else { return nil }
+            return match
         }
         return matches.min { abs($0.durationMs - track.durationMs) < abs($1.durationMs - track.durationMs) }
     }

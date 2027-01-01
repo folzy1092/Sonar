@@ -144,7 +144,8 @@ suspend fun MusicCore.playable(
     val requestGeneration = currentYandexGeneration()
     val sourceGeneration = requestGeneration.takeIf { from == ServiceID.Ym }
     val censor = censorYandex()
-    if (sourceGeneration != null && !safe && !broken &&
+    // Decoder-safe retry still resolves the same authorized preferred edition.
+    if (sourceGeneration != null && !broken &&
         (pin == null || pin == ServiceID.Ym) && YandexEditions.needsAlternate(track, censor)) {
         val query = YandexEditions.query(track)
         val rows = if (!censor && YandexEditions.needsUnmarkedProbe(track)) {
@@ -167,7 +168,7 @@ suspend fun MusicCore.playable(
         currentCoroutineContext().ensureActive()
         val alternate = YandexEditions.preferredVersion(track, rows, censor)
         if (alternate != null && routeCurrent() && censorYandex() == censor) {
-            val source = attempt { stream(alternate.ref, fresh, expectedYandexGeneration = sourceGeneration) }
+            val source = attempt { stream(alternate.ref, fresh, safe, expectedYandexGeneration = sourceGeneration) }
             if (source != null && routeCurrent() && censorYandex() == censor) {
                 return withYandexGeneration(sourceGeneration) {
                     Playable(source, FallbackVia(alternate.ref, ServiceID.Ym, ServiceID.Ym, FallbackReason.Preferred, alternate.url))

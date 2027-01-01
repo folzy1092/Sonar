@@ -1225,7 +1225,8 @@ final class PlaybackEngine {
         case .hls: kind = "hls"
         }
         return [.init("source", fixed: kind), .init("via", tag: playable.via?.service.rawValue),
-                .init("why", tag: playable.via?.reason.rawValue)]
+                .init("why", tag: playable.via?.reason.rawValue),
+                .init("ymEdition", playable.via?.from == .ym && playable.via?.service == .ym)]
     }
 
     /// Берём только источник звучащей деки. Файл из библиотеки с тем же ref

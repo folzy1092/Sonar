@@ -58,7 +58,10 @@ internal object YandexEditions {
     }.toSet()
 
     /** Marker-free is unknown; only probe a simple title with strict provider identity. */
-    fun needsUnmarkedProbe(track: Track): Boolean = track.ref.startsWith("ym:") && !track.explicit && track.durationMs > 0 &&
+    private fun numericTrackRef(ref: String): Boolean = ref.startsWith("ym:") && ref.drop(3).length in 1..20 &&
+        ref.drop(3).all { it in '0'..'9' }
+
+    fun needsUnmarkedProbe(track: Track): Boolean = numericTrackRef(track.ref) && !track.explicit && track.durationMs > 0 &&
         normalize(track.title).isNotEmpty() && normalize(track.artist).isNotEmpty() &&
         track.title.none { it in "()[]" } && artistIDs(track).isNotEmpty() && artistIDs(track).size == track.artists.size
 
@@ -70,6 +73,14 @@ internal object YandexEditions {
     fun preferredVersion(track: Track, rows: List<Track>, censor: Boolean): Track? =
         if (censor) cleanVersion(track, rows) else originalVersion(track, rows)
 
+    private fun sameEditionEvidence(left: Track, right: Track): Boolean =
+        left.ref == right.ref && normalize(left.title) == normalize(right.title) && normalize(left.artist) == normalize(right.artist) &&
+            left.durationMs == right.durationMs && left.explicit == right.explicit && left.available == right.available &&
+            left.artists.size == right.artists.size && left.artists.zip(right.artists).all { (a, b) ->
+                a.ref == b.ref && normalize(a.name) == normalize(b.name)
+            } && left.album?.ref == right.album?.ref && left.album?.title?.let(::normalize) == right.album?.title?.let(::normalize) &&
+            left.releaseYear == right.releaseYear
+
     fun originalVersion(track: Track, rows: List<Track>): Track? {
         if (!needsAlternate(track, false)) return null
         val title = normalize(track.title.replace(clean, ""))
@@ -78,12 +89,17 @@ internal object YandexEditions {
         val unmarked = needsUnmarkedProbe(track)
         val matches = rows.filter {
             it.ref.startsWith("ym:") && it.ref != track.ref && it.available && it.explicit &&
-                it.durationMs > 0 && abs(it.durationMs.toLong() - track.durationMs) <= (if (unmarked) 0 else 2000) &&
+                it.durationMs > 0 && abs(it.durationMs.toLong() - track.durationMs) <= (if (unmarked) 250 else 2000) &&
                 normalize(it.artist) == artist && artistIDsAgree(track, it) &&
-                (!unmarked || (artistIDs(track) == artistIDs(it) && artistIDs(it).size == it.artists.size)) &&
+                (!unmarked || (numericTrackRef(it.ref) && artistIDs(track) == artistIDs(it) && artistIDs(it).size == it.artists.size)) &&
                 !clean.containsMatchIn(it.title) && normalize(it.title.replace(explicit, "")) == title
         }
-        if (unmarked && (matches.size != 1 || rows.count { it.ref == matches.first().ref } != 1)) return null
+        if (unmarked) {
+            if (rows.filter { it.ref.startsWith("ym:") }.groupBy { it.ref }.values.any { group -> group.any { !sameEditionEvidence(it, group[0]) } }) return null
+            val match = matches.firstOrNull() ?: return null
+            if (matches.any { it.ref != match.ref } || rows.any { it.ref == match.ref && !sameEditionEvidence(it, match) }) return null
+            return match
+        }
         return matches.minByOrNull { abs(it.durationMs.toLong() - track.durationMs) }
     }
 

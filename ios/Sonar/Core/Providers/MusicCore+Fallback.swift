@@ -36,7 +36,9 @@ extension MusicCore {
             if let originYandexEpoch, originYandexEpoch != yandexSessionEpoch() { throw CancellationError() }
         }
         let censorYandex = UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks")
-        if from == .ym, !safe, !broken, (pin == nil || pin == .ym),
+        // Decoder-safe retry still keeps the authorized preferred edition.
+        // A confirmed broken source remains eligible for ordinary fallback.
+        if from == .ym, !broken, (pin == nil || pin == .ym),
            YandexEditions.needsAlternate(track, censor: censorYandex) {
             do {
                 let query = YandexEditions.query(track)
@@ -60,7 +62,7 @@ extension MusicCore {
                 try checkOrigin()
                 if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") == censorYandex,
                    let alternate = YandexEditions.preferredVersion(of: track, in: rows, censor: censorYandex) {
-                    let source = try await stream(alternate.ref, fresh: fresh)
+                    let source = try await stream(alternate.ref, fresh: fresh, safe: safe)
                     try checkOrigin()
                     if UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks") == censorYandex {
                         return Playable(source: source, via: .init(ref: alternate.ref, service: .ym, from: .ym,

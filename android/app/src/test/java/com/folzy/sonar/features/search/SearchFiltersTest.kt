@@ -46,9 +46,25 @@ class SearchFiltersTest {
         assertNull(YandexEditions.originalVersion(clean, listOf(unknown, wrongArtist, long, ambiguous, sameName)))
         val unmarked = clean.copy(title = "Море")
         assertTrue(YandexEditions.needsUnmarkedProbe(unmarked))
+        assertFalse(YandexEditions.needsUnmarkedProbe(unmarked.copy(ref = "ym:invalid")))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(ref = "ym:invalid"))))
         assertEquals(original, YandexEditions.originalVersion(unmarked, listOf(original)))
         assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(ref = "ym:8"), original)))
-        assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(durationMs = clean.durationMs + 1))))
+        for (delta in listOf(1, 250, -250)) {
+            val rounded = original.copy(durationMs = clean.durationMs + delta)
+            assertEquals(rounded, YandexEditions.originalVersion(unmarked, listOf(rounded)))
+        }
+        for (delta in listOf(251, -251)) {
+            assertNull(YandexEditions.originalVersion(unmarked, listOf(original.copy(durationMs = clean.durationMs + delta))))
+        }
+        assertEquals(original, YandexEditions.originalVersion(unmarked, listOf(original, original)))
+        assertEquals(original, YandexEditions.originalVersion(unmarked, listOf(original, original.copy(coverUrl = "https://example.invalid/fixture"))))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original, original.copy(album = com.folzy.sonar.core.model.AlbumRef("ymalb:12", "Different Release")))))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original, original.copy(available = false))))
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original, original.copy(explicit = false))))
+        val unrelated = sameName.copy(ref = "ym:9")
+        assertNull(YandexEditions.originalVersion(unmarked, listOf(original, unrelated, unrelated.copy(available = false))))
+        assertNull(YandexEditions.originalVersion(original, listOf(original.copy(ref = "ym:8"))))
         assertNull(YandexEditions.originalVersion(unmarked.copy(artists = emptyList()), listOf(original)))
         assertNull(YandexEditions.originalVersion(unmarked, listOf(unknown, wrongArtist, sameName, original.copy(available = false))))
         assertFalse(YandexEditions.needsAlternate(original, false))

@@ -69,7 +69,7 @@ final class TrackVersionSearchTests: XCTestCase {
         XCTAssertEqual(YandexEditions.preferredVersion(of: clean, in: [unmarked, original], censor: false)?.ref, "ym:2")
     }
 
-    func testUnknownSourceOnlySelectsUniqueExactExplicitRecording() {
+    func testUnknownSourceOnlySelectsUniqueExplicitRecordingWithBoundedRounding() {
         var unknown = track("ym:1", title: "Song")
         unknown.durationMs = 180_000
         unknown.artists = [ArtistRef(ref: "yma:1", name: unknown.artist, avatarURL: nil)]
@@ -88,7 +88,36 @@ final class TrackVersionSearchTests: XCTestCase {
         unavailable.available = false
         XCTAssertTrue(YandexEditions.needsUnmarkedProbe(unknown))
         XCTAssertFalse(YandexEditions.needsAlternate(original, censor: false))
+        var invalidRef = original
+        invalidRef.ref = "ym:invalid"
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [invalidRef]))
+        invalidRef.explicit = false
+        XCTAssertFalse(YandexEditions.needsUnmarkedProbe(invalidRef))
         XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [unknownCandidate, wrong, differentDuration, unavailable]))
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [differentDuration])?.ref, original.ref)
+        differentDuration.durationMs = unknown.durationMs + 250
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [differentDuration])?.ref, original.ref)
+        differentDuration.durationMs = unknown.durationMs - 250
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [differentDuration])?.ref, original.ref)
+        differentDuration.durationMs = unknown.durationMs + 251
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [differentDuration]))
+        differentDuration.durationMs = unknown.durationMs - 251
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [differentDuration]))
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [original, original])?.ref, original.ref)
+        var artworkVariant = original
+        artworkVariant.coverURL = "https://example.invalid/fixture"
+        XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [original, artworkVariant])?.ref, original.ref)
+        var conflictingAlbum = original
+        conflictingAlbum.album = AlbumRef(ref: "ymalb:12", title: "Different Release")
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, conflictingAlbum]))
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, unavailable]))
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, unknownCandidate]))
+        var unrelated = wrong
+        unrelated.ref = "ym:9"
+        var conflictingUnrelated = unrelated
+        conflictingUnrelated.available = false
+        XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, unrelated, conflictingUnrelated]))
+        XCTAssertNil(YandexEditions.originalVersion(of: original, in: [other]))
         XCTAssertNil(YandexEditions.originalVersion(of: unknown, in: [original, other]))
         XCTAssertEqual(YandexEditions.originalVersion(of: unknown, in: [original])?.ref, "ym:2")
         XCTAssertNil(YandexEditions.cleanVersion(of: original, in: [unknown]))

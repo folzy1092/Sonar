@@ -30,7 +30,8 @@ import Foundation
 import AVFoundation
 struct Track: Sendable {
     var ref="sc:123",title="Fixture",artist="Fixture Artist",durationMs=120000,explicit=false,available=true
-    struct Artist: Sendable {let ref:String};var artists=[Artist]()
+    struct Artist: Sendable {let ref:String;var name=""};var artists=[Artist]()
+    struct Album: Sendable {let ref:String;let title:String};var album:Album?=nil;var releaseYear:Int?=nil
 }
 extension Int {static let ym=4}
 final class UserDefaults {
