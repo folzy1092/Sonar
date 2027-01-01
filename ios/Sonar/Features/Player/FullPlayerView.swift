@@ -206,7 +206,8 @@ struct FullPlayerView: View {
         }
     }
 
-    private var localPlayer: some View {
+    // Отдельные opaque View ограничивают размер выражения для компилятора SwiftUI.
+    private var localPlayerInteractiveSurface: some View {
         ZStack {
             if showLyrics {
                 lyricsBackground
@@ -282,6 +283,10 @@ struct FullPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.45), value: showLyrics)
         .animation(.easeInOut(duration: 0.6), value: chromeHidden)
+    }
+
+    private var localPlayerLyricsLifecycle: some View {
+        localPlayerInteractiveSurface
         .task(id: engine.current?.ref) {
             if let track = engine.current { await lyricsStore.load(for: track) }
             // Нужна только первая запись после текущей, не массив всех следующих треков.
@@ -322,6 +327,10 @@ struct FullPlayerView: View {
                 cardPickGeneration = nil
             }
         }
+    }
+
+    private var localPlayer: some View {
+        localPlayerLyricsLifecycle
         .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
         .onChange(of: style) { _, _ in cancelCoverTaps() }
         .onDisappear {
