@@ -223,7 +223,7 @@
     if (e.defaultPrevented) return
     e.preventDefault()
     if (!track || ignoreClick) return
-    if (!(e.target instanceof Element) || !e.target.closest('.lyrics [data-line]')) lyricPick.hint = null
+    if (!(e.target instanceof Element) || !e.target.closest('.lyrics [data-line], .clip-text .full [data-i]')) lyricPick.hint = null
     const active = document.activeElement
     menuTrigger = active instanceof HTMLElement && root?.contains(active) && !active.closest('[inert]') ? active : root ?? null
     menuAt = { x: e.clientX, y: e.clientY }
@@ -254,8 +254,8 @@
     if (!lyricPick.on) return
     void tick().then(() => {
       if (!lyricPick.on || !root) return
-      const first = root.querySelector<HTMLButtonElement>('.lyrics button[data-line][aria-pressed="true"]')
-        ?? root.querySelector<HTMLButtonElement>('.lyrics button[data-line][aria-pressed]')
+      const first = root.querySelector<HTMLButtonElement>('[data-lyric-card-selection-keys] button[aria-pressed="true"]')
+        ?? root.querySelector<HTMLButtonElement>('[data-lyric-card-selection-keys] button[aria-pressed]')
       first?.focus({preventScroll:true})
     })
   })
