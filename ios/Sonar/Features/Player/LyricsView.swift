@@ -25,12 +25,13 @@ final class SmoothClock {
     private var at = Date()
     private var running = false
     private var rate: Double = 1
-    @ObservationIgnored private var lastPresented: Double?
+    @ObservationIgnored private var lastPresented: (date: Date, position: Double)?
 
     func sync(position: Double, playing: Bool, rate: Float, at instant: Date = Date(), reset: Bool = false) {
-        // A delayed sample may be behind the projected clock while actual playback still moves forward.
-        // Drop the display floor for a seek or a real backwards jump in the transport.
-        if reset || base.map({ $0 - position > LyricsPlaybackClock.hardSync }) == true {
+        // Запоздалый замер не возвращает текст назад. Кадр, рассчитанный позже
+        // момента нового замера, не ограничивает часы после этого замера.
+        if reset || lastPresented.map({ $0.date > instant }) == true
+            || base.map({ $0 - position > LyricsPlaybackClock.hardSync }) == true {
             lastPresented = nil
         }
         base = position
@@ -44,8 +45,8 @@ final class SmoothClock {
     func time(at date: Date, fallback: Double = 0) -> Double {
         guard let base else { return fallback }
         let projected = running ? base + max(0, date.timeIntervalSince(at)) * rate : base
-        let presented = max(projected, lastPresented ?? projected)
-        lastPresented = presented
+        let presented = max(projected, lastPresented?.position ?? projected)
+        lastPresented = (max(date, lastPresented?.date ?? date), presented)
         return presented
     }
 }
