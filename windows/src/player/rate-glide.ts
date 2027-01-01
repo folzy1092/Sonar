@@ -35,11 +35,15 @@ export function planSpeed(current: number, target: number, going: number | null,
 }
 
 /**
- * Тон (`preservesPitch`) и базовая скорость элемента — только если отличаются: каждая запись — ещё одна перестройка
- * растяжки у играющего дека. Зовётся при любом шаге `planSpeed`, в том числе при `keep` (выезд идёт дальше, а связь
- * тона за это время могли переключить).
+ * При текущей и целевой скорости 1× оставляем режим дека. Chromium даже на 1× переключает
+ * обработку между прямым выводом и ресемплингом при смене `preservesPitch`. Если текущая
+ * или целевая скорость отличается от 1×, обновляем связь тона и во время выезда (`keep`).
  */
-export function syncSpeedFlags(el: { preservesPitch: boolean; defaultPlaybackRate: number }, preserve: boolean, rate: number) {
-  if (el.preservesPitch !== preserve) el.preservesPitch = preserve
+export function syncSpeedFlags(
+  el: Pick<HTMLMediaElement, 'preservesPitch' | 'defaultPlaybackRate' | 'playbackRate'>,
+  preserve: boolean,
+  rate: number,
+) {
+  if ((el.playbackRate !== 1 || rate !== 1) && el.preservesPitch !== preserve) el.preservesPitch = preserve
   if (el.defaultPlaybackRate !== rate) el.defaultPlaybackRate = rate
 }

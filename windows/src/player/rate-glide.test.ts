@@ -54,16 +54,29 @@ describe('planSpeed — повторный applySpeed во время выезд
 })
 
 describe('syncSpeedFlags — тон и базовая скорость при любом шаге, в том числе keep', () => {
+  it.each([true, false])('на 1× переключатель связи оставляет режим дека %s', (preservesPitch) => {
+    const el = { preservesPitch, playbackRate: 1, defaultPlaybackRate: 1 }
+    syncSpeedFlags(el, !preservesPitch, 1)
+    expect(el.preservesPitch).toBe(preservesPitch)
+  })
+
   it('выезд идёт к той же цели (keep), а связь тона переключили — preservesPitch обновляется', () => {
-    const el = { preservesPitch: true, defaultPlaybackRate: 1 }
-    expect(planSpeed(0.98, 1.12, 1.12, false, false)).toBe('keep')
+    const el = { preservesPitch: true, playbackRate: 0.98, defaultPlaybackRate: 1 }
+    expect(planSpeed(0.98, 1, 1, false, false)).toBe('keep')
+    syncSpeedFlags(el, false, 1)
+    expect(el.preservesPitch).toBe(false)
+  })
+
+  it('перед уходом с 1× выставляем выбранную связь и базовую скорость', () => {
+    const el = { preservesPitch: true, playbackRate: 1, defaultPlaybackRate: 1 }
     syncSpeedFlags(el, false, 1.12)
-    expect(el).toEqual({ preservesPitch: false, defaultPlaybackRate: 1.12 })
+    expect(el).toEqual({ preservesPitch: false, playbackRate: 1, defaultPlaybackRate: 1.12 })
   })
 
   it('совпадающее не пишем: каждая запись — перестройка растяжки', () => {
     const writes: string[] = []
     const el = {
+      playbackRate: 1,
       get preservesPitch() {
         return true
       },
