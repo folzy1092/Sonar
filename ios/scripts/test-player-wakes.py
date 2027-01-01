@@ -42,6 +42,8 @@ let package = Package(name: "SonarWakesHost", platforms: [.macOS(.v15)],
 """)
     shutil.copy(src / 'DesignSystem/Components/ScreenTicks.swift', files)
     shutil.copy(src / 'Playback/PlayerFadeSchedule.swift', files)
+    for name in ('LyricsClock.swift', 'LyricsModels.swift', 'LyricsMotion.swift'):
+        shutil.copy(src / 'Core/Lyrics' / name, files)
     extras = (src / 'Playback/PlayerExtras.swift').read_text()
     queue = (src / 'Playback/Queue.swift').read_text()
     (files / 'Player.swift').write_text('\n'.join([

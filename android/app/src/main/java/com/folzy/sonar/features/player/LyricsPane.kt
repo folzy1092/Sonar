@@ -244,8 +244,10 @@ internal fun LyricsList(
     LaunchedEffect(player, track.ref) {
         // скорость — слышимая: после сведения дек ещё несколько секунд на коэффициенте перехода, а не на выбранной
         combine(player.state, player.sound, player.heardRate) { state, sound, heard ->
-            if (state.timelineEpoch == playback.timelineEpoch && state.current?.ref == track.ref &&
-                state.accountGeneration == playback.accountGeneration) snapshot(state, heard ?: sound.exactRate) else null
+            if (state === player.state.value && state.timelineEpoch == playback.timelineEpoch &&
+                state.current?.ref == track.ref && state.accountGeneration == playback.accountGeneration) {
+                snapshot(state, heard ?: sound.exactRate)
+            } else null
         }.distinctUntilChanged().collect { update ->
             if (update == null) return@collect
             timeline.update(update)

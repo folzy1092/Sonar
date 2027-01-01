@@ -215,6 +215,10 @@ final class PlaybackEngine {
             }
         }
     }
+    private var nativeAdvancing = false
+    var lyricsAreAdvancing: Bool {
+        isPlaying && !isLoading && (rendered == nil ? nativeAdvancing && outputSeekPending == nil : renderAdvancing)
+    }
     /// Очередь доиграла до конца (стоит на последнем треке, пауза): «Слушать» на экране подборки начинает
     /// её заново (`ListenAction`), а не повторяет последний трек. Снимается при загрузке трека и при игре.
     private(set) var queueEnded = false
@@ -439,7 +443,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var privateRoute = false
     @ObservationIgnored private weak var markedDeck: RenderDeck?
     private var renderedRate: Float?
-    @ObservationIgnored private var renderAdvancing = false
+    private var renderAdvancing = false
 
     @ObservationIgnored private var decks = [AVQueuePlayer(), AVQueuePlayer()]
     @ObservationIgnored private var active = 0
@@ -544,7 +548,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var outputEpoch = 0
     @ObservationIgnored private var outputWindow = 0.0
     @ObservationIgnored private var outputSeekSequence = 0
-    @ObservationIgnored private var outputSeekPending: Int?
+    private var outputSeekPending: Int?
     @ObservationIgnored private var outputLastPosition: Double?
     @ObservationIgnored private var outputWatch = PlaybackOutputWatch()
     // A listener report is separate from digital samples. Keep one bounded follow-up,
@@ -1634,6 +1638,7 @@ final class PlaybackEngine {
                         self.lastPlayingGeneration = self.loadToken
                     }
                     self.updateDownloadPriority()
+                    self.nativeAdvancing = status == .playing
                     self.isPlaying = status != .paused
                     if status != .paused { self.queueEnded = false }
                     self.nowPlaying.update()
@@ -2328,6 +2333,7 @@ final class PlaybackEngine {
 
     private var lyricLoopOwner: PlaybackLegacyOwnership.Selection?
     private(set) var lyricLoop: Range<Double>?
+    private(set) var lyricsSeekRevision = 0
 
     var canLoopLyrics: Bool {
         guard !inRoom, !RemoteControl.shared.isActive, !isLoading, !playbackBlocked, !holdsOfflineStop,
@@ -2404,6 +2410,7 @@ final class PlaybackEngine {
         guard legacySelection == intended else { return }
         if let deck = rendered {
             naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
+            renderAdvancing = false
             position = target
             cancelPlain()
             lastTick = nil
@@ -2412,6 +2419,7 @@ final class PlaybackEngine {
                 guard let self, let deck, self.rendered === deck, !deck.seeking else { return }
                 self.finishMarkedSeek(mark, finished: result != nil)
                 self.position = deck.currentTime
+                self.renderAdvancing = deck.fresh
                 if self.sleep?.isEndOfTrack == true { self.updateFades() }
                 self.nowPlaying.update()
             }
@@ -2438,6 +2446,7 @@ final class PlaybackEngine {
             case .discard: return
             }
         } else { return }
+        lyricsSeekRevision &+= 1
         nowPlaying.update()
         updateFades()
         // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
@@ -3894,6 +3903,7 @@ final class PlaybackEngine {
 
     /// An already-rolling standby becomes primary without a second timeControlStatus notification.
     private func rememberPrimaryAtHandoff() {
+        nativeAdvancing = player.timeControlStatus == .playing
         guard loadIntent.autoplay, !sessionActivation.interrupted, let item = currentItem,
               player.currentItem === item, player.timeControlStatus != .paused else { return }
         lastPlayingGeneration = loadToken
@@ -6305,6 +6315,7 @@ private extension PlaybackEngine {
         failStreak = 0
         isLoading = false
         isPlaying = true
+        renderAdvancing = deck.fresh
         startPushPending = true
         lastPlayingGeneration = token
         BackgroundHold.shared.end(&loadHold)
@@ -6538,6 +6549,7 @@ private extension PlaybackEngine {
         quality = b.quality
         playingPreview = false
         renderedRate = b.actualRate
+        renderAdvancing = b.fresh
         applyTrackSound(for: b.file.ref)
         if let current { nowPlaying.update(artworkFor: current) }
         updateFades()

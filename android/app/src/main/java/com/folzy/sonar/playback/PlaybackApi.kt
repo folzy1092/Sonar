@@ -48,6 +48,7 @@ data class PlaybackState(
     val audioSignal: AudioSignal? = null,
     val nextTrackPreview: Track? = null,
     val waitingForAudio: Boolean = false,
+    val audioSuppressed: Boolean = false,
     /** Identity of the ordered queue, independent of automatic playback advancement. */
     val queueLayoutEpoch: Long = 0,
     /** Владелец воспроизведения с момента построения очереди, без id аккаунта. */
@@ -59,6 +60,8 @@ data class PlaybackState(
     val canUndoQueue: Boolean = false,
     val lyricsTarget: LyricsTarget? = null,
     val lyricsLoop: LyricsLoop? = null,
+    /** Позволяет часам текста сразу принять точную перемотку, даже на долю секунды назад. */
+    val lyricsSeekRevision: Long = 0,
     /** Только текущий запуск, без записи причины в файл очереди. */
     val restoredAfter: PlaybackExit? = null,
     /** Только процесс. После приватной границы старое прослушивание нельзя сделать публичным задним числом. */

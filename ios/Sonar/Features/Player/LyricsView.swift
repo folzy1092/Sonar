@@ -25,8 +25,14 @@ final class SmoothClock {
     private var at = Date()
     private var running = false
     private var rate: Double = 1
+    @ObservationIgnored private var lastPresented: Double?
 
-    func sync(position: Double, playing: Bool, rate: Float, at instant: Date = Date()) {
+    func sync(position: Double, playing: Bool, rate: Float, at instant: Date = Date(), reset: Bool = false) {
+        // A delayed sample may be behind the projected clock while actual playback still moves forward.
+        // Drop the display floor for a seek or a real backwards jump in the transport.
+        if reset || base.map({ $0 - position > LyricsPlaybackClock.hardSync }) == true {
+            lastPresented = nil
+        }
         base = position
         at = instant
         running = playing
@@ -37,7 +43,10 @@ final class SmoothClock {
 
     func time(at date: Date, fallback: Double = 0) -> Double {
         guard let base else { return fallback }
-        return running ? base + max(0, date.timeIntervalSince(at)) * rate : base
+        let projected = running ? base + max(0, date.timeIntervalSince(at)) * rate : base
+        let presented = max(projected, lastPresented ?? projected)
+        lastPresented = presented
+        return presented
     }
 }
 
@@ -78,12 +87,14 @@ struct LyricsView: View {
         let position: Double
         let playing: Bool
         let rate: Float
+        let seekRevision: Int
     }
 
     // Скрытый текст и текст без синхронизации не подписываются на тики деки.
     private var sample: Sample? {
         guard scenePhase == .active, lyrics.synced else { return nil }
-        return Sample(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate)
+        return Sample(position: engine.position, playing: engine.lyricsAreAdvancing, rate: engine.heardRate,
+                      seekRevision: engine.lyricsSeekRevision)
     }
 
     private func find() {
@@ -98,7 +109,8 @@ struct LyricsView: View {
         query = ""
         reading = LyricsReading()
         if lyrics.synced {
-            let now = LyricsClock.activeLine(lyrics.lines, at: engine.position + offset) ?? 0
+            let position = clock.time(at: Date(), fallback: engine.position)
+            let now = LyricsClock.activeLine(lyrics.lines, at: position + offset) ?? 0
             scroll.scrollTo(id: now, anchor: UnitPoint(x: 0.5, y: LyricsMotion.anchor))
         } else {
             scroll.scrollTo(y: returnY)
@@ -264,9 +276,10 @@ struct LyricsView: View {
             }
             }
         }
-        .onChange(of: value, initial: true) { _, latest in
+        .onChange(of: value, initial: true) { previous, latest in
             guard let latest else { clock.suspend(); return }
-            clock.sync(position: latest.position, playing: latest.playing, rate: latest.rate)
+            clock.sync(position: latest.position, playing: latest.playing, rate: latest.rate,
+                       reset: previous?.seekRevision != latest.seekRevision)
         }
         .onChange(of: lyrics) {
             manual = false

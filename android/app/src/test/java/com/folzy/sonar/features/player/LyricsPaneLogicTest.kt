@@ -228,6 +228,37 @@ class LyricsPaneLogicTest {
     }
 
     @Test
+    fun lateSampleDoesNotSendLyricsBackToPauseRow() {
+        var now = 0.0
+        val timeline = LyricsTimeline { now }
+        val playing = PlaybackState(isPlaying = true, positionMs = 19_900, durationMs = 60_000)
+        timeline.update(playing.lyricSample(1.0) { null })
+        now = 0.5
+        assertEquals(3, LyricsPaneLogic.activeLine(synced, timeline.read(), 0.0))
+
+        val late = playing.copy(positionMs = 19_980)
+        timeline.update(late.lyricSample(1.0) { null })
+        assertEquals(3, LyricsPaneLogic.activeLine(synced, timeline.read(), 0.0))
+
+        timeline.update(late.copy(waitingForAudio = true).lyricSample(1.0) { error("Buffering") })
+        now = 1.0
+        assertEquals(20.4, timeline.read(), 0.001)
+        timeline.update(late.copy(audioSuppressed = true).lyricSample(1.0) { error("Audio focus lost") })
+        now = 2.0
+        assertEquals(20.4, timeline.read(), 0.001)
+        val seek = late.copy(positionMs = 19_970, lyricsSeekRevision = 1)
+        timeline.update(seek.lyricSample(1.0) { null })
+        assertEquals(2, LyricsPaneLogic.activeLine(synced, timeline.read(), 0.0))
+
+        val parked = seek.copy(fromSnapshot = true, positionMs = 20_050)
+        timeline.update(parked.lyricSample(1.0) { error("Restored without decoder") })
+        assertEquals(3, LyricsPaneLogic.activeLine(synced, timeline.read(), 0.0))
+        val parkedSeek = parked.copy(positionMs = 19_990, lyricsSeekRevision = 2)
+        timeline.update(parkedSeek.lyricSample(1.0) { error("Restored without decoder") })
+        assertEquals(2, LyricsPaneLogic.activeLine(synced, timeline.read(), 0.0))
+    }
+
+    @Test
     fun timelineRewindsWhenUserSeeksBackWhilePlaying() {
         var now = 0.0
         val timeline = LyricsTimeline { now }

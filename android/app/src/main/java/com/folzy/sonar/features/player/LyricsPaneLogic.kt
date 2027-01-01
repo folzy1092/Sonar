@@ -24,14 +24,16 @@ data class LyricsLineLook(val alpha: Float, val scale: Float, val blur: Float)
 data class KaraokeWord(val text: String, val alpha: Float)
 
 /** Что плеер сообщил тексту: позиция и длина (мс), играет ли, скорость. Часам текста нужны только они. */
-data class LyricsPlayerSnapshot(val positionMs: Long, val durationMs: Long, val playing: Boolean, val rate: Double)
+data class LyricsPlayerSnapshot(
+    val positionMs: Long, val durationMs: Long, val playing: Boolean, val rate: Double, val seekRevision: Long,
+)
 
 /** До готовности декодера время — последнее намерение перемотки. При передаче B берём её живую
  * позицию, поскольку к моменту появления текста опубликованное значение уже могло устареть. */
 internal fun PlaybackState.lyricSample(rate: Double, livePosition: () -> Long?): LyricsPlayerSnapshot {
-    val running = isPlaying && !fromSnapshot && !isLoading
+    val running = isPlaying && !fromSnapshot && !isLoading && !waitingForAudio && !audioSuppressed
     val position = if (running) livePosition() ?: positionMs else positionMs
-    return LyricsPlayerSnapshot(position, durationMs, running, rate)
+    return LyricsPlayerSnapshot(position, durationMs, running, rate, lyricsSeekRevision)
 }
 
 object LyricsPaneLogic {
@@ -182,25 +184,30 @@ class LyricsTimeline(private val now: () -> Double = { System.nanoTime() / NANOS
     private val clock = LyricsPlaybackClock()
     private var playing = false
     private var rate = 1.0
+    private var lastSample: Double? = null
+    private var seekRevision = 0L
 
-    fun update(snapshot: LyricsPlayerSnapshot) =
-        update(snapshot.positionMs, snapshot.durationMs, snapshot.playing, snapshot.rate)
+    fun update(snapshot: LyricsPlayerSnapshot) {
+        val reset = seekRevision != snapshot.seekRevision
+        seekRevision = snapshot.seekRevision
+        update(snapshot.positionMs, snapshot.durationMs, snapshot.playing, snapshot.rate, reset)
+    }
 
     /** Новая позиция, длина, состояние или скорость плеера. */
-    fun update(positionMs: Long, durationMs: Long, playing: Boolean, rate: Double) {
+    fun update(positionMs: Long, durationMs: Long, playing: Boolean, rate: Double, reset: Boolean = false) {
         val position = positionMs / MS
         val ts = now()
         clock.duration = if (durationMs > 0) durationMs / MS else Double.POSITIVE_INFINITY
+        // Do not mistake the gap between a delayed sample and projected time for a transport seek.
+        val movedBack = lastSample?.let { it - position > LyricsPlaybackClock.HARD_SYNC } == true
+        lastSample = position
+        if (reset || movedBack) clock.seek(position)
         when {
             !playing -> {
-                clock.seek(position)
+                clock.hold(position)
                 this.playing = false
             }
-            !this.playing -> start(position, ts, rate)
-            clock.now(ts) - position > LyricsPlaybackClock.HARD_SYNC -> {
-                clock.seek(position)
-                start(position, ts, rate)
-            }
+            reset || movedBack || !this.playing -> start(position, ts, rate)
             rate != this.rate -> {
                 this.rate = rate
                 clock.setRate(rate, position, ts)

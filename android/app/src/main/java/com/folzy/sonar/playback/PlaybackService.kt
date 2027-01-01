@@ -186,6 +186,7 @@ class PlaybackService : MediaLibraryService() {
     // загрузка текущего трека
     private var loadGen = 0
     private val timelineEpoch = PlaybackTimelineEpoch()
+    private var lyricsSeekRevision = 0L
     private var resolveJob: Job? = null
     internal var loading = false
     private var resolvingPin: ServiceID? = null
@@ -1117,10 +1118,12 @@ class PlaybackService : MediaLibraryService() {
         if (loading) {
             // Следующий элемент еще не установлен: не перематываем старый дек.
             pendingLoad.seek(positionMs)
+            lyricsSeekRevision++
             publish()
         } else if (exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_IDLE) {
             // поднятая из снимка очередь ещё не открыта: двигаем секунду, с которой откроется
             restoredPositionMs = positionMs.coerceAtLeast(0)
+            lyricsSeekRevision++
             publish()
         } else {
             // перемотка и так сбрасывает цепочку звука: незаконченный возврат скорости — сразу к цели
@@ -1996,7 +1999,11 @@ class PlaybackService : MediaLibraryService() {
         ) {
             if (oldPosition.mediaItem != newPosition.mediaItem || reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) stopEqComparison()
-            if (!loading && reason == Player.DISCONTINUITY_REASON_SEEK) decks.onSeek(newPosition.positionMs)
+            if (!loading && (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) {
+                lyricsSeekRevision++
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) decks.onSeek(newPosition.positionMs)
+            }
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -2206,6 +2213,7 @@ class PlaybackService : MediaLibraryService() {
             visibilityMark = playPrivacy.takeIf { publicListening },
             lyricsTarget = target,
             lyricsLoop = lyricsLoop,
+            lyricsSeekRevision = lyricsSeekRevision,
             isPlaying = isWantingToPlay(),
             positionMs = snapshotPositionMs(),
             durationMs = playbackDurationMs(track),
@@ -2215,6 +2223,7 @@ class PlaybackService : MediaLibraryService() {
             shuffle = shuffle,
             isLoading = loading,
             waitingForAudio = exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING,
+            audioSuppressed = exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
             error = failure?.let(TrackFailure::text) ?: waveDriver.notice,
             context = context,
             isRecap = recap.isActive,

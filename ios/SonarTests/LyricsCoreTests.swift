@@ -354,6 +354,30 @@ extension LyricsCoreTests {
     }
 
     @MainActor
+    func testReadingClockKeepsLineWhenTransportSampleArrivesLate() {
+        let clock = SmoothClock()
+        let start = Date(timeIntervalSinceReferenceDate: 1234)
+        let lines = [line(9), line(9.7, 0.4, ""), line(10.1), line(11)]
+
+        clock.sync(position: 10, playing: true, rate: 1, at: start)
+        let late = start.addingTimeInterval(0.5)
+        XCTAssertEqual(LyricsClock.activeLine(lines, at: clock.time(at: late)), 2)
+
+        clock.sync(position: 10.08, playing: true, rate: 1, at: late)
+        XCTAssertEqual(LyricsClock.activeLine(lines, at: clock.time(at: late)), 2)
+
+        clock.sync(position: 10.08, playing: false, rate: 1, at: late)
+        let resume = late.addingTimeInterval(1)
+        XCTAssertEqual(clock.time(at: resume), 10.5, accuracy: 0.0001)
+        clock.sync(position: 10.08, playing: true, rate: 1, at: resume)
+        let seek = resume.addingTimeInterval(1)
+        XCTAssertEqual(LyricsClock.activeLine(lines, at: clock.time(at: seek)), 3)
+
+        clock.sync(position: 10.06, playing: true, rate: 1, at: seek, reset: true)
+        XCTAssertEqual(LyricsClock.activeLine(lines, at: clock.time(at: seek)), 1)
+    }
+
+    @MainActor
     func testReadingClockFollowsHeardRateAndRollingHandoff() {
         let clock = SmoothClock()
         let now = Date(timeIntervalSinceReferenceDate: 1234)
