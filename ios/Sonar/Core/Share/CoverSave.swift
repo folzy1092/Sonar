@@ -75,7 +75,7 @@ enum CoverSave {
         return nil
     }
 
-    enum Outcome: Equatable {
+    enum Outcome: Equatable, Sendable {
         case saved, noPicture, failed, denied
     }
 
@@ -92,10 +92,42 @@ enum CoverSave {
         return await add(data)
     }
 
-    /// Готовая картинка (карточка строк) — в «Фото», только добавление.
-    static func addToPhotos(_ data: Data) async -> Outcome {
+    /// Готовая картинка (карточка строк) — в «Фото», только добавление. Разрешение
+    /// может открыть системный диалог; проверяем исходный запрос после него и в транзакции.
+    @MainActor
+    static func addToPhotos(_ data: Data, current: @escaping @MainActor @Sendable () -> Bool) async -> Outcome {
+        guard !Task.isCancelled, current() else { return .failed }
         guard await mayAdd() else { return .denied }
-        return await add(data)
+        guard !Task.isCancelled, current() else { return .failed }
+        return await addGuarded(data, current: current)
+    }
+
+    private static func addGuarded(_ data: Data, current: @escaping @MainActor @Sendable () -> Bool) async -> Outcome {
+        let admission = PhotoWriteAdmission()
+        return await withTaskCancellationHandler {
+            do {
+                try await PHPhotoLibrary.shared().performChanges { @Sendable in
+                    // Photos runs this closure outside the awaiting task. Ask the live MainActor
+                    // identity synchronously, then admit exactly one new asset on the Photos queue.
+                    let accepted: Bool
+                    if Thread.isMainThread {
+                        accepted = MainActor.assumeIsolated { admission.admit(current: current()) }
+                    } else {
+                        accepted = DispatchQueue.main.sync {
+                            MainActor.assumeIsolated { admission.admit(current: current()) }
+                        }
+                    }
+                    guard accepted else { return }
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                }
+                return admission.wasAdmitted ? .saved : .failed
+            } catch {
+                CrashLog.warn("картинка: «Фото» не приняли её")
+                return .failed
+            }
+        } onCancel: {
+            admission.cancel()
+        }
     }
 
     private static func mayAdd() async -> Bool {
@@ -115,4 +147,25 @@ enum CoverSave {
         }
     }
     #endif
+}
+
+
+/// Cancellation of an awaiting sheet must also reach the Photos transaction callback.
+/// The one accepted entry is the final admission point, not a promise of cancellable OS commits.
+final class PhotoWriteAdmission: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var admitted = false
+
+    func cancel() { lock.withLock { cancelled = true } }
+
+    func admit(current: Bool) -> Bool {
+        lock.withLock {
+            guard current, !cancelled, !admitted else { return false }
+            admitted = true
+            return true
+        }
+    }
+
+    var wasAdmitted: Bool { lock.withLock { admitted } }
 }

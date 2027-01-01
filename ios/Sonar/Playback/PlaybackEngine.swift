@@ -1714,36 +1714,6 @@ final class PlaybackEngine {
         return intentGeneration != prior && self.current?.ref == moment.ref
     }
 
-    struct BookmarkSource: Equatable {
-        let owner: ListeningSession
-        let privacy: UInt64
-        let queue: Int
-        let slot: Int
-        let generation: Int
-        let recording: TrackBookmarks.Recording
-        let work: TrackBookmarks.Work?
-    }
-
-    var bookmarkSource: BookmarkSource? {
-        guard canLoopLyrics, visiblePlayback, let mark = PrivateSession.shared.mark, privacy.queue == mark,
-              !playingPreview, provisionalItem == nil, !queueEnded, let current, lastFailedRef != current.ref,
-              order.indices.contains(pos), playlistAllows(order[pos]),
-              let duration = Int(exactly: (duration * 1000).rounded()) else { return nil }
-        let ref = servedAlias?.ref == current.ref ? servedAlias?.via.ref ?? current.ref : current.ref
-        let recording = TrackBookmarks.Recording(ref: ref, duration: duration)
-        let owner = ListeningSession.current
-        guard recording.valid, owner.owner != .unverified else { return nil }
-        return BookmarkSource(owner: owner, privacy: mark, queue: queueId, slot: order[pos], generation: loadToken,
-                              recording: recording, work: .init(title: current.title, artist: current.artist))
-    }
-
-    func seekBookmark(at ms: Int, source: BookmarkSource) -> Bool {
-        guard bookmarkSource == source, (0..<source.recording.duration).contains(ms) else { return false }
-        let prior = intentGeneration
-        seek(to: Double(ms) / 1000)
-        return intentGeneration != prior && bookmarkSource == source
-    }
-
     var shareableMoment: TrackMoment? {
         guard let current, !playingPreview, servedAlias == nil, !isLoading, provisionalItem == nil,
               let at = Int(exactly: (position * 1000).rounded(.down)),

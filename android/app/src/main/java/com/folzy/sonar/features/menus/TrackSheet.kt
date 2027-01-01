@@ -72,7 +72,6 @@ class TrackSheetActions(
     val onAfterAlbum: (() -> Unit)? = null,
     val onAfterManual: (() -> Unit)? = null,
     val repeatOne: Boolean = false,
-    val onBookmarks: (() -> Unit)? = null,
     val roomPlaying: Boolean = false,
     val roomEdit: Boolean = false,
     val onRoom: (() -> Unit)? = null,
@@ -106,7 +105,6 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
-            actions.onBookmarks?.let { SheetMenuRow(R.drawable.ic_pin, t("Закладки трека"), it) }
             if (!fromPlayer) TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
             val menu = TrackMenuLogic.actions(
                 track, canRemove, CoverSaveAction.available(track.coverUrl),

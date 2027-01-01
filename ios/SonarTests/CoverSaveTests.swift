@@ -32,6 +32,25 @@ final class CoverSaveTests: XCTestCase {
         XCTAssertEqual(CoverSave.candidates(nil), [])
     }
 
+    func testPhotoWriteFinalAdmissionRejectsRevokedPermissionWait() {
+        let cancelled = PhotoWriteAdmission()
+        cancelled.cancel()
+        XCTAssertFalse(cancelled.admit(current: true))
+        XCTAssertFalse(cancelled.wasAdmitted)
+        let staleOwner = PhotoWriteAdmission()
+        XCTAssertFalse(staleOwner.admit(current: false))
+        XCTAssertFalse(staleOwner.wasAdmitted)
+    }
+
+    func testPhotoWriteAdmissionIsSingleUseAtCommit() {
+        let gate = PhotoWriteAdmission()
+        XCTAssertTrue(gate.admit(current: true))
+        XCTAssertTrue(gate.wasAdmitted)
+        XCTAssertFalse(gate.admit(current: true))
+        gate.cancel()
+        XCTAssertFalse(gate.admit(current: true))
+    }
+
     func testImageBytes() {
         XCTAssertTrue(CoverSave.isImage(Data([0xFF, 0xD8, 0xFF, 0xE0])))
         XCTAssertTrue(CoverSave.isImage(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])))

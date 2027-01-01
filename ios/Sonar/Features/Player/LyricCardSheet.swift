@@ -2,10 +2,20 @@ import SwiftUI
 import UIKit
 
 /// Что выбрали для карточки строк: строки текста и трек (для обложки, подписи и короткой ссылки).
-struct LyricCardRequest: Identifiable {
+struct LyricCardRequest: Identifiable, Sendable {
     let id = UUID()
     let lines: [String]
     let track: Track
+    let owner: ListeningSession
+    let generation: Int
+    let lyrics: Lyrics
+
+    @MainActor
+    func current(in engine: PlaybackEngine) -> Bool {
+        let store = LyricsStore.shared
+        return ListeningSession.current == owner && engine.current?.ref == track.ref &&
+               engine.timelineGeneration == generation && store.trackRef == track.ref && store.lyrics == lyrics
+    }
 }
 
 /// Лист карточки строк (docs/PACK_2.md §5): «Лента / Сторис», превью, «Поделиться», «Копировать»,
@@ -22,6 +32,12 @@ struct LyricCardSheet: View {
     @State private var failed = false
     @State private var toast: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    @Environment(PlaybackEngine.self) private var engine
+    @State private var shareItem: CardShareItem?
+    @State private var saveTask: Task<Void, Never>?
+
+    private var live: Bool { request.current(in: engine) }
 
     private static let toastTime: Duration = .seconds(2)
 
@@ -52,20 +68,38 @@ struct LyricCardSheet: View {
         }
         .animation(Motion.spring, value: toast)
         .animation(Motion.spring, value: format)
+        .onChange(of: live) { _, isLive in
+            if !isLive {
+                saveTask?.cancel()
+                shareItem = nil
+                shot = nil
+                dismiss()
+            }
+        }
+        .onDisappear { saveTask?.cancel() }
+        .sheet(item: $shareItem) { item in
+            if live { ActivitySheet(items: [item.url]) { _ in } }
+        }
         .task {
+            guard live else { dismiss(); return }
             // ссылка — только в сети и если вошли; нет — карточка без неё, как на ПК
             let track = request.track
             let online = !OfflineFlag.isOn
             async let image = LyricCardRender.cover(track.coverURL)
             async let short: String? = online ? await LyricCardRender.link(track) : nil
-            cover = await image
-            link = await short
+            let loadedCover = await image
+            let loadedLink = await short
+            guard !Task.isCancelled, live else { return }
+            cover = loadedCover
+            link = loadedLink
             ready = true
         }
         .task(id: RenderKey(format: format, ready: ready)) {
-            guard ready else { return }
-            let next = LyricCardRender.render(art(format), name: LyricCardRender.name(artist: request.track.artist,
+            guard ready, live else { return }
+            let requestedFormat = format
+            let next = LyricCardRender.render(art(requestedFormat), name: LyricCardRender.name(artist: request.track.artist,
                                                                                     title: request.track.title))
+            guard !Task.isCancelled, format == requestedFormat, live else { return }
             shot = next
             failed = next == nil
         }
@@ -94,7 +128,10 @@ struct LyricCardSheet: View {
     private func segment(_ value: LyricCardLayout.Format, _ title: String) -> some View {
         let on = format == value
         return Button {
+            guard format != value else { return }
             Haptics.select()
+            shot = nil
+            failed = false
             format = value
         } label: {
             Text(title)
@@ -139,22 +176,22 @@ struct LyricCardSheet: View {
 
     private var actions: some View {
         HStack(spacing: Sp.s2) {
-            if let shot {
-                ShareLink(item: shot.url) {
-                    actionLabel(.share, t("Поделиться"), main: true)
-                }
-                .buttonStyle(PressableStyle(scale: 0.96))
-            } else {
+            Button {
+                guard live, let shot else { return }
+                shareItem = CardShareItem(url: shot.url)
+            } label: {
                 actionLabel(.share, t("Поделиться"), main: true)
-                    .opacity(0.5)
             }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .disabled(shot == nil || !live)
+            .opacity(shot == nil || !live ? 0.5 : 1)
             Button(action: copy) { actionLabel(.copy, t("Копировать"), main: false) }
                 .buttonStyle(PressableStyle(scale: 0.96))
-                .disabled(shot == nil)
+                .disabled(shot == nil || !live)
                 .opacity(shot == nil ? 0.5 : 1)
             Button(action: save) { actionLabel(.download, t("Сохранить"), main: false) }
                 .buttonStyle(PressableStyle(scale: 0.96))
-                .disabled(shot == nil)
+                .disabled(shot == nil || !live || saveTask != nil)
                 .opacity(shot == nil ? 0.5 : 1)
         }
     }
@@ -176,22 +213,32 @@ struct LyricCardSheet: View {
     }
 
     private func copy() {
-        guard let shot else { return }
+        guard let shot, live else { return }
         UIPasteboard.general.image = shot.image
         Haptics.select()
         toast = t("Картинка скопирована")
     }
 
     private func save() {
-        guard let png = shot?.png else { return }
-        Task {
-            let outcome = await CoverSave.addToPhotos(png)
+        guard let png = shot?.png, live, saveTask == nil else { return }
+        let request = request, engine = engine
+        saveTask = Task { @MainActor in
+            let outcome = await CoverSave.addToPhotos(png, current: {
+                request.current(in: engine)
+            })
+            defer { saveTask = nil }
+            guard !Task.isCancelled, live else { return }
             toast = CoverSaveAction.message(outcome)
         }
     }
 }
 
 /// Что меняет картинку карточки.
+private struct CardShareItem: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
 private struct RenderKey: Equatable {
     var format: LyricCardLayout.Format
     var ready: Bool

@@ -219,14 +219,31 @@ enum LyricCardRender {
         let renderer = ImageRenderer(content: art)
         renderer.scale = LyricCardArt.scale
         guard let image = renderer.uiImage, let png = image.pngData() else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name).appendingPathExtension("png")
         do {
-            try png.write(to: url, options: .atomic)
+            let url = try writeUniquePNG(png, name: name)
+            return LyricCardShot(url: url, image: image, png: png)
         } catch {
             CrashLog.warn("карточка строк: не записалась во временную папку")
             return nil
         }
-        return LyricCardShot(url: url, image: image, png: png)
+    }
+
+    /// Each export keeps its visible filename but gets its own OS temporary directory.
+    /// A live activity controller can never read a later card's bytes at its granted URL.
+    static func writeUniquePNG(_ png: Data, name: String, root: URL = FileManager.default.temporaryDirectory) throws -> URL {
+        let directory = root.appendingPathComponent("sonar-lyric-card-" + UUID().uuidString, isDirectory: true)
+        let base = name.replacingOccurrences(of: "/", with: " ").replacingOccurrences(of: "\\", with: " ")
+        let url = directory.appendingPathComponent(base.isEmpty || base == "." || base == ".." ? "Sonar" : base)
+            .appendingPathExtension("png")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            try png.write(to: url, options: .atomic)
+            return url
+        } catch {
+            // Only our just-created failed directory; existing share URLs remain untouched.
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
     }
 
     /// Имя файла: «Sonar - Исполнитель - Название» без знаков, запрещённых в именах файлов (как ПК `lyricCardName`).

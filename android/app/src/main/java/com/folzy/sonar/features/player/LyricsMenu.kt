@@ -52,8 +52,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Меню текста — порт `LyricsMenuSheet` iPhone (`ios/Sonar/Features/Player/LyricsMenuSheet.swift`), только то, что есть на
 // Android: сдвиг времени линейкой ±2 с (двойной тап — к нулю; кнопки − / + — на 100 мс), «Найти текст заново» и пометка
-// «Текст добавлен в Sonar». **Менять в обоих местах: iOS, Android.** Перевод, транслитерация и
-// карточка со строками — не перенесены. Открывается долгим нажатием на текст (как на iPhone).
+// «Текст добавлен в Sonar». **Менять в обоих местах: iOS, Android.** Перевод и транслитерация — не перенесены. Открывается долгим нажатием на текст (как на iPhone).
 
 private val OffsetLabelMinWidth = 70.dp
 private val NudgeSide = 44.dp
@@ -62,7 +61,7 @@ private val TextButtonHeight = 44.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, onReload: () -> Unit, onDismiss: () -> Unit) {
+fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, onReload: () -> Unit, onDismiss: () -> Unit, onCard: (() -> Unit)? = null) {
     val offsets by store.offsets.collectAsState()
     val state by store.state.collectAsState()
     val trackRef by store.trackRef.collectAsState()
@@ -76,6 +75,10 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, on
             Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
+            if (onCard != null && trackRef == track.ref &&
+                (state as? LyricsState.Found)?.lyrics?.lines?.any { !it.isPause && it.text.isNotBlank() } == true) {
+                TextAction(t("Карточка со строками"), Theme.text, Modifier.fillMaxWidth(), onCard)
+            }
             LyricsAppearanceRows()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 DrumRuler(

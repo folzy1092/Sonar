@@ -86,6 +86,9 @@ import com.folzy.sonar.core.lyrics.Lyrics
 import com.folzy.sonar.core.lyrics.LyricsClock
 import com.folzy.sonar.core.lyrics.LyricsState
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.share.LyricCardLayout
+import com.folzy.sonar.core.share.LyricCardSelection
+import com.folzy.sonar.ui.components.DialogButton
 import com.folzy.sonar.features.library.LibrarySearchField
 import com.folzy.sonar.playback.LyricsLoop
 import com.folzy.sonar.playback.PlaybackState
@@ -107,7 +110,7 @@ import kotlin.math.sin
 // расстоянию; текущая — по словам (закраска), в паузах «• • •»; тап по строке — перемотка к ней; сама едет к 32 % высоты
 // (плавно, если строка рядом), после ручной прокрутки ждёт явного возврата; долгое нажатие — меню текста (`LyricsMenu.kt`).
 // **Менять в обоих местах: iOS, Android** (числа и правила — `LyricsPaneLogic`). Вид — по умолчанию iPhone («Размытие»,
-// «Обычная», по словам, размер L). Не перенесено: перевод, транслитерация, карточка со строками, затухание под шапкой.
+// «Обычная», по словам, размер L). Не перенесено: перевод, транслитерация, затухание под шапкой.
 
 private val LineSpacing = 26.dp
 private val SideInset = 22.dp
@@ -142,6 +145,29 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
     val loadedRef by store.trackRef.collectAsState()
     var menuOpen by remember(playback.current?.ref, playback.timelineEpoch, playback.accountGeneration) { mutableStateOf(false) }
     val current = playback.current
+    val observedOwner by SonarApp.account.ownerGeneration.collectAsState()
+    val owner = observedOwner
+    val epoch = playback.timelineEpoch
+    val generation = playback.accountGeneration
+    val found = (state as? LyricsState.Found)?.lyrics?.takeIf { loadedRef == current?.ref }
+    // A different queue occurrence, account or lyric edition must never inherit picked indices.
+    var picked by remember(current?.ref, epoch, generation, owner, found) {
+        mutableStateOf<List<Int>?>(null)
+    }
+    var card by remember(current?.ref, epoch, generation, owner, found) { mutableStateOf<LyricCardRequest?>(null) }
+    fun live(): Boolean {
+        val now = player.state.value
+        return current != null && now.current?.ref == current.ref &&
+            now.timelineEpoch == epoch && LyricCardSelection.currentGeneration(
+                generation, now.accountGeneration, PlaybackCommands.accountGeneration,
+            ) && LyricCardSelection.currentOwner(owner, SonarApp.account.ownerGeneration.value, generation,
+                PlaybackCommands.accountGeneration) && store.trackRef.value == current.ref &&
+            (store.state.value as? LyricsState.Found)?.lyrics == found && found != null
+    }
+    fun chooseCard() {
+        menuOpen = false
+        if (live() && found?.lines?.any { it.text.isNotBlank() } == true) picked = emptyList()
+    }
 
     LaunchedEffect(current?.ref) { current?.let { store.load(it) } }
 
@@ -156,7 +182,22 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
             when {
                 loadedRef != current.ref || shown is LyricsState.Loading || shown is LyricsState.Idle -> Spinner()
                 shown is LyricsState.Found -> key(current.ref, playback.timelineEpoch, playback.accountGeneration, shown.lyrics) {
-                    LyricsList(shown.lyrics, current, player, playback, onMenu = { menuOpen = true })
+                    LyricsList(
+                        shown.lyrics, current, player, playback, onMenu = { if (picked == null) menuOpen = true },
+                        picked = picked, onCard = ::chooseCard, onCancelCard = { picked = null },
+                        onPick = { index ->
+                            if (live()) picked?.let { picked = LyricCardSelection.toggle(it, index, shown.lyrics.lines.map { line -> line.text }) }
+                        },
+                        onMakeCard = {
+                            if (live()) {
+                                val lines = LyricCardSelection.texts(picked.orEmpty(), shown.lyrics.lines.map { it.text })
+                                if (lines.isNotEmpty()) {
+                                    card = LyricCardRequest(lines, current, owner, generation, epoch, shown.lyrics)
+                                    picked = null
+                                }
+                            }
+                        },
+                    )
                 }
                 else -> NotFound(onRetry = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } }, onMenu = { menuOpen = true })
             }
@@ -169,7 +210,11 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
             position = { player.state.value.positionMs / 1000.0 },
             onReload = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } },
             onDismiss = { menuOpen = false },
+            onCard = ::chooseCard,
         )
+    }
+    card?.let { request ->
+        LyricCardSheet(request, valid = { request.current(player) }, onDismiss = { card = null })
     }
 }
 
@@ -213,6 +258,8 @@ private fun NotFound(onRetry: () -> Unit, onMenu: () -> Unit) {
 @Composable
 internal fun LyricsList(
     lyrics: Lyrics, track: Track, player: PlayerController, playback: PlaybackState, onMenu: () -> Unit,
+    picked: List<Int>? = null, onCard: (() -> Unit)? = null, onCancelCard: () -> Unit = {},
+    onPick: (Int) -> Unit = {}, onMakeCard: () -> Unit = {},
 ) {
     val store = SonarApp.lyrics
     val appearance = lyricsAppearance()
@@ -283,12 +330,17 @@ internal fun LyricsList(
         }
         reading = LyricsReading()
     }
-    BackHandler(reading.query != null || reading.selecting, onBack = resume)
+    BackHandler(picked != null || reading.query != null || reading.selecting) {
+        if (picked != null) onCancelCard() else resume()
+    }
+    LaunchedEffect(picked != null) {
+        if (picked != null) reading = LyricsReading(manual = true)
+    }
     LaunchedEffect(hit) {
         if (hit != null) listState.scrollToItem(LyricsPaneLogic.listIndex(hit, introSlot))
     }
     Column(Modifier.fillMaxSize()) {
-        ReadingTools(
+        if (picked == null) ReadingTools(
             reading, matches.size, lyrics.synced, playback, candidate,
             update = { next ->
                 if (reading.query == null && next.query != null) {
@@ -301,6 +353,8 @@ internal fun LyricsList(
                 player.setLyricsLoop(loop, enabled)
                 resume()
             },
+            onCard = onCard,
+            hasCardLines = lyrics.lines.any { it.text.isNotBlank() },
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().nestedScroll(userScroll)) {
             val lineWidth = (maxWidth - SideInset * 2).value
@@ -310,7 +364,7 @@ internal fun LyricsList(
             val maxScale = 1f + (SideInset.value - reserve) / lineWidth.coerceAtLeast(1f)
             val topInset = if (lyrics.synced) maxHeight * LyricsPaneLogic.ANCHOR else PlainInset
             val bottom = if (lyrics.synced) maxHeight * (1f - LyricsPaneLogic.ANCHOR) else PlainInset
-            if (reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot, motion, font) { active }
+            if (picked == null && reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot, motion, font) { active }
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(start = SideInset, end = SideInset, top = topInset, bottom = bottom),
@@ -331,10 +385,16 @@ internal fun LyricsList(
                         lyrics = lyrics,
                         delta = if (active?.let { LyricsPaneLogic.samePartTime(line, lyrics.lines[it]) } == true) 0
                             else LyricsPaneLogic.delta(line.id, active, lyrics.synced),
-                        reading = reading.query != null || reading.selecting,
-                        highlighted = hit == line.id || reading.selection?.range?.contains(line.id) == true,
+                        reading = picked != null || reading.query != null || reading.selecting,
+                        highlighted = if (picked != null) line.id in picked
+                            else hit == line.id || reading.selection?.range?.contains(line.id) == true,
+                        cardPicking = picked != null,
                         time = { time.doubleValue + offset },
                         onTap = {
+                            if (picked != null) {
+                                if (line.text.isNotBlank()) onPick(line.id)
+                                return@LyricLineRow
+                            }
                             if (!lyrics.synced) return@LyricLineRow
                             if (reading.selecting) {
                                 if (!line.isPause) reading = reading.choose(line.id)
@@ -346,9 +406,21 @@ internal fun LyricsList(
                             time.doubleValue = timeline.read()
                             player.seekTimeline(target, track.ref, playback.pos, playback.context, playback.durationMs, playback.timelineEpoch)
                         },
-                        onMenu = onMenu,
+                        onMenu = { if (picked == null) onMenu() },
                     )
                 }
+            }
+        }
+        if (picked != null) {
+            Text(
+                if (picked.isEmpty()) t("Выбери до четырёх строк, и получится картинка, как у Genius")
+                else t("Выбрано {n} из {max}", mapOf("n" to picked.size.toString(), "max" to LyricCardLayout.maxLines.toString())),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.s3),
+                style = TypeScale.small.style(), color = Theme.textSecondary, textAlign = TextAlign.Center,
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = Sp.s3), horizontalArrangement = Arrangement.Center) {
+                DialogButton(t("Отмена"), onCancelCard)
+                DialogButton(t("Сделать карточку"), onMakeCard, enabled = picked.isNotEmpty())
             }
         }
     }
@@ -414,6 +486,7 @@ private fun LyricLineRow(
     delta: Int,
     reading: Boolean,
     highlighted: Boolean,
+    cardPicking: Boolean = false,
     time: () -> Double,
     onTap: () -> Unit,
     onMenu: () -> Unit,
@@ -456,17 +529,18 @@ private fun LyricLineRow(
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onLongClick = {
+                enabled = !cardPicking || line.text.isNotBlank(),
+                onLongClick = if (cardPicking) null else ({
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onMenu()
-                },
+                }),
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onTap()
                 },
             )
             .graphicsLayer {
-                this.alpha = alpha
+                this.alpha = if (cardPicking) (if (highlighted) 1f else 0.6f) else alpha
                 translationX = (if (reply) -dx else dx).dp.toPx()
                 translationY = (dy + (ladder?.value ?: 0f)).dp.toPx()
                 rotationX = rx
@@ -557,6 +631,7 @@ private fun GapDots(progress: () -> Double, time: () -> Double) {
 private fun ReadingTools(
     reading: LyricsReading, count: Int, synced: Boolean, playback: PlaybackState, candidate: LyricsLoop?,
     update: (LyricsReading) -> Unit, resume: () -> Unit, loop: (LyricsLoop, Boolean) -> Unit,
+    onCard: (() -> Unit)?, hasCardLines: Boolean,
 ) {
     val back = t("Вернуться к чтению")
     val query = reading.query
@@ -602,6 +677,7 @@ private fun ReadingTools(
                 } else if (synced && playback.lyricsTarget != null) {
                     PlayerIconButton(R.drawable.ic_repeat_all, t("Повтор фрагмента"), { update(reading.copy(selecting = true)) })
                 }
+                if (hasCardLines && onCard != null) PlayerIconButton(R.drawable.ic_image_plus, t("Карточка со строками"), onCard)
                 PlayerIconButton(R.drawable.ic_search, t("Найти в тексте"), { update(reading.copy(query = "")) })
             }
         }

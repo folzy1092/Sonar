@@ -25,6 +25,24 @@ struct LyricsMenuSheet: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let onCard, store.trackRef == track.ref,
+               store.lyrics?.lines.contains(where: LyricPick.eligible) == true {
+                Button(action: onCard) {
+                    HStack(spacing: 10) {
+                        SonarIcon(.imagePlus, size: 21)
+                        Text(t("Карточка со строками"))
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .overlay(Capsule().strokeBorder(Theme.text.opacity(0.18), lineWidth: 1.2))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .padding(.bottom, 18)
+            }
+
             HStack(spacing: 12) {
                 Button {
                     let all = LyricsSize.allCases
@@ -103,22 +121,6 @@ struct LyricsMenuSheet: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if let onCard, store.lyrics?.lines.isEmpty == false {
-                Button(action: onCard) {
-                    HStack(spacing: 10) {
-                        SonarIcon(.imagePlus, size: 21)
-                        Text(t("Карточка со строками"))
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                    .foregroundStyle(Theme.text)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .overlay(Capsule().strokeBorder(Theme.text.opacity(0.18), lineWidth: 1.2))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(PressableStyle(scale: 0.97))
-                .padding(.top, 10)
-            }
 
             if !track.ref.hasPrefix("local:"), store.trackRef == track.ref {
                 LyricVersions(track: track, store: store, file: store.editionFile(track.ref))
