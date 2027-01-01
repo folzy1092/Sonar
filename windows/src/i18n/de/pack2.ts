@@ -1,5 +1,6 @@
 // Немецкий словарь (pack2): строки из docs/PACK_2.md.
 export default {
+  "Другая версия трека": "Andere Titelversion",
   // сет-билдер
   'Собрать сет': 'Set bauen',
   'Сет · {name}': 'Set · {name}',

@@ -41,7 +41,7 @@ api.lyrics = async (_track, refresh) => {
 api.lyricsAnnotations = async () => []
 api.lyricsTranslate = async (lines) => ({ lines: lines.map((_, i) => `Translation ${i + 1}`), source: 'en' })
 theme.init()
-Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings, account } })
+Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings, account, api } })
 mount(FullPlayer, { target: document.querySelector('#fixture')! })
 
 // Управляем ответами IPC, оставляя реальные смену трека, кеш, повтор и экран.

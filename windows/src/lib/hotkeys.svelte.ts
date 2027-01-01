@@ -44,7 +44,7 @@ export function typing(target: EventTarget | null): boolean {
 
 /** Локальные меню, окна и их кнопки открытия оставляют пробел для обычного действия элемента.
  * Весь полноэкранный плеер тоже имеет role="dialog", но не является таким меню. */
-const NATIVE_SPACE = '[data-queue-selection-keys], [data-local-menu], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[aria-haspopup="menu"]'
+const NATIVE_SPACE = '[data-queue-selection-keys], [data-lyric-card-selection-keys], [data-local-menu], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[aria-haspopup="menu"]'
 
 function takesSpace(target: EventTarget | null): boolean {
   return typing(target) || (target instanceof Element && !!target.closest(NATIVE_SPACE))

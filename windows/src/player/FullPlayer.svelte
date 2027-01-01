@@ -197,12 +197,14 @@
 
   function closeMenu(restoreFocus = false) {
     menuAt = null
+    lyricPick.hint = null
     if (restoreFocus && menuTrigger?.isConnected) menuTrigger.focus({preventScroll:true})
     menuTrigger = null
   }
 
   function showMenuButton(e: MouseEvent & {currentTarget: HTMLButtonElement}) {
     if (menuAt) { closeMenu(); return }
+    lyricPick.hint = null
     menuTrigger = e.currentTarget
     menuAt = 'button'
   }
@@ -221,20 +223,20 @@
     if (e.defaultPrevented) return
     e.preventDefault()
     if (!track || ignoreClick) return
+    if (!(e.target instanceof Element) || !e.target.closest('.lyrics [data-line]')) lyricPick.hint = null
     const active = document.activeElement
     menuTrigger = active instanceof HTMLElement && root?.contains(active) && !active.closest('[inert]') ? active : root ?? null
     menuAt = { x: e.clientX, y: e.clientY }
   }
 
-  // меню закрыли без выбора — строка под правым кликом больше не подсказка для «Выбрать строки»
-  $effect(() => {
-    if (!menuAt) lyricPick.hint = null
-  })
-
   /** Карточка со строками (PACK_2 §5): выбранные строки текста, пока открыто окно превью. */
   let card = $state<{ lines: string[]; track: Track } | null>(null)
   // другой текст (сменился трек) — выбор и карточка прошлого трека не нужны
   $effect(() => {
+    void track?.ref
+    void lyrics.ref
+    void lyrics.editionOwner
+    void lyrics.status
     void lyrics.data
     lyricPick.cancel()
     card = null
@@ -247,9 +249,20 @@
   $effect(() => {
     if (lyricPick.on && clipStaged && hasLyrics && effectiveView !== 'lyrics') changeView('lyrics')
   })
+  // После меню оставить клавиатуру в выборе строк, а не на скрытой кнопке меню.
+  $effect(() => {
+    if (!lyricPick.on) return
+    void tick().then(() => {
+      if (!lyricPick.on || !root) return
+      const first = root.querySelector<HTMLButtonElement>('.lyrics button[data-line][aria-pressed="true"]')
+        ?? root.querySelector<HTMLButtonElement>('.lyrics button[data-line][aria-pressed]')
+      first?.focus({preventScroll:true})
+    })
+  })
   function makeCard() {
+    if (!lyrics.hasText) { lyricPick.cancel(); return }
     const all = lyrics.data?.lines ?? []
-    const picked = lyricPick.picked.map((i) => all[i]?.text ?? '').filter(Boolean)
+    const picked = lyricPick.picked.map((i) => all[i]?.text ?? '').filter(text => text.trim())
     if (!picked.length || !track) return
     // трек — копией: смена трека не должна подменить название и обложку уже выбранных строк
     card = { lines: picked, track: { ...track } }
@@ -478,7 +491,7 @@
 
   {#snippet pickbar()}
     {#if lyricPick.on}
-      <div class="pickbar" role="toolbar" aria-label={t('Карточка со строками')} transition:pop={{ y: 10 }}>
+      <div class="pickbar" data-lyric-card-selection-keys role="toolbar" aria-label={t('Карточка со строками')} transition:pop={{ y: 10 }}>
         <span class="pick-n">{t('Выбрано {n} из {max}', { n: lyricPick.picked.length, max: LYRIC_MAX_LINES })}</span>
         <button class="pick-btn" onclick={() => lyricPick.cancel()}>{t('Отмена')}</button>
         <button class="pick-btn main" disabled={!lyricPick.picked.length} onclick={makeCard}>{t('Сделать карточку')}</button>

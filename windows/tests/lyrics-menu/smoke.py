@@ -31,6 +31,12 @@ def open_menu(page):
 
 
 def check_bounds(panel, width, height):
+    # The global pop transition can start a frame after the dialog becomes visible.
+    panel.page.wait_for_function("""() => {
+      const el = document.querySelector('.looks')
+      return el && Math.abs(el.getBoundingClientRect().width - 340) <= 1
+        && el.getAnimations().every(animation => animation.playState === 'finished')
+    }""")
     rect = panel.bounding_box()
     assert rect is not None
     assert rect["x"] >= 7 and rect["y"] >= 7, rect
@@ -80,7 +86,7 @@ with sync_playwright() as pw:
         assert panel.bounding_box()["y"] + panel.bounding_box()["height"] <= trigger.bounding_box()["y"] - 6
         capture(page, f"lyrics-menu-{width}x{height}-{'light' if light else 'dark'}")
         scroll = panel.locator(".scroll")
-        expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(0)
+        expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(1)
         slider = panel.get_by_role("slider", name="Смещение текста, мс")
         if fontsize == 16 and height >= 720:
             # With default text size, see the offset and all actions without scrolling.
@@ -181,9 +187,9 @@ with sync_playwright() as pw:
     translit = panel.get_by_role("switch", name="Транслитерация")
     translit.click()
     expect(translit).to_have_attribute("aria-checked", "true")
-    # Since e152cbe6 a healthy text has no duplicate lookup/card action in View and lyrics.
+    # A healthy text has its card action, but no duplicate lookup in View and lyrics.
     expect(panel.get_by_role("button", name="Найти текст заново")).to_have_count(0)
-    expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(1)
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     page.locator('.lyrics [data-line="0"]').press('Control+f')
@@ -233,10 +239,19 @@ with sync_playwright() as pw:
         page.get_by_role("button", name=name, exact=True).press("Space")
         sound = page.get_by_role("dialog", name=name, exact=True)
         expect(sound).to_be_visible()
-        switch = sound.locator('button[role="switch"]:enabled').first
-        old = switch.get_attribute("aria-checked")
-        switch.press("Space")
-        expect(switch).to_have_attribute("aria-checked", "true" if old == "false" else "false")
+        if name == "Сведение":
+            # The current transition panel uses three segments, not the former blend switch.
+            modes = sound.get_by_role("group", name="Переход между треками")
+            normal = modes.get_by_role("button", name="Обычный", exact=True)
+            crossfade = modes.get_by_role("button", name="Кроссфейд", exact=True)
+            control = crossfade if normal.get_attribute("aria-pressed") == "true" else normal
+            control.press("Space")
+            expect(control).to_have_attribute("aria-pressed", "true")
+        else:
+            switch = sound.locator('button[role="switch"]:enabled').first
+            old = switch.get_attribute("aria-checked")
+            switch.press("Space")
+            expect(switch).to_have_attribute("aria-checked", "true" if old == "false" else "false")
         assert page.evaluate("fixture.calls.playToggle") == 0
         page.mouse.click(300, 85)
         expect(sound).to_be_hidden()

@@ -75,6 +75,16 @@ describe('пробел и выпадающие списки', () => {
     expect(e.preventDefault).not.toHaveBeenCalled()
   })
 
+  it('пробел при выборе строк карточки не включает воспроизведение', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const picker = new FakeElement('DIV', { 'data-lyric-card-selection-keys': '' })
+    const { e, handled } = space(new FakeElement('BUTTON', { 'aria-pressed': 'false' }, picker))
+    expect(handled).toBe(false)
+    expect(hotkeys.handleKey(e as unknown as KeyboardEvent)).toBe(false)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
   it.each(['dialog', 'menu', 'listbox'])('пробел открывает локальное меню %s вместо паузы', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
     const { e, handled } = space(new FakeElement('BUTTON', { 'aria-haspopup': kind }))
