@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendAnalysisState
+import com.folzy.sonar.core.blend.BlendController
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendView
@@ -19,6 +20,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.RepeatMode
+import com.folzy.sonar.playback.blend.PlainReason
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -56,12 +58,16 @@ internal fun NextBlendCard(player: PlayerController, remote: Boolean) {
             val analysisStates = remember(tick, from?.ref, to?.ref) {
                 Pair(from?.let { analysis.state(it.ref) }, to?.let { analysis.state(it.ref) })
             }
+            val plain = blend.plainReason(from?.ref, to?.ref)
             val message = when {
                 remote -> "Играет ПК: переходами управляет он"
                 from == null -> "Ничего не играет"
                 playback.repeat == RepeatMode.One -> "Повтор трека — сведение не работает"
                 to == null -> "Последний трек — перехода не будет"
-                blend.failed -> "Не удалось подготовить переход"
+                plain == PlainReason.Pause -> "Сохраняем паузу в конце трека. Переход без наложения."
+                plain == PlainReason.Output -> "Следующий трек не удалось подготовить для сведения. Переход без наложения."
+                blend.failed || (playback.durationMs > 0 && playback.durationMs < BlendController.MIN_TRACK_MS) ->
+                    "Не удалось подготовить переход"
                 analysisStates.first == BlendAnalysisState.FAILED || analysisStates.second == BlendAnalysisState.FAILED ->
                     "Нет анализа для сведения"
                 analysisStates.first != BlendAnalysisState.READY || analysisStates.second != BlendAnalysisState.READY ->

@@ -126,6 +126,8 @@ with sync_playwright() as pw:
     page.evaluate('window.oldChoice = fixture.player.blend.next; window.oldScope = fixture.player.blendPlanScope; fixture.replaceOccurrence()')
     expect(another).to_have_count(0)
     assert page.evaluate('fixture.player.anotherBlendMoment(oldChoice, oldScope)') is False
+    page.evaluate('fixture.player.durationMs = 15000')
+    expect(card.get_by_role('status')).to_have_text('Не удалось подготовить переход')
     page.keyboard.press('Escape')
 
     # EQ's 12 real sliders and graph are present and readable at narrow / magnified layout.

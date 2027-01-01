@@ -80,7 +80,8 @@ struct BlendSheet: View {
             } else if let a, let b {
                 if let reason = engine.blend.plainTransitionHint(a.ref, b.ref) {
                     message(reason)
-                } else if engine.blend.failedFor(a.ref, b.ref) {
+                } else if engine.blend.failedFor(a.ref, b.ref) ||
+                            (engine.duration > 0 && engine.duration * 1000 < BlendController.minTrackMs) {
                     message("Не удалось подготовить переход")
                 } else if let planned, planned.from == a.ref, planned.to == b.ref {
                     planLines(planned, a: a, b: b)

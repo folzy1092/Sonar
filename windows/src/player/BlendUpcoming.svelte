@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte'
   import { lang, t } from '../lib/i18n.svelte'
   import { blendAnalysis } from './blend/analyze.svelte'
+  import { MIN_TRACK_MS } from './blend/controller.svelte'
   import { KIND_TEXT } from './blend/view'
   import { formatTime, player } from './player.svelte'
 
@@ -28,7 +29,8 @@
     if (player.transitioning) return t('Трек уже участвует в переходе.')
     if (straight === 'pause') return t('Сохраняем паузу в конце трека. Переход без наложения.')
     if (straight === 'output') return t('Следующий трек не удалось подготовить для сведения. Переход без наложения.')
-    if (player.blend.failedFor(a.ref, b.ref)) return t('Не удалось подготовить переход')
+    if (player.blend.failedFor(a.ref, b.ref) ||
+        (!player.loading && player.durationMs > 0 && player.durationMs < MIN_TRACK_MS)) return t('Не удалось подготовить переход')
     if (blendAnalysis.state(a.ref) === 'failed' || blendAnalysis.state(b.ref) === 'failed') return t('Нет анализа для сведения')
     if (blendAnalysis.state(a.ref) !== 'ready' || blendAnalysis.state(b.ref) !== 'ready') return t('Считаю следующий трек…')
     return t('Подбираю момент…')
