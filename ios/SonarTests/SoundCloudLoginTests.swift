@@ -32,8 +32,11 @@ final class SoundCloudLoginTests: XCTestCase {
         return nil
     }
 
-    private func waitUntil(_ ready: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<250 {
+    private func waitUntil(timeout: Duration = .seconds(5), file: StaticString = #filePath,
+                           line: UInt = #line, _ ready: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while clock.now < deadline {
             if ready() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -55,7 +58,8 @@ final class SoundCloudLoginTests: XCTestCase {
 
         for attempt in 1...2 {
             state.presented = true
-            try await waitUntil {
+            // Холодный запуск процесса WebKit на раннере иногда занимает больше пяти секунд.
+            try await waitUntil(timeout: .seconds(15)) {
                 guard let login = host.presentedViewController, !login.isBeingPresented,
                       let web = webView(in: login.view) else { return false }
                 return web.url != nil && !web.isLoading
