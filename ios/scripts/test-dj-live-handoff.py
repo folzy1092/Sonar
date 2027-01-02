@@ -66,6 +66,8 @@ enum AudioTap {struct Params{func updateEffects(pitchRatio:Double,reverb:Double,
 struct Sleep {func factor(now:Date,position:Double,duration:Double)->Double{0.25};var isEndOfTrack=false}
 struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
 @MainActor final class Engine {
+ final class Widget { var levels=[Double](); func setVolume(_ value:Double){levels.append(value)} }
+ var soundCloudWidget:Widget?
  var roomDeck:(output:Player,frame:Frame?,track:Track)?
  var normalize=true
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
@@ -119,6 +121,7 @@ swift += r"""
 }
 var failures=0,total=0
 @MainActor func check(_ label:String,_ good:Bool){total+=1;if !good{failures+=1};print(good ? "PASS":"FAIL",label)}
+// CHECK_WIDGET
 for slot in 0...1 {
  let e=Engine(slot);e.a.item.audioTimePitchAlgorithm = .varispeed;e.a.item.writes=0
  e.handoff()
@@ -164,6 +167,16 @@ if intervals.exists():
     swift = intervals.read_text() + "\n" + swift.replace("// LISTENING_INTERVALS", "var intervals = ListeningIntervals()")
     swift = swift.replace("// CHECK_INTERVALS", ' check("heard part of B", e.intervals.spans.count == 1 && abs(e.intervals.spans[0].end.timeIntervalSince(e.intervals.spans[0].start) - 10) < 0.001)')
 
+if "if let widget = soundCloudWidget" in method("applyVolumes"):
+    swift = swift.replace("// CHECK_WIDGET", """
+let web=Engine(), widget=Engine.Widget()
+web.soundCloudWidget=widget
+web.gain=0.5
+web.applyVolumes()
+web.player.isMuted=true
+web.applyVolumes()
+check("SoundCloud widget follows gain and mute",widget.levels == [0.5,0])
+""")
 with tempfile.TemporaryDirectory(prefix="sonar-dj-handoff-") as directory:
     d = Path(directory)
     source = d / "main.swift"
