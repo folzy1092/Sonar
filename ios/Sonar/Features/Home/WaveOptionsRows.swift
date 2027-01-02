@@ -32,9 +32,9 @@ struct MixChoiceSurface<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(Theme.raised, in: shape)
+            .background(VisualBeta.enabled && selected ? VisualBeta.accent.opacity(0.16) : Theme.raised, in: shape)
             .overlay {
-                if selected { shape.strokeBorder(Theme.text, lineWidth: 2).allowsHitTesting(false) }
+                if selected { shape.strokeBorder(VisualBeta.enabled ? VisualBeta.accent : Theme.text, lineWidth: VisualBeta.enabled ? 1.5 : 2).allowsHitTesting(false) }
             }
             .contentShape(shape)
     }

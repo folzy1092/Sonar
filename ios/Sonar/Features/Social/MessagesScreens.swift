@@ -12,6 +12,7 @@ struct MessagesScreen: View {
                     .padding(.top, 8)
                 if !store.available {
                     Text(t("Друзья живут на сервере: без входа их не увидеть.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    VisualAccountEntry()
                 } else if !store.loaded {
                     Text(store.listLoad.failed ? t("Нет связи с сервером Sonar") : t("Загружаю…")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else if store.threads.isEmpty {

@@ -708,3 +708,87 @@ struct LibraryTile: View {
         .buttonStyle(PressableStyle(scale: 0.96))
     }
 }
+
+/// Поиск в локальной медиатеке. Содержимое личного запроса не уходит в поиск каталога.
+struct VisualLibraryMatches: View {
+    let text: String
+    let owner: String
+    let dismissKeyboard: () -> Void
+    @Environment(LibraryStore.self) private var library
+    @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
+    @Environment(PlaybackEngine.self) private var engine
+
+    private var current: Bool { RemoteLibraryScope.ownerKey == owner && !OfflineFlag.isOn }
+
+    var body: some View {
+        if current {
+            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let store = PlaylistStore.shared
+            let playlists = store.playlists.filter { !$0.hidden && (key.isEmpty || $0.name.localizedCaseInsensitiveContains(key)) }
+            let albums = store.albums.map(\.album).filter { key.isEmpty || $0.title.localizedCaseInsensitiveContains(key) || $0.artist.localizedCaseInsensitiveContains(key) }
+            let artists = store.artists.map(\.artist).filter { key.isEmpty || $0.name.localizedCaseInsensitiveContains(key) }
+            let songs = key.isEmpty ? library.liked : library.liked.filter {
+                $0.title.localizedCaseInsensitiveContains(key) || $0.artist.localizedCaseInsensitiveContains(key)
+            }
+            if playlists.isEmpty && artists.isEmpty && albums.isEmpty && songs.isEmpty {
+                HintCard(icon: .search, text: t(key.isEmpty ? "Добавь музыку в медиатеку, чтобы искать её здесь." : "Ничего не нашлось"))
+            }
+            if !playlists.isEmpty {
+                heading("Плейлисты")
+                ForEach(playlists, id: \.id) { item in
+                    link(item.name, .sonarPlaylist(id: item.id)) {
+                        PlaylistCollage(covers: item.covers, cornerRadius: 8)
+                    }
+                }
+            }
+            if !artists.isEmpty {
+                heading("Исполнители")
+                ForEach(artists, id: \.ref) { artist in
+                    link(artist.name, .artist(ref: artist.ref, name: artist.name)) {
+                        CoverImage(url: artist.avatarURL, cornerRadius: 22)
+                    }
+                }
+            }
+            if !albums.isEmpty {
+                heading("Альбомы")
+                ForEach(albums, id: \.ref) { album in
+                    link(album.title, .album(ref: album.ref, title: album.title)) {
+                        CoverImage(url: album.coverURL, cornerRadius: 8)
+                    }
+                }
+            }
+            if !songs.isEmpty {
+                heading("Любимые")
+                ForEach(songs.indices, id: \.self) { i in
+                    TrackRow(track: songs[i], playing: engine.current?.ref == songs[i].ref) {
+                        guard current else { return }
+                        dismissKeyboard()
+                        engine.play(songs, at: i, context: t("Медиатека"), tapped: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func heading(_ key: String) -> some View {
+        Text(t(key)).font(.title3.bold()).foregroundStyle(Theme.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, Sp.s3).accessibilityAddTraits(.isHeader)
+    }
+
+    private func link<Art: View>(_ title: String, _ route: Route, @ViewBuilder art: () -> Art) -> some View {
+        Button {
+            guard current else { return }
+            dismissKeyboard()
+            router.push(route, on: .search, chrome: chrome)
+        } label: {
+            HStack(spacing: Sp.s3) {
+                art().frame(width: 44, height: 44)
+                Text(verbatim: title).font(.body).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+                Spacer()
+                SonarIcon(.chevronRight, size: 16).foregroundStyle(Theme.textSecondary)
+            }.frame(minHeight: 54).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}

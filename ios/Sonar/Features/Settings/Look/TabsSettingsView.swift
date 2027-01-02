@@ -14,32 +14,44 @@ struct TabsSettingsView: View {
     var body: some View {
         LookScreen(title: "Вкладки") {
             LookCaption(text: "Стиль вкладок").cascade(0)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(TabBarStyle.allCases) { item in
-                    LookTile(icon: icon(item), title: item.title, subtitle: item.subtitle, selected: style == item) {
-                        settings.set(LookKey.tabStyle, .string(item.rawValue))
-                        Haptics.select()
-                    }
-                }
-            }
-            .cascade(1)
-
             if VisualBeta.enabled {
-                let height = style == .floating ? BottomChrome.barHeight : CGFloat(style.barHeight)
-                let corners = style.radii(height: Double(height))
-                let titles = style.showsTitles || style == .floating
-                HStack(spacing: 0) {
-                    ForEach(Tab.allCases) { tab in
-                        TabIcon(tab: tab, selected: tab == .profile, title: titles, small: titles || style == .compact)
-                            .frame(maxWidth: .infinity)
+                LookCard {
+                    ForEach(TabBarStyle.allCases) { item in
+                        if item != TabBarStyle.allCases.first { Divider().padding(.leading, Sp.s4) }
+                        Button {
+                            settings.set(LookKey.tabStyle, .string(item.rawValue))
+                            Haptics.select()
+                        } label: {
+                            HStack(spacing: Sp.s3) {
+                                SonarIcon(icon(item), size: 22).foregroundStyle(VisualBeta.accent)
+                                VStack(alignment: .leading, spacing: Sp.s1) {
+                                    Text(t(item.title)).font(.body).foregroundStyle(Theme.text)
+                                    Text(t(item.subtitle)).font(.footnote).foregroundStyle(Theme.textSecondary)
+                                }
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: Sp.s1)
+                                if item == style {
+                                    SonarIcon(.check, size: 20).foregroundStyle(VisualBeta.accent)
+                                }
+                            }
+                            .padding(.horizontal, Sp.s4).padding(.vertical, Sp.s3)
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .accessibilityAddTraits(item == style ? .isSelected : [])
                     }
                 }
-                .frame(height: height)
-                .background(BarSurface(top: CGFloat(corners.top), bottom: CGFloat(corners.bottom),
-                                       adapted: settings.bool(LookKey.tabsAdapt)))
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
             } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(TabBarStyle.allCases) { item in
+                        LookTile(icon: icon(item), title: item.title, subtitle: item.subtitle, selected: style == item) {
+                            settings.set(LookKey.tabStyle, .string(item.rawValue))
+                            Haptics.select()
+                        }
+                    }
+                }
+                .cascade(1)
+
                 TabBarPreview(style: style).cascade(2)
             }
 

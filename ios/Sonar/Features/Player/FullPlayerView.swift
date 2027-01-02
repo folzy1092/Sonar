@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MediaPlayer
 
 /// Полный плеер: сверху ⌄ · контекст «❤ Любимые ⤮» · ⋮, обложка на весь
 /// фон с затемнением к низу, название и исполнитель (выделяются и копируются), ползунок, время и «Далее»,
@@ -1198,7 +1199,7 @@ struct FullPlayerView: View {
             VStack(alignment: horizontal, spacing: largeType ? 0 : m.titleToArtist) {
                 titleShadowed(
                     PlayerTrackTitle(title: ReuploadStore.shared.title(for: track), align: text,
-                                     color: primaryColor, largeType: largeType,
+                                     color: primaryColor, largeType: largeType || (VisualBeta.enabled && dynamicType.isAccessibilitySize),
                                      compact: playerSize.height < 640 || playerSize.width < 360))
                 artistLink(track)
             }
@@ -1248,9 +1249,9 @@ struct FullPlayerView: View {
             }
             titleShadowed(
                 ReuploadStore.shared.artistText(for: track)
-                    .font(largeType ? .body.weight(.medium) : .system(size: PlayerMetrics.Title.artistFont))
+                    .font(largeType || (VisualBeta.enabled && style == .standard) ? .body.weight(.medium) : .system(size: PlayerMetrics.Title.artistFont))
                     .foregroundStyle(onArt ? Color(PlayerMetrics.Title.artistColor) : Theme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(VisualBeta.enabled && dynamicType.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail))
         }
         // Размер цели касания не зависит от наличия аватара.
@@ -1326,6 +1327,19 @@ struct FullPlayerView: View {
             transport
                 .padding(.top, m.transportToTime + (showLyrics ? 0 : m.coverTransportExtra))
                 .padding(.horizontal, m.edgeInset)
+            if VisualBeta.enabled && style == .standard && !showLyrics &&
+                playerSize.height >= 720 && !dynamicType.isAccessibilitySize {
+                HStack(spacing: Sp.s3) {
+                    Image(systemName: "speaker.fill").accessibilityHidden(true)
+                    VisualSystemVolume(tint: UIColor(primaryColor))
+                        .frame(maxWidth: .infinity).frame(height: 32)
+                    Image(systemName: "speaker.wave.3.fill").accessibilityHidden(true)
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(primaryColor.opacity(0.82))
+                .frame(height: 44)
+                .padding(.horizontal, m.edgeInset)
+            }
             Group {
                 if VisualBeta.enabled && style == .standard && !showLyrics {
                     visualTools
@@ -1349,18 +1363,13 @@ struct FullPlayerView: View {
                 Button { present(.speed, from: .sound) } label: {
                     Label(t("Скорость и тональность"), systemImage: "speedometer")
                 }
-                if let track = engine.current {
-                    Button { present(.add(track), from: .sound) } label: {
-                        Label(t("Добавить в плейлист"), systemImage: "text.badge.plus")
-                    }
-                }
             } label: {
                 capsuleCell {
                     SonarIcon(.equalizer, size: 23).foregroundStyle(primaryColor)
                 }
             }
             .accessibilityLabel(t("Звук"))
-            .accessibilityHint([t("Скорость и тональность"), t("Добавить в плейлист")].joined(separator: ", "))
+            .accessibilityHint(t("Скорость и тональность"))
             .accessibilityFocused($entryFocus, equals: .sound)
             .accessibilityIdentifier("player.quickSound")
             if playerSize.width >= 340 {
@@ -1446,7 +1455,13 @@ struct FullPlayerView: View {
                     Circle().fill(Color(c.lyricsActiveCircleFill))
                         .frame(width: c.lyricsActiveCircle, height: c.lyricsActiveCircle)
                 }
-                SonarIcon(.lyrics, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
+                Group {
+                    if VisualBeta.enabled && style == .standard {
+                        Image(systemName: "quote.bubble").font(.system(size: 22, weight: .medium))
+                    } else {
+                        SonarIcon(.lyrics, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
+                    }
+                }
                     .foregroundStyle(showLyrics ? Color(c.lyricsActiveIconColor)
                         : noLyrics ? capsuleIconColor.opacity(0.5) : capsuleIconColor)
             }
@@ -1768,26 +1783,38 @@ struct SpeedSheet: View {
     }
 
     @ViewBuilder private var personalSpeed: some View {
-        Text(Self.label(Float(shownRate)))
-            .font(.system(size: 54, weight: .heavy).monospacedDigit())
-            .foregroundStyle(Theme.text)
-            .contentTransition(.numericText(value: shownRate))
-            .padding(.top, 22)
+        if VisualBeta.enabled {
+            HStack {
+                Text(t("Скорость")).font(.title3.bold())
+                Spacer()
+                Text(Self.label(Float(shownRate)))
+                    .font(.title2.monospacedDigit().bold())
+                    .foregroundStyle(VisualBeta.accent)
+                    .contentTransition(.numericText(value: shownRate))
+            }
+            .padding(.top, Sp.s4)
+        } else {
+            Text(Self.label(Float(shownRate)))
+                .font(.system(size: 54, weight: .heavy).monospacedDigit())
+                .foregroundStyle(Theme.text)
+                .contentTransition(.numericText(value: shownRate))
+                .padding(.top, 22)
+        }
         HStack(spacing: 8) {
             ForEach(presets, id: \.self) { value in
                 Button { withAnimation(Motion.spring) { engine.setRate(value) } } label: {
                     Text(String(format: "%g×", value))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(engine.editableRate == value ? Theme.accentInk : Theme.text)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(engine.editableRate == value ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
+                        .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? 44 : 38)
+                        .background(engine.editableRate == value ? AnyShapeStyle(VisualBeta.enabled ? VisualBeta.accent : Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 12 : 20))
                 }
                 .buttonStyle(PressableStyle(scale: 0.92))
             }
         }
         // скорость — «барабан», как на ПК: шаг 0.01, деление каждые 0.05, подпись каждые 0.25
         DrumRuler(value: rateDrag == nil ? shownRate : Double(engine.editableRate), range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
-                  label: { String(format: "%g×", $0) }, reset: 1,
+                  label: { VisualBeta.enabled ? "" : String(format: "%g×", $0) }, reset: 1,
                   onPreview: { rateDrag = $0 }) { engine.setRate(Float($0)) }
             .accessibilityLabel(t("Скорость"))
     }
@@ -2054,10 +2081,15 @@ struct QueueSheet: View {
                         }
                     }
                     if let current = engine.current {
-                        Section(t("Сейчас играет")) {
+                        Section(VisualBeta.enabled && !engine.contextLabel.isEmpty ? t("Сейчас играет") + " · " + engine.contextLabel : t("Сейчас играет")) {
                             if boundary == history.count { autoLine }
                             VStack(alignment: .leading, spacing: Sp.s1) {
-                                row(current, playing: true, automatic: engine.isInAuto)
+                                if VisualBeta.enabled && QueueView.current(settings) == .extended && !engine.isInAuto {
+                                    VisualSongHeader(track: current)
+                                        .padding(.vertical, Sp.s1)
+                                } else {
+                                    row(current, playing: true, automatic: engine.isInAuto)
+                                }
                                 RemainingQueueTime(estimate: engine.queueTime)
                             }
                             .id(QueueFocus.current)
@@ -2188,7 +2220,7 @@ struct QueueSheet: View {
                 }
             }
             .onChange(of: engine.queueShelf) { _, next in if next == nil { panel.showingShelf = false } }
-            .navigationTitle(engine.contextLabel)
+            .navigationTitle(VisualBeta.enabled ? t("Очередь") : engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -2518,7 +2550,7 @@ struct PlayerTrackTitle: View {
             .lineSpacing(Self.titleLineSpacing)
             .foregroundStyle(color)
             .multilineTextAlignment(align)
-            .lineLimit(m.titleMaxLines)
+            .lineLimit(VisualBeta.enabled && !compact ? 3 : m.titleMaxLines)
             .truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -2548,8 +2580,8 @@ struct QueueTrackRow: View {
     }
 
     var body: some View {
-        let readable = largeType || textSize > .xLarge
-        let cover = largeType ? TrackLine.cover : 42
+        let readable = VisualBeta.enabled || largeType || textSize > .xLarge
+        let cover = largeType || VisualBeta.enabled ? TrackLine.cover : 42
         HStack(alignment: textSize.isAccessibilitySize ? .top : .center, spacing: TrackLine.gap(dense: largeType)) {
             if extended {
                 CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius).frame(width: cover, height: cover)
@@ -2561,7 +2593,7 @@ struct QueueTrackRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(readable ? .headline : .system(size: 15, weight: .medium))
+                    .font(VisualBeta.enabled && !largeType ? .body.weight(.medium) : (readable ? .headline : .system(size: 15, weight: .medium)))
                     .foregroundStyle(titleColor)
                     .lineLimit(TrackLine.lines(for: textSize))
                 // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
@@ -2620,5 +2652,21 @@ extension QueueTime {
                                   : String(format: "%d:%02d", s / 60, s % 60)
             return t("В очереди ≈ {time}", ["time": time])
         }
+    }
+}
+
+private struct VisualSystemVolume: UIViewRepresentable {
+    let tint: UIColor
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let control = MPVolumeView(frame: .zero)
+        control.showsRouteButton = false
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {
+        view.tintColor = tint
     }
 }

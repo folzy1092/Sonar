@@ -157,10 +157,15 @@ struct TrackSheet: View {
     var body: some View {
         scrollingMenu {
             VStack(alignment: .leading, spacing: 0) {
-                banner
+                if VisualBeta.enabled {
+                    VisualSongHeader(track: track)
+                        .padding(.horizontal, Sp.gutter)
+                        .padding(.top, Sp.s5)
+                } else { banner }
                 VStack(alignment: .leading, spacing: 0) {
                     capsule
-                        .padding(.top, 22)
+                        .padding(.top, VisualBeta.enabled ? Sp.s2 : 22)
+                    if VisualBeta.enabled { Divider() }
                     if let reason = engine.waveWhy(for: track) {
                         whyNote(reason)
                             .padding(.top, 12)
@@ -178,7 +183,7 @@ struct TrackSheet: View {
                                 ])
                             }
                         }
-                        SheetMenuRow(icon: .next, title: t("Следующим"), subtitle: engine.repeatHint ?? t("Сыграет после текущего")) {
+                        SheetMenuRow(icon: .next, title: t("Следующим"), subtitle: VisualBeta.enabled ? engine.repeatHint : (engine.repeatHint ?? t("Сыграет после текущего"))) {
                             guard permitted() else { return }
                             engine.enqueue(track, next: true, occurrence: item.occurrence)
                             done(engine.repeatHint ?? t("Сыграет следующим"))
@@ -191,7 +196,8 @@ struct TrackSheet: View {
                         if fromFullPlayer, isCurrent, engine.quality != nil {
                             playbackQualityRow(PlayerPlaybackQualityLabel.display(engine.quality) ?? (engine.isHLS ? "HLS" : t("Что реально играет")))
                         }
-                        SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
+                        if VisualBeta.enabled { Divider().padding(.leading, 40) }
+                        SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: VisualBeta.enabled ? nil : t("Подборка похожего")) {
                             guard permitted() else { return }
                             engine.playWave(from: track)
                             done(nil)
@@ -216,6 +222,7 @@ struct TrackSheet: View {
                                 }
                             }
                         }
+                        if VisualBeta.enabled { Divider().padding(.leading, 40) }
                         if let artist = track.artists.first {
                             SheetMenuRow(icon: .user, title: "Перейти к артисту", subtitle: artist.name) {
                                 let route = Route.artist(ref: artist.ref, name: artist.name)
@@ -233,9 +240,10 @@ struct TrackSheet: View {
                         downloadRow
                             .task(id: track.ref) { await readPreparedFile(track.ref) }
                         coverRows
-                        SheetMenuRow(icon: .sparkles, title: t("Настроение трека"), subtitle: moodsSubtitle) {
+                        SheetMenuRow(icon: .sparkles, title: t("Настроение трека"), subtitle: VisualBeta.enabled && library.moods(for: track.ref).isEmpty ? nil : moodsSubtitle) {
                             showMoods = true
                         }
+                        if VisualBeta.enabled { Divider().padding(.leading, 40) }
                         if canPickSource {
                             SheetMenuRow(icon: .transfer, title: t("Играть из"), subtitle: sourceSubtitle) {
                                 guard permitted() else { return }
@@ -260,10 +268,10 @@ struct TrackSheet: View {
                                     onLyricCard()
                                 }
                             }
-                            SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: t("Выбрать, где играет музыка")) {
+                            SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: VisualBeta.enabled ? nil : t("Выбрать, где играет музыка")) {
                                 showDevices = true
                             }
-                            SheetMenuRow(icon: .crossfade, title: t("Сведение"), subtitle: t("Сведение и сет")) {
+                            SheetMenuRow(icon: .crossfade, title: t("Сведение"), subtitle: VisualBeta.enabled ? nil : t("Сведение и сет")) {
                                 showBlend = true
                             }
                             if settings.bool("player.sleep_button") {
@@ -308,8 +316,8 @@ struct TrackSheet: View {
                             }
                         }
                     }
-                    .padding(.top, 20)
-                    .padding(.horizontal, 6)
+                    .padding(.top, VisualBeta.enabled ? Sp.s1 : 20)
+                    .padding(.horizontal, VisualBeta.enabled ? 0 : 6)
                 }
                 .padding(.horizontal, Theme.gutter)
             }
@@ -529,7 +537,7 @@ struct TrackSheet: View {
                         if sharing { ProgressView().tint(Theme.text) }
                     }
                     .foregroundStyle(Theme.text)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? 48 : 56)
                     .contentShape(Rectangle())
                     .animation(Motion.spring, value: sharing)
                 }
@@ -538,7 +546,7 @@ struct TrackSheet: View {
                 .accessibilityLabel(t("Поделиться"))
             }
         }
-        .background(Theme.raised.opacity(0.7), in: Capsule())
+        .background(VisualBeta.enabled ? Color.clear : Theme.raised.opacity(0.7), in: Capsule())
     }
 
     private func capsuleButton(_ icon: IconName, filled: Bool = false, tint: Color? = nil, label: String,
@@ -546,7 +554,7 @@ struct TrackSheet: View {
         Button(action: action) {
             SonarIcon(icon, filled: filled, size: 24)
                 .foregroundStyle(tint ?? Theme.text)
-                .frame(maxWidth: .infinity, minHeight: 56)
+                .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? 48 : 56)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.85))

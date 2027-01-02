@@ -147,24 +147,25 @@ struct SheetMenuRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 18) {
+            HStack(spacing: VisualBeta.enabled ? 12 : 18) {
                 SonarIcon(icon, size: 22)
                     .foregroundStyle(tint ?? Theme.textSecondary)
-                    .frame(width: 32)
+                    .frame(width: VisualBeta.enabled ? 28 : 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 16, weight: .medium))
+                        .font(VisualBeta.enabled ? .body : .system(size: 16, weight: .medium))
                         .foregroundStyle(tint ?? Theme.text)
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 13.5))
+                            .font(VisualBeta.enabled ? .footnote : .system(size: 13.5))
                             .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
+                            .lineLimit(VisualBeta.enabled ? nil : 1)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 9)
+            .padding(.vertical, VisualBeta.enabled ? 5 : 9)
+            .frame(minHeight: VisualBeta.enabled ? 46 : nil)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.98))

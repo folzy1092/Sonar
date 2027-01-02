@@ -785,6 +785,10 @@ struct HomeSectionLayout {
         order.map(\.rawValue).joined(separator: ",") + "|" + hidden.map(\.rawValue).sorted().joined(separator: ",")
     }
 
+    mutating func reorder(_ indices: IndexSet, to destination: Int) {
+        order.move(fromOffsets: indices, toOffset: destination)
+    }
+
     mutating func move(_ id: HomeSectionID, by step: Int) {
         guard let from = order.firstIndex(of: id), order.indices.contains(from + step) else { return }
         order.remove(at: from)
@@ -813,30 +817,60 @@ struct HomeSectionsSheet: View {
             }
             .padding(.horizontal, Sp.gutter)
             .padding(.top, Sp.s5)
-            ScrollView {
-                VStack(spacing: Sp.s2) {
+            if VisualBeta.enabled {
+                List {
                     ForEach(layout.order, id: \.self) { id in
-                        let title = t(id.label.0)
-                        let row = size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 0))
-                        row {
-                            SystemToggle(icon: id.label.1, title: title, isOn: Binding(
-                                get: { !layout.hidden.contains(id) },
-                                set: { visible in
-                                    edit { state in
-                                        if visible { state.hidden.remove(id) } else { state.hidden.insert(id) }
-                                    }
-                                }
-                            ))
-                            HStack(spacing: Sp.s1) {
-                                moveButton(id, title, up: true)
-                                moveButton(id, title, up: false)
+                        Toggle(isOn: Binding(get: { !layout.hidden.contains(id) }, set: { visible in
+                            edit { state in
+                                if visible { state.hidden.remove(id) } else { state.hidden.insert(id) }
+                            }
+                        })) {
+                            HStack(spacing: Sp.s3) {
+                                SonarIcon(id.label.1, size: 21).foregroundStyle(VisualBeta.accent)
+                                Text(t(id.label.0)).sonarFont(.body).fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        .tint(VisualBeta.accent)
+                        .frame(minHeight: 44)
+                        .accessibilityAction(named: Text(t("Выше"))) { edit { $0.move(id, by: -1) } }
+                        .accessibilityAction(named: Text(t("Ниже"))) { edit { $0.move(id, by: 1) } }
+                        .listRowBackground(Theme.raised)
                     }
-                    SecondaryButton(title: t("Вернуть по умолчанию")) { saved = "" }
-                        .padding(Sp.gutter)
+                    .onMove { offsets, target in edit { $0.reorder(offsets, to: target) } }
+                    Button(t("Вернуть по умолчанию")) { saved = "" }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(VisualBeta.accent)
+                        .listRowBackground(Color.clear)
                 }
-                .padding(.trailing, Sp.s3)
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, .constant(.active))
+            } else {
+                ScrollView {
+                    VStack(spacing: Sp.s2) {
+                        ForEach(layout.order, id: \.self) { id in
+                            let title = t(id.label.0)
+                            let row = size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 0))
+                            row {
+                                SystemToggle(icon: id.label.1, title: title, isOn: Binding(
+                                    get: { !layout.hidden.contains(id) },
+                                    set: { visible in
+                                        edit { state in
+                                            if visible { state.hidden.remove(id) } else { state.hidden.insert(id) }
+                                        }
+                                    }
+                                ))
+                                HStack(spacing: Sp.s1) {
+                                    moveButton(id, title, up: true)
+                                    moveButton(id, title, up: false)
+                                }
+                            }
+                        }
+                        SecondaryButton(title: t("Вернуть по умолчанию")) { saved = "" }
+                            .padding(Sp.gutter)
+                    }
+                    .padding(.trailing, Sp.s3)
+                }
             }
         }
     }

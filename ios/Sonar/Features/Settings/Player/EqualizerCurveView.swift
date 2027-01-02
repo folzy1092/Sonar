@@ -14,7 +14,13 @@ struct EqualizerCurveView: View {
         let plot = EqualizerCurve.plot(gains, rate: sampleRate, count: showSummary ? 256 : 96)
         VStack(alignment: .leading, spacing: Sp.s2) {
             graph(plot)
-            if showSummary { summary(plot) }
+            if showSummary {
+                if VisualBeta.enabled {
+                    DisclosureGroup(t("Подробнее")) { summary(plot) }
+                        .font(.subheadline)
+                        .tint(VisualBeta.accent)
+                } else { summary(plot) }
+            }
         }
     }
 

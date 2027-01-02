@@ -178,7 +178,18 @@ struct ServicePlaylistsBlock: View {
                 EmptyView()
             } else if !LibraryServices.connected(playlists, current.id) {
                 Button { connect(current.id) } label: {
-                    HintCard(icon: .link, text: t("{service}: не подключено — нажми, чтобы войти", ["service": t(current.name)]))
+                    if VisualBeta.enabled {
+                        HStack {
+                            Text(t(current.name)).font(.body.weight(.medium)).foregroundStyle(Theme.text)
+                            Spacer()
+                            Text(t("Подключить")).font(.body.weight(.semibold)).foregroundStyle(VisualBeta.accent)
+                        }
+                        .padding(.horizontal, Sp.s4)
+                        .frame(minHeight: 52)
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14))
+                    } else {
+                        HintCard(icon: .link, text: t("{service}: не подключено — нажми, чтобы войти", ["service": t(current.name)]))
+                    }
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
                 .padding(.horizontal, Theme.gutter)
@@ -260,7 +271,7 @@ struct ImportPlaylistsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(t("Готово")) { dismiss() }
+                    Button(t(VisualBeta.enabled ? "Закрыть" : "Готово")) { dismiss() }
                         .foregroundStyle(Theme.accent)
                 }
             }
@@ -270,32 +281,50 @@ struct ImportPlaylistsSheet: View {
     @ViewBuilder
     private func section(_ service: ServiceInfo) -> some View {
         let list = playlists.filter { ServiceRegistry.service(of: $0.ref) == service.id }
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                SonarIcon(LibraryServices.icon(service.id), size: 20)
-                    .foregroundStyle(LibraryServices.tint(service))
-                Text(t(service.name))
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-            }
-            if let failure = failures[service.id] {
-                Text(t(failure))
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            if list.isEmpty && failures[service.id] == nil {
-                Button {
-                    dismiss()
-                    connect(service.id)
-                } label: {
-                    Text(t("Не подключено — войти"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Theme.accent)
+        if VisualBeta.enabled && list.isEmpty && failures[service.id] == nil {
+            Button {
+                dismiss()
+                connect(service.id)
+            } label: {
+                HStack(spacing: Sp.s3) {
+                    SonarIcon(LibraryServices.icon(service.id), size: 22)
+                        .foregroundStyle(LibraryServices.tint(service))
+                    Text(t(service.name)).font(.body.weight(.medium)).foregroundStyle(Theme.text)
+                    Spacer(minLength: 0)
+                    Text(t("Подключить")).font(.subheadline.weight(.semibold)).foregroundStyle(VisualBeta.accent)
                 }
-            } else if !list.isEmpty {
-                VStack(spacing: 4) {
-                    ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
-                        row(playlist)
+                .frame(minHeight: 48).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider().padding(.leading, 34)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    SonarIcon(LibraryServices.icon(service.id), size: 20)
+                        .foregroundStyle(LibraryServices.tint(service))
+                    Text(t(service.name))
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                }
+                if let failure = failures[service.id] {
+                    Text(t(failure))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if list.isEmpty && failures[service.id] == nil {
+                    Button {
+                        dismiss()
+                        connect(service.id)
+                    } label: {
+                        Text(t("Не подключено — войти"))
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                } else if !list.isEmpty {
+                    VStack(spacing: 4) {
+                        ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
+                            row(playlist)
+                        }
                     }
                 }
             }

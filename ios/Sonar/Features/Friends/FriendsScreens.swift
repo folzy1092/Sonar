@@ -41,6 +41,7 @@ struct FriendsScreen: View {
                     note(t("Друзья живут на сервере: выключи офлайн-режим, чтобы их увидеть."))
                 } else if !store.available {
                     note(t("Друзья живут на сервере: без входа их не увидеть."))
+                    VisualAccountEntry()
                 } else {
                     TextField(t("Найти по @нику"), text: $query)
                         .textInputAutocapitalization(.never)

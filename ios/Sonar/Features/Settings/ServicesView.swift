@@ -54,7 +54,7 @@ struct ServicesView: View {
             Group {
             if only == nil || only == .soundcloud {
             let manualHint = "Без своих ключей поиск и открытые треки работают на публичном client_id с сайта. OAuth-токен нужен для лайков, плейлистов и закрытых треков."
-            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "SoundCloud", footer: status.soundCloud == nil && !VisualBeta.enabled ? manualHint : nil) {
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "SoundCloud", footer: status.soundCloud == nil ? (VisualBeta.enabled ? t("Войди, чтобы видеть свои лайки и плейлисты.") : manualHint) : nil) {
                 if let account = status.soundCloud {
                     connected(.soundcloud, account, stale: soundCloudStale)
                     if soundCloudPending && !soundCloudStale {
@@ -101,9 +101,8 @@ struct ServicesView: View {
             }
 
             if only == nil || only == .yandex {
-            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "Яндекс Музыка", footer: status.yandex == nil
-                            ? "«Войти через Яндекс» покажет код и откроет ya.ru/device. Подтверди вход там, Sonar заберёт токен сам. Или вставь токен y0_… вручную."
-                            : nil) {
+            let manualHint = "«Войти через Яндекс» покажет код и откроет ya.ru/device. Подтверди вход там, Sonar заберёт токен сам. Или вставь токен y0_… вручную."
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "Яндекс Музыка", footer: status.yandex == nil ? (VisualBeta.enabled ? t("Войди, чтобы видеть свои лайки и плейлисты.") : manualHint) : nil) {
                 if let account = status.yandex {
                     connected(.yandex, account)
                 } else if let deviceCode {
@@ -118,7 +117,7 @@ struct ServicesView: View {
                     }
                     .disabled(busy != nil)
                     RowDivider()
-                    ManualServiceOptions {
+                    ManualServiceOptions(hint: manualHint) {
                         field("Токен y0_…", text: $yandexToken, secure: true)
                         RowDivider()
                         connectButton(.yandex, enabled: !yandexToken.isEmpty) {
@@ -135,9 +134,8 @@ struct ServicesView: View {
             }
 
             if only == nil || only == .youtube {
-            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "YouTube Music", footer: status.youtube == nil
-                            ? t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер, вставь cookie music.youtube.com вручную.")
-                            : nil) {
+            let manualHint = t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер, вставь cookie music.youtube.com вручную.")
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "YouTube Music", footer: status.youtube == nil ? (VisualBeta.enabled ? t("Войди, чтобы видеть свои лайки и плейлисты.") : manualHint) : nil) {
                 if let account = status.youtube {
                     connected(.youtube, account)
                 } else {
@@ -149,7 +147,7 @@ struct ServicesView: View {
                     }
                     .disabled(busy != nil)
                     RowDivider()
-                    ManualServiceOptions {
+                    ManualServiceOptions(hint: manualHint) {
                         field(t("Cookie music.youtube.com"), text: $youTubeCookie, secure: true)
                         RowDivider()
                         connectButton(.youtube, enabled: !youTubeCookie.isEmpty) {

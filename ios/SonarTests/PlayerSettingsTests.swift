@@ -17,6 +17,30 @@ final class PlayerSettingsTests: XCTestCase {
 
     // MARK: - Значения и умолчания
 
+    func testVisualHomeReorderPreservesHiddenSections() {
+        var layout = HomeSectionLayout("recent,mixes|mixes")
+        layout.reorder(IndexSet(integer: 0), to: 2)
+        XCTAssertEqual(Array(layout.order.prefix(2)), [.mixes, .recent])
+        let restored = HomeSectionLayout(layout.encoded)
+        XCTAssertEqual(restored.hidden, [.mixes])
+        XCTAssertEqual(restored.visible.first, .recent)
+        XCTAssertEqual(restored.order, layout.order)
+        XCTAssertEqual(Set(restored.order), Set(HomeSectionID.allCases))
+        layout.reorder(IndexSet(integer: 1), to: 0)
+        XCTAssertEqual(layout.order.first, .recent)
+    }
+
+    func testVisualMiniStyleSelectionRoundTrip() throws {
+        let settings = store()
+        XCTAssertEqual(Set(MiniStyle.Preset.shown), Set(MiniStyle.presets.keys))
+        XCTAssertEqual(MiniStyle.Preset.shown.count, MiniStyle.presets.count)
+        if VisualBeta.enabled { XCTAssertEqual(MiniStyle.current(settings).preset, .custom) }
+        for preset in MiniStyle.Preset.shown {
+            try XCTUnwrap(MiniStyle.presets[preset]).save(settings)
+            XCTAssertEqual(MiniStyle.current(settings).preset, preset)
+        }
+    }
+
     func testDefaultsMatchSettingsDoc() {
         let settings = store()
         XCTAssertTrue(settings.bool("audio.gapless"))

@@ -109,7 +109,7 @@ struct TasteSettingsView: View {
         let hints = TasteShades.hints(source.artists, prefs: prefs, around: [], hidden: hidden, now: TasteHidden.nowMs())
         PlayerSettingsPage(title: t("Вкус")) {
             PlayerCard(title: t("Оттенки"),
-                       footer: t("Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» убирает их")) {
+                       footer: VisualBeta.enabled && view.total < TasteShades.minPlays ? nil : t("Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» убирает их")) {
                 if !loaded {
                     SkeletonLines()
                         .padding(.horizontal, 18)
@@ -169,64 +169,67 @@ struct TasteSettingsView: View {
                 }
             }
 
-            PlayerCard(title: t("Вручную"), footer: t("Кого ты отметил сам и кого нет в оттенках")) {
-                if all.count > 6 {
-                    TextField(t("Найти артиста"), text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                    PlayerRowDivider()
-                }
-                if all.isEmpty {
-                    note(t("Пусто. Отметить артиста можно в меню трека или на его странице."))
-                } else if shown.isEmpty {
-                    note(t("Никого не нашлось"))
-                } else {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { PlayerRowDivider() }
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(item.pref.name)
-                                    .sonarFont(.body, weight: .medium)
-                                    .foregroundStyle(Theme.text)
-                                    .lineLimit(1)
-                                Spacer(minLength: 8)
-                                Button {
-                                    engine.setArtistTaste(item.pref.name, nil)
-                                } label: {
-                                    SonarIcon(.close, size: 18)
-                                        .foregroundStyle(Theme.textSecondary)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
+            if !VisualBeta.enabled || !all.isEmpty {
+                PlayerCard(title: t("Вручную"), footer: t("Кого ты отметил сам и кого нет в оттенках")) {
+                    if all.count > 6 {
+                        TextField(t("Найти артиста"), text: $query)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                        PlayerRowDivider()
+                    }
+                    if all.isEmpty {
+                        note(t("Пусто. Отметить артиста можно в меню трека или на его странице."))
+                    } else if shown.isEmpty {
+                        note(t("Никого не нашлось"))
+                    } else {
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { PlayerRowDivider() }
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(item.pref.name)
+                                        .sonarFont(.body, weight: .medium)
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Button {
+                                        engine.setArtistTaste(item.pref.name, nil)
+                                    } label: {
+                                        SonarIcon(.close, size: 18)
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .frame(width: 32, height: 32)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(PressableStyle(scale: 0.85))
+                                    .accessibilityLabel(t("Убрать"))
                                 }
-                                .buttonStyle(PressableStyle(scale: 0.85))
-                                .accessibilityLabel(t("Убрать"))
+                                ArtistTasteChips(name: item.pref.name)
                             }
-                            ArtistTasteChips(name: item.pref.name)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .transition(.opacity)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .transition(.opacity)
                     }
                 }
+                .animation(Motion.spring, value: shown.map(\.id))
+                .cascade(1)
             }
-            .animation(Motion.spring, value: shown.map(\.id))
-            .cascade(1)
-
-            PlayerCard(title: t("Не нравится"), footer: t("Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие")) {
-                if library.disliked.isEmpty {
-                    note(t("Таких треков нет"))
-                } else {
-                    Text("\(library.disliked.count) \(tn(library.disliked.count, "трек", "трека", "треков"))")
-                        .sonarFont(.body, weight: .medium)
-                        .foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
+            if !VisualBeta.enabled || !library.disliked.isEmpty {
+                PlayerCard(title: t("Не нравится"), footer: t("Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие")) {
+                    if library.disliked.isEmpty {
+                        note(t("Таких треков нет"))
+                    } else {
+                        Text("\(library.disliked.count) \(tn(library.disliked.count, "трек", "трека", "треков"))")
+                            .sonarFont(.body, weight: .medium)
+                            .foregroundStyle(Theme.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                    }
                 }
+                .cascade(2)
             }
-            .cascade(2)
         }
         .task { starter.refresh() }
         .task {

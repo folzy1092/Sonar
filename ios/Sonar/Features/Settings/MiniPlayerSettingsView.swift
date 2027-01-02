@@ -91,7 +91,35 @@ struct MiniPlayerSettingsView: View {
                         HintCard(icon: .play, text: "Включи любой трек, и здесь появится живой мини-плеер")
                     }
 
-                    presets
+                    if VisualBeta.enabled {
+                        LookCard {
+                            HStack {
+                                Text(t("Стиль")).font(.headline)
+                                Spacer()
+                                Text(t(style.preset.title)).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                            }
+                            .padding(.horizontal, Sp.s4).padding(.vertical, Sp.s3)
+                            ForEach(MiniStyle.Preset.shown) { preset in
+                                Divider().padding(.leading, Sp.s4)
+                                Button {
+                                    MiniStyle.presets[preset]?.save(settings)
+                                    Haptics.select()
+                                } label: {
+                                    HStack(spacing: Sp.s3) {
+                                        SonarIcon(preset.icon, size: 21).foregroundStyle(VisualBeta.accent)
+                                        Text(t(preset.title)).sonarFont(.body).foregroundStyle(Theme.text)
+                                        Spacer()
+                                        if style.preset == preset {
+                                            SonarIcon(.check, size: 20).foregroundStyle(VisualBeta.accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, Sp.s4)
+                                    .frame(minHeight: 48).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                .accessibilityAddTraits(style.preset == preset ? .isSelected : [])
+                            }
+                        }
+                    } else { presets }
 
                     LookCard {
                         row("Фон", style.background.title, icon: style.background.icon) { picker = .background }

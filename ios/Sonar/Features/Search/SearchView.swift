@@ -89,6 +89,8 @@ private struct SearchSession: View {
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
     @State private var query = ""
+    @State private var inLibrary = false
+    @State private var libraryText = ""
     @State private var catalogProvider: ExternalCatalogLink.Provider?
     @State private var spotifyAvailable = false
     @State private var versionLookup = false
@@ -228,6 +230,7 @@ private struct SearchSession: View {
     }
 
     private var visibleHits: [SearchHit] {
+        guard !inLibrary else { return [] }
         let rows: [SearchHit]
         if let projection { rows = projected == projection ? filtered : [] }
         else { rows = SearchHit.rows(tracks) }
@@ -282,20 +285,40 @@ private struct SearchSession: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            if VisualBeta.enabled && !focused {
+            if VisualBeta.enabled {
                 VStack(spacing: 0) {
                     HStack(spacing: Sp.s2) {
-                        VisualPageTitle("Поиск")
-                        if !textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink { sourceMenu }
-                        if !showingCatalog && !isLink { filtersButton }
+                        if !focused { VisualPageTitle("Поиск") }
+                        else { Spacer(minLength: 0) }
+                        if !textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink && !inLibrary { sourceMenu }
+                        if !showingCatalog && !isLink && !inLibrary && (!query.isEmpty || offline.isOn || focused) { filtersButton }
                     }
-                    if textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink {
+                    if textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink && !inLibrary {
                         sourceMenu.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.padding(.horizontal, Sp.gutter).padding(.top, Sp.s1)
             }
             HStack(spacing: 12) {
-                field
+                if inLibrary {
+                    HStack(spacing: Sp.s2) {
+                        SonarIcon(.search, size: 21).foregroundStyle(Theme.textSecondary)
+                        TextField(t("Найти в медиатеке"), text: $libraryText)
+                            .focused($focused)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                            .onSubmit { focused = false }
+                        if !libraryText.isEmpty {
+                            Button { libraryText = "" } label: {
+                                SonarIcon(.close, size: 18).frame(width: 44, height: 44)
+                            }.accessibilityLabel(t("Очистить"))
+                        }
+                    }
+                    .foregroundStyle(Theme.text)
+                    .padding(.leading, 14).padding(.trailing, Sp.s1)
+                    .frame(height: 46)
+                    .background(Theme.raised.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
+                } else { field }
                 // офлайн: ни сервисов, ни ссылок — поиск только по телефону
                 if !offline.isOn {
                     if !versionLookup {
@@ -327,19 +350,33 @@ private struct SearchSession: View {
             .padding(.horizontal, Sp.gutter)
             .padding(.top, 8)
 
-            suggestionChip
+            if VisualBeta.enabled && !versionLookup && !offline.isOn && !isLink {
+                Picker(t("Поиск"), selection: $inLibrary) {
+                    Text(t("catalog::Каталог")).tag(false)
+                    Text(t("Медиатека")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, Sp.gutter)
+                .padding(.top, Sp.s3)
+                .onChange(of: inLibrary) { _, local in
+                    if local {
+                        libraryText = query
+                        pendingSaved = nil
+                        enter("", immediately: true)
+                        focused = true
+                    } else {
+                        libraryText = ""
+                        focused = true
+                    }
+                }
+            }
+            if !inLibrary { suggestionChip }
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
-            if VisualBeta.enabled && !isLink {
-                HStack(spacing: Sp.s2) {
-                    if focused && !showingCatalog { filtersButton }
-                    if focused && !offline.isOn && !versionLookup { sourceMenu }
-                    if focused { Spacer(minLength: 0) }
-                    if !focused && !localOnly { visualKinds }
+            if VisualBeta.enabled {
+                if !inLibrary && !isLink && !query.isEmpty && !localOnly {
+                    visualKinds.padding(.horizontal, Sp.gutter).padding(.top, Sp.s1)
                 }
-                .padding(.horizontal, Sp.gutter)
-                .padding(.vertical, Sp.s1)
-                if focused && !localOnly { visualKinds.padding(.horizontal, Sp.gutter) }
             } else if !isLink && (!showingCatalog || !catalogChoices.isEmpty) {
                 chips
                     .padding(.top, 14)
@@ -353,12 +390,22 @@ private struct SearchSession: View {
                                  t("Действуют обычные настройки источника."))
                             .padding(.bottom, Sp.s3)
                     }
-                    if showingCatalog, catalogProvider == .vk {
+                    if inLibrary {
+                        VisualLibraryMatches(text: libraryText, owner: owner) { focused = false }
+                    } else if showingCatalog, catalogProvider == .vk {
                         catalogFileHint
                     } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        savedList
-                        historyList
-                        if VisualBeta.enabled && !offline.isOn && !versionLookup { discovery }
+                        if VisualBeta.enabled && !offline.isOn && !versionLookup {
+                            if focused {
+                                historyList
+                                savedList
+                            }
+                            if !focused || history.isEmpty { discovery }
+                            if !focused { savedList }
+                        } else {
+                            savedList
+                            historyList
+                        }
                     } else if !versionLookup, !localOnly, let external = ExternalCatalogLink.parse(query) {
                         VStack(alignment: .leading, spacing: Sp.s3) {
                             if external.provider != .vk, external.kind == "artist",
@@ -423,6 +470,8 @@ private struct SearchSession: View {
         // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
         .onChange(of: router.searchSeed, initial: true) { _, seed in
             guard let seed, ownsSearch, let text = router.takeSearch(seed) else { return }
+            inLibrary = false
+            libraryText = ""
             if seed.versionLookup { beginVersionLookup(seed, text: text) }
             else {
                 clearVersionLookup()
@@ -435,6 +484,8 @@ private struct SearchSession: View {
         .onChange(of: sourceRaw) { if !versionLookup { search(immediately: true) } }
         .onChange(of: kind) { search(immediately: true) }
         .onChange(of: offline.revision) {
+            inLibrary = false
+            libraryText = ""
             if versionLookup { clearVersionLookup(); query = "" }
             if offline.isOn { catalogProvider = nil; kind = .all }
             search(immediately: true)
@@ -482,7 +533,7 @@ private struct SearchSession: View {
     private var field: some View {
         HStack(spacing: 12) {
             SonarIcon(.search, size: 22).foregroundStyle(Theme.text)
-            TextField("Поиск", text: Binding(get: { query }, set: { enter($0) }))
+            TextField(t("Поиск"), text: Binding(get: { query }, set: { enter($0) }))
                 .sonarFont(.body)
                 .foregroundStyle(Theme.text)
                 .focused($focused)
@@ -572,7 +623,7 @@ private struct SearchSession: View {
             HStack(spacing: Sp.s3) {
                 ForEach(showingCatalog ? catalogChoices : Kind.allCases) { item in
                     Button { kind = item } label: {
-                        Text(t(item.rawValue))
+                        Text(t(item == .all ? "поиск::Всё" : item.rawValue))
                             .sonarFont(.body, weight: kind == item ? .bold : .regular)
                             .foregroundStyle(kind == item ? VisualBeta.accent : Theme.textSecondary)
                             .frame(minWidth: 44, minHeight: 44)
@@ -685,35 +736,9 @@ private struct SearchSession: View {
     }
 
     private var discovery: some View {
-        let tracks = ownsSearch && !showingCatalog ? Array(HomeFeed.shared.forYou.prefix(8)) : []
-        let side: CGFloat = textSize.isAccessibilitySize ? 188 : 110
-        let genres = ["Рок", "Электроника", "Рэп и хип-хоп", "Джаз"]
+        let genres = ["Поп", "Рок", "Электроника", "Рэп и хип-хоп", "Джаз", "Классика"]
         return VStack(alignment: .leading, spacing: Sp.s3) {
-            if !tracks.isEmpty {
-                Text(t("Для тебя"))
-                    .sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: Sp.s3) {
-                        ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-                            Button {
-                                guard ownsSearch, !offline.isOn else { return }
-                                focused = false
-                                engine.play(tracks, at: index, context: "Для тебя", tapped: true)
-                            } label: {
-                                VStack(alignment: .leading, spacing: Sp.s1) {
-                                    CoverImage(url: track.coverURL, cornerRadius: 10).frame(width: side, height: side)
-                                    Text(verbatim: track.title).sonarFont(.small, weight: .semibold)
-                                        .foregroundStyle(Theme.text).lineLimit(2)
-                                    Text(verbatim: track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(2)
-                                }.frame(width: side, alignment: .leading)
-                            }.buttonStyle(PressableStyle())
-                        }
-                    }
-                }.scrollIndicators(.hidden).scrollClipDisabled()
-            }
             Text(t("Жанр")).sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
-                .padding(.top, tracks.isEmpty ? 0 : Sp.s2)
                 .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 245 : 142), spacing: Sp.s3)], spacing: Sp.s3) {
                 ForEach(genres.indices, id: \.self) { index in
@@ -731,7 +756,7 @@ private struct SearchSession: View {
                 }
             }
         }
-        .padding(.top, history.isEmpty ? Sp.s1 : Sp.s4)
+        .padding(.top, focused && !history.isEmpty ? Sp.s4 : Sp.s1)
     }
 
     // MARK: - История

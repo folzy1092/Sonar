@@ -13,8 +13,19 @@ struct FallbackSettingsCard: View {
         PlayerCard(title: VisualBeta.enabled ? nil : t("Резервный сервис"),
                    footer: t("Где искать трек сначала: порядок меняют стрелки. Яндекс Музыка ищется, только если подключена.")) {
             PlayerToggleRow(icon: .transfer, title: t("Резервный сервис"),
-                            subtitle: t("Трек недоступен, есть только отрывок или нужна подписка: Sonar найдёт его в другом сервисе (исполнитель, название и длительность совпадают) и скажет, откуда играет."),
+                            subtitle: VisualBeta.enabled ? t("Если трек недоступен, искать его в другом сервисе.") : t("Трек недоступен, есть только отрывок или нужна подписка: Sonar найдёт его в другом сервисе (исполнитель, название и длительность совпадают) и скажет, откуда играет."),
                             isOn: Binding(get: { enabled }, set: { settings.set(FallbackPlan.enabledKey, $0) }))
+            if VisualBeta.enabled {
+                DisclosureGroup(t("Подробнее")) {
+                    Text(t("Трек недоступен, есть только отрывок или нужна подписка: Sonar найдёт его в другом сервисе (исполнитель, название и длительность совпадают) и скажет, откуда играет."))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, Sp.s2)
+                }
+                .tint(VisualBeta.accent).font(.subheadline)
+                .padding(.horizontal, Sp.s4).frame(minHeight: 44)
+            }
             ForEach(Array(order.enumerated()), id: \.element) { index, id in
                 PlayerRowDivider()
                 row(index, id)

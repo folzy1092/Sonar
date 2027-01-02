@@ -35,6 +35,7 @@ struct CommunityScreen: View {
                     Text(OfflineFlag.isOn ? t("Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.")
                                           : t("Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт."))
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    VisualAccountEntry()
                 } else {
                     nowSection
                     chatsSection

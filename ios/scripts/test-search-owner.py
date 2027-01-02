@@ -12,6 +12,10 @@ def method(name):
 
 assert "SearchSession(owner: owner).id(owner)" in source
 assert "set: { enter($0) }" in source and ".onChange(of: offline.revision)" in source
+# Локальный ввод не должен автоматически уходить провайдеру или сохраняться в истории каталога.
+assert 'VisualLibraryMatches(text: libraryText, owner: owner)' in source
+assert 'text: $libraryText' in source and 'libraryText = ""' in source
+assert not any(call in source for call in ('enter(libraryText', 'remember(libraryText', 'query = libraryText'))
 gate = next(line for line in source.splitlines() if 'var ownsSearch:' in line)
 
 def declaration(name):

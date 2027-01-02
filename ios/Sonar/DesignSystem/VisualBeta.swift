@@ -259,35 +259,35 @@ struct VisualGenreLabel: View {
     let name: String
     let index: Int
     @Environment(\.dynamicTypeSize) private var size
-    private static let inks = [Color(red: 0.59, green: 0.15, blue: 0.12),
-                               Color(red: 0.22, green: 0.25, blue: 0.62),
-                               Color(red: 0.40, green: 0.19, blue: 0.49),
-                               Color(red: 0.04, green: 0.37, blue: 0.33)]
+    private static let colors: [Color] = [
+        Color(red: 0.85, green: 0.15, blue: 0.4), Color(red: 0.77, green: 0.24, blue: 0.08),
+        Color(red: 0.26, green: 0.29, blue: 0.85), Color(red: 0.49, green: 0.18, blue: 0.63),
+        Color(red: 0.0, green: 0.46, blue: 0.42), Color(red: 0.43, green: 0.27, blue: 0.19)
+    ]
+    private static let symbols = ["mic.fill", "guitars.fill", "waveform", "headphones", "pianokeys", "music.quarternote.3"]
+
     var body: some View {
+        let ink = Self.colors[index % Self.colors.count]
         Text(verbatim: name)
-            .sonarFont(.body, weight: .bold)
+            .font(.headline.bold())
             .multilineTextAlignment(.leading)
             .foregroundStyle(.white)
             .fixedSize(horizontal: false, vertical: true)
             .padding(Sp.s3)
-            .frame(maxWidth: .infinity, minHeight: 84, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, minHeight: size.isAccessibilitySize ? 104 : 114, alignment: .bottomLeading)
             .background {
                 ZStack(alignment: .topTrailing) {
-                    Self.inks[index]
-                    Canvas { ctx, rect in
-                        let x = rect.width - 14
-                        let y = CGFloat(index % 2 == 0 ? 12 : 25)
-                        for i in 0..<15 {
-                            let r = 14 + CGFloat(i) * 3
-                            ctx.stroke(Path(ellipseIn: CGRect(x: x-r, y: y-r, width: 2*r, height: 2*r)),
-                                       with: .color(.white.opacity(i % 4 == 0 ? 0.24 : 0.12)), lineWidth: 1)
-                        }
-                        ctx.fill(Path(ellipseIn: CGRect(x: x-10, y: y-10, width: 20, height: 20)), with: .color(.white.opacity(0.38)))
-                    }
-                    .opacity(size.isAccessibilitySize ? 0.4 : 1)
-                }
+                    LinearGradient(colors: [ink, ink.opacity(0.68)], startPoint: .topTrailing, endPoint: .bottomLeading)
+                    Image(systemName: Self.symbols[index % Self.symbols.count])
+                        .font(.system(size: 57, weight: .semibold))
+                        .foregroundStyle(.white.opacity(size.isAccessibilitySize ? 0.2 : 0.56))
+                        .rotationEffect(.degrees(index.isMultiple(of: 2) ? -15 : 12))
+                        .padding(.top, 10).padding(.trailing, 14)
+                        .accessibilityHidden(true)
+                    LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
+                }.background(Color.black)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 }
 
@@ -315,5 +315,52 @@ struct ManualServiceOptions<Content: View>: View {
             .tint(VisualBeta.accent)
             .padding(.horizontal, Sp.s4)
         } else { content }
+    }
+}
+
+struct VisualSongHeader: View {
+    let track: Track
+    @Environment(\.dynamicTypeSize) private var size
+    var body: some View {
+        HStack(spacing: Sp.s3) {
+            CoverImage(url: track.coverURL, cornerRadius: 10)
+                .frame(width: 60, height: 60)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Sp.s1) {
+                Text(verbatim: track.title).font(.headline).foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                Text(verbatim: track.artist).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    .textSelection(.enabled)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !size.isAccessibilitySize, let id = ServiceRegistry.service(of: track.ref), id != .local {
+                SonarIcon(LibraryServices.icon(id), size: 21)
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityLabel(t(ServiceRegistry.info(id).name))
+            }
+        }
+    }
+}
+
+/// Точка входа для пустых разделов аккаунта. Состояние гостя и офлайн независимы.
+struct VisualAccountEntry: View {
+    @State private var presented = false
+    @State private var account = AccountStore.shared
+    @Environment(OfflineMode.self) private var offline
+
+    var body: some View {
+        if VisualBeta.enabled && !account.signedIn && !offline.isOn {
+            Button { presented = true } label: {
+                Label(t("Войти или создать аккаунт"), systemImage: "person.crop.circle")
+                    .font(.body.weight(.semibold)).foregroundStyle(VisualBeta.accent)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $presented) { AuthGateView() }
+            .onChange(of: account.signedIn) { _, signed in if signed { presented = false } }
+        }
     }
 }

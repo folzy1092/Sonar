@@ -14,7 +14,7 @@ struct SpotifyServiceSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSection(title: VisualBeta.enabled && standalone ? nil : "Spotify", footer: t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на iPhone сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
+            SettingsSection(title: VisualBeta.enabled && standalone ? nil : "Spotify", footer: VisualBeta.enabled ? t("Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.") : t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на iPhone сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
                 if let account {
                     connectedRow(account)
                         .transition(.opacity)
@@ -58,13 +58,15 @@ struct SpotifyServiceSection: View {
 
     @ViewBuilder private var loginForm: some View {
         // подписка Sonar-у не нужна: звук берётся из других сервисов (на ПК — то же в «Сервисах»)
-        Text(t("Premium не нужен: звук берётся из других сервисов"))
-            .sonarFont(.small)
-            .foregroundStyle(Theme.textSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        RowDivider()
+        if !VisualBeta.enabled {
+            Text(t("Premium не нужен: звук берётся из других сервисов"))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            RowDivider()
+        }
         Button { error = nil; showWebLogin() } label: {
             HStack(spacing: 8) {
                 SonarIcon(.enterDoor, size: 20)

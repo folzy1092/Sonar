@@ -79,6 +79,7 @@ struct SocialPreviewView: View {
             : t("Войди в аккаунт Sonar: комнаты и сообщения живут на сервере.")) {
             SystemRow(icon: OfflineFlag.isOn ? .cloudOff : .lock,
                       title: OfflineFlag.isOn ? t("Офлайн: сообщество недоступно") : t("Нужен вход в аккаунт"))
+            VisualAccountEntry().padding(.horizontal, Sp.s4)
         }
     }
 

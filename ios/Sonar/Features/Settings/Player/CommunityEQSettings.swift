@@ -110,6 +110,7 @@ struct CommunityEQSettingsView: View {
     @ViewBuilder private var contents: some View {
         if context.scope == nil {
             HintCard(icon: .globe, text: t("Для каталога нужен подтвержденный аккаунт Sonar."))
+            VisualAccountEntry()
         } else if context.offline {
             HintCard(icon: .globe, text: t("Нет сети. Добавленные пресеты доступны в эквалайзере."))
         } else if loaded != context {

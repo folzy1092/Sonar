@@ -3,6 +3,11 @@
 
 extension I18n {
     static let wordingEN: [String: String] = [
+        "Если трек недоступен, искать его в другом сервисе.": "If a track is unavailable, look for it on another service.",
+        "Войди, чтобы видеть свои лайки и плейлисты.": "Sign in to see your likes and playlists.",
+        "Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.": "See your Spotify playlists and likes here. Playback uses another service.",
+        "Добавь музыку в медиатеку, чтобы искать её здесь.": "Add music to your library to search here.",
+        "поиск::Всё": "All",
         "Добавь трек в Любимые, и он появится здесь": "Add a track to Favorites and it will appear here",
         "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Disliked tracks stay out of Sonar Mix and similar tracks",
         "Нет связи. Показаны последние известные чаты": "No connection. Showing the last known chats",
@@ -81,6 +86,11 @@ extension I18n {
     ]
 
     static let wordingUK: [String: String] = [
+        "Если трек недоступен, искать его в другом сервисе.": "Якщо трек недоступний, шукати його в іншому сервісі.",
+        "Войди, чтобы видеть свои лайки и плейлисты.": "Увійди, щоб бачити свої вподобання й плейлісти.",
+        "Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.": "Твої плейлісти й уподобання Spotify з’являться тут. Музика гратиме з іншого сервісу.",
+        "Добавь музыку в медиатеку, чтобы искать её здесь.": "Додай музику до медіатеки для пошуку.",
+        "поиск::Всё": "Усе",
         "Добавь трек в Любимые, и он появится здесь": "Додай трек до Улюблених, і він з’явиться тут",
         "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Треки з позначкою «Не подобається» не потрапляють у Sonar Mix і схожі",
         "Нет связи. Показаны последние известные чаты": "Немає зв’язку. Показано останні відомі чати",
@@ -159,6 +169,11 @@ extension I18n {
     ]
 
     static let wordingES: [String: String] = [
+        "Если трек недоступен, искать его в другом сервисе.": "Si la pista no está disponible, buscarla en otro servicio.",
+        "Войди, чтобы видеть свои лайки и плейлисты.": "Inicia sesión para ver tus canciones favoritas y listas.",
+        "Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.": "Aquí verás tus listas y favoritos de Spotify. La música se reproduce desde otro servicio.",
+        "Добавь музыку в медиатеку, чтобы искать её здесь.": "Añade música a tu biblioteca para buscar aquí.",
+        "поиск::Всё": "Todo",
         "Добавь трек в Любимые, и он появится здесь": "Añade una canción a Favoritos y aparecerá aquí",
         "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Las canciones marcadas como No me gusta no aparecen en Sonar Mix ni en similares",
         "Нет связи. Показаны последние известные чаты": "Sin conexión. Se muestran los últimos chats conocidos",
@@ -237,6 +252,11 @@ extension I18n {
     ]
 
     static let wordingDE: [String: String] = [
+        "Если трек недоступен, искать его в другом сервисе.": "Nicht verfügbare Titel bei einem anderen Dienst suchen.",
+        "Войди, чтобы видеть свои лайки и плейлисты.": "Melde dich an, um deine Likes und Playlists zu sehen.",
+        "Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.": "Hier siehst du deine Spotify-Playlists und Likes. Die Musik kommt von einem anderen Dienst.",
+        "Добавь музыку в медиатеку, чтобы искать её здесь.": "Füge Musik zu deiner Mediathek hinzu, um hier zu suchen.",
+        "поиск::Всё": "Alle",
         "Добавь трек в Любимые, и он появится здесь": "Füge einen Titel zu deinen Favoriten hinzu, dann erscheint er hier",
         "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Mit „Gefällt mir nicht“ markierte Titel erscheinen nicht in Sonar Mix oder ähnlichen Titeln",
         "Нет связи. Показаны последние известные чаты": "Keine Verbindung. Es werden die zuletzt bekannten Chats gezeigt",
@@ -315,6 +335,11 @@ extension I18n {
     ]
 
     static let wordingPL: [String: String] = [
+        "Если трек недоступен, искать его в другом сервисе.": "Szukaj niedostępnego utworu w innym serwisie.",
+        "Войди, чтобы видеть свои лайки и плейлисты.": "Zaloguj się, aby zobaczyć polubione utwory i playlisty.",
+        "Плейлисты и лайки Spotify появятся здесь. Музыку воспроизведёт другой сервис.": "Tutaj zobaczysz playlisty i polubienia ze Spotify. Muzyka będzie odtwarzana z innego serwisu.",
+        "Добавь музыку в медиатеку, чтобы искать её здесь.": "Dodaj muzykę do biblioteki, aby ją przeszukiwać.",
+        "поиск::Всё": "Wszystko",
         "Добавь трек в Любимые, и он появится здесь": "Dodaj utwór do Ulubionych, a pojawi się tutaj",
         "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Utwory oznaczone jako „Nie lubię” nie trafiają do Sonar Mix ani do podobnych",
         "Нет связи. Показаны последние известные чаты": "Brak połączenia. Pokazuję ostatnio znane czaty",

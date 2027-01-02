@@ -98,21 +98,23 @@ struct ProfileView: View {
                     divider
                     link(.playerView)
                     divider
-                    link(.audio)
+                    link(.miniPlayer)
                 }
             }
             section("Плеер", 4) {
+                link(.audio)
+                divider
                 if !VisualBeta.enabled {
-                    link(.audio)
-                    divider
                     link(.playerView)
                     divider
                 }
                 link(.queue)
                 divider
                 link(.taste)
-                divider
-                link(.miniPlayer)
+                if !VisualBeta.enabled {
+                    divider
+                    link(.miniPlayer)
+                }
                 divider
                 link(.gestures)
             }
@@ -130,7 +132,7 @@ struct ProfileView: View {
                 link(.apiKey)
             }
             section("Сообщество", 7) {
-                link(.community, value: t("Эквалайзер"))
+                if VisualBeta.enabled { link(.communityEQ) } else { link(.community, value: t("Эквалайзер")) }
             }
             section("Система", 8) {
                 link(.general)
