@@ -22,7 +22,7 @@ struct Transaction { var animation: Int?; var disablesAnimations = false }
 enum Animation { case easeOut(duration:Double) }
 enum Completion { case removed }
 func withTransaction(_ t:Transaction,_ run:()->Void) { run() }
-final class Mini {
+@MainActor final class Mini {
     var generation = 0, touching = false, settling = false, ignoreUntilLift = false
     var motionEnabled = true, frozen:Int?, shift:CGFloat = 0, complete:(()->Void)?
     var settleOffset: CGFloat?
