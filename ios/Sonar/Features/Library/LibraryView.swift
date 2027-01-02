@@ -74,7 +74,11 @@ struct LibraryView: View {
     private var store: PlaylistStore { PlaylistStore.shared }
     private var smart: SmartPlaylistStore { SmartPlaylistStore.shared }
 
-    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+    @Environment(\.dynamicTypeSize) private var gridType
+    @AppStorage(LookKey.largeTypePreview) private var gridLarge = false
+    private var columns: [GridItem] {
+        VisualBeta.libraryColumns(gridType, enlarged: gridLarge)
+    }
 
     var body: some View {
         ScrollView {
@@ -526,7 +530,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var grid: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: VisualBeta.enabled ? Sp.s4 : 22) {
             if section == .all || section == .playlists {
                 if (!VisualBeta.enabled || searching), matches("Любимые") {
                     LibraryTile(title: "Любимые", subtitle: countLine(library.liked), icon: .heart) {
@@ -664,13 +668,13 @@ struct LibraryTile: View {
                     .overlay(alignment: .bottomTrailing) {
                         if let badge { ServiceBadge(id: badge).padding(10) }
                     }
-                    .padding(.bottom, 9)
+                    .padding(.bottom, VisualBeta.enabled ? Sp.s1 : 9)
                 Text(title)
-                    .sonarFont(.body, weight: .medium)
+                    .sonarFont(VisualBeta.enabled ? .small : .body, weight: .medium)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(VisualBeta.enabled ? 2 : 1)
                 Text(subtitle)
-                    .sonarFont(.small)
+                    .sonarFont(VisualBeta.enabled ? .meta : .small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }

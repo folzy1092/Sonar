@@ -253,22 +253,22 @@ struct PlaylistScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 artwork
                     .frame(maxWidth: .infinity)
-                    .padding(.top, editing ? 24 : 34)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 24 : 34))
                 // у обычного плейлиста название уже в шапке («‹ Название ⋯»); крупный заголовок — у Любимых, Скачанных,
                 // Недавних и в режиме выбора
                 if hasBigTitle {
                     Text(title)
-                        .font(.system(size: 44, weight: .bold))
+                        .font(VisualBeta.enabled ? .largeTitle.bold() : .system(size: 44, weight: .bold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(2)
                         .minimumScaleFactor(0.6)
-                        .padding(.top, editing ? 18 : 44)
+                        .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 18 : 44))
                 }
                 Text(countLine)
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.numericText())
-                    .padding(.top, hasBigTitle ? 2 : 20)
+                    .padding(.top, hasBigTitle ? 2 : (VisualBeta.enabled ? Sp.s3 : 20))
                 if let hint = limitHint {
                     Text(hint)
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
@@ -277,7 +277,7 @@ struct PlaylistScreen: View {
                 }
                 if !editing {
                     actions
-                        .padding(.top, 20)
+                        .padding(.top, VisualBeta.enabled ? Sp.s3 : 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                 }
                 list
@@ -643,25 +643,25 @@ struct PlaylistScreen: View {
         case .downloaded: bigIcon(.download)
         case .recent: bigIcon(.history)
         case .mix:
-            PlaylistCollage(covers: Covers.collage(tracks), cornerRadius: 24)
-                .frame(width: 220, height: 220)
+            PlaylistCollage(covers: Covers.collage(tracks), cornerRadius: VisualBeta.enabled ? 14 : 24)
+                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         case let .service(playlist):
-            CoverImage(url: playlist.coverURL, cornerRadius: 24)
-                .frame(width: 220, height: 220)
+            CoverImage(url: playlist.coverURL, cornerRadius: VisualBeta.enabled ? 14 : 24)
+                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         case .sonar:
-            PlaylistCollage(covers: own?.covers ?? [], cornerRadius: 24)
-                .frame(width: editing ? 0 : 220, height: editing ? 0 : 220)
+            PlaylistCollage(covers: own?.covers ?? [], cornerRadius: VisualBeta.enabled ? 14 : 24)
+                .frame(width: editing ? 0 : VisualBeta.artworkSide, height: editing ? 0 : VisualBeta.artworkSide)
                 .opacity(editing ? 0 : 1)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         }
     }
 
     private func bigIcon(_ icon: IconName) -> some View {
-        SonarIcon(icon, filled: true, size: editing ? 0 : 92)
+        SonarIcon(icon, filled: true, size: editing ? 0 : (VisualBeta.enabled ? 58 : 92))
             .foregroundStyle(Theme.text.opacity(0.92))
-            .frame(height: editing ? 0 : 100)
+            .frame(height: editing ? 0 : (VisualBeta.enabled ? 66 : 100))
             .opacity(editing ? 0 : 1)
     }
 

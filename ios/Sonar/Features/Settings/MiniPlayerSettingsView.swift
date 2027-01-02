@@ -62,19 +62,23 @@ struct MiniPlayerSettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
-                Text("Мини-плеер")
-                    .sonarFont(.sub)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background { GlassFill(shape: Capsule()) }
-                    .accessibilityAddTraits(.isHeader)
+            if VisualBeta.enabled {
+                VisualBackTitle(title: "Мини-плеер")
+            } else {
+                HStack(spacing: 12) {
+                    CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                    Text("Мини-плеер")
+                        .sonarFont(.sub)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background { GlassFill(shape: Capsule()) }
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.top, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if engine.current != nil {
@@ -89,17 +93,15 @@ struct MiniPlayerSettingsView: View {
 
                     presets
 
-                    VStack(spacing: 0) {
+                    LookCard {
                         row("Фон", style.background.title, icon: style.background.icon) { picker = .background }
                         row("Индикаторы прогресса", progressSummary, icon: .wave) { picker = .progress }
                         row("Форма обложки", style.cover.title, icon: style.cover.icon) { picker = .cover }
                         row("Скругление границ", style.corners.title, icon: style.corners.icon) { picker = .corners }
                     }
-                    .padding(.vertical, 6)
-                    .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                 }
-                .padding(.horizontal, Theme.gutter)
-                .padding(.top, 18)
+                .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : 18)
                 .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
@@ -109,7 +111,7 @@ struct MiniPlayerSettingsView: View {
         .animation(Motion.spring, value: style)
         .sheet(item: $picker) { kind in
             OptionSheet(kind: kind)
-                .presentationDetents([.height(kind == .progress || kind == .corners ? 400 : 330)])
+                .presentationDetents([.height((kind == .progress || kind == .corners ? 400 : 330) - (VisualBeta.enabled ? 80 : 0))])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
@@ -121,10 +123,10 @@ struct MiniPlayerSettingsView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 presetTiles
-                    .padding(.horizontal, Theme.gutter)
+                    .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
             }
             .scrollIndicators(.hidden)
-            .padding(.horizontal, -Theme.gutter)
+            .padding(.horizontal, VisualBeta.enabled ? -Sp.gutter : -Theme.gutter)
             .onAppear { proxy.scrollTo(style.preset, anchor: .center) }
             .onChange(of: style.preset) { _, preset in
                 withAnimation(Motion.spring) { proxy.scrollTo(preset, anchor: .center) }
@@ -148,7 +150,7 @@ struct MiniPlayerSettingsView: View {
                             .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(on ? Theme.text : Theme.textSecondary)
-                    .frame(width: 124, height: 100)
+                    .frame(width: VisualBeta.enabled ? 108 : 124).frame(minHeight: VisualBeta.enabled ? 82 : 100)
                     .background(on ? Theme.raisedHigh : Theme.raised.opacity(0.6),
                                 in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
@@ -161,23 +163,7 @@ struct MiniPlayerSettingsView: View {
 
     private func row(_ title: String, _ value: String, icon: IconName, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .sonarFont(.body)
-                        .foregroundStyle(Theme.text)
-                    Text(value)
-                        .sonarFont(.small)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                }
-                Spacer()
-                SonarIcon(icon, size: 26).foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.horizontal, 22)
-            .frame(height: 72)
-            .contentShape(Rectangle())
+            LookRowLabel(title: title, value: value, icon: icon)
         }
         .buttonStyle(PressableStyle(scale: 0.99))
     }
@@ -218,10 +204,11 @@ struct OptionSheet: View {
             }
         }
         .padding(.vertical, 8)
-        .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .optionSurface()
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 34)
         .frame(maxHeight: .infinity, alignment: .top)
+        .scrollableChoices()
         .animation(Motion.spring, value: style)
     }
 
@@ -234,20 +221,20 @@ struct OptionSheet: View {
 
     private func row(icon: IconName, title: String, on: Bool, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 26) {
-                SonarIcon(icon, size: 26).foregroundStyle(Theme.text)
+            HStack(spacing: VisualBeta.enabled ? Sp.s3 : 26) {
+                SonarIcon(icon, size: VisualBeta.enabled ? 21 : 26).foregroundStyle(Theme.text)
                     .frame(width: 34)
                 Text(title)
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(Theme.text)
                 Spacer()
-                SonarIcon(.check, size: 26)
+                SonarIcon(.check, size: VisualBeta.enabled ? 21 : 26)
                     .foregroundStyle(Theme.accent)
                     .opacity(on ? 1 : 0)
                     .scaleEffect(on ? 1 : 0.5)
             }
-            .padding(.horizontal, 26)
-            .frame(height: 74)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 26)
+            .frame(minHeight: VisualBeta.choiceHeight(false))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.98))

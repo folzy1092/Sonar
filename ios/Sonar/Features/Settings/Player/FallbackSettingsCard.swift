@@ -44,8 +44,8 @@ struct FallbackSettingsCard: View {
             arrow(.arrowUp, label: t("Выше"), index: index, offset: -1)
             arrow(.arrowDown, label: t("Ниже"), index: index, offset: 1)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
+        .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 20)
+        .padding(.vertical, VisualBeta.enabled ? Sp.s1 : 8)
     }
 
     private func arrow(_ icon: IconName, label: String, index: Int, offset: Int) -> some View {
@@ -57,7 +57,7 @@ struct FallbackSettingsCard: View {
         } label: {
             SonarIcon(icon, size: 18)
                 .foregroundStyle(possible ? Theme.textSecondary : Theme.textTertiary.opacity(0.4))
-                .frame(width: 36, height: 36)
+                .frame(width: VisualBeta.enabled ? 44 : 36, height: VisualBeta.enabled ? 44 : 36)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -63,6 +63,10 @@ final class PlayerSettingsTests: XCTestCase {
             let frame = FieldFrame(grid: grid, t: phase, playing: true, waveOnly: true)
             XCTAssertEqual(frame.index, 2)
             XCTAssertEqual(frame.k, 0)
+            let hasDots = (0 ..< grid.rows).contains { row in
+                (0 ..< grid.cols).contains { col in frame.value(col: col, row: row, logo: []) > 0.3 }
+            }
+            XCTAssertTrue(hasDots, "Пустая волна на фазе \(phase)")
         }
     }
 

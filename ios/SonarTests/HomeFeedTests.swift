@@ -4,6 +4,27 @@ import XCTest
 /// Главная: «Для вас», «Открытия», «Релизы», подписи рядов, кэш.
 @MainActor
 final class HomeFeedTests: XCTestCase {
+    func testShelfFitsThreeCoversAndAdaptsToLargerText() {
+        for width: CGFloat in [280, 335, 350, 390] {
+            let tiles = HomeTiles(available: width)
+            XCTAssertLessThanOrEqual(3 * tiles.side + 2 * tiles.gap, width)
+            XCTAssertGreaterThanOrEqual(tiles.side, 84)
+            let large = HomeTiles(largeType: true, available: width)
+            XCTAssertLessThanOrEqual(2 * large.side + large.gap, width)
+            XCTAssertGreaterThan(large.side, tiles.side)
+            XCTAssertGreaterThan(HomeTiles(textSize: .accessibility2, available: width).side, large.side)
+        }
+    }
+
+    func testShownSectionsStayInOrderAfterFirstEdit() {
+        var layout = HomeSectionLayout.displayed("")
+        XCTAssertEqual(layout.visible.first, VisualBeta.enabled ? .recent : .recap)
+        let start = layout.visible
+        layout.hidden = [.friends]
+        XCTAssertEqual(HomeSectionLayout.displayed(layout.encoded).visible, start.filter { $0 != .friends })
+        XCTAssertEqual(HomeSectionLayout.displayed("mixes,recent|recent").visible.first, .mixes)
+    }
+
     func testHomeOrderSurvivesHideRestoreAndRelaunch() {
         var layout = HomeSectionLayout()
         XCTAssertEqual(layout.visible, HomeSectionID.allCases)

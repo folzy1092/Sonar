@@ -11,7 +11,10 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
     @Environment(\.dynamicTypeSize) private var textSize
-    private var tiles: HomeTiles { HomeTiles(largeType: largeType, textSize: textSize) }
+    @State private var shelfWidth: CGFloat = 0
+    private var tiles: HomeTiles {
+        HomeTiles(largeType: largeType, textSize: textSize, available: VisualBeta.enabled ? shelfWidth : nil)
+    }
     @State private var clockEpoch = 0
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
@@ -51,6 +54,7 @@ struct HomeView: View {
                         .transition(.opacity)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { VisualBeta.enabled ? $0.size.width : 0 } action: { shelfWidth = $0 }
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.rootListInset)
             .homeContent()
@@ -147,9 +151,9 @@ struct HomeView: View {
                     case .community: CommunityEntry().padding(.top, Sp.s4)
                     case .server: HomeServerSection().padding(.top, 24)
                     case .resume: HomeResumeRow()
-                    case .mixes: mixes.padding(.top, VisualBeta.enabled || largeType ? Sp.s5 : 34)
-                    case .recent: recent.padding(.top, VisualBeta.enabled || largeType ? Sp.s5 : 34)
-                    case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
+                    case .mixes: mixes.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 34))
+                    case .recent: recent.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 34))
+                    case .releases: releases.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 30))
                     }
                 }
                 .homeSection(section)
@@ -160,13 +164,11 @@ struct HomeView: View {
     // MARK: - Шапка и волна
 
     private var visibleSections: [HomeSectionID] {
-        let layout = HomeSectionLayout(savedLayout)
-        guard VisualBeta.enabled, savedLayout.isEmpty else { return layout.visible }
-        return [.recent, .mixes] + layout.visible.filter { $0 != .recent && $0 != .mixes }
+        HomeSectionLayout.displayed(savedLayout).visible
     }
 
     private var visualMix: some View {
-        VStack(alignment: .leading, spacing: Sp.s4) {
+        VStack(alignment: .leading, spacing: Sp.s2) {
             VStack(alignment: .leading, spacing: Sp.s1) {
                 Text(mixTitle).sonarFont(.display, weight: .bold)
                 if engine.waveMode == .own {
@@ -197,12 +199,12 @@ struct HomeView: View {
             }
             .buttonStyle(PressableStyle())
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 164, alignment: .leading)
+        .padding(Sp.s4)
+        .frame(maxWidth: .infinity, minHeight: 132, alignment: .leading)
         .background(alignment: .trailing) {
             SonarField(active: active && !showModes && !showSections && !showMissed,
                        playing: myWavePlaying, color: Theme.text, step: 6)
-                .frame(maxWidth: 200, maxHeight: 142)
+                .frame(maxWidth: 200, maxHeight: 126)
                 .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .leading, endPoint: .trailing))
                 .opacity(textSize.isAccessibilitySize ? 0.15 : 0.9)
         }
@@ -478,10 +480,10 @@ struct HomeView: View {
         let tracks = Array(history.recent.prefix(16))
         if !tracks.isEmpty {
             if VisualBeta.enabled {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Sp.s1) {
                     visualHeading("Недавнее") { router.push(.recent, on: .home, chrome: chrome) }
                     ScrollView(.horizontal) {
-                        LazyHStack(alignment: .top, spacing: 13) {
+                        LazyHStack(alignment: .top, spacing: tiles.gap) {
                             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                                 Button {
                                     engine.play(tracks, at: index, context: "Недавнее", tapped: true)
@@ -489,9 +491,9 @@ struct HomeView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         CoverImage(url: track.coverURL, cornerRadius: 10)
                                             .frame(width: tiles.side, height: tiles.side).padding(.bottom, 4)
-                                        Text(verbatim: track.title).sonarFont(.body, weight: .medium)
+                                        Text(verbatim: track.title).sonarFont(.small, weight: .semibold)
                                             .foregroundStyle(Theme.text).lineLimit(tiles.titleLines == nil ? nil : 2)
-                                        Text(verbatim: track.artist).sonarFont(.small)
+                                        Text(verbatim: track.artist).sonarFont(.meta)
                                             .foregroundStyle(Theme.textSecondary).lineLimit(tiles.titleLines)
                                     }.frame(width: tiles.side, alignment: .leading)
                                 }
@@ -549,8 +551,15 @@ struct HomeTiles {
     var largeType = false
     var textSize: DynamicTypeSize = .large
 
-    var gap: CGFloat { largeType ? Sp.s3 : Sp.s4 }
+    var available: CGFloat?
+    var gap: CGFloat { available != nil || largeType ? Sp.s3 : Sp.s4 }
     var side: CGFloat {
+        if let available {
+            // На обычном экране видны три обложки, при большом тексте нужны более широкие подписи.
+            let count: CGFloat = textSize.isAccessibilitySize ? 1 : (largeType || textSize > .xLarge ? 2 : 3)
+            let width = available > 0 ? available : 350
+            return min(count == 3 ? 124 : 200, max(44, floor((width - (count - 1) * gap) / count)))
+        }
         guard largeType else { return MosaicCard.side }
         if textSize.isAccessibilitySize { return MosaicCard.side + Sp.s8 }
         return textSize > .xLarge ? MosaicCard.side : MosaicCard.side - Sp.s5
@@ -572,13 +581,13 @@ struct MosaicCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                PlaylistCollage(covers: covers ?? Covers.collage(tracks), cornerRadius: 18)
+                PlaylistCollage(covers: covers ?? Covers.collage(tracks), cornerRadius: VisualBeta.enabled ? 10 : 18)
                     .frame(width: tiles.side, height: tiles.side)
                     .padding(.bottom, tiles.largeType ? Sp.s1 : 8)
                 Text(title)
-                    .sonarFont(.sub, weight: .heavy)
+                    .sonarFont(VisualBeta.enabled ? .body : .sub, weight: VisualBeta.enabled ? .semibold : .heavy)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(tiles.titleLines)
+                    .lineLimit(VisualBeta.enabled && !tiles.largeType ? 2 : tiles.titleLines)
                 Text(subtitle)
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
@@ -717,7 +726,7 @@ struct ReleaseCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
-                CoverImage(url: album.coverURL, cornerRadius: 18)
+                CoverImage(url: album.coverURL, cornerRadius: VisualBeta.enabled ? 10 : 18)
                     .frame(width: tiles.side, height: tiles.side)
                     .padding(.bottom, 6)
                 Text(album.title)
@@ -757,6 +766,11 @@ struct HomeSectionLayout {
     private(set) var order: [HomeSectionID]
     var hidden: Set<HomeSectionID>
 
+    static func displayed(_ saved: String) -> Self {
+        if VisualBeta.enabled && saved.isEmpty { return Self("recent,mixes") }
+        return Self(saved)
+    }
+
     init(_ saved: String = "") {
         let parts = saved.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
         func parse(_ part: Substring) -> [HomeSectionID] {
@@ -783,7 +797,7 @@ struct HomeSectionsSheet: View {
     @Binding var saved: String
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.dismiss) private var dismiss
-    private var layout: HomeSectionLayout { HomeSectionLayout(saved) }
+    private var layout: HomeSectionLayout { HomeSectionLayout.displayed(saved) }
 
     private func edit(_ body: (inout HomeSectionLayout) -> Void) {
         var next = layout

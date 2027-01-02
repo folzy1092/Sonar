@@ -58,7 +58,7 @@ struct FieldFrame {
         sheenCol = SinCos(xs.map { $0 * 2.2 - t * 1.6 })
         sheenRow = SinCos(ys.map { $0 * 1.4 })
         orb = Orb(t: t)
-        let needsWaves = index == 2 || (k > 0 && (index + 1) % Self.shapes == 2)
+        let needsWaves = self.index == 2 || (k > 0 && (self.index + 1) % Self.shapes == 2)
         bands = needsWaves ? xs.map { Bands(x: $0, halfW: halfW, t: t) } : []
 
         let colIdx = (0 ..< grid.cols).map(Double.init), rowIdx = (0 ..< grid.rows).map(Double.init)

@@ -15,30 +15,34 @@ struct SystemScreen<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
-                // заголовок — цветом текста, а не серым «неактивным» (FIXES Э5б §3.6), как на других вложенных экранах
-                Text(title)
-                    .sonarFont(.sub, weight: .semibold)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(wrapTitle ? nil : 1)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: wrapTitle)
-                    .padding(.horizontal, wrapTitle ? 14 : 0)
-                    .padding(.vertical, wrapTitle ? 6 : 0)
-                    .contentTransition(.opacity)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 52, maxHeight: wrapTitle ? nil : 52)
-                    .background { GlassFill(shape: Capsule()) }
+            if VisualBeta.enabled {
+                VisualBackTitle(title: title)
+            } else {
+                HStack(spacing: 12) {
+                    CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                    // заголовок — цветом текста, а не серым «неактивным» (FIXES Э5б §3.6), как на других вложенных экранах
+                    Text(title)
+                        .sonarFont(.sub, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(wrapTitle ? nil : 1)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: wrapTitle)
+                        .padding(.horizontal, wrapTitle ? 14 : 0)
+                        .padding(.vertical, wrapTitle ? 6 : 0)
+                        .contentTransition(.opacity)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 52, maxHeight: wrapTitle ? nil : 52)
+                        .background { GlassFill(shape: Capsule()) }
+                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.top, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     content
                 }
-                .padding(.horizontal, Theme.gutter)
-                .padding(.top, 16)
+                .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : 16)
                 .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
@@ -61,19 +65,16 @@ struct SystemSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .sonarFont(.small, weight: .medium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.leading, 4)
+                    .settingCaption()
             }
             VStack(spacing: 0) {
                 content
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
+            .settingsSurface()
             if let footer {
                 Text(footer)
                     .sonarFont(.meta)
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary)
                     .padding(.horizontal, 4)
             }
         }
@@ -93,7 +94,7 @@ struct SystemRow: View {
         HStack(spacing: 14) {
             if let icon {
                 SonarIcon(icon, size: 22)
-                    .foregroundStyle(tint ?? Theme.textSecondary)
+                    .foregroundStyle(tint ?? (VisualBeta.enabled ? VisualBeta.accent : Theme.textSecondary))
                     .frame(width: 26)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -111,8 +112,8 @@ struct SystemRow: View {
             if let value {
                 Text(value)
                     .sonarFont(.small, mono: true)
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
+                    .foregroundStyle(VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary)
+                    .lineLimit(VisualBeta.enabled ? 2 : 1)
                     .contentTransition(.numericText())
             }
             if chevron {
@@ -121,7 +122,7 @@ struct SystemRow: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, VisualBeta.enabled ? 10 : 12)
         .frame(minHeight: 54)
         .contentShape(Rectangle())
     }
@@ -176,9 +177,9 @@ struct SystemToggle: View {
                 }
             }
         }
-        .tint(Theme.accent)
+        .tint(VisualBeta.enabled ? VisualBeta.accent : Theme.accent)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, VisualBeta.enabled ? 10 : 12)
         .sensoryFeedback(.selection, trigger: isOn)
     }
 }

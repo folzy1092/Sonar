@@ -82,27 +82,31 @@ struct GesturesSettingsView: View {
         return Button {
             picker = slot
         } label: {
-            HStack(spacing: 16) {
-                SonarIcon(gestureIcon, size: 22)
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(label)
-                        .sonarFont(.body)
-                        .foregroundStyle(Theme.text)
-                    Text(title(current, slot: slot))
-                        .sonarFont(.small)
-                        .foregroundStyle(current == .off ? Theme.textTertiary : Theme.textSecondary)
+            if VisualBeta.enabled {
+                VisualSettingLabel(title: label, value: title(current, slot: slot), icon: gestureIcon)
+            } else {
+                HStack(spacing: 16) {
+                    SonarIcon(gestureIcon, size: 22)
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(label)
+                            .sonarFont(.body)
+                            .foregroundStyle(Theme.text)
+                        Text(title(current, slot: slot))
+                            .sonarFont(.small)
+                            .foregroundStyle(current == .off ? Theme.textTertiary : Theme.textSecondary)
+                            .contentTransition(.opacity)
+                    }
+                    Spacer()
+                    SonarIcon(current.icon, filled: current != .off, size: 24)
+                        .foregroundStyle(current == .off ? Theme.textTertiary : Theme.accent)
                         .contentTransition(.opacity)
                 }
-                Spacer()
-                SonarIcon(current.icon, filled: current != .off, size: 24)
-                    .foregroundStyle(current == .off ? Theme.textTertiary : Theme.accent)
-                    .contentTransition(.opacity)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 70)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 70)
-            .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.99))
         .animation(Motion.spring, value: current)

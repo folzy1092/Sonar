@@ -165,8 +165,11 @@ struct LookSettingsView: View {
 
     // MARK: Тема и цвет
 
+    @Environment(\.dynamicTypeSize) private var sizeCategory
     private var modeTiles: some View {
-        HStack(spacing: 10) {
+        let layout = VisualBeta.enabled && sizeCategory.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Sp.s2)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             ForEach(AppearanceMode.allCases) { item in
                 LookTile(icon: modeIcon(item), title: item.title, selected: mode == item) {
                     settings.set(LookKey.mode, .string(item.rawValue))
@@ -181,7 +184,7 @@ struct LookSettingsView: View {
         let cover = settings.bool(LookKey.coverTheme)
         let preset = settings.string(LookKey.preset)
         let light = theme.tokens.light
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: VisualBeta.enabled && (largeType || sizeCategory > .xLarge) ? 2 : 4), spacing: VisualBeta.enabled ? Sp.s1 : 8) {
             swatch(title: "Под трек", colors: LookTheme.swatch(theme.coverAccent ?? RGB(196, 164, 132), surface: surface, light: light),
                    on: cover) {
                 settings.set(LookKey.coverTheme, true)
@@ -202,7 +205,7 @@ struct LookSettingsView: View {
             pick()
             Haptics.select()
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: VisualBeta.enabled ? Sp.s1 : 8) {
                 HStack(spacing: -7) {
                     Circle().fill(Color(colors.accent)).frame(width: 22, height: 22)
                     Circle().fill(Color(colors.bg)).frame(width: 22, height: 22)
@@ -214,10 +217,10 @@ struct LookSettingsView: View {
                     .minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? Theme.text : Theme.textSecondary)
-            .frame(maxWidth: .infinity, minHeight: 70)
-            .background(on ? Theme.raisedHigh : Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? 56 : 70)
+            .background(on ? Theme.raisedHigh : (VisualBeta.enabled ? .clear : Theme.raised.opacity(0.6)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(on ? Theme.accent.opacity(0.7) : .clear, lineWidth: 1.5))
+                .strokeBorder(on ? (VisualBeta.enabled ? VisualBeta.accent : Theme.accent.opacity(0.7)) : .clear, lineWidth: 1.5))
         }
         .buttonStyle(PressableStyle(scale: 0.94))
         .accessibilityLabel(title)

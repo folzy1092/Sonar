@@ -33,24 +33,28 @@ struct PageHeader: View {
         return .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
     }
 
+    private var coverSide: CGFloat {
+        avatar ? (VisualBeta.enabled ? 148 : 200) : VisualBeta.artworkSide
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // «‹» и «⋯» рисует `PageTopBar`, закреплённый на ScrollView экрана (`pinnedTopBar`); здесь — место под них.
             // «В медиатеку» и «Поделиться» — в ряду со «Слушать» (просьба владельца 2026-11-30)
             PinnedBarSlot()
                 .padding(.top, 8)
-            CoverImage(url: cover, cornerRadius: avatar ? 12 : 24)
-                .frame(width: avatar ? 200 : 220, height: avatar ? 200 : 220)
+            CoverImage(url: cover, cornerRadius: VisualBeta.enabled ? (avatar ? coverSide / 2 : 14) : (avatar ? 12 : 24))
+                .frame(width: coverSide, height: coverSide)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
                 .frame(maxWidth: .infinity)
-                .padding(.top, Sp.s5)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
             Text(title)
                 .sonarFont(.display)
                 .foregroundStyle(Theme.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
                 .textSelection(.enabled)
-                .padding(.top, Sp.s5)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .sonarFont(.small)
@@ -530,7 +534,7 @@ struct ArtistScreen: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 CoverImage(url: other.avatarURL, cornerRadius: 12)
-                                    .frame(width: 132, height: 132)
+                                    .frame(width: VisualBeta.enabled ? 116 : 132, height: VisualBeta.enabled ? 116 : 132)
                                 Text(other.name)
                                     .sonarFont(.small, weight: .medium)
                                     .foregroundStyle(Theme.text)
@@ -543,7 +547,7 @@ struct ArtistScreen: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .frame(width: 132, alignment: .leading)
+                            .frame(width: VisualBeta.enabled ? 116 : 132, alignment: .leading)
                         }
                         .buttonStyle(PressableStyle(scale: 0.96))
                     }

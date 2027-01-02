@@ -60,20 +60,20 @@ struct SmartPlaylistScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 artwork
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 34)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 34)
                 // название — в шапке («‹ Название ⋯»), как на экранах настроек
                 Text(subtitle)
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(2)
-                    .padding(.top, 24)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 24)
                 Text(countLine)
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.numericText())
                     .padding(.top, 2)
                 actions
-                    .padding(.top, 20)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 20)
                 list
                     .padding(.top, 22)
             }
@@ -169,12 +169,12 @@ struct SmartPlaylistScreen: View {
     private var artwork: some View {
         let covers = SonarPlaylist.covers(of: tracks)
         if covers.isEmpty {
-            SonarIcon(.sliders, filled: true, size: 92)
+            SonarIcon(.sliders, filled: true, size: VisualBeta.enabled ? 58 : 92)
                 .foregroundStyle(Theme.text.opacity(0.92))
-                .frame(height: 100)
+                .frame(height: VisualBeta.enabled ? 66 : 100)
         } else {
-            PlaylistCollage(covers: covers, cornerRadius: 24)
-                .frame(width: 220, height: 220)
+            PlaylistCollage(covers: covers, cornerRadius: VisualBeta.enabled ? 14 : 24)
+                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
         }

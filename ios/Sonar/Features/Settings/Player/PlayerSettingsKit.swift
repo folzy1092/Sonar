@@ -14,37 +14,41 @@ struct PlayerSettingsPage<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                HStack(spacing: 12) {
-                    CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+            if VisualBeta.enabled {
+                VisualBackTitle(title: title)
+            } else {
+                ZStack {
+                    HStack(spacing: 12) {
+                        CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                        if centeredTitle {
+                            Capsule().fill(Color.clear)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 52)
+                                .background { GlassFill(shape: Capsule()) }
+                                .accessibilityHidden(true)
+                        } else {
+                            titleLabel
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 52)
+                                .background { GlassFill(shape: Capsule()) }
+                        }
+                    }
                     if centeredTitle {
-                        Capsule().fill(Color.clear)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 52)
-                            .background { GlassFill(shape: Capsule()) }
-                            .accessibilityHidden(true)
-                    } else {
                         titleLabel
+                            .padding(.horizontal, ListenCapsuleMetrics.circleSide + 12)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 52)
-                            .background { GlassFill(shape: Capsule()) }
+                            .allowsHitTesting(false)
                     }
                 }
-                if centeredTitle {
-                    titleLabel
-                        .padding(.horizontal, ListenCapsuleMetrics.circleSide + 12)
-                        .frame(maxWidth: .infinity)
-                        .allowsHitTesting(false)
-                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.top, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     content
                 }
-                .padding(.horizontal, Theme.gutter)
-                .padding(.top, 18)
+                .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : 18)
                 .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
@@ -72,15 +76,13 @@ struct PlayerCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .sonarFont(.small, weight: .medium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.leading, 6)
+                    .settingCaption()
             }
             VStack(spacing: 0) {
                 content
             }
-            .padding(.vertical, 6)
-            .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .padding(.vertical, VisualBeta.enabled ? 0 : 6)
+            .optionSurface()
             if let footer {
                 Text(footer)
                     .sonarFont(.meta)
@@ -104,10 +106,10 @@ struct PlayerToggleRow: View {
             withAnimation(Motion.spring) { isOn = value }
             Haptics.select()
         })) {
-            HStack(spacing: 16) {
-                SonarIcon(icon, filled: isOn, size: 24)
-                    .foregroundStyle(isOn ? Theme.accent : Theme.textSecondary)
-                    .frame(width: 30)
+            HStack(spacing: VisualBeta.enabled ? Sp.s3 : 16) {
+                SonarIcon(icon, filled: isOn, size: VisualBeta.enabled ? 21 : 24)
+                    .foregroundStyle(isOn ? (VisualBeta.enabled ? VisualBeta.accent : Theme.accent) : Theme.textSecondary)
+                    .frame(width: VisualBeta.enabled ? 24 : 30)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .sonarFont(.body)
@@ -121,9 +123,9 @@ struct PlayerToggleRow: View {
                 }
             }
         }
-        .tint(Theme.accent)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .tint(VisualBeta.enabled ? VisualBeta.accent : Theme.accent)
+        .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 20)
+        .padding(.vertical, VisualBeta.enabled ? 10 : 12)
     }
 }
 
@@ -137,25 +139,7 @@ struct PlayerPickRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .sonarFont(.body)
-                        .foregroundStyle(Theme.text)
-                    Text(value)
-                        .sonarFont(.small)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                }
-                Spacer()
-                SonarIcon(icon, size: 26)
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentTransition(.opacity)
-            }
-            .padding(.horizontal, 22)
-            .frame(minHeight: 72)
-            .contentShape(Rectangle())
+            LookRowLabel(title: title, value: value, icon: icon)
         }
         .buttonStyle(PressableStyle(scale: 0.99))
         .disabled(!enabled)
@@ -187,7 +171,7 @@ struct ChoiceSheet: View {
 
     /// Высота листа под число пунктов.
     static func height(_ count: Int, title: Bool = true, subtitles: Bool = false) -> CGFloat {
-        CGFloat(count) * (subtitles ? 84 : 74) + (title ? 110 : 70)
+        CGFloat(count) * VisualBeta.choiceHeight(subtitles) + (title ? 110 : 70)
     }
 
     var body: some View {
@@ -204,11 +188,12 @@ struct ChoiceSheet: View {
                 }
             }
             .padding(.vertical, 8)
-            .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .optionSurface()
         }
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 30)
         .frame(maxHeight: .infinity, alignment: .top)
+        .scrollableChoices()
         .animation(Motion.spring, value: selected)
     }
 
@@ -223,8 +208,8 @@ struct ChoiceSheet: View {
                 dismiss()
             }
         } label: {
-            HStack(spacing: 22) {
-                SonarIcon(item.icon, filled: on, size: 26)
+            HStack(spacing: VisualBeta.enabled ? Sp.s3 : 22) {
+                SonarIcon(item.icon, filled: on, size: VisualBeta.enabled ? 21 : 26)
                     .foregroundStyle(on ? Theme.accent : Theme.text)
                     .frame(width: 34)
                 VStack(alignment: .leading, spacing: 3) {
@@ -235,17 +220,17 @@ struct ChoiceSheet: View {
                         Text(subtitle)
                             .sonarFont(.small)
                             .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(2)
+                            .lineLimit(VisualBeta.enabled ? nil : 2)
                     }
                 }
                 Spacer()
-                SonarIcon(.check, size: 26)
+                SonarIcon(.check, size: VisualBeta.enabled ? 21 : 26)
                     .foregroundStyle(Theme.accent)
                     .opacity(on ? 1 : 0)
                     .scaleEffect(on ? 1 : 0.5)
             }
-            .padding(.horizontal, 24)
-            .frame(minHeight: item.subtitle == nil ? 74 : 84)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 24)
+            .frame(minHeight: VisualBeta.choiceHeight(item.subtitle != nil))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.98))
@@ -271,11 +256,14 @@ extension View {
 struct ChoiceTiles: View {
     let items: [ChoiceItem]
     let selected: String
+    @Environment(\.dynamicTypeSize) private var tileType
     var height: CGFloat = 100
     let pick: @MainActor (String) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = VisualBeta.enabled && tileType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Sp.s2)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
             ForEach(items) { item in
                 let on = item.id == selected
                 Button {
@@ -286,24 +274,24 @@ struct ChoiceTiles: View {
                         SonarIcon(item.icon, filled: on, size: 28)
                         Text(item.title)
                             .sonarFont(.small, weight: .semibold)
-                            .lineLimit(1)
+                            .lineLimit(VisualBeta.enabled ? 2 : 1)
                             .minimumScaleFactor(0.75)
                         if let subtitle = item.subtitle {
                             Text(subtitle)
                                 .sonarFont(.meta)
                                 .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
+                                .lineLimit(VisualBeta.enabled ? 2 : 1)
                                 .minimumScaleFactor(0.7)
                         }
                     }
                     .foregroundStyle(on ? Theme.text : Theme.textSecondary)
                     .padding(.horizontal, 6)
                     .frame(maxWidth: .infinity)
-                    .frame(height: height)
+                    .frame(minHeight: VisualBeta.enabled ? min(height, 84) : height)
                     .background(on ? Theme.raisedHigh : Theme.raised.opacity(0.6),
-                                in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(on ? Theme.accent.opacity(0.7) : .clear, lineWidth: 1.5))
+                                in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous)
+                        .strokeBorder(on ? (VisualBeta.enabled ? VisualBeta.accent : Theme.accent.opacity(0.7)) : .clear, lineWidth: 1.5))
                 }
                 .buttonStyle(PressableStyle(scale: 0.95))
                 .disabled(item.disabled)
@@ -318,6 +306,6 @@ struct ChoiceTiles: View {
 /// Тонкий разделитель внутри карточки.
 struct PlayerRowDivider: View {
     var body: some View {
-        Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 22)
+        Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 22)
     }
 }

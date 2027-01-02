@@ -6,29 +6,33 @@ struct ScreenHeader: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
+        if VisualBeta.enabled {
+            VisualBackTitle(title: title)
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .sonarFont(.body, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 50, height: 50)
+                        .background { GlassFill(shape: Circle()) }
+                        .overlay(Circle().strokeBorder(Theme.line))
+                }
+                .buttonStyle(PressableStyle(scale: 0.92))
+                .accessibilityLabel("Назад")
+                Text(title)
                     .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
-                    .frame(width: 50, height: 50)
-                    .background { GlassFill(shape: Circle()) }
-                    .overlay(Circle().strokeBorder(Theme.line))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background { GlassFill(shape: Capsule()) }
+                    .overlay(Capsule().strokeBorder(Theme.line))
             }
-            .buttonStyle(PressableStyle(scale: 0.92))
-            .accessibilityLabel("Назад")
-            Text(title)
-                .sonarFont(.body, weight: .semibold)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background { GlassFill(shape: Capsule()) }
-                .overlay(Capsule().strokeBorder(Theme.line))
+            .padding(.horizontal, Theme.gutter)
+            .padding(.top, 4)
         }
-        .padding(.horizontal, Theme.gutter)
-        .padding(.top, 4)
     }
 }
 
@@ -46,10 +50,11 @@ struct HeaderTitleCapsule: View {
             .padding(.horizontal, floating ? 10 : 16)
             .frame(minWidth: floating ? 0 : nil, maxWidth: .infinity, minHeight: ListenCapsuleMetrics.circleSide)
             .background {
-                if floating { GlassFill(shape: Capsule(), overScrollingContent: true) }
+                if VisualBeta.enabled && !floating { Color.clear }
+                else if floating { GlassFill(shape: Capsule(), overScrollingContent: true) }
                 else { Capsule().fill(.ultraThinMaterial) }
             }
-            .overlay(Capsule().strokeBorder(Theme.line))
+            .overlay(Capsule().strokeBorder(VisualBeta.enabled ? Color.clear : Theme.line))
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -67,9 +72,9 @@ struct SettingsScreen<Content: View>: View {
                 VStack(alignment: .leading, spacing: 22) {
                     content
                 }
-                .padding(.horizontal, Theme.gutter)
-                .padding(.top, 14)
-                .padding(.bottom, 120)
+                .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : 14)
+                .padding(.bottom, VisualBeta.enabled ? BottomChrome.rootListInset : 120)
             }
             .scrollIndicators(.hidden)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
@@ -91,19 +96,16 @@ struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .sonarFont(.small, weight: .medium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.leading, 4)
+                    .settingCaption()
             }
             VStack(spacing: 0) {
                 content
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
+            .settingsSurface()
             if let footer {
                 Text(footer)
                     .sonarFont(.meta)
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary)
                     .padding(.horizontal, 4)
             }
         }
@@ -180,9 +182,9 @@ struct SettingsToggle: View {
                 }
             }
         }
-        .tint(Theme.accent)
+        .tint(VisualBeta.enabled ? VisualBeta.accent : Theme.accent)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, VisualBeta.enabled ? 10 : 12)
     }
 }
 

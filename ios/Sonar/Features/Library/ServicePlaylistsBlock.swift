@@ -114,7 +114,11 @@ struct ServicePlaylistsBlock: View {
         LibraryServices.all.first { $0.id.rawValue == selected } ?? LibraryServices.all[0]
     }
 
-    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+    @Environment(\.dynamicTypeSize) private var gridType
+    @AppStorage(LookKey.largeTypePreview) private var gridLarge = false
+    private var columns: [GridItem] {
+        VisualBeta.libraryColumns(gridType, enlarged: gridLarge)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -182,7 +186,7 @@ struct ServicePlaylistsBlock: View {
                 HintCard(icon: .transfer, text: t("Все плейлисты {service} уже перенесены в Sonar.", ["service": t(current.name)]))
                     .padding(.horizontal, Theme.gutter)
             } else if grid {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: VisualBeta.enabled ? Sp.s4 : 22) {
                     ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
                         tile(playlist)
                     }
@@ -193,7 +197,7 @@ struct ServicePlaylistsBlock: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
                             tile(playlist)
-                                .frame(width: 160)
+                                .frame(width: VisualBeta.enabled && !gridLarge && gridType <= .xLarge ? 116 : 160)
                         }
                     }
                     .padding(.horizontal, Theme.gutter)

@@ -14,25 +14,29 @@ struct LookScreen<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
-                Text(title)
-                    .sonarFont(.sub, weight: .semibold)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background { GlassFill(shape: Capsule()) }
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.top, 8)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    content
+            if VisualBeta.enabled {
+                VisualBackTitle(title: title)
+            } else {
+                HStack(spacing: 12) {
+                    CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                    Text(title)
+                        .sonarFont(.sub, weight: .semibold)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background { GlassFill(shape: Capsule()) }
+                        .accessibilityAddTraits(.isHeader)
                 }
                 .padding(.horizontal, Theme.gutter)
-                .padding(.top, 18)
+                .padding(.top, 8)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: VisualBeta.enabled ? Sp.s3 : 18) {
+                    content
+                }
+                .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : 18)
                 .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
@@ -51,9 +55,10 @@ struct LookCaption: View {
 
     var body: some View {
         Text(text)
-            .sonarFont(.small, weight: .semibold)
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.leading, 6)
+            .sonarFont(VisualBeta.enabled ? .sub : .small, weight: VisualBeta.enabled ? .bold : .semibold)
+            .foregroundStyle(VisualBeta.enabled ? Theme.text : Theme.textSecondary)
+            .padding(.leading, VisualBeta.enabled ? Sp.s1 : 6)
+            .accessibilityAddTraits(.isHeader)
             .padding(.top, 4)
     }
 }
@@ -63,9 +68,13 @@ struct LookCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(spacing: 0) { content }
-            .padding(.vertical, 6)
-            .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        if VisualBeta.enabled {
+            VisualSettingGroup { content }
+        } else {
+            VStack(spacing: 0) { content }
+                .padding(.vertical, 6)
+                .optionSurface()
+        }
     }
 }
 
@@ -90,23 +99,27 @@ struct LookRowLabel: View {
     let icon: IconName
 
     var body: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .sonarFont(.body)
-                    .foregroundStyle(Theme.text)
-                Text(value)
-                    .sonarFont(.small)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
+        if VisualBeta.enabled {
+            VisualSettingLabel(title: title, value: value, icon: icon)
+        } else {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .sonarFont(.body)
+                        .foregroundStyle(Theme.text)
+                    Text(value)
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                }
+                Spacer()
+                SonarIcon(icon, size: 26).foregroundStyle(Theme.textSecondary)
             }
-            Spacer()
-            SonarIcon(icon, size: 26).foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 22)
+            .frame(minHeight: VisualBeta.enabled ? 60 : 72)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 22)
-        .frame(minHeight: 72)
-        .contentShape(Rectangle())
     }
 }
 
@@ -128,9 +141,9 @@ struct LookToggle: View {
                     .contentTransition(.opacity)
             }
         }
-        .tint(Theme.accent)
-        .padding(.horizontal, 22)
-        .frame(minHeight: 72)
+        .tint(VisualBeta.enabled ? VisualBeta.accent : Theme.accent)
+        .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 22)
+        .frame(minHeight: VisualBeta.enabled ? 60 : 72)
     }
 }
 
@@ -156,10 +169,10 @@ struct LookSlider: View {
                     .animation(Motion.quick, value: value)
             }
             Slider(value: $value, in: range, step: step)
-                .tint(Theme.accent)
+                .tint(VisualBeta.enabled ? VisualBeta.accent : Theme.accent)
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
+        .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 22)
+        .padding(.vertical, VisualBeta.enabled ? 10 : 12)
     }
 }
 
@@ -175,10 +188,10 @@ struct LookTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 8) {
-                SonarIcon(icon, filled: selected, size: 28)
+                SonarIcon(icon, filled: selected, size: VisualBeta.enabled ? 23 : 28)
                 Text(title)
                     .sonarFont(.small, weight: .semibold)
-                    .lineLimit(1)
+                    .lineLimit(VisualBeta.enabled ? 2 : 1)
                     .minimumScaleFactor(0.75)
                 if let subtitle {
                     Text(subtitle)
@@ -191,11 +204,11 @@ struct LookTile: View {
             .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
             .padding(.horizontal, 8)
             .frame(width: width)
-            .frame(maxWidth: width == nil ? .infinity : nil, minHeight: subtitle == nil ? 96 : 118)
+            .frame(maxWidth: width == nil ? .infinity : nil, minHeight: VisualBeta.enabled ? (subtitle == nil ? 70 : 94) : (subtitle == nil ? 96 : 118))
             .background(selected ? Theme.raisedHigh : Theme.raised.opacity(0.6),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(selected ? Theme.accent.opacity(0.7) : .clear, lineWidth: 1.5))
+                        in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous)
+                .strokeBorder(selected ? (VisualBeta.enabled ? VisualBeta.accent : Theme.accent.opacity(0.7)) : .clear, lineWidth: 1.5))
         }
         .buttonStyle(PressableStyle(scale: 0.95))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -220,7 +233,7 @@ struct LookChoiceSheet: View {
 
     /// Высота листа под число вариантов.
     static func height(_ count: Int, subtitles: Bool = false) -> CGFloat {
-        CGFloat(count) * (subtitles ? 84 : 74) + 70
+        CGFloat(count) * VisualBeta.choiceHeight(subtitles) + 70
     }
 
     var body: some View {
@@ -231,8 +244,8 @@ struct LookChoiceSheet: View {
                     pick(item.id)
                     Haptics.select()
                 } label: {
-                    HStack(spacing: 22) {
-                        SonarIcon(item.icon, size: 26).foregroundStyle(Theme.text)
+                    HStack(spacing: VisualBeta.enabled ? Sp.s3 : 22) {
+                        SonarIcon(item.icon, size: VisualBeta.enabled ? 21 : 26).foregroundStyle(Theme.text)
                             .frame(width: 34)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
@@ -242,17 +255,17 @@ struct LookChoiceSheet: View {
                                 Text(subtitle)
                                     .sonarFont(.small)
                                     .foregroundStyle(Theme.textSecondary)
-                                    .lineLimit(1)
+                                    .lineLimit(VisualBeta.enabled ? nil : 1)
                             }
                         }
                         Spacer()
-                        SonarIcon(.check, size: 26)
+                        SonarIcon(.check, size: VisualBeta.enabled ? 21 : 26)
                             .foregroundStyle(Theme.accent)
                             .opacity(on ? 1 : 0)
                             .scaleEffect(on ? 1 : 0.5)
                     }
-                    .padding(.horizontal, 26)
-                    .frame(height: item.subtitle == nil ? 74 : 84)
+                    .padding(.horizontal, VisualBeta.enabled ? Sp.s4 : 26)
+                    .frame(minHeight: VisualBeta.choiceHeight(item.subtitle != nil))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
@@ -260,10 +273,11 @@ struct LookChoiceSheet: View {
             }
         }
         .padding(.vertical, 8)
-        .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .optionSurface()
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 34)
         .frame(maxHeight: .infinity, alignment: .top)
+        .scrollableChoices()
         .animation(Motion.spring, value: selected)
     }
 }
