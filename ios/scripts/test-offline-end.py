@@ -209,6 +209,17 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func resetPreview() { active = false }
 }
 @MainActor final class Engine {
+ // Local queue scenarios must never start a network widget.
+ final class TestWidget {
+   enum State { case ready, failed }
+   var state = State.ready
+   func play() { preconditionFailure("unexpected widget playback in offline fixture") }
+   func pause() {}
+   func seek(_ seconds: Double) { preconditionFailure("unexpected widget seek in offline fixture") }
+ }
+ var soundCloudWidget: TestWidget?
+ var lastTick: Double?
+ func stopSoundCloudWidget() { soundCloudWidget = nil }
  EDITION_FIELDS
  struct MarkerSeek:Sendable {}
  func finishMarkedSeek(_ mark:MarkerSeek?,finished:Bool){}
