@@ -456,7 +456,7 @@ private struct MiniTrackCard: View {
         HStack(spacing: VisualBeta.enabled ? 0 : (compact ? Sp.s1 : 6)) {
             strip(track, current: live || captured != nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !compact {
+            if !compact && !VisualBeta.enabled {
                 Button {
                     withAnimation(Motion.spring) { library.toggleLike(track) }
                 } label: {

@@ -151,8 +151,8 @@ struct HomeView: View {
                     case .community: CommunityEntry().padding(.top, Sp.s4)
                     case .server: HomeServerSection().padding(.top, 24)
                     case .resume: HomeResumeRow()
-                    case .mixes: mixes.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 34))
-                    case .recent: recent.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 34))
+                    case .mixes: mixes.padding(.top, VisualBeta.enabled ? Sp.s2 : (largeType ? Sp.s5 : 34))
+                    case .recent: recent.padding(.top, VisualBeta.enabled ? Sp.s2 : (largeType ? Sp.s5 : 34))
                     case .releases: releases.padding(.top, VisualBeta.enabled ? Sp.s3 : (largeType ? Sp.s5 : 30))
                     }
                 }
@@ -169,8 +169,8 @@ struct HomeView: View {
 
     private var visualMix: some View {
         VStack(alignment: .leading, spacing: Sp.s2) {
-            VStack(alignment: .leading, spacing: Sp.s1) {
-                Text(mixTitle).sonarFont(.display, weight: .bold)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(mixTitle).sonarFont(.h2, weight: .bold)
                 if engine.waveMode == .own {
                     greeting.sonarFont(.small)
                 } else {
@@ -199,12 +199,13 @@ struct HomeView: View {
             }
             .buttonStyle(PressableStyle())
         }
-        .padding(Sp.s4)
-        .frame(maxWidth: .infinity, minHeight: 132, alignment: .leading)
+        .padding(.horizontal, Sp.s4)
+        .padding(.vertical, Sp.s2)
+        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
         .background(alignment: .trailing) {
             SonarField(active: active && !showModes && !showSections && !showMissed,
                        playing: myWavePlaying, color: Theme.text, step: 6)
-                .frame(maxWidth: 200, maxHeight: 126)
+                .frame(maxWidth: 200, maxHeight: 108)
                 .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .leading, endPoint: .trailing))
                 .opacity(textSize.isAccessibilitySize ? 0.15 : 0.9)
         }
@@ -213,7 +214,6 @@ struct HomeView: View {
                            center: UnitPoint(x: 0.9, y: 0.58), startRadius: 0, endRadius: 265)
         }
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.top, Sp.s2)
     }
 
     private var header: some View {
@@ -425,9 +425,8 @@ struct HomeView: View {
                 visualHeading("Для тебя") { router.push(.homeMix(.forYou), on: .home, chrome: chrome) }
                 ForEach(Array(forYou.prefix(3).enumerated()), id: \.offset) { index, track in
                     TrackRow(track: track, playing: engine.current?.ref == track.ref) {
-                        engine.play(forYou, at: index, context: "Для вас", tapped: true)
+                        engine.play(forYou, at: index, context: "Для тебя", tapped: true)
                     }
-                    if index < min(3, forYou.count) - 1 { Divider().padding(.leading, 62) }
                 }
             }
             if !VisualBeta.enabled || !capsuleTracks.isEmpty || !discoveries.isEmpty {

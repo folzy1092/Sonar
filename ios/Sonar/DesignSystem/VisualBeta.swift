@@ -57,6 +57,7 @@ struct AudioRouteButton: UIViewRepresentable {
 }
 
 extension VisualBeta {
+    static let listArt: CGFloat = 112
     static var artworkSide: CGFloat { enabled ? 166 : 220 }
 
     static func libraryColumns(_ size: DynamicTypeSize, enlarged: Bool) -> [GridItem] {
@@ -185,5 +186,134 @@ struct VisualSettingGroup<Content: View>: View {
             }
         }
         .settingsSurface()
+    }
+}
+
+struct VisualListHeading<Artwork: View, Tools: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder var artwork: Artwork
+    @ViewBuilder var tools: Tools
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s3))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Sp.s4))
+        layout {
+            artwork
+                .frame(width: VisualBeta.listArt, height: VisualBeta.listArt)
+                .background(Theme.raised.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: Sp.s1) {
+                Text(verbatim: title)
+                    .textSelection(.enabled)
+                    .sonarFont(.h2, weight: .bold)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: Sp.s1) { tools }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.top, Sp.s3)
+    }
+}
+
+struct VisualPlayActions: View {
+    let pausedOnTap: Bool
+    let listen: () -> Void
+    let shuffle: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let layout = textSize > .xLarge ? AnyLayout(VStackLayout(spacing: Sp.s2)) : AnyLayout(HStackLayout(spacing: Sp.s2))
+        layout {
+            action(pausedOnTap ? .pause : .play, pausedOnTap ? "Пауза" : "Слушать", listen)
+            action(.shuffle, "Перемешать", shuffle)
+        }
+        .padding(.top, Sp.s4)
+    }
+
+    private func action(_ icon: IconName, _ title: String, _ perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack(spacing: Sp.s2) {
+                SonarIcon(icon, filled: true, size: 17)
+                Text(t(title)).sonarFont(.body, weight: .semibold).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, Sp.s2)
+            .padding(.vertical, Sp.s2)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(VisualBeta.accent)
+            .background(Theme.raised.opacity(0.92), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+    }
+}
+
+struct VisualGenreLabel: View {
+    let name: String
+    let index: Int
+    @Environment(\.dynamicTypeSize) private var size
+    private static let inks = [Color(red: 0.59, green: 0.15, blue: 0.12),
+                               Color(red: 0.22, green: 0.25, blue: 0.62),
+                               Color(red: 0.40, green: 0.19, blue: 0.49),
+                               Color(red: 0.04, green: 0.37, blue: 0.33)]
+    var body: some View {
+        Text(verbatim: name)
+            .sonarFont(.body, weight: .bold)
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(Sp.s3)
+            .frame(maxWidth: .infinity, minHeight: 84, alignment: .bottomLeading)
+            .background {
+                ZStack(alignment: .topTrailing) {
+                    Self.inks[index]
+                    Canvas { ctx, rect in
+                        let x = rect.width - 14
+                        let y = CGFloat(index % 2 == 0 ? 12 : 25)
+                        for i in 0..<15 {
+                            let r = 14 + CGFloat(i) * 3
+                            ctx.stroke(Path(ellipseIn: CGRect(x: x-r, y: y-r, width: 2*r, height: 2*r)),
+                                       with: .color(.white.opacity(i % 4 == 0 ? 0.24 : 0.12)), lineWidth: 1)
+                        }
+                        ctx.fill(Path(ellipseIn: CGRect(x: x-10, y: y-10, width: 20, height: 20)), with: .color(.white.opacity(0.38)))
+                    }
+                    .opacity(size.isAccessibilitySize ? 0.4 : 1)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct ManualServiceOptions<Content: View>: View {
+    var hint: String? = nil
+    @ViewBuilder var content: Content
+    @State private var expanded = false
+
+    var body: some View {
+        if VisualBeta.enabled {
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(spacing: 0) {
+                    content
+                    if let hint {
+                        Text(t(hint)).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, Sp.s3)
+                    }
+                }
+            } label: {
+                Text(t("Вручную"))
+                    .sonarFont(.body)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: 44)
+            }
+            .tint(VisualBeta.accent)
+            .padding(.horizontal, Sp.s4)
+        } else { content }
     }
 }

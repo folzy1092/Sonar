@@ -88,7 +88,7 @@ struct LibraryView: View {
                 }
                     .padding(.horizontal, Sp.gutter)
                     .padding(.top, 8)
-                if searching {
+                if searching || VisualBeta.enabled {
                     searchField
                         .padding(.horizontal, Sp.gutter)
                         .padding(.top, 12)
@@ -96,7 +96,7 @@ struct LibraryView: View {
                 }
                 if VisualBeta.enabled {
                     if section == .all && !searching {
-                        visualSections.padding(.horizontal, Sp.gutter).padding(.top, Sp.s3)
+                        visualSections.padding(.horizontal, Sp.gutter).padding(.top, Sp.s1)
                     } else if searching {
                         tabs.padding(.top, Sp.s3)
                     }
@@ -215,6 +215,15 @@ struct LibraryView: View {
     }
 
     private var visualTop: some View {
+        VStack(spacing: 0) {
+            if gridType.isAccessibilitySize {
+                VisualPageTitle(section == .all ? "Медиатека" : section.rawValue)
+            }
+            visualTools
+        }
+    }
+
+    private var visualTools: some View {
         HStack(spacing: Sp.s2) {
             if section != .all {
                 Button { section = .all } label: {
@@ -222,13 +231,13 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel(t("Медиатека"))
             }
-            VisualPageTitle(section == .all ? "Медиатека" : section.rawValue)
+            if gridType.isAccessibilitySize {
+                Spacer(minLength: 0)
+            } else {
+                VisualPageTitle(section == .all ? "Медиатека" : section.rawValue)
+            }
             createMenu
             Menu {
-                Button {
-                    searching.toggle()
-                    if searching { searchFocused = true } else { query = "" }
-                } label: { Label(t(searching ? "Закрыть" : "Поиск в медиатеке"), systemImage: "magnifyingglass") }
                 Picker(t("Сервис"), selection: $source) {
                     ForEach(SourceFilter.allCases, id: \.self) { Text(t($0.rawValue)).tag($0) }
                 }
@@ -240,7 +249,7 @@ struct LibraryView: View {
                     .foregroundStyle(source == .all && sort == .added ? Theme.text : VisualBeta.accent)
                     .visualTool()
             }
-            .accessibilityLabel([t("Поиск в медиатеке"), t("Фильтр по сервису"), t("Сортировка")].joined(separator: ", "))
+            .accessibilityLabel([t("Фильтр по сервису"), t("Сортировка")].joined(separator: ", "))
         }
     }
 
@@ -325,28 +334,43 @@ struct LibraryView: View {
             SonarIcon(.search, size: 20).foregroundStyle(Theme.textSecondary)
             TextField("Найти в медиатеке", text: $query)
                 .focused($searchFocused)
+                .onChange(of: searchFocused) { _, active in
+                    if VisualBeta.enabled && active { searching = true }
+                }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .foregroundStyle(Theme.text)
+            if VisualBeta.enabled && searching {
+                Button {
+                    query = ""
+                    searchFocused = false
+                    searching = false
+                } label: {
+                    SonarIcon(.close, size: 18).foregroundStyle(Theme.textSecondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(t("Закрыть"))
+            }
         }
-        .padding(.horizontal, 18)
-        .frame(height: 48)
-        .background(Theme.raised.opacity(0.92), in: Capsule())
+        .padding(.leading, VisualBeta.enabled ? 14 : 18)
+        .padding(.trailing, VisualBeta.enabled ? Sp.s1 : 18)
+        .frame(height: VisualBeta.enabled ? 46 : 48)
+        .background(Theme.raised.opacity(0.92), in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 14 : 24))
     }
 
     /// Крупные вкладки, невыбранные приглушены; выбранная подъезжает в поле зрения.
     private var tabs: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 22) {
+                HStack(spacing: VisualBeta.enabled ? Sp.s4 : 22) {
                     ForEach(shelves) { item in
                         Button {
                             section = item
                             withAnimation(Motion.spring) { proxy.scrollTo(item, anchor: .center) }
                         } label: {
                             Text(item.rawValue)
-                                .sonarFont(.display, weight: .semibold)
-                                .foregroundStyle(section == item ? Theme.text : VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary.opacity(0.55))
+                                .sonarFont(VisualBeta.enabled ? .body : .display, weight: .semibold)
+                                .frame(minHeight: VisualBeta.enabled ? 44 : nil)
+                                .foregroundStyle(section == item ? (VisualBeta.enabled ? VisualBeta.accent : Theme.text) : VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary.opacity(0.55))
                                 .scaleEffect(section == item ? 1 : 0.97, anchor: .bottomLeading)
                         }
                         .buttonStyle(.plain)

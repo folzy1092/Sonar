@@ -58,26 +58,45 @@ struct SmartPlaylistScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                artwork
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 34)
-                // название — в шапке («‹ Название ⋯»), как на экранах настроек
-                Text(subtitle)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(2)
-                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 24)
-                Text(countLine)
-                    .font(.system(size: 17))
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentTransition(.numericText())
-                    .padding(.top, 2)
-                actions
-                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 20)
+                if VisualBeta.enabled {
+                    VisualListHeading(title: title, detail: countLine) { artwork } tools: {
+                        CircleButton(icon: .sliders, size: 44, label: t("Изменить правила"), action: openEditor)
+                        if !tracks.isEmpty {
+                            CircleButton(icon: .copy, size: 44, label: t("Сохранить как обычный плейлист"), action: snapshot)
+                        }
+                    }
+                    Text(subtitle).sonarFont(.small).foregroundStyle(Theme.textSecondary).padding(.top, Sp.s2)
+                    if !tracks.isEmpty {
+                        VisualPlayActions(pausedOnTap: listen.showsPause, listen: {
+                            switch listen {
+                            case .pause: engine.userPause()
+                            case .resume: engine.userResume()
+                            case .start: play(shuffle: false)
+                            }
+                        }) { play(shuffle: true) }
+                    }
+                } else {
+                    artwork
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, VisualBeta.enabled ? Sp.s3 : 34)
+                    // название — в шапке («‹ Название ⋯»), как на экранах настроек
+                    Text(subtitle)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .padding(.top, VisualBeta.enabled ? Sp.s3 : 24)
+                    Text(countLine)
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.textSecondary)
+                        .contentTransition(.numericText())
+                        .padding(.top, 2)
+                    actions
+                        .padding(.top, VisualBeta.enabled ? Sp.s3 : 20)
+                }
                 list
-                    .padding(.top, 22)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : 22)
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
         .modifier(LibraryList<String>())
@@ -125,7 +144,7 @@ struct SmartPlaylistScreen: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             CircleButton(icon: .back, label: t("Назад")) { dismiss() }
-            HeaderTitleCapsule(title: title)
+            if VisualBeta.enabled { Spacer() } else { HeaderTitleCapsule(title: title) }
             CircleButton(icon: searching ? .close : .search, label: t("Найти")) {
                 searching.toggle()
                 if !searching { query = "" }
@@ -174,7 +193,7 @@ struct SmartPlaylistScreen: View {
                 .frame(height: VisualBeta.enabled ? 66 : 100)
         } else {
             PlaylistCollage(covers: covers, cornerRadius: VisualBeta.enabled ? 14 : 24)
-                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
+                .frame(width: VisualBeta.enabled ? VisualBeta.listArt : 220, height: VisualBeta.enabled ? VisualBeta.listArt : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
         }

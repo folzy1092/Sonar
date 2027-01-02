@@ -186,6 +186,14 @@ struct TrackRow: View {
         }
         .padding(.vertical, stacked ? Sp.s2 : 0)
         .frame(minHeight: density.minHeight)
+        .overlay(alignment: .bottom) {
+            if VisualBeta.enabled {
+                Rectangle().fill(Theme.text.opacity(0.12))
+                    .frame(height: 1 / max(scale, 1))
+                    .padding(.leading, stacked ? 0 : Self.coverSide + TrackLine.gap(dense: false))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
         .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove, occurrence: occurrence))
         .opacity(track.available ? 1 : 0.4)

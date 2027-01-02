@@ -60,7 +60,7 @@ struct OfflineHome: View {
     private func head(count: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(t("Офлайн-режим"))
-                .font(.system(size: 42, weight: .black).width(.expanded))
+                .font(VisualBeta.enabled ? .title2.bold() : .system(size: 42, weight: .black).width(.expanded))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -132,53 +132,66 @@ struct OfflineHome: View {
 
     private func actions(_ all: [Track]) -> some View {
         let hasMix = all.count >= OfflineMix.minPool
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                if hasMix {
-                    Button { playMix(all) } label: {
-                        Label {
-                            Text(t("Sonar Mix офлайн"))
-                        } icon: {
-                            SonarIcon(.wave, size: 18)
-                        }
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Theme.accentInk)
-                        .padding(.horizontal, 18)
-                        .frame(height: 44)
-                        .background(Theme.accent, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
+        return Group {
+            if VisualBeta.enabled {
+                VStack(alignment: .leading, spacing: Sp.s2) {
+                    actionButtons(all, hasMix: hasMix)
                 }
-                Button {
-                    engine.play(all.shuffled(), at: 0, context: t("Всё доступное"), tapped: true)
-                } label: {
-                    Label {
-                        Text(t("Перемешать всё"))
-                    } icon: {
-                        SonarIcon(.shuffle, size: 18)
-                    }
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(hasMix ? Theme.text : Theme.accentInk)
-                    .padding(.horizontal, 18)
-                    .frame(height: 44)
-                    .background(hasMix ? Theme.raised : Theme.accent, in: Capsule())
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) { actionButtons(all, hasMix: hasMix) }
                 }
-                .buttonStyle(PressableStyle())
-                .disabled(all.isEmpty)
-                .opacity(all.isEmpty ? 0.5 : 1)
-                Button { offline.set(false) } label: {
-                    Text(t("Выключить офлайн-режим"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, 18)
-                        .frame(height: 44)
-                        .background(Theme.raised, in: Capsule())
-                }
-                .buttonStyle(PressableStyle())
             }
         }
+    }
+
+    @ViewBuilder
+    private func actionButtons(_ all: [Track], hasMix: Bool) -> some View {
+        if hasMix {
+            Button { playMix(all) } label: {
+                Label {
+                    Text(t("Sonar Mix офлайн"))
+                } icon: {
+                    SonarIcon(.wave, size: 18)
+                }
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Theme.accentInk)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(Theme.accent, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        if !VisualBeta.enabled || !all.isEmpty {
+            Button {
+                engine.play(all.shuffled(), at: 0, context: t("Всё доступное"), tapped: true)
+            } label: {
+                Label {
+                    Text(t("Перемешать всё"))
+                } icon: {
+                    SonarIcon(.shuffle, size: 18)
+                }
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(hasMix ? Theme.text : Theme.accentInk)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(hasMix ? Theme.raised : Theme.accent, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(all.isEmpty)
+            .opacity(all.isEmpty ? 0.5 : 1)
+        }
+        Button { offline.set(false) } label: {
+            Text(t("Выключить офлайн-режим"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(VisualBeta.enabled ? VisualBeta.accent : Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(VisualBeta.enabled ? VisualBeta.accent.opacity(0.12) : Theme.raised, in: Capsule())
+        }
+        .buttonStyle(PressableStyle())
     }
 
     private func section(_ shelf: Shelf) -> some View {

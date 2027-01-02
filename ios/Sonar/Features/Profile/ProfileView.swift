@@ -24,7 +24,7 @@ struct ProfileView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: VisualBeta.enabled ? Sp.s4 : 22) {
                 if VisualBeta.enabled {
                     VStack(spacing: Sp.s2) {
                         HStack(spacing: Sp.s2) {
@@ -86,7 +86,7 @@ struct ProfileView: View {
     }
 
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: VisualBeta.enabled ? Sp.s4 : 22) {
             header
                 .cascade(1)
             if !VisualBeta.enabled { accountSection }
@@ -101,7 +101,6 @@ struct ProfileView: View {
                     link(.audio)
                 }
             }
-            if VisualBeta.enabled { accountSection }
             section("Плеер", 4) {
                 if !VisualBeta.enabled {
                     link(.audio)
@@ -117,6 +116,7 @@ struct ProfileView: View {
                 divider
                 link(.gestures)
             }
+            if VisualBeta.enabled { accountSection }
             section("Сервисы", 5) {
                 link(.soundcloud)
                 divider
@@ -159,7 +159,7 @@ struct ProfileView: View {
                 } label: {
                     SonarIcon(.close, size: 18)
                         .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: VisualBeta.enabled ? 44 : 32, height: VisualBeta.enabled ? 44 : 32)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.85))
@@ -188,8 +188,8 @@ struct ProfileView: View {
                     SettingsHitRow(item: item, query: query)
                 }
             }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.line))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 24, style: .continuous).strokeBorder(Theme.line))
             .animation(Motion.spring, value: hits)
         }
     }
@@ -280,8 +280,8 @@ struct ProfileView: View {
                 .foregroundStyle(VisualBeta.enabled ? Theme.text : Theme.textSecondary)
                 .padding(.leading, VisualBeta.enabled ? 0 : 8)
             VStack(spacing: 0) { content() }
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.line))
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 24, style: .continuous).strokeBorder(Theme.line))
         }
         .cascade(index)
     }

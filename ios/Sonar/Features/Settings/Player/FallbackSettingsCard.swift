@@ -10,7 +10,7 @@ struct FallbackSettingsCard: View {
     private var order: [ServiceID] { FallbackPlan.order(settings.string(FallbackPlan.orderKey)) }
 
     var body: some View {
-        PlayerCard(title: t("Резервный сервис"),
+        PlayerCard(title: VisualBeta.enabled ? nil : t("Резервный сервис"),
                    footer: t("Где искать трек сначала: порядок меняют стрелки. Яндекс Музыка ищется, только если подключена.")) {
             PlayerToggleRow(icon: .transfer, title: t("Резервный сервис"),
                             subtitle: t("Трек недоступен, есть только отрывок или нужна подписка: Sonar найдёт его в другом сервисе (исполнитель, название и длительность совпадают) и скажет, откуда играет."),
@@ -29,18 +29,19 @@ struct FallbackSettingsCard: View {
     }
 
     private func row(_ index: Int, _ id: ServiceID) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: VisualBeta.enabled ? Sp.s2 : 14) {
             Text("\(index + 1)")
                 .font(.system(size: 15).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
-                .frame(width: 30)
+                .frame(width: VisualBeta.enabled ? 14 : 30)
             SonarIcon(LibraryServices.icon(id), size: 22)
                 .foregroundStyle(Theme.text)
                 .accessibilityHidden(true)
             Text(t(ServiceRegistry.info(id).name))
                 .sonarFont(.body)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(Theme.text)
-            Spacer(minLength: 8)
+            Spacer(minLength: VisualBeta.enabled ? 0 : 8)
             arrow(.arrowUp, label: t("Выше"), index: index, offset: -1)
             arrow(.arrowDown, label: t("Ниже"), index: index, offset: 1)
         }

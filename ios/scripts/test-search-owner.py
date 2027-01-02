@@ -51,6 +51,8 @@ enum LinkItem { case track(Track), album(Track), playlist(Track), artist(Track) 
     var isOn=false, revision:UInt64=0
     func set(_ on:Bool) { if on != isOn {revision += 1;isOn=on} }
 }
+struct TrackMenuItem { let track:Track; let lookupOwner:String }
+@MainActor enum OfflineFlag { static var isOn: Bool { OfflineMode.shared.isOn } }
 @MainActor final class Router {
 ''' + router + r'''
 }
@@ -76,6 +78,8 @@ func t(_ s:String)->String{s}
     var requests=[String]()
     var epoch=UUID()
     func soundCloudSessionEpoch()->UUID {epoch}
+    let yandexEpoch=UUID()
+    func yandexSessionEpoch()->UUID {yandexEpoch}
     var played=[String](), messages=[String]()
     func read(_ query:String) async throws -> Track {
         requests.append(query)
@@ -105,6 +109,13 @@ func t(_ s:String)->String{s}
     enum Kind {case tracks,all}
     enum Source {case soundcloud, yandex}
     @State var source=Source.soundcloud
+    @State var versionLookup=false
+    @State var versionSource:Source?=nil
+    @State var versionSetup:UUID?=nil
+    @State var versionChoices:[Source]=[]
+    @State var catalogProvider:ExternalCatalogLink.Provider?=nil
+    @State var yandexResultEpoch:UUID?=nil
+    static func availableVersionSources() async -> [Source] { [.soundcloud,.yandex] }
     @State var kind=Kind.all
     let offline=OfflineMode()
     @State var onlineRevision:UInt64?=nil
@@ -127,7 +138,7 @@ func t(_ s:String)->String{s}
         MusicCore.shared.requests.append("more:"+text)
         return .init(artists:[.init(ref:text,name:text)])
     }
-''' + gate + '\n' + method('play') + '\n' + method('enter') + '\n' + method('search') + '\n' + method('remember') + '\n' + declaration('    private var history: [String]') + '\n' + declaration('    private var suggestion: Autocomplete.Suggestion?') + r'''
+''' + gate + '\n' + method('clearVersionLookup') + '\n' + declaration('    private var yandexResultCurrent: Bool') + '\n' + method('play') + '\n' + method('enter') + '\n' + method('search') + '\n' + method('remember') + '\n' + declaration('    private var history: [String]') + '\n' + declaration('    private var suggestion: Autocomplete.Suggestion?') + r'''
 }
 @main struct Probe {
     @MainActor static func main() async {

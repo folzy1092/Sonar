@@ -110,7 +110,7 @@ struct PlaylistScreen: View {
         case .recent: "Недавнее"
         case let .service(playlist): playlist.title
         case .sonar: own?.name ?? t("Плейлист Sonar")
-        case .mix(.forYou): "Для вас"
+        case .mix(.forYou): VisualBeta.enabled ? "Для тебя" : "Для вас"
         case .mix(.discoveries): "Открытия"
         case .mix(.capsule): t("Капсула дня")
         }
@@ -248,42 +248,59 @@ struct PlaylistScreen: View {
         }
     }
 
+    @ViewBuilder private var legacyHeader: some View {
+        artwork
+            .frame(maxWidth: .infinity)
+            .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 24 : 34))
+        // у обычного плейлиста название уже в шапке («‹ Название ⋯»); крупный заголовок — у Любимых, Скачанных,
+        // Недавних и в режиме выбора
+        if hasBigTitle {
+            Text(title)
+                .font(VisualBeta.enabled ? .largeTitle.bold() : .system(size: 44, weight: .bold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+                .minimumScaleFactor(0.6)
+                .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 18 : 44))
+        }
+        Text(countLine)
+            .font(.system(size: 17))
+            .foregroundStyle(Theme.textSecondary)
+            .contentTransition(.numericText())
+            .padding(.top, hasBigTitle ? 2 : (VisualBeta.enabled ? Sp.s3 : 20))
+    }
+
     private var playlistContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                artwork
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 24 : 34))
-                // у обычного плейлиста название уже в шапке («‹ Название ⋯»); крупный заголовок — у Любимых, Скачанных,
-                // Недавних и в режиме выбора
-                if hasBigTitle {
-                    Text(title)
-                        .font(VisualBeta.enabled ? .largeTitle.bold() : .system(size: 44, weight: .bold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.6)
-                        .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 18 : 44))
+                if VisualBeta.enabled && !editing {
+                    VisualListHeading(title: title, detail: countLine) {
+                        artwork
+                    } tools: {
+                        listTools
+                    }
+                } else {
+                    legacyHeader
                 }
-                Text(countLine)
-                    .font(.system(size: 17))
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentTransition(.numericText())
-                    .padding(.top, hasBigTitle ? 2 : (VisualBeta.enabled ? Sp.s3 : 20))
                 if let hint = limitHint {
                     Text(hint)
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, Sp.s1)
                 }
                 if !editing {
-                    actions
-                        .padding(.top, VisualBeta.enabled ? Sp.s3 : 20)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                    if VisualBeta.enabled {
+                        if !tracks.isEmpty && (allowedIndices == nil || !shown.playable.isEmpty) {
+                            VisualPlayActions(pausedOnTap: listen.showsPause, listen: toggleList) { play(shuffle: true) }
+                        }
+                    } else {
+                        actions.padding(.top, 20)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                    }
                 }
                 list
-                    .padding(.top, editing ? 18 : 22)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : (editing ? 18 : 22))
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
         .modifier(LibraryList<PlaylistSpot.Anchor>())
@@ -522,7 +539,7 @@ struct PlaylistScreen: View {
                     .transition(.scale.combined(with: .opacity))
             } else {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
-                if isSystemList {
+                if VisualBeta.enabled || isSystemList {
                     Spacer()
                 } else {
                     HeaderTitleCapsule(title: title)
@@ -644,15 +661,15 @@ struct PlaylistScreen: View {
         case .recent: bigIcon(.history)
         case .mix:
             PlaylistCollage(covers: Covers.collage(tracks), cornerRadius: VisualBeta.enabled ? 14 : 24)
-                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
+                .frame(width: VisualBeta.enabled ? VisualBeta.listArt : 220, height: VisualBeta.enabled ? VisualBeta.listArt : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         case let .service(playlist):
             CoverImage(url: playlist.coverURL, cornerRadius: VisualBeta.enabled ? 14 : 24)
-                .frame(width: VisualBeta.artworkSide, height: VisualBeta.artworkSide)
+                .frame(width: VisualBeta.enabled ? VisualBeta.listArt : 220, height: VisualBeta.enabled ? VisualBeta.listArt : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         case .sonar:
             PlaylistCollage(covers: own?.covers ?? [], cornerRadius: VisualBeta.enabled ? 14 : 24)
-                .frame(width: editing ? 0 : VisualBeta.artworkSide, height: editing ? 0 : VisualBeta.artworkSide)
+                .frame(width: editing ? 0 : (VisualBeta.enabled ? VisualBeta.listArt : 220), height: editing ? 0 : (VisualBeta.enabled ? VisualBeta.listArt : 220))
                 .opacity(editing ? 0 : 1)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
         }
@@ -691,14 +708,16 @@ struct PlaylistScreen: View {
         1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (canShareList ? 1 : 0)
     }
 
-    private var listenButton: some View {
-        ListenCapsuleButton(playing: listen.showsPause, minWidth: ListenCapsuleMetrics.minimumWidth) {
-            switch listen {
-            case .pause: engine.userPause()
-            case .resume: engine.userResume()
-            case .start: play(shuffle: false)
-            }
+    private func toggleList() {
+        switch listen {
+        case .pause: engine.userPause()
+        case .resume: engine.userResume()
+        case .start: play(shuffle: false)
         }
+    }
+
+    private var listenButton: some View {
+        ListenCapsuleButton(playing: listen.showsPause, minWidth: ListenCapsuleMetrics.minimumWidth) { toggleList() }
         .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
     }
 
@@ -706,15 +725,21 @@ struct PlaylistScreen: View {
     private var secondaryActions: some View {
         CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
             .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
-        if editable {
-            CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
+        listTools
+    }
+
+    private var toolSize: CGFloat { VisualBeta.enabled ? 44 : ListenCapsuleMetrics.circleSide }
+
+    @ViewBuilder private var listTools: some View {
+        if editable && (!VisualBeta.enabled || !tracks.isEmpty) {
+            CircleButton(icon: .edit, size: toolSize, label: "Редактировать", action: startEditing)
                 .disabled(tracks.isEmpty)
         }
         // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
-        if canSaveMine {
+        if canSaveMine && (!VisualBeta.enabled || !tracks.isEmpty) {
             // ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего плейлиста — новая копия
             let shownAction = recoAction
-            CircleButton(icon: mineIcon, label: mineLabel) {
+            CircleButton(icon: mineIcon, size: toolSize, label: mineLabel) {
                 saveMine(expectedReco: shownAction)
                 Haptics.select()
             }
@@ -723,7 +748,7 @@ struct PlaylistScreen: View {
         }
         if canShareList {
             ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
-                            playlistID: ownPlaylistID)
+                            playlistID: ownPlaylistID, size: toolSize)
         }
     }
 

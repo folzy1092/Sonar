@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='sonar-track-versions-') as name:
     tests.mkdir(parents=True)
     (root / 'Package.swift').write_text("""// swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
+let package = Package(name: "Host", platforms: [.macOS(.v13)], targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Providers/YandexEditions', 'Search/SearchMatch', 'Search/Autocomplete', 'Search/SearchSeed', 'Search/SearchFilters', 'Search/SearchHistory'):
         file = core / (path + '.swift')

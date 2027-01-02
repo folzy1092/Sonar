@@ -24,8 +24,24 @@ struct TabsSettingsView: View {
             }
             .cascade(1)
 
-            TabBarPreview(style: style)
-                .cascade(2)
+            if VisualBeta.enabled {
+                let height = style == .floating ? BottomChrome.barHeight : CGFloat(style.barHeight)
+                let corners = style.radii(height: Double(height))
+                let titles = style.showsTitles || style == .floating
+                HStack(spacing: 0) {
+                    ForEach(Tab.allCases) { tab in
+                        TabIcon(tab: tab, selected: tab == .profile, title: titles, small: titles || style == .compact)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: height)
+                .background(BarSurface(top: CGFloat(corners.top), bottom: CGFloat(corners.bottom),
+                                       adapted: settings.bool(LookKey.tabsAdapt)))
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            } else {
+                TabBarPreview(style: style).cascade(2)
+            }
 
             LookCard {
                 LookToggle(title: "Подстраивать вкладки",

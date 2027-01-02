@@ -81,13 +81,13 @@ struct MiniPlayerSettingsView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if engine.current != nil {
+                    if engine.current != nil && !VisualBeta.enabled {
                         MiniPlayer { }
                             .environment(\.coverTransit, nil)
                             .frame(height: BottomChrome.miniHeight)
                             .background(MiniPlayerSurface(height: BottomChrome.miniHeight))
                             .padding(.top, 6)
-                    } else {
+                    } else if engine.current == nil {
                         HintCard(icon: .play, text: "Включи любой трек, и здесь появится живой мини-плеер")
                     }
 

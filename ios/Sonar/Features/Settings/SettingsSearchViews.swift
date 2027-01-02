@@ -69,7 +69,7 @@ struct SettingsDestination: View {
                 if offline.isOn {
                     HintCard(icon: .cloudOff, text: t("Сервисы подключаются только с сетью."))
                 }
-                SpotifyServiceSection()
+                SpotifyServiceSection(standalone: true)
                     .disabled(offline.isOn)
                     .opacity(offline.isOn ? 0.5 : 1)
             }

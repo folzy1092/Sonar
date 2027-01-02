@@ -60,7 +60,17 @@ struct Journal {static let shared=Self();enum Action {case next,play};func actio
 struct Room {func transport(_ action:Journal.Action){}}
 @MainActor final class Engine {
     enum Status {case playing,paused}
+    // This harness exercises the native deck only. Routing a test to a widget is a failure.
+    struct Widget {
+        enum State { case ready, failed }
+        var state = State.ready
+        func seek(_ seconds: Double) { preconditionFailure("unexpected widget seek") }
+        func play() { preconditionFailure("unexpected widget play") }
+    }
+    var soundCloudWidget: Widget?
+    func returnEndedItem() { preconditionFailure("deck still owns the item") }
     class Deck {
+        var currentItem: Int? = 1
         var timeControlStatus=Status.playing, starts=0, stopped=0, rate=1, defaultRate=1
         func removeAllItems(){stopped+=1}
         func playImmediately(atRate:Int){starts+=1}
@@ -103,7 +113,8 @@ struct Room {func transport(_ action:Journal.Action){}}
     func dropQueueInMemory(){order=[];isPlaying=false;loadIntent = .paused; bindPlaylist(nil)}
     func pause(){loadIntent = .paused;isPlaying=false;if finishingPlaylistSlot != nil {refreshPlaylistQueue(continuous:false)}}
     func finishPlay(skipped:Bool){histories+=1}
-    func load(autoplay:Bool,userSelection:Bool=false){
+    func load(autoplay:Bool,userSelection:Bool=false,fresh:Bool=false){
+        precondition(!fresh)
         guard refreshPlaylistQueue(continuous:false) else{return}
         if autoplay{loaded.append(order[pos])}
     }

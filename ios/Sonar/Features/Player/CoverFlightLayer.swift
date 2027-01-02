@@ -130,9 +130,10 @@ struct CoverFlightLayer: ViewModifier {
                 if transit.viewport != rect { transit.cancel(); transit.viewport = rect }
             }
             .onChange(of: open) { _, value in
-                guard allowed, value, let track = engine.current,
-                      let origin = transit.frame(.mini, ref: track.ref) else { transit.cancel(); return }
-                transit.start(track, generation: engine.timelineGeneration, from: origin, to: .player, scale: scale)
+                guard allowed, value || VisualBeta.enabled, let track = engine.current,
+                      let origin = transit.frame(value ? .mini : .player, ref: track.ref) else { transit.cancel(); return }
+                transit.start(track, generation: engine.timelineGeneration, from: origin,
+                              to: value ? .player : .mini, scale: scale)
             }
             .onChange(of: allowed) { _, value in if !value { transit.cancel() } }
             .onChange(of: ListeningSession.current) { _, _ in transit.cancel() }

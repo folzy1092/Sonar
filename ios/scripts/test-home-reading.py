@@ -10,6 +10,7 @@ assert ".homeContent()" in source and ".homeSection(section)" in source and ".ho
 layout = source[source.index("enum HomeSectionID:"):source.index("struct HomeSectionsSheet:")]
 swift = """
 import SwiftUI
+enum VisualBeta { static let enabled = false }
 enum IconName { case calendar, userHeart, user, chart, play, wave, history, disc }
 """ + layout + """
 @MainActor @Observable final class Feed {

@@ -105,13 +105,25 @@ struct SearchFiltersSheet: View {
                     if localOnly { source = "any" }
                 }
             }
-            AccentCapsuleButton(icon: .check, title: t("Готово")) { commit(save: false) }
-                .disabled(!filters.valid)
-                .opacity(filters.valid ? 1 : 0.5)
+            if !VisualBeta.enabled { applyButton }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if VisualBeta.enabled {
+                applyButton
+                    .padding(.horizontal, Sp.gutter)
+                    .padding(.vertical, Sp.s2)
+                    .background(.regularMaterial)
+            }
         }
         .task {
             if !localOnly { spotify = await SpotifyCore.shared.account != nil }
         }
+    }
+
+    private var applyButton: some View {
+        AccentCapsuleButton(icon: .check, title: t("Готово")) { commit(save: false) }
+            .disabled(!filters.valid)
+            .opacity(filters.valid ? 1 : 0.5)
     }
 
     private func commit(save: Bool) {

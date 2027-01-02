@@ -43,76 +43,97 @@ struct PageHeader: View {
             // «В медиатеку» и «Поделиться» — в ряду со «Слушать» (просьба владельца 2026-11-30)
             PinnedBarSlot()
                 .padding(.top, 8)
-            CoverImage(url: cover, cornerRadius: VisualBeta.enabled ? (avatar ? coverSide / 2 : 14) : (avatar ? 12 : 24))
-                .frame(width: coverSide, height: coverSide)
-                .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
-                .frame(maxWidth: .infinity)
-                .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
-            Text(title)
-                .sonarFont(.display)
-                .foregroundStyle(Theme.text)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-                .textSelection(.enabled)
-                .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .sonarFont(.small)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .padding(.top, Sp.s1)
+            if VisualBeta.enabled {
+                VisualListHeading(title: title, detail: subtitle) {
+                    CoverImage(url: cover, cornerRadius: avatar ? VisualBeta.listArt / 2 : 14)
+                } tools: {
+                    pageTools
+                }
+                if !tracks.isEmpty {
+                    VisualPlayActions(pausedOnTap: listen.showsPause, listen: togglePlay, shuffle: startShuffled)
+                }
+            } else {
+                CoverImage(url: cover, cornerRadius: VisualBeta.enabled ? (avatar ? coverSide / 2 : 14) : (avatar ? 12 : 24))
+                    .frame(width: coverSide, height: coverSide)
+                    .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
+                Text(title)
+                    .sonarFont(.display)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .textSelection(.enabled)
+                    .padding(.top, VisualBeta.enabled ? Sp.s3 : Sp.s5)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .padding(.top, Sp.s1)
+                }
+                HStack(spacing: Sp.s3) {
+                    ListenCapsuleButton(playing: listen.showsPause, height: Ctl.l) { togglePlay() }
+                        .disabled(tracks.isEmpty)
+                    CircleButton(icon: .shuffle, size: Ctl.l, label: t("Перемешать"), action: startShuffled)
+                        .disabled(tracks.isEmpty)
+                    pageTools
+                }
+                .padding(.top, Sp.s5)
+                .animation(Motion.spring, value: saved)
             }
-            HStack(spacing: Sp.s3) {
-                ListenCapsuleButton(playing: listen.showsPause, height: Ctl.l) {
-                    switch listen {
-                    case .pause: engine.userPause()
-                    case .resume: engine.userResume()
-                    case .start:
-                        guard !tracks.isEmpty else { return }
-                        if engine.shuffle { engine.toggleShuffle() }
-                        engine.play(tracks, at: 0, context: context, album: .album(albumRef, count: tracks.count))
-                    }
+        }
+    }
+
+    private func togglePlay() {
+        switch listen {
+        case .pause: engine.userPause()
+        case .resume: engine.userResume()
+        case .start:
+            guard !tracks.isEmpty else { return }
+            if engine.shuffle { engine.toggleShuffle() }
+            engine.play(tracks, at: 0, context: context, album: .album(albumRef, count: tracks.count))
+        }
+    }
+
+    private func startShuffled() {
+        guard !tracks.isEmpty else { return }
+        if !engine.shuffle { engine.toggleShuffle() }
+        engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context,
+                    album: .album(albumRef, count: tracks.count))
+    }
+
+    private var toolSide: CGFloat { VisualBeta.enabled ? 44 : Ctl.l }
+
+    @ViewBuilder private var pageTools: some View {
+        if let saved, let onSave {
+            if avatar {
+                FollowCapsule(followed: saved) {
+                    withAnimation(Motion.spring) { onSave() }
+                    Haptics.select()
                 }
-                .disabled(tracks.isEmpty)
-                CircleButton(icon: .shuffle, size: Ctl.l, label: t("Перемешать")) {
-                    guard !tracks.isEmpty else { return }
-                    if !engine.shuffle { engine.toggleShuffle() }
-                    engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context,
-                                album: .album(albumRef, count: tracks.count))
+                .transition(.scale.combined(with: .opacity))
+            } else {
+                CircleButton(icon: saved ? savedIcon : saveIcon, size: toolSide, filled: saved, label: saveLabel) {
+                    withAnimation(Motion.spring) { onSave() }
+                    Haptics.select()
                 }
-                .disabled(tracks.isEmpty)
-                if let saved, let onSave {
-                    if avatar {
-                        FollowCapsule(followed: saved) {
-                            withAnimation(Motion.spring) { onSave() }
-                            Haptics.select()
-                        }
-                        .transition(.scale.combined(with: .opacity))
-                    } else {
-                        CircleButton(icon: saved ? savedIcon : saveIcon, size: Ctl.l, filled: saved, label: saveLabel) {
-                            withAnimation(Motion.spring) { onSave() }
-                            Haptics.select()
-                        }
-                        .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                // у исполнителя ряд и так полон (капсула подписки) — «Поделиться» в «⋯» сверху
-                if !avatar, let listKind, !tracks.isEmpty {
-                    ListShareButton(kind: listKind, name: title, tracks: tracks, artist: listArtist, cover: cover,
-                                    fallback: shareURL?.absoluteString, size: Ctl.l)
-                } else if !avatar, let shareURL {
-                    ShareLink(item: shareURL) {
-                        SonarIcon(.share, size: 22)
-                            .foregroundStyle(Theme.text)
-                            .frame(width: Ctl.l, height: Ctl.l)
-                            .background(Theme.raised.opacity(0.92), in: Circle())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.92))
-                    .accessibilityLabel(t("Поделиться"))
-                }
+                .transition(.scale.combined(with: .opacity))
             }
-            .padding(.top, Sp.s5)
-            .animation(Motion.spring, value: saved)
+        }
+        // у исполнителя ряд и так полон (капсула подписки) — «Поделиться» в «⋯» сверху
+        if !avatar, let listKind, !tracks.isEmpty {
+            ListShareButton(kind: listKind, name: title, tracks: tracks, artist: listArtist, cover: cover,
+                            fallback: shareURL?.absoluteString, size: toolSide)
+        } else if !avatar, let shareURL {
+            ShareLink(item: shareURL) {
+                SonarIcon(.share, size: 22)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: toolSide, height: toolSide)
+                    .background(Theme.raised.opacity(0.92), in: Circle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.92))
+            .accessibilityLabel(t("Поделиться"))
         }
     }
 }

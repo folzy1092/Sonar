@@ -4,6 +4,7 @@ import SwiftUI
 /// `sp_dc`) или ключ `sp_dc` вручную — с `sp_dc=` или без. На iPhone Spotify — только медиатека и ссылки:
 /// трек играет резервный сервис (этап 4). Ключ — только в Keychain, на экран и в ошибки не попадает.
 struct SpotifyServiceSection: View {
+    var standalone = false
     @State private var account: ServiceAccount?
     @State private var spDc = ""
     @State private var busy = false
@@ -13,7 +14,7 @@ struct SpotifyServiceSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSection(title: "Spotify", footer: t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на iPhone сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
+            SettingsSection(title: VisualBeta.enabled && standalone ? nil : "Spotify", footer: t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на iPhone сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
                 if let account {
                     connectedRow(account)
                         .transition(.opacity)
@@ -76,23 +77,25 @@ struct SpotifyServiceSection: View {
         .buttonStyle(PressableStyle(scale: 0.97))
         .disabled(busy)
         RowDivider()
-        SecureField(t("Ключ sp_dc"), text: $spDc)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .font(.system(size: 15, design: .monospaced))
-            .padding(.horizontal, 16)
-            .frame(minHeight: 52)
-        RowDivider()
-        Button { connect(spDc, change: FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)) } label: {
-            HStack {
-                if busy { ProgressView().tint(Theme.accent) }
-                Text(busy ? t("Проверяю…") : t("Подключить"))
-                    .sonarFont(.body, weight: .semibold)
-                    .foregroundStyle(spDc.isEmpty ? Theme.textTertiary : Theme.accent)
+        ManualServiceOptions {
+            SecureField(t("Ключ sp_dc"), text: $spDc)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.system(size: 15, design: .monospaced))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 52)
+            RowDivider()
+            Button { connect(spDc, change: FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)) } label: {
+                HStack {
+                    if busy { ProgressView().tint(Theme.accent) }
+                    Text(busy ? t("Проверяю…") : t("Подключить"))
+                        .sonarFont(.body, weight: .semibold)
+                        .foregroundStyle(spDc.isEmpty ? Theme.textTertiary : Theme.accent)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52)
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .disabled(spDc.isEmpty || busy)
         }
-        .disabled(spDc.isEmpty || busy)
     }
 
     /// Окно входа Spotify на временном хранилище (`CookieLoginSheet` без `store`): каждый раз чистое, стирать нечего.

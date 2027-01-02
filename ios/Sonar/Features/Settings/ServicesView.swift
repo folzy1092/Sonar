@@ -53,9 +53,8 @@ struct ServicesView: View {
             }
             Group {
             if only == nil || only == .soundcloud {
-            SettingsSection(title: "SoundCloud", footer: status.soundCloud == nil
-                            ? "Без своих ключей поиск и открытые треки работают на публичном client_id с сайта. OAuth-токен нужен для лайков, плейлистов и закрытых треков."
-                            : nil) {
+            let manualHint = "Без своих ключей поиск и открытые треки работают на публичном client_id с сайта. OAuth-токен нужен для лайков, плейлистов и закрытых треков."
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "SoundCloud", footer: status.soundCloud == nil && !VisualBeta.enabled ? manualHint : nil) {
                 if let account = status.soundCloud {
                     connected(.soundcloud, account, stale: soundCloudStale)
                     if soundCloudPending && !soundCloudStale {
@@ -87,12 +86,14 @@ struct ServicesView: View {
                     }
                     .disabled(busy != nil)
                     RowDivider()
-                    field("client_id", text: $clientId)
-                    RowDivider()
-                    field("OAuth-токен (необязательно)", text: $oauth, secure: true)
-                    RowDivider()
-                    connectButton(.soundcloud, enabled: clientId.count >= 20) {
-                        try await MusicCore.shared.connectSoundCloud(SoundCloudCreds(clientId: clientId, oauthToken: oauth))
+                    ManualServiceOptions(hint: manualHint) {
+                        field("client_id", text: $clientId)
+                        RowDivider()
+                        field("OAuth-токен (необязательно)", text: $oauth, secure: true)
+                        RowDivider()
+                        connectButton(.soundcloud, enabled: clientId.count >= 20) {
+                            try await MusicCore.shared.connectSoundCloud(SoundCloudCreds(clientId: clientId, oauthToken: oauth))
+                        }
                     }
                 }
             }
@@ -100,7 +101,7 @@ struct ServicesView: View {
             }
 
             if only == nil || only == .yandex {
-            SettingsSection(title: "Яндекс Музыка", footer: status.yandex == nil
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "Яндекс Музыка", footer: status.yandex == nil
                             ? "«Войти через Яндекс» покажет код и откроет ya.ru/device. Подтверди вход там, Sonar заберёт токен сам. Или вставь токен y0_… вручную."
                             : nil) {
                 if let account = status.yandex {
@@ -117,10 +118,12 @@ struct ServicesView: View {
                     }
                     .disabled(busy != nil)
                     RowDivider()
-                    field("Токен y0_…", text: $yandexToken, secure: true)
-                    RowDivider()
-                    connectButton(.yandex, enabled: !yandexToken.isEmpty) {
-                        try await MusicCore.shared.connectYandex(token: yandexToken)
+                    ManualServiceOptions {
+                        field("Токен y0_…", text: $yandexToken, secure: true)
+                        RowDivider()
+                        connectButton(.yandex, enabled: !yandexToken.isEmpty) {
+                            try await MusicCore.shared.connectYandex(token: yandexToken)
+                        }
                     }
                 }
                 RowDivider()
@@ -132,7 +135,7 @@ struct ServicesView: View {
             }
 
             if only == nil || only == .youtube {
-            SettingsSection(title: "YouTube Music", footer: status.youtube == nil
+            SettingsSection(title: VisualBeta.enabled && only != nil ? nil : "YouTube Music", footer: status.youtube == nil
                             ? t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер, вставь cookie music.youtube.com вручную.")
                             : nil) {
                 if let account = status.youtube {
@@ -146,10 +149,12 @@ struct ServicesView: View {
                     }
                     .disabled(busy != nil)
                     RowDivider()
-                    field(t("Cookie music.youtube.com"), text: $youTubeCookie, secure: true)
-                    RowDivider()
-                    connectButton(.youtube, enabled: !youTubeCookie.isEmpty) {
-                        try await MusicCore.shared.connectYouTube(cookie: youTubeCookie)
+                    ManualServiceOptions {
+                        field(t("Cookie music.youtube.com"), text: $youTubeCookie, secure: true)
+                        RowDivider()
+                        connectButton(.youtube, enabled: !youTubeCookie.isEmpty) {
+                            try await MusicCore.shared.connectYouTube(cookie: youTubeCookie)
+                        }
                     }
                 }
             }

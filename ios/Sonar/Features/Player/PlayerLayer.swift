@@ -17,6 +17,7 @@ private struct PlayerLayer<Player: View>: ViewModifier {
     private var transition: AnyTransition {
         guard animations else { return .identity }
         if reduceMotion { return .opacity }
+        if VisualBeta.enabled && artworkTransition { return .opacity }
         if artworkTransition { return .asymmetric(insertion: .opacity, removal: .move(edge: .bottom)) }
         return .move(edge: .bottom)
     }
@@ -24,6 +25,7 @@ private struct PlayerLayer<Player: View>: ViewModifier {
     private var transitionAnimation: Animation? {
         guard animations else { return nil }
         if reduceMotion { return Motion.quick }
+        if VisualBeta.enabled && artworkTransition { return .easeInOut(duration: isPresented ? 0.26 : 0.21) }
         if artworkTransition { return .easeOut(duration: isPresented ? 0.2 : 0.24) }
         return Motion.spring
     }

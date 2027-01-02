@@ -22,6 +22,7 @@ struct WaveModeSheet: View {
 
     private var columns: Int {
         let widest = WaveMode.allCases.map { WaveModeLayout.titleWidth(t($0.title), size: titleSize) }.max() ?? 0
+        if VisualBeta.enabled && contentWidth >= 320 && titleSize <= 19 && widest <= 166 { return 2 }
         return WaveModeLayout.columns(available: contentWidth, widestTitle: widest)
     }
 
@@ -62,7 +63,7 @@ struct WaveModeSheet: View {
                     .foregroundStyle(Theme.background)
                     .multilineTextAlignment(.center)
                     .padding(.vertical, Sp.s3)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? 48 : 56)
                     .background(Theme.text, in: Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.97))
@@ -105,24 +106,23 @@ struct WaveModeSheet: View {
             touched = mode
             Haptics.select()
         } label: {
-            HStack(spacing: WaveModeLayout.iconGap) {
+            HStack(spacing: VisualBeta.enabled ? 6 : WaveModeLayout.iconGap) {
                 SonarIcon(Self.icon(mode), size: WaveModeLayout.iconSize)
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityHidden(true)
                 Text(t(mode.title))
-                    .sonarFont(.body, weight: .medium)
+                    .sonarFont(VisualBeta.enabled && !single ? .small : .body, weight: .medium)
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.leading)
-                    // две колонки — название всегда одной строкой (раскладка выбрана по его ширине); одна — переносится
-                    .lineLimit(single ? nil : 1)
+                    .lineLimit(single ? nil : (VisualBeta.enabled ? 2 : 1))
                     .minimumScaleFactor(single ? 1 : 0.8)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, WaveModeLayout.tilePadding)
-            .padding(.vertical, Sp.s3)
-            .frame(maxWidth: .infinity, minHeight: tileMin, maxHeight: .infinity, alignment: .leading)
-            .modifier(MixChoiceSurface(shape: RoundedRectangle(cornerRadius: 20, style: .continuous), selected: selected))
+            .padding(.horizontal, VisualBeta.enabled ? Sp.s2 : WaveModeLayout.tilePadding)
+            .padding(.vertical, VisualBeta.enabled ? 6 : Sp.s3)
+            .frame(maxWidth: .infinity, minHeight: VisualBeta.enabled ? max(44, tileMin - 12) : tileMin, maxHeight: .infinity, alignment: .leading)
+            .modifier(MixChoiceSurface(shape: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 14 : 20, style: .continuous), selected: selected))
         }
         .buttonStyle(PressableStyle(scale: 0.96))
         .accessibilityAddTraits(selected ? .isSelected : [])

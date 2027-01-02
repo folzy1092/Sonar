@@ -83,7 +83,7 @@ class PinnedSettingsHeaders(unittest.TestCase):
 
     def test_other_settings_already_pinned(self):
         self.assert_pinned("DesignSystem/Components/SettingsKit.swift", "SettingsScreen",
-                           "ScreenHeader(title: title)", "120", tracks_scroll=True)
+                           "ScreenHeader(title: title)", "VisualBeta.enabled ? BottomChrome.rootListInset : 120", tracks_scroll=True)
 
     def test_settings_chrome_uses_shared_material(self):
         for path, name in [

@@ -223,10 +223,9 @@ struct RootView: View {
         }
     }
 
-    // Во вложенном экране капсула переезжает на место панели. Не рисуем поверх
-    // плеера вторую обложку из координат прежней раскладки.
+    // В бете вложенный экран тоже передаёт координаты мини-плеера через CoverTransit.
     private var coverFlightEnabled: Bool {
-        !barGone && sidebarWidth == 0 && router.depth(chrome.tab) == 0 &&
+        !barGone && sidebarWidth == 0 && (VisualBeta.enabled || router.depth(chrome.tab) == 0) &&
             settings.bool(LookKey.animations) && PlayerStyle.current(settings) != .large
     }
 
@@ -569,16 +568,16 @@ struct BottomChrome: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let barHeight: CGFloat = VisualBeta.enabled ? 59 : 52
+    static let barHeight: CGFloat = 52
     static let circle: CGFloat = 52
-    static let miniHeight: CGFloat = VisualBeta.enabled ? 61 : 56
-    static let gap: CGFloat = VisualBeta.enabled ? 8 : 6
+    static let miniHeight: CGFloat = VisualBeta.enabled ? 52 : 56
+    static let gap: CGFloat = VisualBeta.enabled ? 4 : 6
     /// Поля панели от краёв экрана; на вложенном экране мини-плеер — с полями `nestedEdge`.
     static let edge: CGFloat = 16
     static let nestedEdge: CGFloat = 12
     /// Отступ панели от нижней границы безопасной зоны.
     static let edgePadding: CGFloat = 2
-    static let morph = Animation.spring(response: 0.42, dampingFraction: 0.84)
+    static let morph = Animation.spring(response: VisualBeta.enabled ? 0.34 : 0.42, dampingFraction: VisualBeta.enabled ? 0.92 : 0.84)
 
     /// Сколько панель занимает снизу (для отступов списков и всплывашек).
     /// Нижний отступ прокручиваемых экранов: корень вкладки — под таб-бар и мини-плеер, вложенный — под один мини-плеер
@@ -704,8 +703,8 @@ struct BottomChrome: View {
         }
         .frame(height: Self.barHeight + Self.gap + Self.miniHeight)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: collapsed)
-        .animation(Self.morph, value: chrome.tab)
-        .animation(Self.morph, value: hasMini)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : Self.morph, value: chrome.tab)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : Self.morph, value: hasMini)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: nested)
         .onChange(of: nested, initial: true) { _, value in chrome.nested = value }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: style)
@@ -741,12 +740,12 @@ private struct BottomFade: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     /// Сколько затемнение заходит выше панели.
-    static let reach: CGFloat = 28
+    static let reach: CGFloat = VisualBeta.enabled ? 40 : 28
 
     var body: some View {
         let alpha = PlayerSurfacePreferences.current(settings).chromeFadeAlpha(
             reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased)
-        LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(alpha)],
+        LinearGradient(colors: VisualBeta.enabled ? [.clear, Theme.background.opacity(alpha), Theme.background] : [Theme.background.opacity(0), Theme.background.opacity(alpha)],
                        startPoint: .top, endPoint: .bottom)
             .frame(height: height)
             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -755,7 +754,7 @@ private struct BottomFade: View {
 
 /// Значок вкладки: выбранная — заливка цветом текста, остальные — контур приглушённо. В панелях во всю
 /// ширину — с подписью снизу.
-private struct TabIcon: View {
+struct TabIcon: View {
     let tab: Tab
     let selected: Bool
     var title = false
@@ -769,7 +768,7 @@ private struct TabIcon: View {
         let clear = prefs.effectiveMaterial(reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased) == .glass
             && settings.string(LookKey.glassType) == GlassType.noBlur.rawValue && prefs.opacity < 50
         VStack(spacing: 3) {
-            SonarIcon(VisualBeta.enabled && tab == .profile ? .user : tab.icon, filled: selected, size: VisualBeta.enabled && title ? 21 : (small ? 24 : 27))
+            SonarIcon(VisualBeta.enabled && tab == .profile ? .user : tab.icon, filled: selected, size: VisualBeta.enabled && title ? 20 : (small ? 24 : 27))
             if title {
                 Text(t(tab.title))
                     .font(.system(size: VisualBeta.enabled ? 11 : 10, weight: .semibold))
@@ -786,7 +785,7 @@ private struct TabIcon: View {
 
 /// Стекло панели (Интерфейс → Вид → Прозрачность и Тип стекла) и тонкая обводка. Форма — прямоугольник
 /// со своими радиусами сверху и снизу: капсула, круг, закруглённые сверху или прямые углы.
-private struct BarSurface: View {
+struct BarSurface: View {
     let top: CGFloat
     let bottom: CGFloat
     var adapted = false
@@ -797,7 +796,7 @@ private struct BarSurface: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                            bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
         GlassFill(shape: shape, adapted: adapted, overScrollingContent: true)
-            .overlay(shape.stroke(Theme.line, lineWidth: 1))
+            .overlay(shape.stroke(VisualBeta.enabled ? Theme.text.opacity(0.11) : Theme.line, lineWidth: VisualBeta.enabled ? 0.5 : 1))
             .shadow(color: .black.opacity(Theme.isLight ? 0.1 : 0.28), radius: edge ? 10 : 14, y: edge ? -2 : 6)
     }
 }

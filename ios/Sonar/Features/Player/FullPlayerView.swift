@@ -1342,9 +1342,27 @@ struct FullPlayerView: View {
     private var visualTools: some View {
         HStack(spacing: 0) {
             lyricsButton
-            soundButton
-            addButton
-            speedButton
+            Menu {
+                Button { present(.sound, from: .sound) } label: {
+                    Label(t("Звук"), systemImage: "slider.horizontal.3")
+                }
+                Button { present(.speed, from: .sound) } label: {
+                    Label(t("Скорость и тональность"), systemImage: "speedometer")
+                }
+                if let track = engine.current {
+                    Button { present(.add(track), from: .sound) } label: {
+                        Label(t("Добавить в плейлист"), systemImage: "text.badge.plus")
+                    }
+                }
+            } label: {
+                capsuleCell {
+                    SonarIcon(.equalizer, size: 23).foregroundStyle(primaryColor)
+                }
+            }
+            .accessibilityLabel(t("Звук"))
+            .accessibilityHint([t("Скорость и тональность"), t("Добавить в плейлист")].joined(separator: ", "))
+            .accessibilityFocused($entryFocus, equals: .sound)
+            .accessibilityIdentifier("player.quickSound")
             if playerSize.width >= 340 {
                 AudioRouteButton(tint: UIColor(primaryColor))
                     .frame(maxWidth: .infinity)

@@ -34,7 +34,7 @@ assert "accessibilityReduceTransparency" in fill and "contrast == .increased" in
 assert "if surface.material == .glass {" in prefs and "range: 5 ... 100, step: 5" in prefs
 assert prefs.count('ChoiceItem(id: "matte"') == prefs.count('ChoiceItem(id: "glass"') == 1
 assert "PlayerSurfaceMaterial.matte.rawValue" in defaults and "defaultOpacity" in defaults
-assert '"appearance.glass": .bool(false)' in look_defaults
+assert '"appearance.glass": .bool(VisualBeta.enabled)' in look_defaults
 assert "PlayerSurfacePreferences.appearanceDefaultOpacity" in look_defaults
 assert "PlayerSurfacePreferences.setMaterial(" in look and "PlayerSurfacePreferences.setMaterial(" in prefs
 assert "PlayerSurfacePreferences.setOpacity(" in look and "PlayerSurfacePreferences.setOpacity(" in prefs

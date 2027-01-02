@@ -12,7 +12,7 @@ class OutputMenuTests(unittest.TestCase):
         self.assertIn('var fromFullPlayer = false', MENU)
         opts = [path for path in SONAR.rglob('*.swift') if 'fromFullPlayer: true' in path.read_text()]
         self.assertEqual(opts, [SONAR / 'Features/Player/FullPlayerView.swift'])
-        self.assertIn('TrackSheet(item: item, fromFullPlayer: true)', PLAYER)
+        self.assertIn('TrackSheet(item: item, fromFullPlayer: true, onLyricCard:', PLAYER)
         self.assertIn('if fromFullPlayer, isCurrent { outputMarkerRows }', MENU)
 
     def test_actions_are_marker_only_and_guard_stale_taps(self):

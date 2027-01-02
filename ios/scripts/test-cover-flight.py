@@ -9,6 +9,8 @@ player = ios / "Sonar/Features/Player"
 layer = (player / "CoverFlightLayer.swift").read_text()
 assert ".environment(\\.coverTransit, allowed ? transit : nil)" in layer
 assert "enabled && !reduced && phase == .active" in layer
+assert "transit.frame(value ? .mini : .player, ref: track.ref)" in layer
+assert "to: value ? .player : .mini" in layer
 assert "transit?.cancel()" in (player / "MiniPlayer.swift").read_text()
 assert "transit?.cancel()" in (player / "FullPlayerView.swift").read_text()
 swift = layer[:layer.index("struct CoverFlightLayer:")] + layer[layer.index("private struct CoverFlightOverlay:"):]
@@ -93,6 +95,14 @@ struct Mock: View {
                 let final = second.sample(at: second.began+0.3399, key: key, landing: full, viewport: screen)!
                 precondition(abs(final.frame.rect.width - full.rect.width) < 0.001 && final.opacity < 0.001)
                 precondition(second.sample(at: second.began+0.35, key: key, landing: full, viewport: screen) == nil)
+                transit.cancel()
+                transit.start(track, generation: 1, from: full, to: .mini, scale: 2)
+                let closing = transit.active!.flight
+                precondition(closing.target == .mini && closing.origin == full)
+                let closeEnd = closing.began + closing.duration
+                let back = closing.sample(at: closeEnd - 0.0001, key: key, landing: mini, viewport: screen)!
+                precondition(abs(back.frame.rect.width - mini.rect.width) < 0.001 && back.opacity < 0.003)
+                precondition(closing.sample(at: closeEnd + 0.01, key: key, landing: mini, viewport: screen) == nil)
                 transit.cancel()
                 precondition(transit.active == nil)
             }

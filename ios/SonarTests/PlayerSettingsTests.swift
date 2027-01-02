@@ -57,6 +57,19 @@ final class PlayerSettingsTests: XCTestCase {
                        BottomChrome.barHeight + BottomChrome.miniHeight + BottomChrome.gap)
     }
 
+    func testCompactChromeLeavesRoomForLastRowAndKeepsHitTargets() {
+        let full = BottomChrome.visibleHeight(hasMini: true, collapsed: false)
+        let nested = BottomChrome.visibleHeight(hasMini: true, collapsed: false, nested: true)
+        let collapsed = BottomChrome.visibleHeight(hasMini: true, collapsed: true)
+        XCTAssertEqual(full, VisualBeta.enabled ? 108 : 114)
+        XCTAssertGreaterThanOrEqual(collapsed, 44)
+        XCTAssertGreaterThanOrEqual(nested, 44)
+        XCTAssertGreaterThan(BottomChrome.rootListInset, full)
+        XCTAssertGreaterThan(BottomChrome.nestedListInset, nested)
+        XCTAssertEqual(BottomChrome.visibleHeight(hasMini: false, collapsed: true), BottomChrome.barHeight)
+        XCTAssertEqual(BottomChrome.visibleHeight(hasMini: false, collapsed: false, nested: true), 0)
+    }
+
     func testCompactMixKeepsWaveAtAllAnimationPhases() {
         let grid = FieldGrid(size: CGSize(width: 180, height: 142), step: 6)
         for phase in [0.0, 6.7, 10, 19, 26.5] {

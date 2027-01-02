@@ -288,7 +288,7 @@ struct ChoiceTiles: View {
                     .padding(.horizontal, 6)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: VisualBeta.enabled ? min(height, 84) : height)
-                    .background(on ? Theme.raisedHigh : Theme.raised.opacity(0.6),
+                    .background(VisualBeta.enabled ? (on ? VisualBeta.accent.opacity(0.12) : Color.clear) : (on ? Theme.raisedHigh : Theme.raised.opacity(0.6)),
                                 in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 16 : 22, style: .continuous)
                         .strokeBorder(on ? (VisualBeta.enabled ? VisualBeta.accent : Theme.accent.opacity(0.7)) : .clear, lineWidth: 1.5))

@@ -44,10 +44,10 @@ struct HeaderTitleCapsule: View {
 
     var body: some View {
         Text(title)
-            .sonarFont(.body, weight: .semibold)
+            .sonarFont(VisualBeta.enabled && !floating ? .h2 : .body, weight: .semibold)
             .foregroundStyle(Theme.text)
-            .lineLimit(1)
-            .padding(.horizontal, floating ? 10 : 16)
+            .lineLimit(VisualBeta.enabled && !floating ? 2 : 1)
+            .padding(.horizontal, VisualBeta.enabled && !floating ? Sp.s1 : (floating ? 10 : 16))
             .frame(minWidth: floating ? 0 : nil, maxWidth: .infinity, minHeight: ListenCapsuleMetrics.circleSide)
             .background {
                 if VisualBeta.enabled && !floating { Color.clear }

@@ -161,8 +161,8 @@ struct MiniPlayerSurface: View {
         let shape = RoundedRectangle(cornerRadius: style.corners.radius(height: height), style: .continuous)
         PlayerSurfaceFill(shape: shape, role: style.background == .coverColor ? .miniPalette : .theme,
                           coverURL: track?.coverURL, showsCover: style.background == .cover)
-        .overlay(shape.strokeBorder(Theme.text.opacity(0.08), lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
+        .overlay(shape.strokeBorder(Theme.text.opacity(0.08), lineWidth: VisualBeta.enabled ? 0.5 : 1))
+        .shadow(color: .black.opacity(VisualBeta.enabled ? 0.18 : 0.3), radius: VisualBeta.enabled ? 9 : 16, y: 4)
         // подложка — только картинка: касания идут кнопкам плеера и экрану под ним
         .allowsHitTesting(false)
         .animation(Motion.spring, value: style)
