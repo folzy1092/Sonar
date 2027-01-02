@@ -181,39 +181,70 @@ struct SoundCloud: Sendable {
         return out
     }
 
-    /// Exact public metadata must be obtained by this guest client, never from an authenticated cache.
-    /// Unknown/private/blocked policies are not a grant. SNIP is allowed only as an offered preview.
-    static func permitsPublicPlayback(_ track: JSONValue, id: String) -> Bool {
-        track["id"].idString == id && track["sharing"].string == "public" &&
-        track["streamable"].bool == true && ["ALLOW", "SNIP"].contains(track["policy"].string ?? "") &&
-        track["track_authorization"].string?.isEmpty == false
+    struct Playback: Sendable {
+        let json: JSONValue
+        let source: StreamSource
+        let preview: Bool
+
+        func fullSource() throws -> StreamSource {
+            if preview {
+                throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: source)
+            }
+            return source
+        }
     }
 
-    func publicPlayback(_ id: String) async throws -> (json: JSONValue, source: StreamSource) {
+    func publicPlayback(_ id: String) async throws -> Playback {
         guard oauthToken?.isEmpty != false else {
             throw ServiceError(message: "SoundCloud: неверный режим публичного доступа")
         }
-        let json = try await HTTP.$fresh.withValue(true) { try await trackJSON(id) }
-        guard json["id"].idString == id, json["policy"].string != "BLOCK" else {
-            throw SoundCloudRepair.PublicAdmissionDenied()
+        return try await playback(id, personal: false)
+    }
+
+    func accountPlayback(_ id: String) async throws -> Playback {
+        guard oauthToken?.isEmpty == false else { throw CancellationError() }
+        return try await playback(id, personal: true)
+    }
+
+    /// Оба клиента получают свою свежую карточку. Только разрешённый вариант
+    /// из этой же карточки можно передать запросу потока. Зеркало в Android SoundCloud.kt.
+    private func playback(_ id: String, personal: Bool) async throws -> Playback {
+        func reject(_ stage: StaticString, incomplete: Bool = false) -> SoundCloudRepair.PublicAdmissionDenied {
+            HTTP.playbackObserver?(.init(stage: stage, endpoint: personal ? "account_track" : "tracks", service: "sc"))
+            return .init(canCheckAccount: !personal && incomplete)
         }
-        if json["sharing"].string == "private" {
+        let json = try await HTTP.$fresh.withValue(true) { try await trackJSON(id) }
+        try Task.checkCancellation()
+        guard json["id"].idString == id else { throw reject("sc.track.identity") }
+        let policy = json["policy"].string
+        guard policy == "ALLOW" || policy == "SNIP" else { throw reject("sc.track.policy") }
+        if !personal && json["sharing"].string == "private" {
             throw Unplayable(reason: .unavailable, message: "SoundCloud: у трека нет доступного потока")
         }
-        guard Self.permitsPublicPlayback(json, id: id) else {
-            throw SoundCloudRepair.PublicAdmissionDenied()
+        guard personal || json["sharing"].string == "public" else {
+            throw reject("sc.track.sharing", incomplete: true)
         }
-        guard let transcoding = Self.pickTranscoding(json),
-              let address = transcoding["url"].string.flatMap(URL.init(string:)),
-              address.scheme == "https", address.host == "api-v2.soundcloud.com",
-              address.user == nil, address.password == nil, address.port == nil else {
-            throw SoundCloudRepair.PublicAdmissionDenied()
+        guard json["streamable"].bool == true || (personal && json["streamable"].isNull) else {
+            throw reject("sc.track.streamable", incomplete: true)
         }
-        // Never attempt a full transcoding for SNIP: the service must explicitly mark it as a preview.
-        if json["policy"].string == "SNIP", transcoding["snipped"].bool != true {
-            throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок")
+        guard json["track_authorization"].string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            throw reject("sc.track.grant", incomplete: true)
         }
-        return (json, try await HTTP.$fresh.withValue(true) { try await stream(json, transcoding: transcoding) })
+        // Сначала исключаем неподходящие ссылки, затем сравниваем качество.
+        // Иначе верхний вариант без адреса отбрасывал даже рабочий MP3.
+        guard let variant = Self.pickTranscoding(json, accepting: { item in
+            guard let url = item["url"].string.flatMap(URL.init(string:)) else { return false }
+            return url.scheme == "https" && url.host == "api-v2.soundcloud.com" &&
+                url.user == nil && url.password == nil && url.port == nil &&
+                (policy != "SNIP" || item["snipped"].bool == true)
+        }) else {
+            if policy == "SNIP" {
+                throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок")
+            }
+            throw reject("sc.track.variant", incomplete: true)
+        }
+        let source = try await HTTP.$fresh.withValue(true) { try await stream(json, transcoding: variant) }
+        return Playback(json: json, source: source, preview: policy == "SNIP" || variant["snipped"].bool == true)
     }
 
     /// JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`).
@@ -329,7 +360,7 @@ struct SoundCloud: Sendable {
 
     /// Лучшее, что умеет AVPlayer: AAC HLS (больший битрейт) → mp3 файлом → mp3 HLS. DRM и Opus пропускаем;
     /// превью 30 с — только если другого нет.
-    static func pickTranscoding(_ track: JSONValue) -> JSONValue? {
+    static func pickTranscoding(_ track: JSONValue, accepting: (JSONValue) -> Bool = { _ in true }) -> JSONValue? {
         func score(_ t: JSONValue) -> Int? {
             guard let proto = t["format"]["protocol"].string, let mime = t["format"]["mime_type"].string else { return nil }
             let base: Int
@@ -343,6 +374,7 @@ struct SoundCloud: Sendable {
             return t["snipped"].bool == true ? total - 10_000 : total
         }
         return track["media"]["transcodings"].items
+            .filter(accepting)
             .compactMap { t in score(t).map { (score: $0, t: t) } }
             .max { $0.score < $1.score }?.t
     }

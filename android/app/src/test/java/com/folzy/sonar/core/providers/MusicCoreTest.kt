@@ -1021,6 +1021,52 @@ class MusicCoreTest {
     }
 
     @Test
+    fun incompleteGuestCardUsesFreshConnectedAccountBeforeFallback() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        val guest = scTrack(9).replace("\"track_authorization\": \"auth\",", "")
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/tracks/9" -> ok(if (hit.auth == null) guest else scTrack(9))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core().stream("sc:9"))
+        assertEquals(listOf(false, true, true), hits.map { it.auth != null })
+        assertEquals(2, count("/v2/tracks/9"))
+        assertEquals(1, count("/v2/media/9"))
+    }
+
+    @Test
+    fun usableSoundCloudVariantWinsBeforeTryingAccount() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        val broken = """{"preset":"aac_256k","format":{"protocol":"hls","mime_type":"audio/mp4"}}"""
+        val guest = scTrack(9).replace("\"transcodings\": [", "\"transcodings\": [$broken,")
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/tracks/9" -> ok(guest)
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core().stream("sc:9"))
+        assertEquals(listOf(false, false), hits.map { it.auth != null })
+    }
+
+    @Test
+    fun connectedAccountMustConfirmAccessForSameTrack() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        val guest = scTrack(9).replace("\"streamable\": true", "\"streamable\": false")
+        handler = { hit ->
+            if (hit.path == "/v2/tracks/9") ok(if (hit.auth == null) guest else scTrack(9, policy = "BLOCK"))
+            else reply(404, "{}")
+        }
+        assertFailsWith<Unplayable> { core().stream("sc:9") }
+        assertEquals(listOf(false, true), hits.map { it.auth != null })
+        assertEquals(0, count("/v2/media/9"))
+    }
+
+    @Test
     fun privateOrBlockedPublicMetadataDoesNotAuthorizeStream() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { hit ->

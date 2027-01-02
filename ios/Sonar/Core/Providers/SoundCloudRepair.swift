@@ -18,9 +18,10 @@ enum SoundCloudRepair {
         var errorDescription: String? { "Нет доступа (HTTP \(status))" }
     }
 
-    /// Metadata is contradictory, malformed or explicitly BLOCKed. It is not a request
-    /// for a different identity and cannot trigger another account-based stream lookup.
+    /// Повтор гостевого запроса не нужен. Только при неполной карточке того же трека
+    /// с известной политикой доступна отдельная проверка через подключённый аккаунт.
     struct PublicAdmissionDenied: LocalizedError, Sendable {
+        var canCheckAccount = false
         var errorDescription: String? { "SoundCloud: у трека нет доступного потока" }
     }
 
@@ -34,6 +35,7 @@ enum SoundCloudRepair {
     /// The personal account is a distinct, already-authorized access route. Never turn
     /// transport or throttling into a second stream request using a different identity.
     static func mayTryPersonalPlayback(after error: any Error) -> Bool {
+        if let guest = error as? PublicAdmissionDenied { return guest.canCheckAccount }
         if let denied = error as? Unplayable {
             return denied.reason == .unavailable || denied.reason == .preview
         }

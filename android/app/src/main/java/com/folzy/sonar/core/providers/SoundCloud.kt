@@ -196,6 +196,26 @@ class SoundCloud(
         return out
     }
 
+    private fun isMediaEndpoint(url: String): Boolean {
+        val endpoint = url.toHttpUrlOrNull() ?: return false
+        val origin = apiBase.toHttpUrlOrNull() ?: return false
+        return endpoint.scheme == origin.scheme && endpoint.host == origin.host && endpoint.port == origin.port &&
+            endpoint.username.isEmpty() && endpoint.password.isEmpty() &&
+            (apiBase != API || endpoint.scheme == "https" && endpoint.port == 443)
+    }
+
+    /** Выбираем вариант из свежей карточки текущего клиента. Зеркало SoundCloud.playback в iOS. */
+    internal fun playbackVariant(track: JsonElement): JsonElement? {
+        val policy = track["policy"].string
+        if (policy != "ALLOW" && policy != "SNIP") return null
+        if (oauthToken.isNullOrEmpty() && track["sharing"].string != "public") return null
+        if (track["streamable"].bool != true && (oauthToken.isNullOrEmpty() || !track["streamable"].isNull)) return null
+        if (track["track_authorization"].string.isNullOrBlank()) return null
+        return pickTranscoding(track) { item ->
+            (policy != "SNIP" || item["snipped"].bool == true) && isMediaEndpoint(item["url"].string.orEmpty())
+        }
+    }
+
     /** JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`). */
     suspend fun stream(track: JsonElement): StreamSource {
         if (track["policy"].string == "BLOCK") throw Unplayable(FallbackReason.Unavailable, "SoundCloud: поток недоступен")
@@ -207,14 +227,7 @@ class SoundCloud(
     /** Ссылка на поток выбранного варианта (для скачивания — `pickProgressive`). */
     suspend fun stream(track: JsonElement, transcoding: JsonElement): StreamSource {
         val url = transcoding["url"].string ?: throw ServiceError("SoundCloud: пустая ссылка потока")
-        val endpoint = url.toHttpUrlOrNull() ?: throw ServiceError("SoundCloud: неверная ссылка потока")
-        val origin = apiBase.toHttpUrlOrNull() ?: throw ServiceError("SoundCloud: неверный адрес API")
-        // Production API is HTTPS; loopback MockWebServer uses exactly its injected origin.
-        if (endpoint.scheme != origin.scheme || endpoint.host != origin.host || endpoint.port != origin.port ||
-            endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty() ||
-            (apiBase == API && (endpoint.scheme != "https" || endpoint.port != 443))) {
-            throw ServiceError("SoundCloud: неверный адрес потока")
-        }
+        if (!isMediaEndpoint(url)) throw ServiceError("SoundCloud: неверный адрес потока")
         if (track["policy"].string == "BLOCK" || track["policy"].string == "SNIP" && transcoding["snipped"].bool != true) {
             throw Unplayable(FallbackReason.Unavailable, "SoundCloud: поток недоступен")
         }
@@ -329,7 +342,7 @@ class SoundCloud(
          * Лучшее, что умеет плеер: AAC HLS (больший битрейт) → mp3 файлом → mp3 HLS. DRM и Opus пропускаем;
          * превью 30 с — только если другого нет.
          */
-        fun pickTranscoding(track: JsonElement): JsonElement? {
+        fun pickTranscoding(track: JsonElement, accepting: (JsonElement) -> Boolean = { true }): JsonElement? {
             fun score(t: JsonElement): Int? {
                 val proto = t["format"]["protocol"].string ?: return null
                 val mime = t["format"]["mime_type"].string ?: return null
@@ -343,6 +356,7 @@ class SoundCloud(
                 return if (t["snipped"].bool == true) total - SNIPPET_PENALTY else total
             }
             return track["media"]["transcodings"].items
+                .filter(accepting)
                 .mapNotNull { t -> score(t)?.let { it to t } }
                 .maxByOrNull { it.first }?.second
         }

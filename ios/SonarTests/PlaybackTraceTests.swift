@@ -6,7 +6,7 @@ import XCTest
 @testable import Sonar
 
 final class PlaybackTraceTests: XCTestCase {
-    private final class Capture: @unchecked Sendable {
+    final class Capture: @unchecked Sendable {
         private let lock = NSLock()
         private var values: [String] = []
         func add(_ e: HTTP.PlaybackObservation) {

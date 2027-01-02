@@ -108,6 +108,8 @@ internal class SoundCloudSession(
     /** Починить не вышло, нового входа ещё не было. */
     fun isStale(): Boolean = locked { stale }
 
+    fun canCheckPlayback(): Boolean = locked { !stale && !pendingForeground }
+
     fun setHook(hook: suspend (String?) -> SoundCloudRepair.Silent, ready: suspend () -> Boolean) {
         locked {
             relogin = hook

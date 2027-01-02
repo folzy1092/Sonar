@@ -751,18 +751,18 @@ class MusicCore(
             !soundCloud?.creds?.oauthToken.isNullOrEmpty()
         }
         var publicPreview: Unplayable? = null
-        var explicitPrivate = false
+        var needsAccount = false
         try {
             return session.publicCall { client ->
                 val json = client.trackJson(id)
-                explicitPrivate = json["id"].idString == id && json["sharing"].string == "private" &&
-                    json["policy"].string != "BLOCK"
-                if (!SoundCloud.publicStreamTrack(json, id)) {
+                val variant = if (json["id"].idString == id) client.playbackVariant(json) else null
+                if (variant == null) {
+                    needsAccount = json["id"].idString == id && json["policy"].string in setOf("ALLOW", "SNIP")
                     throw Unplayable(FallbackReason.Unavailable, "SoundCloud: публичный поток недоступен")
                 }
-                val source = client.stream(json)
+                val source = client.stream(json, variant)
                 if (locked { soundCloudGeneration != generation }) throw CancellationException()
-                if (SoundCloud.isSnippet(json)) {
+                if (variant["snipped"].bool == true) {
                     throw Unplayable(FallbackReason.Preview, "SoundCloud: доступен только отрывок", preview = source)
                 }
                 source
@@ -770,8 +770,8 @@ class MusicCore(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            if (!hasPersonal || FallbackGate.isNetwork(error)) throw error
-            val accessDenied = explicitPrivate || (error is Unplayable && error.reason == FallbackReason.Preview) || MusicCore.isAuthError(error) ||
+            if (!hasPersonal || !session.canCheckPlayback() || FallbackGate.isNetwork(error)) throw error
+            val accessDenied = needsAccount || (error is Unplayable && error.reason == FallbackReason.Preview) || MusicCore.isAuthError(error) ||
                 (error is ServiceError && error.message.contains("HTTP 404"))
             if (!accessDenied) throw error
             publicPreview = (error as? Unplayable)?.takeIf { it.reason == FallbackReason.Preview && it.preview != null }
@@ -784,7 +784,13 @@ class MusicCore(
                 val json = client.trackJson(id)
                 if (locked { soundCloudGeneration != generation }) throw CancellationException()
                 if (json["id"].idString != id) throw ServiceError("SoundCloud: неверный идентификатор трека")
-                json to client.stream(json)
+                val variant = client.playbackVariant(json)
+                    ?: throw Unplayable(FallbackReason.Unavailable, "SoundCloud: у трека нет доступного потока")
+                val source = client.stream(json, variant)
+                if (variant["snipped"].bool == true) {
+                    throw Unplayable(FallbackReason.Preview, "SoundCloud: доступен только отрывок", preview = source)
+                }
+                json to source
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -796,9 +802,6 @@ class MusicCore(
             if (soundCloudGeneration != generation) throw CancellationException()
             // Public metadata is never written here. Existing download behavior is not expanded.
             soundCloudRaw[ref] = played.first
-        }
-        if (SoundCloud.isSnippet(played.first)) {
-            throw Unplayable(FallbackReason.Preview, "SoundCloud: доступен только отрывок", preview = played.second)
         }
         return played.second
     }

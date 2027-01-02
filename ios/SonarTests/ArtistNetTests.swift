@@ -22,7 +22,8 @@ final class ArtistNetTests: XCTestCase {
             Self.seen.append(url)
             Self.headers.append(request.value(forHTTPHeaderField: "Authorization"))
             Self.handlesCookies.append(request.httpShouldHandleCookies)
-            let body = Self.routes.first { url.contains($0.0) }?.1
+            let route = request.value(forHTTPHeaderField: "Authorization") == nil ? url : "account:" + url
+            let body = Self.routes.first { route.contains($0.0) }?.1
             let response = HTTPURLResponse(url: request.url!, statusCode: body == nil ? 404 : 200, httpVersion: nil,
                                            headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -96,6 +97,86 @@ final class ArtistNetTests: XCTestCase {
                     XCTAssertFalse(SoundCloudRepair.mayTryPersonalPlayback(after: error))
                 }
             }
+        }
+    }
+
+    func testIncompletePublicTrackCanBeCheckedByConnectedAccountBeforeFallback() async {
+        let incomplete = publicTrack().replacingOccurrences(of: "public-fixture", with: "")
+        for body in [incomplete, publicTrack(streamable: false),
+                     publicTrack().replacingOccurrences(of: "progressive", with: "unsupported")] {
+            let sc = SoundCloud(clientId: "guest", oauthToken: nil, session: session([("/tracks/7", body)]))
+            do { _ = try await sc.publicPlayback("7"); XCTFail("Неполной карточки недостаточно для потока") }
+            catch {
+                XCTAssertTrue(SoundCloudRepair.mayTryPersonalPlayback(after: error))
+                XCTAssertFalse(FallbackGate.mayRetryOwn(error))
+            }
+            XCTAssertEqual(Stub.seen.count, 1)
+            XCTAssertNil(Stub.headers.first ?? nil)
+        }
+    }
+
+    #if DEBUG
+    func testPlayableChecksTheConnectedAccountBeforeLeavingSoundCloud() async throws {
+        let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
+                          durationMs: 120000, explicit: false, available: true)
+        let guest = publicTrack().replacingOccurrences(of: "public-fixture", with: "")
+        let personal = publicTrack().replacingOccurrences(of: "public-fixture", with: "account-fixture")
+            .replacingOccurrences(of: "/media/fixture", with: "/media/own")
+        let s = session([("account:https://api-v2.soundcloud.com/tracks/7", personal), ("/tracks/7", guest),
+                         ("/media/own", #"{"url":"https://fixture.invalid/own"}"#)])
+        let core = MusicCore(testSoundCloud: .init(clientId: "test", oauthToken: "synthetic"), session: s)
+        let trace = PlaybackTraceTests.Capture()
+        let played = try await HTTP.$playbackObserver.withValue({ trace.add($0) }) {
+            try await core.playable(track)
+        }
+        XCTAssertEqual(trace.events.filter { $0.hasPrefix("sc.track.") },
+                       ["sc.track.grant sc tracks 0 0", "sc.track.account sc tracks 0 0"])
+        XCTAssertNil(played.via)
+        XCTAssertFalse(played.preview)
+        XCTAssertEqual(Stub.seen.count, 3)
+        XCTAssertTrue(Stub.seen.last?.contains("track_authorization=account-fixture") == true)
+        XCTAssertEqual(Stub.headers.map { $0 != nil }, [false, true, true])
+    }
+
+    func testPlayableSkipsAccountIfStaleMissingOrTrackBlocked() async {
+        let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
+                          durationMs: 120000, explicit: false, available: true)
+        let partial = publicTrack(streamable: false)
+        for (card, token, stale) in [(partial, nil as String?, false), (partial, "synthetic", true),
+                                     (publicTrack(policy: "BLOCK"), "synthetic", false),
+                                     (publicTrack(id: 8), "synthetic", false)] {
+            let s = session([("/tracks/7", card)])
+            let core = MusicCore(testSoundCloud: .init(clientId: "test", oauthToken: token), session: s, stale: stale)
+            do { _ = try await core.playable(track); XCTFail("Поток не разрешён") } catch {}
+            XCTAssertEqual(Stub.headers.map { $0 != nil }, [false])
+        }
+    }
+    #endif
+
+    func testAccountNeverTurnsWrongOrRestrictedCardIntoFullStream() async throws {
+        for body in [publicTrack(id: 8), publicTrack(policy: "BLOCK"), publicTrack(policy: "UNKNOWN"),
+                     publicTrack(streamable: false), publicTrack(policy: "SNIP"),
+                     publicTrack().replacingOccurrences(of: "api-v2.soundcloud.com", with: "fixture.invalid"),
+                     publicTrack().replacingOccurrences(of: "public-fixture", with: "")] {
+            let sc = SoundCloud(clientId: "test", oauthToken: "synthetic", session: session([("/tracks/7", body)]))
+            do { _ = try await sc.accountPlayback("7"); XCTFail("Некорректная карточка") } catch {}
+            XCTAssertEqual(Stub.seen.count, 1)
+        }
+        let s = session([("/tracks/7", publicTrack(policy: "SNIP", snipped: true)),
+                         ("/media/fixture", #"{"url":"https://fixture.invalid/short"}"#)])
+        let played = try await SoundCloud(clientId: "test", oauthToken: "synthetic", session: s).accountPlayback("7")
+        XCTAssertThrowsError(try played.fullSource()) { XCTAssertEqual(($0 as? Unplayable)?.reason, .preview) }
+    }
+
+    func testBrokenTopVariantDoesNotHideUsableSoundCloudStream() async throws {
+        let broken = #"{"url":"https://fixture.invalid/broken","format":{"protocol":"hls","mime_type":"audio/mp4"}}"#
+        for short in [false, true] {
+            let body = publicTrack(snipped: short).replacingOccurrences(of: #""transcodings":["#, with: #""transcodings":["# + broken + ",")
+            let s = session([("/tracks/7", body), ("/media/fixture", #"{"url":"https://fixture.invalid/ok"}"#)])
+            let played = try await SoundCloud(clientId: "guest", oauthToken: nil, session: s).publicPlayback("7")
+            XCTAssertEqual(played.preview, short)
+            XCTAssertEqual(Stub.seen.count, 2)
+            XCTAssertTrue(Stub.seen.last?.contains("/media/fixture") == true)
         }
     }
 

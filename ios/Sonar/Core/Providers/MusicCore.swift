@@ -78,6 +78,7 @@ actor MusicCore {
 
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
     private let guestIDs = SoundCloudPublicIDs()
+    private let soundCloudSession: URLSession
     private var accountForegroundCheckAt: Date?
     private static let soundCloudPendingKey = "sonar.soundcloud.account_check_pending"
     private static let soundCloudStaleKey = "sonar.soundcloud.account_rejected"
@@ -170,7 +171,18 @@ actor MusicCore {
     private var youtube: StoredService<YouTubeCreds>?
     /// `visitorData` гостя YouTube на сеанс (без неё `player` чаще просит «подтверди, что ты не бот»).
     private var youTubeVisitor: String?
+    #if DEBUG
+    /// Проверка выбора источника на локальных ответах без обращения к хранилищу аккаунтов.
+    init(testSoundCloud: SoundCloudCreds, session: URLSession, stale: Bool = false) {
+        soundCloudSession = session
+        soundCloud = StoredService(creds: testSoundCloud, account: ServiceAccount())
+        soundCloudStale = stale
+        fallback.order = [.ym]
+    }
+    #endif
+
     init() {
+        soundCloudSession = .shared
         let stored: StoredService<SoundCloudCreds>? = ServiceVault.load(Service.soundcloud.info.key)
         soundCloud = stored
         let scope = Self.healthScope(stored)
@@ -350,7 +362,7 @@ actor MusicCore {
         let id = try await guestIDs.resolve(fallback: soundCloud?.creds.clientId, rejected: rejected) {
             try await SoundCloud.publicClientId()
         }
-        return SoundCloud(clientId: id, oauthToken: nil)
+        return SoundCloud(clientId: id, oauthToken: nil, session: soundCloudSession)
     }
 
     func withPublicSoundCloud<T: Sendable>(_ call: @Sendable (SoundCloud) async throws -> T) async throws -> T {
@@ -397,13 +409,13 @@ actor MusicCore {
         guard let stored, stored.oauthToken?.isEmpty == false else {
             return try await withPublicSoundCloud(call)
         }
-        let client = SoundCloud(clientId: stored.clientId, oauthToken: stored.oauthToken)
+        let client = SoundCloud(clientId: stored.clientId, oauthToken: stored.oauthToken, session: soundCloudSession)
         do {
             return try await run(client)
         } catch let error where Self.isAuthError(error) {
             guard epoch == soundCloudEpoch else { throw CancellationError() }
             if let current = soundCloud?.creds, current != stored {
-                return try await replayAfterAccountCheck(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken))
+                return try await replayAfterAccountCheck(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken, session: soundCloudSession))
             }
             // Only the account check is shared. Each waiter retries its own original operation.
             let entry = repairFlight.join { await self.recoverSoundCloud(stored, epoch: epoch) }
@@ -413,7 +425,7 @@ actor MusicCore {
             guard epoch == soundCloudEpoch else { throw CancellationError() }
             switch decision {
             case .retry(let creds):
-                return try await replayAfterAccountCheck(SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken))
+                return try await replayAfterAccountCheck(SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken, session: soundCloudSession))
             case .profileValid:
                 // A one-off denial is not proof the track is private either. Replay this request exactly
                 // once, outside withSoundCloud, with cache bypass. Tag it as scoped only if it rejects again.
@@ -1108,30 +1120,21 @@ actor MusicCore {
         // Guest resolution never reads account-derived raw track JSON, authorizations or stream URLs.
         do {
             let played = try await withPublicSoundCloud { try await $0.publicPlayback(id) }
-            if SoundCloud.isSnippet(played.json) {
-                throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: played.source)
-            }
-            return played.source
+            return try played.fullSource()
         } catch {
             // Access-restricted tracks retain the existing authenticated route only if the
             // user actually has a connected, non-rejected account. No guest denial is bypassed.
             try Task.checkCancellation()
-            guard epoch == soundCloudEpoch, !soundCloudStale, !soundCloudPending,
-                  soundCloud?.creds.oauthToken?.isEmpty == false,
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            guard !soundCloudStale, !soundCloudPending, soundCloud?.creds.oauthToken?.isEmpty == false,
                   SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
             let guestError = error
             do {
-                let played = try await withSoundCloud { client in
-                    let json = try await HTTP.$fresh.withValue(true) { try await client.trackJSON(id) }
-                    guard json["id"].idString == id, json["policy"].string != "BLOCK" else {
-                        throw Unplayable(reason: .unavailable, message: "SoundCloud: у трека нет доступного потока")
-                    }
-                    return (json, try await client.stream(json))
-                }
-                if SoundCloud.isSnippet(played.0) {
-                    throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: played.1)
-                }
-                return played.1
+                HTTP.playbackObserver?(.init(stage: "sc.track.account", endpoint: "tracks", service: "sc"))
+                let played = try await withSoundCloud { try await $0.accountPlayback(id) }
+                try Task.checkCancellation()
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                return try played.fullSource()
             } catch {
                 // A failed personal path cannot invalidate an already authorized public preview.
                 guard epoch == soundCloudEpoch else { throw CancellationError() }
