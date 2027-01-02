@@ -22,9 +22,9 @@ with tempfile.TemporaryDirectory(prefix='sonar-yandex-epoch-') as name:
     tests.mkdir(parents=True)
     (root / 'Package.swift').write_text("""// swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
+let package = Package(name: "Host", platforms: [.macOS(.v13)], targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
-    for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Matching', 'Text/Pattern', 'Text/TrackText', 'Lyrics/TitleSplit'):
+    for path in ('Models/Track', 'Models/ServiceRegistry', 'Providers/Matching', 'Providers/YandexEditions', 'Search/SearchGenre', 'Text/Pattern', 'Text/TrackText', 'Lyrics/TitleSplit'):
         file = core / (path + '.swift')
         shutil.copyfile(file, src / file.name)
     shutil.copyfile(core / 'Account/SessionVault.swift', src / 'SessionVault.swift')
@@ -49,6 +49,10 @@ let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarge
     try_alias = between(fallback, '    private func tryAlias(', '    /// Что искать.')
     share_twin = between(share, '    private func shareTwin(', '    /// Трек SoundCloud целиком')
     playable = between(fallback, '    func playable(', '    /// «Играть из»')
+    # Включаем обработчик жанров, а также зависимости выбора версии песни.
+    genre = between((core / 'Providers/MusicCore+Genres.swift').read_text(), '    func genreTracks(', '\n}')
+    within = between(fallback, '    private static func within<', '    /// Свой поток;')
+    unavailable = next(line for line in fallback.splitlines() if line.startswith('private enum EditionUnavailable'))
     own_stream = between(fallback, '    private func ownStream(', '    /// Можно ли сейчас искать')
     direct_download = between(between(source, '    func downloadSource(', '    /// Тот же трек на Яндексе файлом'),
                               '        case "ym":', '        case "yt":')
@@ -58,9 +62,10 @@ let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarge
     assert 'MusicCore.shared.yandexSessionEpoch() == yandexEpoch' in remote_scope
     (src / 'ActualShelfScope.swift').write_text('import Foundation\n' + remote_scope)
     assert 'withYandexMetadata' in search and 'yandexSessionEpoch()' in stream
-    (src / 'ActualCore.swift').write_text('import Foundation\n' + account + creds + box +
+    (src / 'ActualCore.swift').write_text('import Foundation\n' + account + creds + box + unavailable + '\n' +
     """actor MusicCore {
     static let shared = MusicCore()
+    var editionLookup = YandexEditions.LookupCache()
     nonisolated let fixtureSCEpoch = UUID()
     nonisolated func soundCloudSessionEpoch() -> UUID { fixtureSCEpoch }
     var artistTracksCache: [String: [ArtistTrack]] = [:]
@@ -134,7 +139,7 @@ let package = Package(name: "Host", targets: [.target(name: "Sonar"), .testTarge
     func twinFixtureHandle(_ ref: String) async -> DownloadSource? {
         await twinDownload(ref, id: "unused")
     }
-""" + provider + auth + disconnect + helper + search + stream + alias + share_twin + try_alias + twin_download + playable + own_stream + '}\n')
+""" + provider + auth + disconnect + helper + search + genre + "\n" + within + stream + alias + share_twin + try_alias + twin_download + playable + own_stream + '}\n')
     (src / 'Fixtures.swift').write_text("""
 import Foundation
 enum IconName { case soundcloud, yandexMusic, youtubeMusic }
@@ -178,7 +183,12 @@ struct APIClient: Sendable {
 enum SHA256 {
     static func hash(data: Data) -> [UInt8] {
         let process = Process(), input = Pipe(), output = Pipe()
+        #if os(macOS)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/shasum")
+        process.arguments = ["-a", "256"]
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sha256sum")
+        #endif
         process.standardInput = input
         process.standardOutput = output
         try! process.run()
@@ -191,7 +201,7 @@ enum SHA256 {
     }
 }
 struct FallbackSettings: Sendable { var enabled = true; var order: [ServiceID] = [.sc, .ym, .yt] }
-enum SoundCloudRepair { struct ResourceDenied: Error {}; struct PublicAdmissionDenied: Error {} }
+enum SoundCloudRepair { struct ResourceDenied: Error {}; struct PublicAdmissionDenied: Error { let widget: Widget? = nil }; struct Widget: Error { let id: Int } }
 enum TrackSourcePlan {
     static func keeps(_ via: FallbackVia, pin: ServiceID?, scViaYandex: Bool, fallbackOn: Bool) -> Bool { true }
     static func labeled(_ source: StreamSource, ref: String, via: FallbackVia?, pinned: ServiceID?) -> StreamSource { source }
@@ -272,6 +282,9 @@ actor Fixture {
     }
 }
 struct Yandex: Sendable {
+    func genreTracks(_ genre: SearchGenre) async throws -> [Track] {
+        try await Fixture.shared.search(token, genre.chartKey)
+    }
     let token: String
     func account() async throws -> ServiceAccount { try await Fixture.shared.login(token) }
     func search(_ query: String, limit: Int) async throws -> [Track] { try await Fixture.shared.search(token, query) }
@@ -281,6 +294,7 @@ struct Yandex: Sendable {
     func stream(_ id: String, allowLossless: Bool = true) async throws -> StreamSource { try await Fixture.shared.stream(token, id) }
 }
 struct SoundCloud: Sendable {
+    func genreTracks(_ genre: SearchGenre) async throws -> [Track] { [] }
     func search(_ query: String, limit: Int) async throws -> [(track: Track, json: Track)] {
         try await Fixture.shared.search("sc", query).map { ($0, $0) }
     }
@@ -362,6 +376,16 @@ import XCTest
         await fixture.finishSearch("B2|Artist Song", [row("ym:2")])
         let results = try await new.value
         XCTAssertEqual(results.map(\\.ref), ["ym:2"])
+    }
+
+    func testGenreCannotPublishRowsFromPreviousAccount() async throws {
+        let core = MusicCore()
+        try await login(core, "genreA")
+        let pending = Task { try await core.genreTracks(.rock, in: .yandex) }
+        try await wait("search", "genreA|rock")
+        try await login(core, "genreB")
+        await fixture.finishSearch("genreA|rock", [row("ym:1")])
+        do { _ = try await pending.value; XCTFail("stale genre rows") } catch is CancellationError {}
     }
 
     func testLateAliasTargetAndSourceEpochCannotRepopulateCache() async throws {

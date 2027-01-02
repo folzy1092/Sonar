@@ -16,6 +16,9 @@ assert "set: { enter($0) }" in source and ".onChange(of: offline.revision)" in s
 assert 'VisualLibraryMatches(text: libraryText, owner: owner)' in source
 assert 'text: $libraryText' in source and 'libraryText = ""' in source
 assert not any(call in source for call in ('enter(libraryText', 'remember(libraryText', 'query = libraryText'))
+tiles = method('genreTiles')
+assert 'genre = genres[index]' in tiles and 'search(immediately: true)' in tiles
+assert 'remember(' not in tiles and 'enter(' not in tiles
 gate = next(line for line in source.splitlines() if 'var ownsSearch:' in line)
 
 def declaration(name):
@@ -125,6 +128,7 @@ func t(_ s:String)->String{s}
     @State var onlineRevision:UInt64?=nil
     @State var focused=true
     var isLink:Bool {ServiceLink.looksLikeLink(query)}
+    @State var genre:SearchGenre?=nil
     @State var query=""
     @State var tracks=[Track]()
     @State var more=SearchResults()
@@ -133,6 +137,9 @@ func t(_ s:String)->String{s}
     @State var link:LinkItem?=nil
     @State var task:Task<Void,Never>?=nil
     @State var linkPlay:Task<Void,Never>?=nil
+    static func findGenre(_ genre:SearchGenre,in service:Source) async throws -> [Track] {
+        [try await MusicCore.shared.read("genre:"+genre.chartKey)]
+    }
     static func findTracks(_ text:String,in service:Source) async throws -> [Track] {
         let track=try await MusicCore.shared.read(text)
         return ["Аврора","fdhjhf"].contains(text)
@@ -268,6 +275,35 @@ func t(_ s:String)->String{s}
         live.enter("Аврора",immediately:true);await core.ready();core.finish("online");await live.task?.value
         precondition(live.tracks.map(\.ref)==["title","feat","other"])
         precondition(core.requests.sorted()==["Аврора","more:Аврора"].sorted())
+        core.requests=[]
+        let beforeGenres=live.history
+        live.query=""
+        live.genre = .rock
+        live.search(immediately:true)
+        await core.ready()
+        let oldGenre=live.task
+        live.genre = .pop
+        live.search(immediately:true)
+        await core.ready(2)
+        core.finish("pop-only",index:1)
+        await live.task?.value
+        core.finish("late-rock")
+        await oldGenre?.value
+        precondition(core.requests==["genre:rock","genre:pop"])
+        precondition(live.tracks.map(\.ref)==["pop-only"] && live.query.isEmpty && live.history==beforeGenres)
+        live.enter("manual",immediately:true)
+        await core.ready()
+        core.finish("manual")
+        await live.task?.value
+        precondition(live.genre==nil && live.tracks.map(\.ref)==["manual"])
+        core.requests=[]
+        live.query=""
+        live.genre = .jazz
+        live.offline.set(true)
+        live.search(immediately:true)
+        await live.task?.value
+        precondition(live.genre==nil && core.requests.isEmpty && live.tracks.isEmpty && !live.loading)
+        print("PASS genre-only request, late response discarded, history preserved, keyboard and offline reset")
         print("PASS no replay of offline text or link, explicit submit, original query only, stable provider order")
     }
 }
@@ -276,7 +312,7 @@ with tempfile.TemporaryDirectory() as tmp:
     program = Path(tmp) / 'Probe.swift'
     program.write_text(swift)
     exe = Path(tmp) / 'probe'
-    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory', 'Search/SearchFilters', 'Search/SearchSeed']
+    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory', 'Search/SearchFilters', 'Search/SearchSeed', 'Search/SearchGenre']
     subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',
                     *[str(root / 'Sonar/Core' / (name+'.swift')) for name in files],
                     str(program),'-o',str(exe)],check=True)

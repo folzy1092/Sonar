@@ -42,6 +42,35 @@ struct SoundCloud: Sendable {
         return data["collection"].items.compactMap { json in Self.parseTrack(json).map { ($0, json) } }
     }
 
+    func genreChart(_ key: String) async throws -> [JSONValue] {
+        let data = try await get("\(Self.api)/charts", [
+            ("kind", "top"), ("genre", "soundcloud:genres:" + key), ("limit", "50")
+        ])
+        return data["collection"].items.map { $0["track"].isObject ? $0["track"] : $0 }
+    }
+
+    /// Не разворачиваем огромные плейлисты целиком. Для коротких ответов с id достаточно одного пакета.
+    func genrePlaylistSample(_ seed: String) async throws -> [JSONValue] {
+        let lists = try await get("\(Self.api)/search/playlists_without_albums",
+                                  [("q", seed), ("limit", "8")])["collection"].items
+        var rows: [JSONValue] = []
+        var ids = Set<Int>()
+        for list in lists {
+            let items = list["tracks"].items
+            for row in items.prefix(10) {
+                guard let id = row["id"].int, ids.insert(id).inserted else { continue }
+                rows.append(row)
+            }
+            if rows.count >= 50 { break }
+        }
+        try Task.checkCancellation()
+        if rows.isEmpty, let id = lists.first?["id"].int {
+            rows = try await get("\(Self.api)/playlists/\(id)", [("representation", "full")])["tracks"].items
+        }
+        try Task.checkCancellation()
+        return try await fillStubs(Array(rows.prefix(50)))
+    }
+
     /// Исполнители, альбомы и плейлисты для вкладок поиска.
     func searchMore(_ query: String, limit: Int) async throws -> (artists: [Artist], albums: [Album], playlists: [ServicePlaylist]) {
         let params = [("q", query), ("limit", "\(limit)")]

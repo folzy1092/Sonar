@@ -89,6 +89,7 @@ private struct SearchSession: View {
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
     @State private var query = ""
+    @State private var genre: SearchGenre?
     @State private var inLibrary = false
     @State private var libraryText = ""
     @State private var catalogProvider: ExternalCatalogLink.Provider?
@@ -152,6 +153,7 @@ private struct SearchSession: View {
     private func chooseCatalog(_ provider: ExternalCatalogLink.Provider) {
         guard ownsSearch, !offline.isOn, !versionLookup else { return }
         onlineRevision = offline.revision
+        genre = nil
         catalogProvider = provider
         if !catalogChoices.contains(kind) { kind = .tracks }
         search(immediately: true)
@@ -162,8 +164,9 @@ private struct SearchSession: View {
         guard ownsSearch, !offline.isOn, !versionLookup else { return }
         onlineRevision = offline.revision
         catalogProvider = nil
-        sourceRaw = next.rawValue
-        search(immediately: true)
+        if next != .soundcloud && next != .yandex { genre = nil }
+        if sourceRaw == next.rawValue { search(immediately: true) }
+        else { sourceRaw = next.rawValue }
         resetSelection()
     }
 
@@ -291,7 +294,7 @@ private struct SearchSession: View {
                         if !focused { VisualPageTitle("Поиск") }
                         else { Spacer(minLength: 0) }
                         if !textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink && !inLibrary { sourceMenu }
-                        if !showingCatalog && !isLink && !inLibrary && (!query.isEmpty || offline.isOn || focused) { filtersButton }
+                        if !showingCatalog && !isLink && !inLibrary && (!query.isEmpty || genre != nil || offline.isOn || focused) { filtersButton }
                     }
                     if textSize.isAccessibilitySize && !offline.isOn && !versionLookup && !isLink && !inLibrary {
                         sourceMenu.frame(maxWidth: .infinity, alignment: .leading)
@@ -370,7 +373,21 @@ private struct SearchSession: View {
                     }
                 }
             }
-            if !inLibrary { suggestionChip }
+            if let genre, !inLibrary {
+                HStack(spacing: Sp.s2) {
+                    Text(t(genre.rawValue)).sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button {
+                        enter("", immediately: true)
+                        resetSelection()
+                    } label: {
+                        SonarIcon(.close, size: 18).foregroundStyle(Theme.textSecondary).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(t("Очистить"))
+                }
+                .padding(.horizontal, Sp.gutter)
+            } else if !inLibrary { suggestionChip }
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
             if VisualBeta.enabled {
@@ -394,7 +411,7 @@ private struct SearchSession: View {
                         VisualLibraryMatches(text: libraryText, owner: owner) { focused = false }
                     } else if showingCatalog, catalogProvider == .vk {
                         catalogFileHint
-                    } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    } else if genre == nil && query.trimmingCharacters(in: .whitespaces).isEmpty {
                         if VisualBeta.enabled && !offline.isOn && !versionLookup {
                             if focused {
                                 historyList
@@ -436,7 +453,9 @@ private struct SearchSession: View {
                             ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
                         } else if let error {
                             HintCard(icon: .info, text: error).padding(.top, 10)
-                            if versionLookup, SearchSeed.isVersionText(query) {
+                            if genre != nil {
+                                SecondaryButton(title: t("Повторить")) { search(immediately: true) }
+                            } else if versionLookup, SearchSeed.isVersionText(query) {
                                 SecondaryButton(title: t("Повторить")) { retryVersionLookup() }
                                     .disabled(offline.isOn)
                             }
@@ -447,6 +466,10 @@ private struct SearchSession: View {
                                          importRequest = ImportRequest(link: $0)
                                      })
                                 .padding(.top, 6)
+                        } else if genre != nil {
+                            let hits = visibleHits
+                            trackList(hits)
+                            if hits.isEmpty { nothing }
                         } else {
                             results
                         }
@@ -481,9 +504,15 @@ private struct SearchSession: View {
         }
         .importSheet($importRequest)
         .task { spotifyAvailable = await SpotifyCore.shared.account != nil }
-        .onChange(of: sourceRaw) { if !versionLookup { search(immediately: true) } }
+        .onChange(of: sourceRaw) {
+            if !versionLookup {
+                if source != .soundcloud && source != .yandex { genre = nil }
+                search(immediately: true)
+            }
+        }
         .onChange(of: kind) { search(immediately: true) }
         .onChange(of: offline.revision) {
+            genre = nil
             inLibrary = false
             libraryText = ""
             if versionLookup { clearVersionLookup(); query = "" }
@@ -736,27 +765,42 @@ private struct SearchSession: View {
     }
 
     private var discovery: some View {
-        let genres = ["Поп", "Рок", "Электроника", "Рэп и хип-хоп", "Джаз", "Классика"]
+        let genres = SearchGenre.allCases
         return VStack(alignment: .leading, spacing: Sp.s3) {
             Text(t("Жанр")).sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 245 : 142), spacing: Sp.s3)], spacing: Sp.s3) {
-                ForEach(genres.indices, id: \.self) { index in
-                    let name = t(genres[index])
-                    Button {
-                        guard ownsSearch, !offline.isOn else { return }
-                        focused = false
-                        enter(name, immediately: true)
-                        remember(name)
-                    } label: {
-                        VisualGenreLabel(name: name, index: index)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityHint(t("Поиск"))
+            if catalogProvider != nil || (source != .soundcloud && source != .yandex) {
+                Text(t("Для поиска по жанру выбери SoundCloud или Яндекс Музыку."))
+                    .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                ForEach([Source.soundcloud, .yandex], id: \.rawValue) { item in
+                    SystemButtonRow(icon: item.service?.icon ?? .search, title: item.title) { chooseNative(item) }
                 }
+            } else {
+                genreTiles(genres)
             }
         }
         .padding(.top, focused && !history.isEmpty ? Sp.s4 : Sp.s1)
+    }
+
+    private func genreTiles(_ genres: [SearchGenre]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 245 : 142), spacing: Sp.s3)], spacing: Sp.s3) {
+            ForEach(genres.indices, id: \.self) { index in
+                let name = t(genres[index].rawValue)
+                Button {
+                    guard ownsSearch, !offline.isOn else { return }
+                    focused = false
+                    resetSelection()
+                    query = ""
+                    genre = genres[index]
+                    onlineRevision = offline.revision
+                    search(immediately: true)
+                } label: {
+                    VisualGenreLabel(name: name, index: index)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityHint(t("Поиск"))
+            }
+        }
     }
 
     // MARK: - История
@@ -907,8 +951,8 @@ private struct SearchSession: View {
                 router.say(t("Трек недоступен"))
                 return
             }
-            remember(query)
-            engine.play(selection.tracks, at: selection.at, context: t("Поиск"), tapped: true)
+            if genre == nil { remember(query) }
+            engine.play(selection.tracks, at: selection.at, context: t(genre?.rawValue ?? "Поиск"), tapped: true)
         }
     }
 
@@ -920,7 +964,7 @@ private struct SearchSession: View {
 
     private func handleKey(_ key: KeyPress) -> KeyPress.Result {
         guard chrome.tab == .search, router.search.isEmpty, !router.playerOpen, router.trackMenu == nil,
-              !showFilters, !showingCatalog, link == nil, kind == .all || kind == .tracks, ownsSearch, yandexResultCurrent else { return .ignored }
+              !showFilters, !showingCatalog, link == nil, genre != nil || kind == .all || kind == .tracks, ownsSearch, yandexResultCurrent else { return .ignored }
         let rows = visibleHits
         guard !rows.isEmpty else { return .ignored }
         if key.key == .downArrow || key.key == .upArrow {
@@ -1155,6 +1199,7 @@ private struct SearchSession: View {
     /// Запоминаем режим в момент ввода, до следующей перерисовки и отложенной работы.
     private func enter(_ text: String, immediately: Bool = false) {
         guard ownsSearch, immediately || text != query else { return }
+        genre = nil
         onlineRevision = offline.isOn ? nil : offline.revision
         if text.isEmpty { clearVersionLookup() }
         query = text
@@ -1172,11 +1217,17 @@ private struct SearchSession: View {
         more = SearchResults()
         link = nil
         error = nil
-        loading = !text.isEmpty
+        let requestedGenre = genre
+        loading = requestedGenre != nil || !text.isEmpty
         yandexResultEpoch = nil
-        guard !text.isEmpty else { return }
+        guard loading else { return }
         let revision = offline.revision
         let local = offline.isOn || onlineRevision != revision
+        if requestedGenre != nil && (local || versionLookup || catalogProvider != nil) {
+            genre = nil
+            loading = false
+            return
+        }
         if versionLookup && !SearchSeed.isVersionText(text) {
             loading = false
             error = t("Введи название и исполнителя")
@@ -1211,7 +1262,7 @@ private struct SearchSession: View {
         yandexResultEpoch = yandexEpoch
         @MainActor func currentRequest() -> Bool {
             ownsSearch && !Task.isCancelled && revision == offline.revision && service == source && category == kind &&
-            text == query.trimmingCharacters(in: .whitespacesAndNewlines) && requestIsVersionLookup == versionLookup
+            requestedGenre == genre && text == query.trimmingCharacters(in: .whitespacesAndNewlines) && requestIsVersionLookup == versionLookup
         }
         @MainActor func current() -> Bool {
             currentRequest() && (epoch == nil || epoch == MusicCore.shared.soundCloudSessionEpoch()) &&
@@ -1234,6 +1285,12 @@ private struct SearchSession: View {
                 return
             }
             do {
+                if let requestedGenre {
+                    let rows = try await Self.findGenre(requestedGenre, in: service)
+                    guard current() else { return }
+                    tracks = rows
+                    return
+                }
                 if requestIsVersionLookup {
                     let available = await Self.availableVersionSources()
                     guard current() else { return }
@@ -1264,6 +1321,11 @@ private struct SearchSession: View {
                 self.error = t(error.localizedDescription)
             }
         }
+    }
+
+    private static func findGenre(_ genre: SearchGenre, in source: Source) async throws -> [Track] {
+        guard let service = source.service else { return [] }
+        return try await MusicCore.shared.genreTracks(genre, in: service)
     }
 
     private static func findTracks(_ text: String, in source: Source) async throws -> [Track] {

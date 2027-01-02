@@ -62,6 +62,27 @@ struct Yandex: Sendable {
         return Array(data["tracks"]["results"].items.compactMap(Self.parseTrack).prefix(limit))
     }
 
+    /// У обычного поиска по трекам нет фильтра жанра. Из тематических подборок берём только метаданные.
+    func genrePlaylistSample(_ seed: String) async throws -> [Track] {
+        let data = try await get("/search", [("text", seed), ("type", "playlist"), ("page", "0"), ("nocorrect", "true")])
+        let lists = data["playlists"]["results"].items
+        var rows: [Track] = []
+        for item in lists.prefix(2) {
+            try Task.checkCancellation()
+            guard let uid = (item["uid"].idString ?? item["owner"]["uid"].idString).flatMap(Int.init),
+                  let kind = item["kind"].idString.flatMap(Int.init) else { continue }
+            do {
+                let page = try await get("/users/\(uid)/playlists/\(kind)", [("rich-tracks", "true")])
+                rows += page["tracks"].items.prefix(100).compactMap { Self.parseTrack($0["track"]) }
+            } catch {
+                try Task.checkCancellation()
+                if rows.isEmpty { throw error }
+                break
+            }
+        }
+        return rows
+    }
+
     /// Исполнители, альбомы и плейлисты для вкладок поиска (один запрос `type=all`).
     func searchMore(_ query: String, limit: Int) async throws -> (artists: [Artist], albums: [Album], playlists: [ServicePlaylist]) {
         let data = try await get("/search", [("text", query), ("type", "all"), ("page", "0"), ("nocorrect", "false")])
