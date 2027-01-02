@@ -526,6 +526,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var loadToken = 0 {
         didSet {
             if oldValue != loadToken {
+                endHandoffProbe()
                 discardRoomBlend()
                 resolvingTrack?.cancel()
                 resolvingTrack = nil
@@ -731,7 +732,7 @@ final class PlaybackEngine {
         armOutputWatch()
         recordItemSeek(ticket, target: time, finished: nil)
         // AVPlayerItem's exact seek remains bound to this item even if the native queue advances
-        // immediately after the ownership check. No second/automatic seek is introduced.
+        // immediately after the ownership check. The optional handoff probe uses this same ownership guard.
         item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.outputSeekPending == ticket, self.loadToken == generation, self.active == slot,
@@ -1395,7 +1396,7 @@ final class PlaybackEngine {
         }
         return controller
     }()
-    @ObservationIgnored private var blendHold = false
+    @ObservationIgnored private var blendHold = false { didSet { if blendHold { endHandoffProbe() } } }
     /// B уже стал текущим (`promote`), а удержание ещё не снято: дек B играет на скорости сведения.
     @ObservationIgnored private var blendPromoted = false
     /// Человек сам менял скорость, пока шёл переход: на `hold(false)` его выбор применяется (как раньше).
@@ -5858,13 +5859,75 @@ extension PlaybackEngine: BlendHost {
         }
         deck.player.remove(deck.item)
         recordRelease(deck, slot: index)
-        if retiringLivePeer { recordRoute("handoff.release_after", priority: 3) }
+        if retiringLivePeer {
+            recordRoute("handoff.release_after", priority: 3)
+            if blend.traceActive, index == traceDeckA { testBluetoothHandoff() }
+        }
         traceReleased[index] = true
         if blendDecks[key] === deck { blendDecks[key] = nil }
         if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }
         if blend.traceActive, index == traceDeckA {
             blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
         }
+    }
+
+    // Isolate one output change per transition. The tap cannot confirm audibility downstream.
+    @ObservationIgnored private var restoreProbeOutput: (() -> Void)?
+
+    private func testBluetoothHandoff() {
+        let mode = UserDefaults.standard.integer(forKey: "audio.handoff_probe")
+        guard (1...3).contains(mode), let item = currentItem, !inRoom, !isHLS,
+              !UserDefaults.standard.bool(forKey: "audio.blend_airpods_prime"),
+              AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }) else { return }
+        let generation = loadToken, slot = active, route = routeTrace.generation, sequence = outputSeekSequence
+        Task { @MainActor [weak self, weak item] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self, let item, self.loadToken == generation,
+                  self.active == slot, self.currentItem === item, self.player.currentItem === item,
+                  self.routeTrace.generation == route, !self.sessionActivation.interrupted,
+                  AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }),
+                  self.outputSeekSequence == sequence, self.outputSeekPending == nil,
+                  self.rendered == nil, !self.blendHold, !self.inRoom, self.sleep == nil,
+                  self.loadIntent.autoplay, self.player.timeControlStatus == .playing,
+                  self.player.rate == 1, self.effectiveRate == 1, item.status == .readyToPlay,
+                  UserDefaults.standard.integer(forKey: "audio.handoff_probe") == mode else { return }
+            let time = item.currentTime()
+            guard time.seconds.isFinite, time.seconds >= 0, item.duration.seconds.isFinite,
+                  item.duration.seconds - time.seconds > 8 else { return }
+            switch mode {
+            case 1:
+                guard self.seekWatchingOutput(to: time, item: item, generation: generation, slot: slot) else { return }
+                self.recordRoute("handoff.seek", priority: 2)
+            case 2:
+                guard item.audioTimePitchAlgorithm == .varispeed else { return }
+                guard self.restoreProbeOutput == nil else { return }
+                self.restoreProbeOutput = { [weak self, weak item] in
+                    if let item, item.audioTimePitchAlgorithm == .timeDomain, self?.pitchAlgorithm == .varispeed {
+                        item.audioTimePitchAlgorithm = .varispeed
+                    }
+                }
+                item.audioTimePitchAlgorithm = .timeDomain
+                self.recordRoute("handoff.pitch", priority: 2)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if self.loadToken == generation { self.endHandoffProbe() }
+            case 3:
+                guard let mix = item.audioMix, self.restoreProbeOutput == nil else { return }
+                self.restoreProbeOutput = { [weak item] in
+                    if let item, item.audioMix == nil { item.audioMix = mix }
+                }
+                item.audioMix = nil
+                self.recordRoute("handoff.bypass", priority: 2)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if self.loadToken == generation { self.endHandoffProbe() }
+            default: break
+            }
+        }
+    }
+
+    private func endHandoffProbe() {
+        let restore = restoreProbeOutput
+        restoreProbeOutput = nil
+        restore?()
     }
 
     func hold(_ on: Bool) {
