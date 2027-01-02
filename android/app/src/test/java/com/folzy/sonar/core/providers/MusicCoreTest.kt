@@ -1021,6 +1021,39 @@ class MusicCoreTest {
     }
 
     @Test
+    fun monetizedHlsUsesOfferedSoundCloudVariant() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/tracks/9" -> ok(scTrack(9, policy = "MONETIZE"))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core().stream("sc:9"))
+        assertEquals(listOf(false, false), hits.map { it.auth != null })
+    }
+
+    @Test
+    fun monetizedTracksNeedExplicitStreamingAndSupportedFormat() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        val card = scTrack(9, policy = "MONETIZE")
+        for (body in listOf(
+            card.replace("true", "false"),
+            card.replace(""""streamable": true,""", ""),
+            card.replace(""""track_authorization": "auth",""", ""),
+            card.replace(""""hls"""", """"cbc-encrypted-hls""""),
+            card.replace(""""hls"""", """"ctr-encrypted-hls""""),
+            card.replace(""""title": "T9"""", """"access": "blocked""""),
+            card.replace(""""title": "T9"""", """"access": "preview""""),
+        )) {
+            handler = { hit -> if (hit.path == "/v2/tracks/9") ok(body) else reply(404, "{}") }
+            assertFailsWith<Unplayable> { core().stream("sc:9") }
+        }
+        assertEquals(0, count("/v2/media/9"))
+    }
+
+    @Test
     fun incompleteGuestCardUsesFreshConnectedAccountBeforeFallback() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         val guest = scTrack(9).replace("\"track_authorization\": \"auth\",", "")

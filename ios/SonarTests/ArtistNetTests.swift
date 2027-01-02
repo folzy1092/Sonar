@@ -138,6 +138,20 @@ final class ArtistNetTests: XCTestCase {
         XCTAssertEqual(Stub.headers.map { $0 != nil }, [false, true, true])
     }
 
+    func testMonetizedHLSStaysOnSoundCloudWithoutFallback() async throws {
+        let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
+                          durationMs: 120000, explicit: false, available: true)
+        let guest = publicTrack(policy: "MONETIZE").replacingOccurrences(of: "progressive", with: "hls")
+            .replacingOccurrences(of: "audio/mpeg", with: "audio/mp4")
+        let s = session([("/tracks/7", guest), ("/media/fixture", #"{"url":"https://fixture.invalid/ok.m3u8"}"#)])
+        let core = MusicCore(testSoundCloud: .init(clientId: "test", oauthToken: "synthetic"), session: s)
+        let played = try await core.playable(track)
+        XCTAssertNil(played.via)
+        XCTAssertFalse(played.preview)
+        XCTAssertEqual(Stub.headers.map { $0 != nil }, [false, false])
+        XCTAssertTrue(Stub.seen.last?.contains("/media/fixture") == true)
+    }
+
     func testPlayableSkipsAccountIfStaleMissingOrTrackBlocked() async {
         let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
                           durationMs: 120000, explicit: false, available: true)
@@ -152,6 +166,32 @@ final class ArtistNetTests: XCTestCase {
         }
     }
     #endif
+
+    func testMonetizedTrackStillRequiresAccessAndSupportedFormat() async throws {
+        let card = publicTrack(policy: "MONETIZE")
+        for body in [publicTrack(policy: "MONETIZE", streamable: false),
+                     card.replacingOccurrences(of: "public-fixture", with: ""),
+                     card.replacingOccurrences(of: #""streamable":true,"#, with: ""),
+                     card.replacingOccurrences(of: "progressive", with: "cbc-encrypted-hls"),
+                     card.replacingOccurrences(of: "progressive", with: "ctr-encrypted-hls"),
+                     card.replacingOccurrences(of: #""title":"fixture""#, with: #""access":"blocked""#),
+                     card.replacingOccurrences(of: #""title":"fixture""#, with: #""access":"preview""#)] {
+            for personal in [false, true] {
+                let sc = SoundCloud(clientId: "test", oauthToken: personal ? "synthetic" : nil,
+                                    session: session([("/tracks/7", body)]))
+                do {
+                    _ = try await (personal ? sc.accountPlayback("7") : sc.publicPlayback("7"))
+                    XCTFail("Ожидался отказ до запроса звука")
+                } catch {}
+                XCTAssertEqual(Stub.seen.count, 1)
+            }
+        }
+        let preview = publicTrack(policy: "MONETIZE", snipped: true)
+        let s = session([("/tracks/7", preview), ("/media/fixture", #"{"url":"https://fixture.invalid/short"}"#)])
+        let result = try await SoundCloud(clientId: "test", oauthToken: "synthetic", session: s).accountPlayback("7")
+        XCTAssertTrue(result.preview)
+        XCTAssertThrowsError(try result.fullSource())
+    }
 
     func testAccountNeverTurnsWrongOrRestrictedCardIntoFullStream() async throws {
         for body in [publicTrack(id: 8), publicTrack(policy: "BLOCK"), publicTrack(policy: "UNKNOWN"),

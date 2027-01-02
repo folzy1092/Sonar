@@ -217,14 +217,21 @@ struct SoundCloud: Sendable {
         try Task.checkCancellation()
         guard json["id"].idString == id else { throw reject("sc.track.identity") }
         let policy = json["policy"].string
-        guard policy == "ALLOW" || policy == "SNIP" else { throw reject("sc.track.policy") }
+        // MONETIZE встречается и у обычного HLS, и у треков только с защищёнными
+        // вариантами. Нужны явная доступность и пригодный вариант из той же карточки.
+        let access = json["access"]
+        guard policy == "ALLOW" || policy == "SNIP" || policy == "MONETIZE",
+              access.isNull || access.string == "playable" || access.string == "preview" else {
+            throw reject(policy == "BLOCK" || access.string == "blocked" ? "sc.track.blocked" : "sc.track.policy")
+        }
+        let previewOnly = policy == "SNIP" || access.string == "preview"
         if !personal && json["sharing"].string == "private" {
             throw Unplayable(reason: .unavailable, message: "SoundCloud: у трека нет доступного потока")
         }
         guard personal || json["sharing"].string == "public" else {
             throw reject("sc.track.sharing", incomplete: true)
         }
-        guard json["streamable"].bool == true || (personal && json["streamable"].isNull) else {
+        guard json["streamable"].bool == true || (personal && policy != "MONETIZE" && json["streamable"].isNull) else {
             throw reject("sc.track.streamable", incomplete: true)
         }
         guard json["track_authorization"].string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
@@ -236,15 +243,15 @@ struct SoundCloud: Sendable {
             guard let url = item["url"].string.flatMap(URL.init(string:)) else { return false }
             return url.scheme == "https" && url.host == "api-v2.soundcloud.com" &&
                 url.user == nil && url.password == nil && url.port == nil &&
-                (policy != "SNIP" || item["snipped"].bool == true)
+                (!previewOnly || item["snipped"].bool == true)
         }) else {
-            if policy == "SNIP" {
+            if previewOnly {
                 throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок")
             }
             throw reject("sc.track.variant", incomplete: true)
         }
         let source = try await HTTP.$fresh.withValue(true) { try await stream(json, transcoding: variant) }
-        return Playback(json: json, source: source, preview: policy == "SNIP" || variant["snipped"].bool == true)
+        return Playback(json: json, source: source, preview: previewOnly || variant["snipped"].bool == true)
     }
 
     /// JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`).

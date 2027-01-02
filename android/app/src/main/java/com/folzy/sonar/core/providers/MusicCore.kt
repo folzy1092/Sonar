@@ -757,7 +757,7 @@ class MusicCore(
                 val json = client.trackJson(id)
                 val variant = if (json["id"].idString == id) client.playbackVariant(json) else null
                 if (variant == null) {
-                    needsAccount = json["id"].idString == id && json["policy"].string in setOf("ALLOW", "SNIP")
+                    needsAccount = json["id"].idString == id && SoundCloud.knownPlaybackPolicy(json)
                     throw Unplayable(FallbackReason.Unavailable, "SoundCloud: публичный поток недоступен")
                 }
                 val source = client.stream(json, variant)

@@ -207,12 +207,13 @@ class SoundCloud(
     /** Выбираем вариант из свежей карточки текущего клиента. Зеркало SoundCloud.playback в iOS. */
     internal fun playbackVariant(track: JsonElement): JsonElement? {
         val policy = track["policy"].string
-        if (policy != "ALLOW" && policy != "SNIP") return null
+        if (!knownPlaybackPolicy(track)) return null
         if (oauthToken.isNullOrEmpty() && track["sharing"].string != "public") return null
-        if (track["streamable"].bool != true && (oauthToken.isNullOrEmpty() || !track["streamable"].isNull)) return null
+        val explicitRequired = oauthToken.isNullOrEmpty() || policy == "MONETIZE"
+        if (track["streamable"].bool != true && (explicitRequired || !track["streamable"].isNull)) return null
         if (track["track_authorization"].string.isNullOrBlank()) return null
         return pickTranscoding(track) { item ->
-            (policy != "SNIP" || item["snipped"].bool == true) && isMediaEndpoint(item["url"].string.orEmpty())
+            (!previewOnly(track) || item["snipped"].bool == true) && isMediaEndpoint(item["url"].string.orEmpty())
         }
     }
 
@@ -361,15 +362,25 @@ class SoundCloud(
                 .maxByOrNull { it.first }?.second
         }
 
-        /** Only affirmative public metadata, same ID and available full non-DRM variant. */
+        // MONETIZE не определяет формат. Для воспроизведения нужны streamable и подходящий вариант.
+        internal fun knownPlaybackPolicy(track: JsonElement): Boolean {
+            val access = track["access"]
+            return track["policy"].string in setOf("ALLOW", "SNIP", "MONETIZE") &&
+                (access.isNull || access.string == "playable" || access.string == "preview")
+        }
+
+        private fun previewOnly(track: JsonElement): Boolean =
+            track["policy"].string == "SNIP" || track["access"].string == "preview"
+
+        /** Only affirmative public metadata, same ID and available non-DRM variant. */
         fun publicStreamTrack(track: JsonElement, id: String): Boolean =
-            track["id"].idString == id && track["policy"].string in setOf("ALLOW", "SNIP") &&
+            track["id"].idString == id && knownPlaybackPolicy(track) &&
                 track["sharing"].string == "public" && track["streamable"].bool == true &&
                 !track["track_authorization"].string.isNullOrBlank() && pickTranscoding(track) != null &&
-                (track["policy"].string != "SNIP" || pickTranscoding(track)?.get("snipped")?.bool == true)
+                (!previewOnly(track) || pickTranscoding(track)?.get("snipped")?.bool == true)
 
         fun publicFullTrack(track: JsonElement, id: String): Boolean =
-            publicStreamTrack(track, id) && track["policy"].string == "ALLOW" && !isSnippet(track)
+            publicStreamTrack(track, id) && !isSnippet(track)
 
         /** Играть можно только отрывок: `policy: SNIP` (без Go+) или лучший вариант потока — обрезанный. */
         fun isSnippet(track: JsonElement): Boolean =
