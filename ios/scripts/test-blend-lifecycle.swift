@@ -43,6 +43,7 @@ enum Phase { case retiring }
     var flightOldItem: AVPlayerItem?, flightNextItem: AVPlayerItem?, flightOldHLS = false
     var preloaded: BlendPlayerDeck?, preloadStatus: Int?, currentTrace: Int?
     func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {}
+ func testBluetoothHandoff() { preconditionFailure("unexpected live handoff") }
     func releaseRender(_ deck: any BlendDeckControl) -> Bool { false }
     func recordFlight(_ id: Int, _ phase: Phase, item: AVPlayerItem, deck: BlendPlayerDeck, hls: Bool, oldOp: Int) {}
     func outputSnapshot(_ label: String) {}
