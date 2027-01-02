@@ -44,6 +44,12 @@ math = part(math, "enum CoverSwipe", "/// Тап по обложке")
 swift = """
 import Foundation
 import Observation
+@MainActor final class UIPanGestureRecognizer {
+    enum Phase { case began, changed, cancelled }
+    final class Surface { var window: Int? = 1 }
+    var view: Surface? = Surface()
+    var state = Phase.began
+}
 enum SwipeDirection: String { case left, right }
 enum GestureAction { case next, previous, like, off }
 enum GestureContext { case player, mini }
@@ -106,13 +112,29 @@ enum Completion {case removed}
         if warm { warmed = keys }
         return presentedPages(idle: pages[0], candidates: pages, keys: keys).map(\\.id)
     }
+    func beginPan(dx: CGFloat, width: CGFloat) {
+        beginPan(dx: dx, width: width, pan: UIPanGestureRecognizer())
+    }
     func withAnimation(_ a: Animation, completionCriteria: Completion, _ run: () -> Void, completion: @escaping () -> Void) {
         run(); completions.append(completion)
     }
 """ + types + snapshot + callbacks + """
 }
 @main struct Test {
-    @MainActor static func main() {
+    @MainActor static func main() async {
+        let lost = Harness(), stalled = Harness(), held = Harness()
+        let detached = UIPanGestureRecognizer(), active = UIPanGestureRecognizer()
+        lost.beginPan(dx: -55, width: 360, pan: detached)
+        detached.view = nil
+        held.beginPan(dx: -45, width: 360, pan: active)
+        stalled.beginPan(dx: -35, width: 360)
+        stalled.cancelPan()
+        precondition(stalled.settling)
+        try? await Task.sleep(nanoseconds: 750_000_000)
+        precondition(!lost.captured && lost.shift == 0 && lost.engine.commands.isEmpty)
+        precondition(!stalled.captured && stalled.shift == 0 && !stalled.settling)
+        precondition(held.captured && held.shift == -45 && active.view != nil)
+        held.cancelPan()
         let performance = Harness()
         performance.beginPan(dx: -10, width: 360)
         let reads = performance.engine.currentReads, transactions = transactionCount
