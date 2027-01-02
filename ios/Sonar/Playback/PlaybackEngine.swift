@@ -1396,6 +1396,7 @@ final class PlaybackEngine {
         }
         return controller
     }()
+    @ObservationIgnored private var restoreProbeOutput: (() -> Void)?
     @ObservationIgnored private var blendHold = false { didSet { if blendHold { endHandoffProbe() } } }
     /// B уже стал текущим (`promote`), а удержание ещё не снято: дек B играет на скорости сведения.
     @ObservationIgnored private var blendPromoted = false
@@ -5872,8 +5873,6 @@ extension PlaybackEngine: BlendHost {
     }
 
     // Isolate one output change per transition. The tap cannot confirm audibility downstream.
-    @ObservationIgnored private var restoreProbeOutput: (() -> Void)?
-
     private func testBluetoothHandoff() {
         let mode = UserDefaults.standard.integer(forKey: "audio.handoff_probe")
         guard (1...3).contains(mode), let item = currentItem, !inRoom, !isHLS,
