@@ -10,6 +10,25 @@ struct BlendSettingsCard: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var picker: Pick?
     @AppStorage("audio.blend_airpods_prime") private var airPodsPrime = false
+    @AppStorage("audio.handoff_probe") private var handoffProbe = 0
+
+    private var probeControl: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Picker(t("Проверка звука Bluetooth"), selection: $handoffProbe) {
+                Text(t("Выключено")).tag(0)
+                Text(t("Перемотка на текущую позицию")).tag(1)
+                Text(t("Без varispeed на 3 секунды")).tag(2)
+                Text(t("Без обработки на 3 секунды")).tag(3)
+            }
+            .pickerStyle(.menu)
+            if handoffProbe != 0 {
+                Text(airPodsPrime ? t("Для проверки выключи подготовку звука для AirPods.") :
+                     t("После сведения на скорости 1× возможна пауза или смена громкости. Начни с тихого звука."))
+                    .font(.footnote)
+            }
+        }
+    }
+
     var inline = false
 
     var body: some View {
@@ -46,6 +65,7 @@ struct BlendSettingsCard: View {
                         .accessibilityHint(t(BlendView.kindText(type).about))
                     }
                 }
+                probeControl
             }
             .padding(14)
             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -62,6 +82,7 @@ struct BlendSettingsCard: View {
             PlayerToggleRow(icon: .volume, title: t("Подготовка звука для AirPods"),
                             subtitle: t("При пропаже звука при сведении. Коротко запускает следующий трек без звука перед переходом."),
                             isOn: $airPodsPrime)
+            probeControl
         }
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(BlendPrefs.types.count, subtitles: true) }) { _ in
             ChoiceSheet(title: t("Вид сведения"), items: Self.kindItems, selected: opts.type.rawValue) {
