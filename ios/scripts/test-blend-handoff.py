@@ -131,6 +131,11 @@ struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
  func recordRoute(_ stage:StaticString,_ extra:[Field]=[],priority:Int=1){};func armHandoffRouteProbe(_ trace:Attempt,item:AVPlayerItem){}
  func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {}
+ var probes=0
+ func testBluetoothHandoff() {
+   precondition(standby.currentItem == nil && player.currentItem === currentItem)
+   probes += 1
+ }
  func releaseRender(_ d:any BlendDeckControl)->Bool{false}
  var decks=[AVQueuePlayer(),AVQueuePlayer()]
  struct Control { func cancel(){} }
@@ -207,6 +212,16 @@ swift+=r"""
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
  }
  if !baseline {
+   for slot in 0...1 {
+     let host=Host(), old=host.seed(slot,hls:false), incoming=host.cue()
+     host.traceDeckA=slot
+     host.blend.traceActive=true
+     transfer(host,incoming)
+     ok(host.probes==0,"no probe during promotion")
+     host.release(old)
+     host.release(old)
+     ok(host.probes==1,"one probe after old item removal")
+   }
    // EDITION_CASES
    for slot in 0...1 {
      for emptied in [false,true] {

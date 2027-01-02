@@ -271,6 +271,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,traceDeckA=0,traceReleased=[false,false]
  func now()->Double {0}
  func recordRelease(_ deck: BlendPlayerDeck, slot: Int) {}
+ func testBluetoothHandoff() { preconditionFailure("unexpected live handoff") }
  func recordRoute(_ stage:StaticString,_ extra:[Tag]=[],priority:Int=1){}
  func releaseRender(_ deck:any BlendDeckControl)->Bool {false}
  func recordFlight(_ trace:Trace,_ phase:ReleasePhase,item:Item,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
