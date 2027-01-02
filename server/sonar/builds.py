@@ -170,6 +170,15 @@ class Plan:
     sig_url: str | None
 
 
+@dataclass(frozen=True)
+class Candidate:
+    build: Build
+    origin: tuple
+    plan: Plan
+    envelope: str
+    release: dict
+
+
 def channel_of(name: str | None) -> str | None:
     """`stable` — прежнее имя релизного канала в настройках клиентов (`update.channel`)."""
     name = (name or "").strip().lower()
@@ -435,21 +444,22 @@ class GitHub:
         data = await self._json(f"{API}/compare/main...{quote(tag, safe='')}")
         return isinstance(data, dict) and data.get("status") in ("identical", "behind")
 
-    async def _candidate_origin(self, b: Build) -> tuple:
+    async def verified_candidate(self, rel: dict) -> Candidate:
         """Check the official CI provenance and bind the preview to immutable identities.
 
         The signed artifact format authenticates tag + bytes, not source SHA.
         Source provenance still relies on the authorised GitHub candidate workflow
         and its exact tag/release identity; older/ambiguous metadata is rejected.
         """
-        rel = await self.release(b.tag)
-        if not isinstance(rel, dict) or not rel.get("prerelease") or not inbox_eligible(rel, b.tag):
+        tag = rel.get("tag_name") if isinstance(rel, dict) else None
+        if not isinstance(tag, str) or not rel.get("prerelease") or not inbox_eligible(rel, tag):
             raise BuildError("bad_target")
+        p = plan(rel)
         source, published = rel.get("target_commitish"), rel.get("published_at")
         if (not isinstance(source, str) or not re.fullmatch(r"[a-f0-9]{40}", source)
                 or not isinstance(published, str) or type(rel.get("id")) is not int):
             raise BuildError("bad_target")
-        ref = await self._json(f"{API}/git/ref/tags/{quote(b.tag, safe='')}")
+        ref = await self._json(f"{API}/git/ref/tags/{quote(tag, safe='')}")
         obj = ref.get("object") if isinstance(ref, dict) else None
         if not isinstance(obj, dict):
             raise BuildError("bad_target")
@@ -462,20 +472,19 @@ class GitHub:
         assets = {a.get("name"): a for a in uploaded}
         if len(assets) != len(uploaded):
             raise BuildError("bad_target")
-        package, signed = assets.get(FILES[b.platform]), assets.get(ARTIFACT_SIGNATURE)
-        if (not package or not signed or package.get("size") != b.size
-                or package.get("digest") != "sha256:" + b.sha256
+        package, signed = assets.get(FILES[p.platform]), assets.get(ARTIFACT_SIGNATURE)
+        if (not package or not signed or package.get("size") != p.size
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", str(package.get("digest")))
                 or type(package.get("id")) is not int or type(signed.get("id")) is not int
                 or type(signed.get("size")) is not int
                 or not 0 < signed["size"] <= update_signing.MAX_JWS_LENGTH + 1):
             raise BuildError("invalid_artifact_signature")
         pair = None
-        if b.platform in DESKTOP:
-            p = plan(rel)
+        if p.platform in DESKTOP:
             original = next((a for a in uploaded if a.get("url") == p.url), None)
             pair = next((a for a in uploaded if a.get("url") == p.sig_url), None)
             if (not original or original.get("digest") != package["digest"]
-                    or original.get("size") != b.size or not pair or not b.signature
+                    or original.get("size") != p.size or not pair
                     or type(pair.get("id")) is not int or type(pair.get("size")) is not int
                     or not 0 < pair["size"] <= SIG_MAX_BYTES):
                 raise BuildError("invalid_artifact_signature")
@@ -488,17 +497,23 @@ class GitHub:
             if (size, "sha256:" + digest) != (signed["size"], signed.get("digest")):
                 raise BuildError("invalid_artifact_signature")
             try:
-                meta = update_signing.verify_artifact(path.read_text("ascii").strip(), keys)
+                envelope = path.read_text("ascii").strip()
+                meta = update_signing.verify_artifact(envelope, keys)
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
-            if (meta["platform"], meta["id"], meta["size"], meta["sha256"], meta["published_at"]) != (
-                    b.platform, b.tag, b.size, b.sha256, b.published_at):
+            if (meta["platform"], meta["id"], meta["size"], "sha256:" + meta["sha256"]) != (
+                    p.platform, tag, p.size, package["digest"]):
                 raise BuildError("invalid_artifact_signature")
+            signature = None
             if pair is not None:
                 size, digest = await self.download(pair["url"], path, limit=SIG_MAX_BYTES)
+                signature = path.read_text("utf-8").strip()
                 if ((size, "sha256:" + digest) != (pair["size"], pair.get("digest"))
-                        or path.read_text("utf-8").strip() != b.signature):
+                        or not signature):
                     raise BuildError("invalid_artifact_signature")
+        b = Build(id=0, platform=p.platform, channel="release", tag=tag, version=p.version, build=p.build,
+                  notes=clean_notes(ci_notes(rel)), signature=signature, file=FILES[p.platform], size=p.size,
+                  sha256=meta["sha256"], published_at=meta["published_at"], published_by="ci", revoked=False)
         event_filter = "" if b.platform == "macos" else "&event=workflow_dispatch"
         page = await self._json(f"{API}/actions/workflows/{b.platform}.yml/runs"
                                 f"?head_sha={source}&status=success&per_page=100{event_filter}")
@@ -552,22 +567,27 @@ class GitHub:
         if len(matches) != 1:
             raise BuildError("bad_target")
         run = matches[0]
-        return (b.tag, source, rel["id"], published, package["id"], signed["id"],
-                pair["id"] if pair else None, run["id"], run["run_attempt"])
+        identity = (b.tag, source, rel["id"], published, package["id"], signed["id"],
+                    pair["id"] if pair else None, run["id"], run["run_attempt"])
+        return Candidate(b, identity, p, envelope, rel)
 
-    async def candidate_train(self, candidates: tuple[Build, ...]) -> tuple:
-        """Pin current main and each exact verified candidate source identity."""
-        markers = {".github/release-requests/all.txt", ".github/release-requests/macos.txt",
-                   ".github/release-requests/windows.txt"}
+    async def main_sha(self) -> str:
         tip = await self._json(f"{API}/commits/main")
         sha = tip.get("sha") if isinstance(tip, dict) else None
         if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
             raise BuildError("github")
-        identities = []
-        for b in candidates:
-            identity = await self._candidate_origin(b)
-            identities.append(identity)
-            source = identity[1]
+        return sha
+
+    async def check_candidate_sources(self, sha: str, identities: tuple) -> None:
+        """Allow a server update to reuse candidates with identical client inputs."""
+        markers = {".github/release-requests/all.txt", ".github/release-requests/macos.txt",
+                   ".github/release-requests/windows.txt"}
+
+        def unaffected(path):
+            return isinstance(path, str) and (path in markers or path.startswith("server/")
+                                              or path == "docs/RELEASE_CANDIDATES.md")
+
+        for source in dict.fromkeys(identity[1] for identity in identities):
             data = await self._json(f"{API}/compare/{source}...{sha}")
             if not isinstance(data, dict):
                 raise BuildError("github")
@@ -584,14 +604,12 @@ class GitHub:
                     or not isinstance(commits, list) or len(commits) != count
                     or not isinstance(commits[-1], dict) or commits[-1].get("sha") != sha
                     or not isinstance(files, list) or len(files) >= 300
-                    or any(not isinstance(f, dict) or f.get("filename") not in markers
-                           or (f.get("previous_filename") and f["previous_filename"] not in markers)
+                    or any(not isinstance(f, dict) or not unaffected(f.get("filename"))
+                           or (f.get("previous_filename") and not unaffected(f["previous_filename"]))
                            for f in files)):
                 raise BuildError("bad_target")
-        latest = await self._json(f"{API}/commits/main")
-        if not isinstance(latest, dict) or latest.get("sha") != sha:
+        if await self.main_sha() != sha:
             raise BuildError("bad_target")
-        return sha, tuple(identities)
 
     async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
         """One bounded page of official release candidates, no download or publication."""

@@ -206,17 +206,24 @@ async def ensure(con: sqlite3.Connection, data_dir: Path, gh: builds.GitHub) -> 
             raise builds.BuildError("invalid_artifact_signature")
         if not _same_public(con, data_dir, b) or authorized_pin(con, b) != pin:
             return None
-        path = _path(directory, digest)
-        os.replace(part, path)
-        stat = path.stat()
-        meta = {**_binding(b), "asset_id": asset["id"], "size": size, "sha256": digest,
-                "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns, "inode": stat.st_ino}
-        marker = stage / MARKER
-        marker.write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
-        os.replace(marker, directory / MARKER)
+        path = store_download(directory, b, part, asset)
         # Keep at most one installer per retained build directory. Never
         # traverse paths or touch unrelated updater files.
         for old in directory.glob("Sonar-*.dmg"):
             if old != path and DIGEST.fullmatch(old.name.removeprefix("Sonar-").removesuffix(".dmg")):
                 old.unlink(missing_ok=True)
     return cached(con, data_dir)
+
+
+def store_download(directory: Path, b: builds.Build, part: Path, asset: dict) -> Path:
+    """Store a verified installer and bind its local file identity to the public updater."""
+    digest = asset["digest"].removeprefix("sha256:")
+    path = _path(directory, digest)
+    os.replace(part, path)
+    stat = path.stat()
+    meta = {**_binding(b), "asset_id": asset["id"], "size": asset["size"], "sha256": digest,
+            "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns, "inode": stat.st_ino}
+    marker = part.with_name(MARKER)
+    marker.write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
+    os.replace(marker, directory / MARKER)
+    return path

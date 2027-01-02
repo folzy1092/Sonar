@@ -132,18 +132,18 @@ def builds_home(latest: dict) -> Screen:
         per = [f"{BUILD_CHANNELS[c]} {_ver(latest[p][c]) if latest[p].get(c) else '—'}" for c in BUILD_CHANNELS]
         lines.append(f"<b>{name}</b>: " + " · ".join(per))
     kb = [[Btn(name, icon, f"bld:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items() if p in latest],
-          [Btn("Выпустить сборку", "download", "bld:releaseall")],
+          [Btn("Выпустить четыре сборки", "download", "bld:releaseall")],
           [Btn("Бета-тестеры", "key", "bld:tst")],
           [Btn("Назад", "back", "adm:menu")]]
     return Screen(html=f"{e('versions')} <b>Сборки</b>\n" + quote("\n".join(lines), "Последние в каналах")
-                  + quote("Выбери сборку в «Только мне» и выдай её бета-тестерам. Когда решишь выпускать, открой эту сборку в «Бете» и нажми «Выпустить всем»."), kb=kb)
+                  + quote("Открой общий выпуск, чтобы проверить четыре подписанные сборки из GitHub и выпустить их всем. Бета-тестеров можно назначить отдельно."), kb=kb)
 
 
 def bulk_release_confirm(rows, token: str) -> Screen:
     lines = [f"<b>{h(BUILD_PLATFORMS[b.platform][0])}</b>: {h(b.display_label)}" for b in rows]
     return Screen(html=f"{e('warning')} <b>Выпустить сборки всем?</b>\n" + quote("\n".join(lines))
-                  + quote("Один выпуск для Windows, iPhone, Android и macOS. Все четыре сборки проверены. "
-                          "Уже выпущенные не меняются; рассылка отдельно."),
+                  + quote("Один выпуск для Windows, iPhone, Android и macOS. После подтверждения они появятся в канале «Для всех». "
+                          "Рассылка запускается отдельно."),
                   kb=[[Btn("Выпустить всем", "success", f"bld:publishall:{token}", style="success")],
                       [Btn("Отмена", "back", "bld:list")]])
 
