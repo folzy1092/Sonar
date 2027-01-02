@@ -15,6 +15,11 @@ class LegacyContract(unittest.TestCase):
         self.assertIn('ObjectIdentifier(current) == owner',seek)
     def test_pending_explicit_seek_is_bound_and_consumed_at_attach(self):
         seek = part('func seek(to seconds:', 'func toggleShuffle(')
+        # The widget has its own early return. Check both ownership gates independently.
+        if 'if let widget = soundCloudWidget {' in seek:
+            widget, seek = seek.split('let intended = legacySelection', 1)
+            self.assertLess(widget.index('guard widget.state != .failed'), widget.index('logMarkedAction("seek")'))
+            self.assertLess(widget.index('widget.seek(position)'), widget.rindex('return'))
         self.assertLess(seek.index('destination == .discard'),seek.index('logMarkedAction("seek")'))
         self.assertIn('pendingLegacySeek = .init(selection: intended, seconds: target)',seek)
         self.assertIn('pendingStart = nil',seek)
