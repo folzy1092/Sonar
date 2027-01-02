@@ -181,15 +181,25 @@ private struct SearchSession: View {
                 }
             }
         } label: {
-            Group {
-                if let catalogProvider {
-                    Image(CatalogSearchPresentation.asset(catalogProvider)).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
-                } else { SonarIcon(sourceIcon, size: 22) }
+            if VisualBeta.enabled {
+                HStack(spacing: Sp.s1) {
+                    Text(t(sourceTitle)).sonarFont(.small, weight: .semibold).lineLimit(1)
+                    SonarIcon(.chevronDown, size: 14)
+                }
+                .foregroundStyle(VisualBeta.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            } else {
+                Group {
+                    if let catalogProvider {
+                        Image(CatalogSearchPresentation.asset(catalogProvider)).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22)
+                    } else { SonarIcon(sourceIcon, size: 22) }
+                }
+                    .foregroundStyle(Theme.text)
+                    .frame(width: ListenCapsuleMetrics.circleSide, height: ListenCapsuleMetrics.circleSide)
+                    .background(Theme.raised.opacity(0.92), in: Circle())
+                    .contentShape(Circle())
             }
-                .foregroundStyle(Theme.text)
-                .frame(width: ListenCapsuleMetrics.circleSide, height: ListenCapsuleMetrics.circleSide)
-                .background(Theme.raised.opacity(0.92), in: Circle())
-                .contentShape(Circle())
         }
         .accessibilityLabel("Искать в: \(sourceTitle)")
     }
@@ -271,12 +281,18 @@ private struct SearchSession: View {
 
     private var page: some View {
         VStack(spacing: 0) {
+            if VisualBeta.enabled && !focused {
+                HStack(spacing: Sp.s2) {
+                    VisualPageTitle("Поиск")
+                    if !showingCatalog && !isLink { filtersButton }
+                }.padding(.horizontal, Sp.gutter).padding(.top, Sp.s1)
+            }
             HStack(spacing: 12) {
                 field
                 // офлайн: ни сервисов, ни ссылок — поиск только по телефону
                 if !offline.isOn {
                     if !versionLookup {
-                        sourceMenu
+                        if !VisualBeta.enabled { sourceMenu }
                     } else if versionSource != nil {
                         CircleButton(icon: sourceIcon, label: "Искать в: \(source.title)") {
                             if versionLookup {
@@ -296,7 +312,9 @@ private struct SearchSession: View {
                             }
                         }
                     }
-                    CircleButton(icon: .link, label: "Вставить ссылку") { pasteLink() }
+                    if !VisualBeta.enabled {
+                        CircleButton(icon: .link, label: "Вставить ссылку") { pasteLink() }
+                    }
                 }
             }
             .padding(.horizontal, Sp.gutter)
@@ -305,7 +323,19 @@ private struct SearchSession: View {
             suggestionChip
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
-            if !isLink && (!showingCatalog || !catalogChoices.isEmpty) {
+            if VisualBeta.enabled && !isLink {
+                HStack(spacing: Sp.s2) {
+                    if focused && !showingCatalog { filtersButton }
+                    if !localOnly {
+                        visualKinds
+                    } else {
+                        Spacer()
+                    }
+                    if !offline.isOn && !versionLookup { sourceMenu }
+                }
+                .padding(.horizontal, Sp.gutter)
+                .padding(.vertical, Sp.s1)
+            } else if !isLink && (!showingCatalog || !catalogChoices.isEmpty) {
                 chips
                     .padding(.top, 14)
                     .transition(.opacity)
@@ -469,10 +499,17 @@ private struct SearchSession: View {
                 .buttonStyle(PressableStyle(scale: 0.85))
                 .transition(.scale.combined(with: .opacity))
             }
+            if VisualBeta.enabled && !offline.isOn {
+                Button { pasteLink() } label: {
+                    SonarIcon(.link, size: 20).foregroundStyle(Theme.textSecondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(t("Вставить ссылку"))
+            }
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
-        .background(Theme.raised.opacity(0.92), in: Capsule())
+        .padding(.leading, VisualBeta.enabled ? 14 : 20)
+        .padding(.trailing, VisualBeta.enabled ? 4 : 20)
+        .frame(height: VisualBeta.enabled ? 46 : 52)
+        .background(Theme.raised.opacity(0.92), in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 14 : 26))
         .animation(Motion.quick, value: query.isEmpty)
     }
 
@@ -514,16 +551,39 @@ private struct SearchSession: View {
         enter(suggestion.full, immediately: true)
     }
 
+    private var filtersButton: some View {
+        CircleButton(icon: .filter, size: 44, filled: filters.active || (localOnly && localSource != "any"),
+                     label: t("Фильтры поиска")) {
+            focused = false
+            showFilters = true
+        }
+        .accessibilityAddTraits(filters.active ? .isSelected : [])
+    }
+
+    private var visualKinds: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: Sp.s4) {
+                ForEach(showingCatalog ? catalogChoices : Kind.allCases) { item in
+                    Button { kind = item } label: {
+                        Text(t(item.rawValue))
+                            .sonarFont(.body, weight: kind == item ? .bold : .regular)
+                            .foregroundStyle(kind == item ? Theme.text : Theme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityAddTraits(kind == item ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
     private var chips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
                 if !showingCatalog {
-                CircleButton(icon: .filter, size: 44, filled: filters.active || (localOnly && localSource != "any"),
-                             label: t("Фильтры поиска")) {
-                    focused = false
-                    showFilters = true
-                }
-                .accessibilityAddTraits(filters.active ? .isSelected : [])
+                    filtersButton
                 }
                 ForEach(localOnly ? [] : showingCatalog ? catalogChoices : Kind.allCases) { item in
                     Button {

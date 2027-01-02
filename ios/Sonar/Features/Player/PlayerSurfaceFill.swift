@@ -12,7 +12,8 @@ extension PlayerSurfacePreferences {
         }
         let appearanceGlass: Bool? = if case let .bool(enabled)? = settings.explicitValue(LookKey.glass) { enabled } else { nil }
         let legacyMaterial: String? = if case let .string(raw)? = settings.explicitValue(PlayerSurfaceMaterial.key) { raw } else { nil }
-        return unified(appearanceGlass: appearanceGlass, appearanceOpacity: number(LookKey.opacity),
+        let glass = appearanceGlass ?? (VisualBeta.enabled && legacyMaterial == nil ? true : nil)
+        return unified(appearanceGlass: glass, appearanceOpacity: number(LookKey.opacity),
                        legacyMaterial: legacyMaterial, legacyOpacity: number(opacityKey))
     }
 

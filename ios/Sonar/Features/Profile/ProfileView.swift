@@ -25,8 +25,19 @@ struct ProfileView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                searchField
-                    .cascade(0)
+                if VisualBeta.enabled {
+                    VStack(spacing: Sp.s2) {
+                        HStack(spacing: Sp.s2) {
+                            VisualPageTitle("Профиль")
+                            ShareLink(item: LocalProfile.shareURL(account: account.user?.username, local: settings.string(LookKey.profileUsername)),
+                                      message: Text("Слушаю музыку в Sonar")) {
+                                SonarIcon(.share, size: 21).foregroundStyle(Theme.text).visualTool()
+                            }
+                            .accessibilityLabel(t("Поделиться"))
+                        }
+                        searchField
+                    }
+                } else { searchField.cascade(0) }
                 if isSearching {
                     results
                         .transition(.opacity.combined(with: .offset(y: 10)))
@@ -35,7 +46,7 @@ struct ProfileView: View {
                         .transition(.opacity.combined(with: .offset(y: 10)))
                 }
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, VisualBeta.enabled ? Sp.gutter : Theme.gutter)
             .padding(.top, 8)
             .padding(.bottom, BottomChrome.rootListInset)
         }
@@ -62,29 +73,42 @@ struct ProfileView: View {
     }
 
     /// Шапка и разделы — обычный Профиль, пока строка поиска пустая.
+    private var accountSection: some View {
+        section("Аккаунт", 2) {
+            link(.stats)
+            divider
+            link(.security)
+            divider
+            link(.privacy)
+            divider
+            link(.subscription, value: SonarDeep.name)
+        }
+    }
+
     private var sections: some View {
         VStack(alignment: .leading, spacing: 22) {
             header
                 .cascade(1)
-            section("Аккаунт", 2) {
-                link(.stats)
-                divider
-                link(.security)
-                divider
-                link(.privacy)
-                divider
-                link(.subscription, value: SonarDeep.name)
-            }
+            if !VisualBeta.enabled { accountSection }
             section("Интерфейс", 3) {
                 link(.look)
                 divider
                 link(.tabs)
+                if VisualBeta.enabled {
+                    divider
+                    link(.playerView)
+                    divider
+                    link(.audio)
+                }
             }
+            if VisualBeta.enabled { accountSection }
             section("Плеер", 4) {
-                link(.audio)
-                divider
-                link(.playerView)
-                divider
+                if !VisualBeta.enabled {
+                    link(.audio)
+                    divider
+                    link(.playerView)
+                    divider
+                }
                 link(.queue)
                 divider
                 link(.taste)
@@ -146,7 +170,7 @@ struct ProfileView: View {
         .padding(.leading, 18)
         .padding(.trailing, query.isEmpty ? 18 : 8)
         .frame(height: 48)
-        .background(Theme.raised.opacity(0.92), in: Capsule())
+        .background(Theme.raised.opacity(0.92), in: RoundedRectangle(cornerRadius: VisualBeta.enabled ? 14 : 24))
         .animation(Motion.quick, value: query.isEmpty)
     }
 
@@ -191,10 +215,21 @@ struct ProfileView: View {
     private var profileTint: Color? { ProfileLook.color(settings.string(LookKey.profileColor)) }
 
     /// Шапка (`photo_1`): аватар в обводке акцентом, имя, подпись; «Поделиться» — широкая кнопка акцентом, ✎ — профиль.
+    private var editProfile: some View {
+        NavigationLink { SettingsDestination(pane: .profile) } label: {
+            SonarIcon(.edit, size: VisualBeta.enabled ? 20 : 24)
+                .foregroundStyle(Theme.text)
+                .frame(width: VisualBeta.enabled ? 44 : 52, height: VisualBeta.enabled ? 44 : 52)
+                .background(Theme.raised, in: Circle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.9))
+        .accessibilityLabel("Изменить профиль")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
-                ProfileAvatar(size: 76, ring: profileTint)
+                ProfileAvatar(size: VisualBeta.enabled ? 64 : 76, ring: profileTint)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         Text(LocalProfile.name(settings))
@@ -212,42 +247,38 @@ struct ProfileView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if VisualBeta.enabled { editProfile }
             }
-            HStack(spacing: 12) {
-                ShareLink(item: LocalProfile.shareURL(account: account.user?.username, local: settings.string(LookKey.profileUsername)),
-                          message: Text("Слушаю музыку в Sonar")) {
-                    HStack(spacing: 10) {
-                        SonarIcon(.share, size: 22)
-                        Text("Поделиться")
-                            .font(.system(size: 18, weight: .semibold))
+            if !VisualBeta.enabled {
+                HStack(spacing: 12) {
+                    ShareLink(item: LocalProfile.shareURL(account: account.user?.username, local: settings.string(LookKey.profileUsername)),
+                              message: Text("Слушаю музыку в Sonar")) {
+                        HStack(spacing: 10) {
+                            SonarIcon(.share, size: 22)
+                            Text("Поделиться")
+                                .font(.system(size: 18, weight: .semibold))
+                        }
+                        .foregroundStyle(Theme.accentInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(Theme.accent, in: Capsule())
                     }
-                    .foregroundStyle(Theme.accentInk)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(Theme.accent, in: Capsule())
+                    .buttonStyle(PressableStyle(scale: 0.97))
+                    editProfile
                 }
-                .buttonStyle(PressableStyle(scale: 0.97))
-                NavigationLink { SettingsDestination(pane: .profile) } label: {
-                    SonarIcon(.edit, size: 24)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 52, height: 52)
-                        .background(Theme.raised, in: Circle())
-                }
-                .buttonStyle(PressableStyle(scale: 0.9))
-                .accessibilityLabel("Изменить профиль")
             }
         }
-        .padding(18)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Theme.line))
+        .padding(VisualBeta.enabled ? 0 : 18)
+        .background(VisualBeta.enabled ? Color.clear : Theme.card, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(VisualBeta.enabled ? Color.clear : Theme.line))
     }
 
     private func section<Content: View>(_ title: String, _ index: Int, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(t(title))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.leading, 8)
+                .font(VisualBeta.enabled ? .title2.bold() : .system(size: 15, weight: .medium))
+                .foregroundStyle(VisualBeta.enabled ? Theme.text : Theme.textSecondary)
+                .padding(.leading, VisualBeta.enabled ? 0 : 8)
             VStack(spacing: 0) { content() }
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.line))
@@ -265,8 +296,8 @@ struct ProfileView: View {
             SettingsDestination(pane: pane)
         } label: {
             HStack(spacing: 16) {
-                SonarIcon(pane.icon, size: 24)
-                    .foregroundStyle(Theme.textSecondary)
+                SonarIcon(pane.icon, size: VisualBeta.enabled ? 22 : 24)
+                    .foregroundStyle(VisualBeta.enabled ? VisualBeta.accent : Theme.textSecondary)
                     .frame(width: 28)
                 Text(t(pane.title))
                     .font(.system(size: 17))
@@ -285,7 +316,7 @@ struct ProfileView: View {
                     .foregroundStyle(Theme.textTertiary)
             }
             .padding(.horizontal, 16)
-            .frame(minHeight: 58)
+            .frame(minHeight: VisualBeta.enabled ? 51 : 58)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.99))

@@ -124,10 +124,10 @@ struct MiniStyle: Equatable {
     /// Текущий вид из настроек.
     @MainActor
     static func current(_ settings: SettingsStore) -> MiniStyle {
-        let base = presets[.capsule]!
+        let base = VisualBeta.enabled ? MiniStyle(background: .theme, progress: [], cover: .rounded, corners: .rounded) : presets[.capsule]!
         return MiniStyle(
             background: Background(rawValue: settings.string(keys.background)) ?? base.background,
-            progress: ProgressIndicator.parse(settings.string(ProgressIndicator.key)),
+            progress: VisualBeta.enabled && settings.string(ProgressIndicator.key).isEmpty ? base.progress : ProgressIndicator.parse(settings.string(ProgressIndicator.key)),
             cover: CoverShape(rawValue: settings.string(keys.cover)) ?? base.cover,
             corners: Corners(rawValue: settings.string(keys.corners)) ?? base.corners
         )

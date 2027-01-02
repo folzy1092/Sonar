@@ -168,7 +168,7 @@ final class LookThemeTests: XCTestCase {
         let inputs = LookInputs(settings)
         XCTAssertEqual(inputs, LookInputs(mode: .dark, coverTheme: true, preset: "neutral", surface: .classic, tint: .duo))  // по умолчанию — «Классика», «Два цвета»
         XCTAssertEqual(settings.string("appearance.tab_style"), "floating")
-        XCTAssertEqual(settings.string("appearance.background"), "cover_color")
+        XCTAssertEqual(settings.string("appearance.background"), VisualBeta.enabled ? "standard" : "cover_color")
         XCTAssertEqual(settings.number("appearance.opacity", fallback: 0), 80)
         XCTAssertEqual(settings.number("нет", fallback: 7), 7)
         // скругление без умолчания — мини-плеер берёт «Капсулу»

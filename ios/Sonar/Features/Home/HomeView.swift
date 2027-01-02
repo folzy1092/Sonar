@@ -34,10 +34,12 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                SonarField(active: active && !showModes && !showSections && !showMissed, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
-                    .frame(height: largeType ? 184 : 290)
-                    .padding(.horizontal, -Sp.gutter)
-                    .padding(.top, 4)
+                if !VisualBeta.enabled {
+                    SonarField(active: active && !showModes && !showSections && !showMissed, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
+                        .frame(height: largeType ? 184 : 290)
+                        .padding(.horizontal, -Sp.gutter)
+                        .padding(.top, 4)
+                }
                 if offline.isOn {
                     // офлайн: без Sonar Mix, подборок и релизов — только то, что играет без сети
                     if HomeSectionLayout(savedLayout).visible.contains(.resume) { HomeResumeRow() }
@@ -131,11 +133,13 @@ struct HomeView: View {
     /// Главная с сетью: Sonar Mix, итоги, подборки, недавнее и релизы.
     private var online: some View {
         VStack(alignment: .leading, spacing: 0) {
-            waveTitle
+            Group {
+                if VisualBeta.enabled { visualMix } else { waveTitle }
+            }
                 // подсказка первого запуска: Главная открыта и на её корне (под другой вкладкой или вложенной страницей — нет)
                 .onboardingTip("mix", active: active && router.depth(.home) == 0)
                 .padding(.top, 6)
-            ForEach(HomeSectionLayout(savedLayout).visible, id: \.self) { section in
+            ForEach(visibleSections, id: \.self) { section in
                 VStack(alignment: .leading, spacing: 0) {
                     switch section {
                     case .recap: RecapInvite()
@@ -143,8 +147,8 @@ struct HomeView: View {
                     case .community: CommunityEntry().padding(.top, Sp.s4)
                     case .server: HomeServerSection().padding(.top, 24)
                     case .resume: HomeResumeRow()
-                    case .mixes: mixes.padding(.top, largeType ? Sp.s5 : 34)
-                    case .recent: recent.padding(.top, largeType ? Sp.s5 : 34)
+                    case .mixes: mixes.padding(.top, VisualBeta.enabled || largeType ? Sp.s5 : 34)
+                    case .recent: recent.padding(.top, VisualBeta.enabled || largeType ? Sp.s5 : 34)
                     case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
                     }
                 }
@@ -155,16 +159,74 @@ struct HomeView: View {
 
     // MARK: - Шапка и волна
 
+    private var visibleSections: [HomeSectionID] {
+        let layout = HomeSectionLayout(savedLayout)
+        guard VisualBeta.enabled, savedLayout.isEmpty else { return layout.visible }
+        return [.recent, .mixes] + layout.visible.filter { $0 != .recent && $0 != .mixes }
+    }
+
+    private var visualMix: some View {
+        VStack(alignment: .leading, spacing: Sp.s4) {
+            VStack(alignment: .leading, spacing: Sp.s1) {
+                Text(mixTitle).sonarFont(.display, weight: .bold)
+                if engine.waveMode == .own {
+                    greeting.sonarFont(.small)
+                } else {
+                    Text(t(engine.waveMode.title)).sonarFont(.small)
+                }
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.trailing, textSize.isAccessibilitySize ? 0 : 96)
+            HStack(spacing: Sp.s3) {
+                Button { engine.playMyWave() } label: {
+                    HStack(spacing: Sp.s2) {
+                        if engine.waveLoading { ProgressView().tint(Theme.background) }
+                        else { SonarIcon(myWavePlaying ? .pause : .play, filled: true, size: 16) }
+                        Text(t(myWavePlaying ? "Пауза" : "Слушать")).sonarFont(.body, weight: .semibold)
+                    }
+                    .padding(.horizontal, Sp.s4)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(Theme.background)
+                    .background(Theme.text, in: Capsule())
+                }
+                .accessibilityLabel(t(myWavePlaying ? "Пауза" : "Включить Sonar Mix"))
+                Button { showModes = true } label: {
+                    SonarIcon(.sliders, size: 20).foregroundStyle(Theme.text).visualTool()
+                }
+                .accessibilityLabel(t("Настроение Sonar Mix"))
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 164, alignment: .leading)
+        .background(alignment: .trailing) {
+            SonarField(active: active && !showModes && !showSections && !showMissed,
+                       playing: myWavePlaying, color: Theme.text, step: 6)
+                .frame(maxWidth: 200, maxHeight: 142)
+                .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .leading, endPoint: .trailing))
+                .opacity(textSize.isAccessibilitySize ? 0.15 : 0.9)
+        }
+        .background {
+            RadialGradient(colors: [VisualBeta.accent.opacity(Theme.isLight ? 0.36 : 0.64), Theme.raised],
+                           center: UnitPoint(x: 0.9, y: 0.58), startRadius: 0, endRadius: 265)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.top, Sp.s2)
+    }
+
     private var header: some View {
         HStack {
-            LogoMark(size: 34)
-                .foregroundStyle(Theme.accent)
-            Spacer()
+            if VisualBeta.enabled {
+                VisualPageTitle("Главная")
+            } else {
+                LogoMark(size: 34).foregroundStyle(Theme.accent)
+                Spacer()
+            }
             if !offline.isOn {
                 Button { showSections = true } label: {
-                    SonarIcon(.sortLines, size: 24)
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)
+                    SonarIcon(.sortLines, size: VisualBeta.enabled ? 20 : 24)
+                        .foregroundStyle(VisualBeta.enabled ? Theme.text : Theme.accent)
+                        .frame(width: 44, height: 44).visualTool()
                 }
                 .buttonStyle(PressableStyle(scale: 0.88))
                 .accessibilityLabel(t("Разделы Главной"))
@@ -176,14 +238,14 @@ struct HomeView: View {
                     router.say("Уведомлений пока нет")
                 }
             } label: {
-                SonarIcon(.bell, filled: true, size: 28)
-                    .foregroundStyle(Theme.accent)
+                SonarIcon(.bell, filled: !VisualBeta.enabled, size: VisualBeta.enabled ? 22 : 28)
+                    .foregroundStyle(VisualBeta.enabled ? Theme.text : Theme.accent)
                     .overlay(alignment: .topTrailing) {
                         if checker.available != nil {
                             Circle().fill(Theme.danger).frame(width: 9, height: 9).offset(x: 2, y: -1)
                         }
                     }
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: 44).visualTool()
             }
             .buttonStyle(PressableStyle(scale: 0.88))
             .accessibilityLabel("Уведомления")
@@ -357,6 +419,16 @@ struct HomeView: View {
                 HintCard(icon: .heart, text: "Лайкни пару треков, и здесь появятся подборки «Для вас» и «Открытия»")
             }
         } else {
+            if VisualBeta.enabled, !forYou.isEmpty {
+                visualHeading("Для тебя") { router.push(.homeMix(.forYou), on: .home, chrome: chrome) }
+                ForEach(Array(forYou.prefix(3).enumerated()), id: \.offset) { index, track in
+                    TrackRow(track: track, playing: engine.current?.ref == track.ref) {
+                        engine.play(forYou, at: index, context: "Для вас", tapped: true)
+                    }
+                    if index < min(3, forYou.count) - 1 { Divider().padding(.leading, 62) }
+                }
+            }
+            if !VisualBeta.enabled || !capsuleTracks.isEmpty || !discoveries.isEmpty {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: tiles.gap) {
                     if !capsuleTracks.isEmpty {
@@ -365,7 +437,7 @@ struct HomeView: View {
                         }
                         .cascade(0)
                     }
-                    if !forYou.isEmpty {
+                    if !VisualBeta.enabled, !forYou.isEmpty {
                         // как на ПК: карточка открывает подборку, «Слушать» — на её странице
                         MosaicCard(title: "Для вас", subtitle: feed.subtitle(forYou), tracks: forYou, tiles: tiles, covers: covers[1]) {
                             router.push(.homeMix(.forYou), on: .home, chrome: chrome)
@@ -384,7 +456,19 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
             .scrollTargetBehavior(.viewAligned)
+            .padding(.top, VisualBeta.enabled && !forYou.isEmpty ? Sp.s4 : 0)
+            }
         }
+    }
+
+    private func visualHeading(_ key: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: 5) {
+                Text(t(key)).sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
+                SonarIcon(.chevronRight, size: 18).foregroundStyle(Theme.textSecondary)
+            }.frame(minHeight: 44)
+        }
+        .buttonStyle(PressableStyle())
     }
 
     // MARK: - Недавнее
@@ -393,8 +477,33 @@ struct HomeView: View {
     private var recent: some View {
         let tracks = Array(history.recent.prefix(16))
         if !tracks.isEmpty {
-            RecentPager(tracks: tracks, largeType: largeType) {
-                router.push(.recent, on: .home, chrome: chrome)
+            if VisualBeta.enabled {
+                VStack(alignment: .leading, spacing: 8) {
+                    visualHeading("Недавнее") { router.push(.recent, on: .home, chrome: chrome) }
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 13) {
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                                Button {
+                                    engine.play(tracks, at: index, context: "Недавнее", tapped: true)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        CoverImage(url: track.coverURL, cornerRadius: 10)
+                                            .frame(width: tiles.side, height: tiles.side).padding(.bottom, 4)
+                                        Text(verbatim: track.title).sonarFont(.body, weight: .medium)
+                                            .foregroundStyle(Theme.text).lineLimit(tiles.titleLines == nil ? nil : 2)
+                                        Text(verbatim: track.artist).sonarFont(.small)
+                                            .foregroundStyle(Theme.textSecondary).lineLimit(tiles.titleLines)
+                                    }.frame(width: tiles.side, alignment: .leading)
+                                }
+                                .buttonStyle(PressableStyle())
+                            }
+                        }.scrollTargetLayout()
+                    }.scrollClipDisabled().scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
+                }
+            } else {
+                RecentPager(tracks: tracks, largeType: largeType) {
+                    router.push(.recent, on: .home, chrome: chrome)
+                }
             }
         }
     }

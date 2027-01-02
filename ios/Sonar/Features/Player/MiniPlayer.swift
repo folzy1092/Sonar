@@ -453,7 +453,7 @@ private struct MiniTrackCard: View {
 
     var body: some View {
         // Значки 22 pt, область нажатия 44 pt. Сокращаем промежутки вместо сжатия названия.
-        HStack(spacing: compact ? Sp.s1 : 6) {
+        HStack(spacing: VisualBeta.enabled ? 0 : (compact ? Sp.s1 : 6)) {
             strip(track, current: live || captured != nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !compact {
@@ -481,6 +481,15 @@ private struct MiniTrackCard: View {
             }
             .buttonStyle(PressableStyle(scale: 0.82))
             .accessibilityLabel(playing ? t("Пауза") : t("Играть"))
+            if VisualBeta.enabled && !compact {
+                Button { Haptics.trackStep(at: engine.pos) { engine.next() } } label: {
+                    SonarIcon(.next, filled: true, size: 22)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.85, haptic: false))
+                .accessibilityLabel(t("Следующий трек"))
+            }
         }
         .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
         .padding(.trailing, compact ? Sp.s1 : 6)

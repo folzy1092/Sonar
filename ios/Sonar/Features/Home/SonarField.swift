@@ -49,7 +49,7 @@ struct SonarField: View {
             Canvas(rendersAsynchronously: true) { @Sendable gc, canvas in
                 let grid = FieldGrid(size: canvas, step: step)
                 guard grid.cols > 0, grid.rows > 0 else { return }
-                let frame = FieldFrame(grid: grid, t: t, playing: playing)
+                let frame = FieldFrame(grid: grid, t: t, playing: playing, waveOnly: VisualBeta.enabled)
                 let maxR = Double(step) * 0.5
                 // точка, которую даже все касания разом не надуют до видимой, — пропускается сразу
                 let cutoff = Self.minRadius / maxR / pow(Self.pokeMaxScale, Double(pokes.count))

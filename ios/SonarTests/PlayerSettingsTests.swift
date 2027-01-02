@@ -27,18 +27,42 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(InterruptionMode.current(settings), .duck)
         XCTAssertTrue(settings.bool(Equalizer.enabledKey))
         XCTAssertEqual(Equalizer.parse(settings.string(Equalizer.gainsKey)), Equalizer.flat)
-        XCTAssertEqual(PlayerStyle.current(settings), .large, "на iPhone — обложка на весь экран, как было")
+        XCTAssertEqual(PlayerStyle.current(settings), VisualBeta.enabled ? .standard : .large)
         XCTAssertEqual(TitleAlign.current(settings), .left, "по умолчанию слева, как в макете «Д4»")
         XCTAssertEqual(SliderStyle.current(settings), .normal)
-        XCTAssertEqual(PlayButtonStyle.current(settings), .circle)
+        XCTAssertEqual(PlayButtonStyle.current(settings), VisualBeta.enabled ? .clean : .circle)
         XCTAssertTrue(settings.bool("player.artist_avatars"))
-        XCTAssertTrue(settings.bool("queue.preview"))
+        XCTAssertEqual(settings.bool("queue.preview"), !VisualBeta.enabled)
         XCTAssertTrue(settings.bool("queue.add_following"))
         XCTAssertEqual(QueueView.current(settings), .extended)
         XCTAssertEqual(RestoreMode.current(settings), .queue)
         // каждое умолчание раздела — из своего перечисления
         for (key, value) in SettingsDefaults.player {
             XCTAssertEqual(settings.value(key), value, key)
+        }
+    }
+
+    func testVisualDefaultsRespectExplicitPlayerChoices() {
+        let settings = store()
+        PlayerStyle.vinyl.save(settings)
+        PlayButtonStyle.square.save(settings)
+        settings.set("queue.preview", true)
+        let preset = MiniStyle.presets[.capsule]!
+        preset.save(settings)
+        XCTAssertEqual(PlayerStyle.current(settings), .vinyl)
+        XCTAssertEqual(PlayButtonStyle.current(settings), .square)
+        XCTAssertTrue(settings.bool("queue.preview"))
+        XCTAssertEqual(MiniStyle.current(settings), preset)
+        XCTAssertEqual(BottomChrome.visibleHeight(hasMini: true, collapsed: false),
+                       BottomChrome.barHeight + BottomChrome.miniHeight + BottomChrome.gap)
+    }
+
+    func testCompactMixKeepsWaveAtAllAnimationPhases() {
+        let grid = FieldGrid(size: CGSize(width: 180, height: 142), step: 6)
+        for phase in [0.0, 6.7, 10, 19, 26.5] {
+            let frame = FieldFrame(grid: grid, t: phase, playing: true, waveOnly: true)
+            XCTAssertEqual(frame.index, 2)
+            XCTAssertEqual(frame.k, 0)
         }
     }
 

@@ -79,7 +79,9 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                topBar
+                Group {
+                    if VisualBeta.enabled { visualTop } else { topBar }
+                }
                     .padding(.horizontal, Sp.gutter)
                     .padding(.top, 8)
                 if searching {
@@ -88,8 +90,15 @@ struct LibraryView: View {
                         .padding(.top, 12)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                tabs
-                    .padding(.top, 16)
+                if VisualBeta.enabled {
+                    if section == .all && !searching {
+                        visualSections.padding(.horizontal, Sp.gutter).padding(.top, Sp.s3)
+                    } else if searching {
+                        tabs.padding(.top, Sp.s3)
+                    }
+                } else {
+                    tabs.padding(.top, 16)
+                }
                 grid
                     .padding(.horizontal, Sp.gutter)
                     .padding(.top, 14)
@@ -186,6 +195,91 @@ struct LibraryView: View {
 
     // MARK: - Шапка
 
+    private var createMenu: some View {
+            Menu {
+                Button(t("Новый плейлист")) { creating = true }
+                Button(t("Умный плейлист — по правилам")) { smartEditor = .blank }
+                if !offline.isOn { Button(t("Импорт из сервисов")) { showImport = true } }
+                if !offline.isOn { Button(t("Перенести по ссылке")) { importRequest = ImportRequest(link: nil) } }
+            } label: {
+                SonarIcon(.plus, size: 22)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: VisualBeta.enabled ? 44 : 52, height: VisualBeta.enabled ? 44 : 52)
+                    .background(Theme.raised.opacity(0.92), in: Circle())
+            }
+            .accessibilityLabel(t("Новый плейлист"))
+    }
+
+    private var visualTop: some View {
+        HStack(spacing: Sp.s2) {
+            if section != .all {
+                Button { section = .all } label: {
+                    SonarIcon(.back, size: 20).foregroundStyle(Theme.text).visualTool()
+                }
+                .accessibilityLabel(t("Медиатека"))
+            }
+            VisualPageTitle(section == .all ? "Медиатека" : section.rawValue)
+            createMenu
+            Menu {
+                Button {
+                    searching.toggle()
+                    if searching { searchFocused = true } else { query = "" }
+                } label: { Label(t(searching ? "Закрыть" : "Поиск в медиатеке"), systemImage: "magnifyingglass") }
+                Picker(t("Сервис"), selection: $source) {
+                    ForEach(SourceFilter.allCases, id: \.self) { Text(t($0.rawValue)).tag($0) }
+                }
+                Picker(t("Сортировка"), selection: $sort) {
+                    ForEach(Sort.allCases, id: \.self) { Text(t($0.rawValue)).tag($0) }
+                }
+            } label: {
+                SonarIcon(.moreH, size: 22)
+                    .foregroundStyle(source == .all && sort == .added ? Theme.text : VisualBeta.accent)
+                    .visualTool()
+            }
+            .accessibilityLabel([t("Поиск в медиатеке"), t("Фильтр по сервису"), t("Сортировка")].joined(separator: ", "))
+        }
+    }
+
+    private func category(_ title: String, _ icon: IconName, count: Int? = nil,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Sp.s3) {
+                SonarIcon(icon, size: 23).foregroundStyle(VisualBeta.accent).frame(width: 26)
+                Text(t(title)).sonarFont(.sub, weight: .regular).foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if let count { Text(String(count)).sonarFont(.body).foregroundStyle(Theme.textSecondary) }
+                SonarIcon(.chevronRight, size: 18).foregroundStyle(Theme.textSecondary)
+            }
+            .frame(minHeight: Ctl.l).contentShape(Rectangle())
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 38) }
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private var visualSections: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            category("Любимые", .heart, count: offline.isOn ? nil : library.liked.count) {
+                router.push(.liked, on: .library, chrome: chrome)
+            }
+            category("Плейлисты", .queue) { section = .playlists }
+            if !offline.isOn {
+                category("Альбомы", .album) { section = .albums }
+                category("Исполнители", .mic) { section = .artists }
+            }
+            if !downloads.downloaded.isEmpty {
+                category("Скачанное", .download, count: downloads.downloaded.count) {
+                    router.push(.downloaded, on: .library, chrome: chrome)
+                }
+            }
+            if !ownPlaylists.isEmpty || !smartPlaylists.isEmpty || (!offline.isOn && (!albums.isEmpty || !artists.isEmpty)) {
+                Text(t(sort == .added ? "В медиатеке" : "По названию"))
+                    .sonarFont(.h2, weight: .bold).foregroundStyle(Theme.text)
+                    .padding(.top, Sp.s5).accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
+
     private var topBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 0) {
@@ -218,18 +312,7 @@ struct LibraryView: View {
                 searching.toggle()
                 if searching { searchFocused = true } else { query = "" }
             }
-            Menu {
-                Button(t("Новый плейлист")) { creating = true }
-                Button(t("Умный плейлист — по правилам")) { smartEditor = .blank }
-                if !offline.isOn { Button(t("Импорт из сервисов")) { showImport = true } }
-                if !offline.isOn { Button(t("Перенести по ссылке")) { importRequest = ImportRequest(link: nil) } }
-            } label: {
-                SonarIcon(.plus, size: 22)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 52, height: 52)
-                    .background(Theme.raised.opacity(0.92), in: Circle())
-            }
-            .accessibilityLabel(t("Новый плейлист"))
+            createMenu
         }
     }
 
@@ -259,7 +342,7 @@ struct LibraryView: View {
                         } label: {
                             Text(item.rawValue)
                                 .sonarFont(.display, weight: .semibold)
-                                .foregroundStyle(section == item ? Theme.text : Theme.textTertiary.opacity(0.55))
+                                .foregroundStyle(section == item ? Theme.text : VisualBeta.enabled ? Theme.textSecondary : Theme.textTertiary.opacity(0.55))
                                 .scaleEffect(section == item ? 1 : 0.97, anchor: .bottomLeading)
                         }
                         .buttonStyle(.plain)
@@ -445,14 +528,14 @@ struct LibraryView: View {
     private var grid: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
             if section == .all || section == .playlists {
-                if matches("Любимые") {
+                if (!VisualBeta.enabled || searching), matches("Любимые") {
                     LibraryTile(title: "Любимые", subtitle: countLine(library.liked), icon: .heart) {
                         router.push(.liked, on: .library, chrome: chrome)
                     }
                     .cascade(0)
                 }
                 // «Скачанное» (IOS_COMPACT Э7): скачан хоть один трек — сразу под Любимыми, коллажем; иначе пункта нет
-                if !downloads.downloaded.isEmpty, matches(t("Скачанное")) {
+                if (!VisualBeta.enabled || searching), !downloads.downloaded.isEmpty, matches(t("Скачанное")) {
                     LibraryTile(title: t("Скачанное"), subtitle: tracksCount(downloads.downloaded.count),
                                 covers: Covers.collage(downloads.downloaded)) {
                         router.push(.downloaded, on: .library, chrome: chrome)
@@ -569,13 +652,15 @@ struct LibraryTile: View {
                                     .foregroundStyle(Theme.text)
                                     .padding(18)
                             }
+                        } else if VisualBeta.enabled, let first = covers?.first {
+                            CoverImage(url: first, cornerRadius: 0)
                         } else if let covers {
                             PlaylistCollage(covers: covers, cornerRadius: 0)
                         } else {
                             CoverImage(url: cover, cornerRadius: 0)
                         }
                     }
-                    .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)))
+                    .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: VisualBeta.enabled ? 10 : 20, style: .continuous)))
                     .overlay(alignment: .bottomTrailing) {
                         if let badge { ServiceBadge(id: badge).padding(10) }
                     }

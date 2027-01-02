@@ -395,7 +395,14 @@ struct FullPlayerView: View {
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
                 if let track = engine.current, !showLyrics {
                     // блок названия не сжимается: ужимается обложка «Обычный» / «Пластинка» (PLAYER_D4 §2.3)
-                    titleBlock(track)
+                    HStack(spacing: 8) {
+                        titleBlock(track)
+                        if VisualBeta.enabled && style == .standard {
+                            Spacer(minLength: 0)
+                            likeButton.frame(width: 46, height: 46)
+                                .background(Theme.text.opacity(0.09), in: Circle())
+                        }
+                    }
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
                     // Часы позиции наблюдает только строка, а не вся обложка и управление.
@@ -453,7 +460,7 @@ struct FullPlayerView: View {
     private var primaryColor: Color { onArt ? Color(PlayerMetrics.text) : Theme.text }
     private var secondaryColor: Color { onArt ? Color(PlayerMetrics.inactive) : Theme.textSecondary }
     /// Значки капсулы — светлые всегда: у капсулы своя тёмная заливка (PLAYER_D4 §2.1).
-    private var capsuleIconColor: Color { Color(PlayerMetrics.inactive) }
+    private var capsuleIconColor: Color { VisualBeta.enabled && !onArt ? Theme.text : Color(PlayerMetrics.inactive) }
     private var capsuleAccent: Color { Color(PlayerSurfacePalette.artAccent(ThemeStore.shared.tokens)) }
 
     /// Название и исполнитель выровнены по обложке с минимальным отступом.
@@ -1070,7 +1077,20 @@ struct FullPlayerView: View {
     private var topBar: some View {
         let m = PlayerMetrics.CoverHeader.self
         return ZStack {
-            contextCapsule
+            if VisualBeta.enabled && style == .standard {
+                Button { openQueue() } label: {
+                    Text(engine.contextLabel.isEmpty ? t("Очередь") : engine.contextLabel)
+                        .font(.headline).foregroundStyle(primaryColor).lineLimit(1)
+                        .frame(maxWidth: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width), minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(t("Очередь"))
+                .accessibilityValue(engine.contextLabel)
+                .accessibilityFocused($entryFocus, equals: .queue)
+            } else {
+                contextCapsule
+            }
             HStack(spacing: 0) {
                 Button { close() } label: {
                     SonarIcon(.chevronDown, size: m.backIcon)
@@ -1086,7 +1106,7 @@ struct FullPlayerView: View {
                 Button {
                     if let track = engine.current { present(.track(TrackMenuItem(track: track)), from: .track) }
                 } label: {
-                    SonarIcon(.more, size: m.moreIcon)
+                    SonarIcon(VisualBeta.enabled ? .moreH : .more, size: m.moreIcon)
                         .foregroundStyle(primaryColor)
                         .frame(width: m.moreFrame, height: m.moreFrame)
                         .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
@@ -1306,13 +1326,37 @@ struct FullPlayerView: View {
             transport
                 .padding(.top, m.transportToTime + (showLyrics ? 0 : m.coverTransportExtra))
                 .padding(.horizontal, m.edgeInset)
-            iconCapsule
+            Group {
+                if VisualBeta.enabled && style == .standard && !showLyrics {
+                    visualTools
+                } else { iconCapsule }
+            }
                 .padding(.top, m.capsuleToTransport)
                 .padding(.horizontal, m.capsuleSideInset)
         }
         .padding(.top, PlayerMetrics.Title.toBar)
         .padding(.bottom, -PlayerMetrics.Bottom.capsuleOverlap(safeBottom: safeBottom))
         .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
+    }
+
+    private var visualTools: some View {
+        HStack(spacing: 0) {
+            lyricsButton
+            soundButton
+            addButton
+            speedButton
+            if playerSize.width >= 340 {
+                AudioRouteButton(tint: UIColor(primaryColor))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+            }
+            Button { openQueue() } label: {
+                capsuleCell { SonarIcon(.queue, size: 24).foregroundStyle(primaryColor) }
+            }
+            .accessibilityLabel(t("Очередь"))
+        }
+        .padding(.horizontal, Sp.s2)
+        .frame(height: PlayerMetrics.Bottom.capsuleHeight)
     }
 
     /// Одна капсула из пяти равных колонок: Любимые, плейлист, текст песни, звук, скорость. Колонка нажимается вся.

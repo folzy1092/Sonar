@@ -14,11 +14,11 @@ extension SettingsDefaults {
         "appearance.style": .string("classic"),
         "appearance.surface": .string("classic"),
         "appearance.classic_switched": .bool(false),
-        "appearance.background": .string("cover_color"),
+        "appearance.background": .string(VisualBeta.enabled ? "standard" : "cover_color"),
         "appearance.bg_dim": .int(0),
         "appearance.bg_blur": .int(0),
         // iPhone: общий материал интерфейса и плеера по умолчанию матовый.
-        "appearance.glass": .bool(false),
+        "appearance.glass": .bool(VisualBeta.enabled),
         "appearance.glass_type": .string("ultra"),
         "appearance.opacity": .int(PlayerSurfacePreferences.appearanceDefaultOpacity),
         "appearance.tab_style": .string("floating"),

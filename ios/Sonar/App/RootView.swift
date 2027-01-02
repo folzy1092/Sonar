@@ -569,10 +569,10 @@ struct BottomChrome: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let barHeight: CGFloat = 52
+    static let barHeight: CGFloat = VisualBeta.enabled ? 59 : 52
     static let circle: CGFloat = 52
-    static let miniHeight: CGFloat = 56
-    static let gap: CGFloat = 6
+    static let miniHeight: CGFloat = VisualBeta.enabled ? 61 : 56
+    static let gap: CGFloat = VisualBeta.enabled ? 8 : 6
     /// Поля панели от краёв экрана; на вложенном экране мини-плеер — с полями `nestedEdge`.
     static let edge: CGFloat = 16
     static let nestedEdge: CGFloat = 12
@@ -610,7 +610,7 @@ struct BottomChrome: View {
             let h = geo.size.height
             let g = Self.edge
             let tabs = Tab.allCases
-            let barH = CGFloat(style.barHeight)
+            let barH = VisualBeta.enabled && style == .floating ? Self.barHeight : CGFloat(style.barHeight)
             let barW = CGFloat(style.barWidth(screen: Double(w), gutter: Double(g), tabs: tabs.count))
             let barLeft = (w - barW) / 2
             let cell = barW / CGFloat(tabs.count)
@@ -630,7 +630,7 @@ struct BottomChrome: View {
             let corners = style.radii(height: Double(barH))
             let top: CGFloat = collapsed ? r : CGFloat(corners.top)
             let bottom: CGFloat = collapsed ? r : CGFloat(corners.bottom)
-            let titles = style.showsTitles && !collapsed
+            let titles = (style.showsTitles || (VisualBeta.enabled && style == .floating)) && !collapsed
             let selectedIndex = tabs.firstIndex(of: chrome.tab) ?? 0
             let searchIndex = tabs.firstIndex(of: .search) ?? 2
 
@@ -645,7 +645,7 @@ struct BottomChrome: View {
                 // подсветка выбранной вкладки — едет за выбором
                 Capsule()
                     .fill(Theme.text.opacity(0.09))
-                    .frame(width: collapsed ? Self.circle - 8 : cell - 12, height: collapsed ? Self.circle - 8 : barH - 12)
+                    .frame(width: collapsed ? Self.circle - 8 : cell - (VisualBeta.enabled ? 8 : 12), height: collapsed ? Self.circle - 8 : barH - (VisualBeta.enabled ? 8 : 12))
                     .position(collapsed
                         ? CGPoint(x: leftX, y: rowCenterY)
                         : CGPoint(x: barLeft + cell * (CGFloat(selectedIndex) + 0.5), y: barCenterY))
@@ -769,15 +769,15 @@ private struct TabIcon: View {
         let clear = prefs.effectiveMaterial(reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased) == .glass
             && settings.string(LookKey.glassType) == GlassType.noBlur.rawValue && prefs.opacity < 50
         VStack(spacing: 3) {
-            SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
+            SonarIcon(VisualBeta.enabled && tab == .profile ? .user : tab.icon, filled: selected, size: VisualBeta.enabled && title ? 21 : (small ? 24 : 27))
             if title {
                 Text(t(tab.title))
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
+                    .font(.system(size: VisualBeta.enabled ? 11 : 10, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.82)
                     .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .top)))
             }
         }
-        .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
+        .foregroundStyle(selected ? (VisualBeta.enabled ? VisualBeta.accent : Theme.text) : (VisualBeta.enabled ? Theme.text : Theme.textSecondary))
         // Мелкий контрастный ореол у знака, не плотная плашка поверх всего списка.
         .shadow(color: clear ? (Theme.isLight ? Color.white : Color.black).opacity(0.9) : .clear, radius: 1.5)
         .scaleEffect(selected ? 1.04 : 1)

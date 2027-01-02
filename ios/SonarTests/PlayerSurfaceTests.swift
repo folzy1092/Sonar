@@ -54,7 +54,7 @@ final class PlayerSurfaceTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(storage: defaults)
-        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, VisualBeta.enabled ? .glass : .matte)
         XCTAssertEqual(PlayerSurfacePreferences.current(settings).opacity, 80)
         settings.set("appearance.mini_background", .string("cover"))
         settings.set("player.style", .string("vinyl"))

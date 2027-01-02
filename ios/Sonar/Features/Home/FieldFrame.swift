@@ -35,7 +35,7 @@ struct FieldFrame {
     static let hold = 6.5
     static let morph = 2.5
 
-    init(grid: FieldGrid, t: Double, playing: Bool) {
+    init(grid: FieldGrid, t: Double, playing: Bool, waveOnly: Bool = false) {
         self.grid = grid
         self.t = t
         self.playing = playing
@@ -43,8 +43,8 @@ struct FieldFrame {
         let phase = t.truncatingRemainder(dividingBy: period * Double(Self.shapes))
         let index = Int(phase / period)
         let local = phase - Double(index) * period
-        self.index = index
-        k = local < Self.hold ? 0 : Self.smooth((local - Self.hold) / Self.morph)
+        self.index = waveOnly ? 2 : index
+        k = waveOnly || local < Self.hold ? 0 : Self.smooth((local - Self.hold) / Self.morph)
         breath = 1 + (playing ? 0.12 : 0.05) * sin(t * (playing ? 3.2 : 1.4))
 
         let rows = Double(grid.rows), cols = Double(grid.cols)
