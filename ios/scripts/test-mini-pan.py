@@ -92,6 +92,7 @@ enum Completion {case removed}
     let settings = SettingsStore(), engine = Engine(), transit: Transit? = Transit()
     var occluded = false, motionEnabled = true, touching = false, settling = false, ignoreUntilLift = false
     var generation = 0
+    var settleOffset: CGFloat?
     private var frozen: Snapshot?
     private var warmed = [PageKey]()
     private let translation = MiniPageTranslation()
@@ -148,11 +149,11 @@ enum Completion {case removed}
                 for x in 11...40 { left.movePan(dx: -Double(x), width: width); precondition(left.shift == -Double(x)) }
                 left.endPan(dx: -width*0.4, dy: 1, velocity: 0, width: width)
                 precondition(left.engine.commands == [.next] && left.engine.pos == 2 && left.settling)
-                precondition(left.shift == -CoverCarousel.step(width: width))
+                precondition(left.settleOffset == -CoverCarousel.step(width: width))
                 left.queueChanged() // Expected local transition must not interrupt the frozen page at release.
                 precondition(left.captured)
                 left.completions.last?()
-                precondition(!left.captured && left.shift == 0)
+                precondition(!left.captured && left.shift == 0 && left.settleOffset == nil)
                 let right = Harness()
                 right.beginPan(dx: 10, width: width)
                 right.movePan(dx: width*0.15, width: width)
@@ -161,11 +162,11 @@ enum Completion {case removed}
                 let reverse = Harness()
                 reverse.beginPan(dx: 10, width: width)
                 reverse.endPan(dx: width*0.15, dy: 1, velocity: -width*8, width: width)
-                precondition(reverse.engine.commands.isEmpty && reverse.shift == 0)
+                precondition(reverse.engine.commands.isEmpty && reverse.settleOffset == 0)
                 let cancelled = Harness()
                 cancelled.beginPan(dx: 20, width: width)
                 cancelled.cancelPan()
-                precondition(cancelled.engine.commands.isEmpty && cancelled.shift == 0)
+                precondition(cancelled.engine.commands.isEmpty && cancelled.settleOffset == 0)
                 let obsolete = Harness()
                 obsolete.beginPan(dx: 20, width: width)
                 obsolete.engine.roomQueueGeneration += 1
@@ -193,7 +194,7 @@ enum Completion {case removed}
                 refused.engine.accepts = false
                 refused.beginPan(dx: 20, width: width)
                 refused.endPan(dx: width, dy: 0, velocity: 0, width: width)
-                precondition(refused.engine.commands == [.previous] && refused.shift == 0)
+                precondition(refused.engine.commands == [.previous] && refused.settleOffset == 0)
                 let quiet = Harness()
                 quiet.motionEnabled = false
                 quiet.beginPan(dx: 20, width: width)

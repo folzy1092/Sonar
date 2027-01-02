@@ -25,6 +25,7 @@ func withTransaction(_ t:Transaction,_ run:()->Void) { run() }
 final class Mini {
     var generation = 0, touching = false, settling = false, ignoreUntilLift = false
     var motionEnabled = true, frozen:Int?, shift:CGFloat = 0, complete:(()->Void)?
+    var settleOffset: CGFloat?
     func withAnimation(_ a:Animation,completionCriteria:Completion, _ action:()->Void,completion:@escaping ()->Void){
         action(); complete = completion
     }
@@ -87,7 +88,7 @@ for _ in 0..<100 {
     let mini = Mini()
     mini.frozen = 1; mini.shift = 30; mini.finish(at: 320)
     mini.touching = true; mini.interrupt()
-    precondition(mini.ignoreUntilLift && !mini.settling && mini.shift == 0)
+    precondition(mini.ignoreUntilLift && !mini.settling && mini.shift == 0 && mini.settleOffset == nil)
     mini.frozen = 2; mini.shift = 12
     mini.complete?()
     precondition(mini.frozen == 2 && mini.shift == 12)

@@ -178,14 +178,14 @@ export async function lyricCardPng(input: LyricCardInput): Promise<Blob> {
   if (img) {
     const cover = Math.min(Math.max(bottomTop + 140, h * 0.4), h * 0.75)
     coverFill(g, img, 0, 0, w, cover)
-    const fade = g.createLinearGradient(0, cover - FADE, 0, cover)
+    const fade = g.createLinearGradient(0, cover - FADE, 0, cover - 1)
     // плавная ступень: без видимого шва, где обложка кончается
     for (let i = 0; i <= 8; i++) {
       const x = i / 8
       fade.addColorStop(x, rgba(t.dark, x * x * (3 - 2 * x)))
     }
     g.fillStyle = fade
-    g.fillRect(0, cover - FADE, w, FADE)
+    g.fillRect(0, cover - FADE, w, h - (cover - FADE))
     quote(g, font, layout.verses, layout.size, bottomTop)
   } else {
     quote(g, font, layout.verses, layout.size, Math.max(TOP_PAD, (footTop - height) / 2 - 40))

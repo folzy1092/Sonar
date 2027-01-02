@@ -21,6 +21,7 @@ struct MiniPlayer: View {
         nonmutating set { translation.shift = newValue }
     }
     @State private var settling = false
+    @State private var settleOffset: CGFloat?
     @State private var ignoreUntilLift = false
     @State private var generation = 0
     @State private var showSpeed = false
@@ -85,7 +86,7 @@ struct MiniPlayer: View {
                             .transition(.identity)
                     }
                 }
-                .modifier(MiniDragOffset(translation: translation, motionEnabled: motionEnabled))
+                .modifier(MiniDragOffset(translation: translation, settleOffset: settleOffset, motionEnabled: motionEnabled))
                 .frame(width: width, height: height, alignment: .leading)
                 .clipped()
                 .contentShape(Rectangle())
@@ -115,6 +116,13 @@ struct MiniPlayer: View {
                     }
                     // A task cancelled by an active gesture cannot publish warmed neighbors late.
                     warmed = prefetch.keys
+                }
+                .task(id: settling ? generation : nil) { [token = generation, settling] in
+                    guard settling else { return }
+                    // SwiftUI может прервать анимацию при обновлении дерева.
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled, generation == token else { return }
+                    reset()
                 }
                 .onChange(of: textSize) { _, _ in interrupt() }
                 .onChange(of: width) { _, _ in interrupt() }
@@ -293,7 +301,7 @@ struct MiniPlayer: View {
         settling = true
         let token = generation
         withAnimation(.easeOut(duration: 0.20), completionCriteria: .removed) {
-            shift = target
+            settleOffset = target
         } completion: {
             guard generation == token else { return }
             reset()
@@ -307,6 +315,7 @@ struct MiniPlayer: View {
             generation &+= 1
             frozen = nil
             shift = 0
+            settleOffset = nil
             settling = false
             ignoreUntilLift = false
         }
@@ -320,10 +329,11 @@ struct MiniPlayer: View {
 
 private struct MiniDragOffset: ViewModifier {
     let translation: MiniPageTranslation
+    let settleOffset: CGFloat?
     let motionEnabled: Bool
 
     func body(content: Content) -> some View {
-        content.offset(x: motionEnabled ? translation.shift : 0)
+        content.offset(x: motionEnabled ? (settleOffset ?? translation.shift) : 0)
     }
 }
 

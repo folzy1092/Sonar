@@ -112,8 +112,8 @@ internal object LyricCardArt {
                     val alpha = (255f * x * x * (3f - 2f * x)).toInt()
                     (tone.dark and 0x00ffffff) or (alpha shl 24)
                 }
-                paint.shader = LinearGradient(0f, fadeTop, 0f, coverHeight, colors, stops, Shader.TileMode.CLAMP)
-                canvas.drawRect(0f, fadeTop, w, coverHeight, paint)
+                paint.shader = LinearGradient(0f, fadeTop, 0f, coverHeight - 1f, colors, stops, Shader.TileMode.CLAMP)
+                canvas.drawRect(0f, fadeTop, w, h, paint)
                 paint.shader = null
                 quoteTop = quoteBottomTop
             } else {

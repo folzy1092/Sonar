@@ -117,7 +117,7 @@ struct LyricCardArt: View {
         if let cover, cover.size.width > 0, cover.size.height > 0 {
             let coverH = min(max(bottomTop + 140, h * 0.4), h * 0.75)
             coverFill(g, cover, rect: CGRect(x: 0, y: 0, width: w, height: coverH))
-            fade(g, tones: tones, width: w, bottom: coverH)
+            fade(g, tones: tones, width: w, height: h, coverBottom: coverH)
             quote(g, layout: layout, top: bottomTop)
         } else {
             quote(g, layout: layout, top: max(K.topPad, (footTop - height) / 2 - 40))
@@ -139,13 +139,15 @@ struct LyricCardArt: View {
     }
 
     /// Затемнение к низу обложки: плавная ступень (smoothstep), без видимого шва, где обложка кончается.
-    private func fade(_ g: GraphicsContext, tones: LyricCardTones, width: Double, bottom: Double) {
+    private func fade(_ g: GraphicsContext, tones: LyricCardTones, width: Double, height: Double, coverBottom: Double) {
         let stops: [Gradient.Stop] = (0 ... 8).map { i in
             let x = Double(i) / 8
             return Gradient.Stop(color: Color(tones.dark).opacity(x * x * (3 - 2 * x)), location: CGFloat(x))
         }
-        let top = bottom - K.fade
-        g.fill(Path(CGRect(x: 0, y: top, width: width, height: K.fade)),
+        // Полностью непрозрачный цвет перекрывает сглаженный край обложки.
+        let bottom = coverBottom - 1
+        let top = coverBottom - K.fade
+        g.fill(Path(CGRect(x: 0, y: top, width: width, height: height - top)),
                with: .linearGradient(Gradient(stops: stops), startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
     }
 
