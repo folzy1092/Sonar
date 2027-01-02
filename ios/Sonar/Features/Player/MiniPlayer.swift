@@ -12,6 +12,7 @@ struct MiniPlayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.coverTransit) private var transit
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var touching = false
     @State private var frozen: Snapshot?
     @State private var warmed = [PageKey]()
@@ -88,11 +89,11 @@ struct MiniPlayer: View {
                 }
                 .modifier(MiniDragOffset(translation: translation, settleOffset: settleOffset, motionEnabled: motionEnabled))
                 .frame(width: width, height: height, alignment: .leading)
-                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: MiniStyle.current(settings).corners.radius(height: height), style: .continuous))
                 .contentShape(Rectangle())
                 .gesture(
                     MiniHorizontalPan(
-                        began: { dx in beginPan(dx: dx, width: width) },
+                        began: { dx, pan in beginPan(dx: dx, width: width, pan: pan) },
                         changed: { dx in movePan(dx: dx, width: width) },
                         ended: { dx, dy, velocity in endPan(dx: dx, dy: dy, velocity: velocity, width: width) },
                         cancelled: cancelPan
@@ -123,6 +124,9 @@ struct MiniPlayer: View {
                     try? await Task.sleep(for: .milliseconds(300))
                     guard !Task.isCancelled, generation == token else { return }
                     reset()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active { touching = false; reset() }
                 }
                 .onChange(of: textSize) { _, _ in interrupt() }
                 .onChange(of: width) { _, _ in interrupt() }
@@ -216,11 +220,11 @@ struct MiniPlayer: View {
         return .init(sources: sources, pixels: pixels, keys: keys)
     }
 
-    private func beginPan(dx: CGFloat, width: CGFloat) {
+    private func beginPan(dx: CGFloat, width: CGFloat, pan: UIPanGestureRecognizer) {
         guard !occluded, width > 0, let current = engine.current else { return }
         transit?.cancel()
-        if settling { reset() }
-        guard !ignoreUntilLift else { return }
+        // A fresh .began supersedes any missing lift from the previous recognizer.
+        if settling || touching || ignoreUntilLift { reset() }
         touching = true
         let frame = snapshot(current) // revalidate actual permission/occurrence at the start of the gesture
         var transaction = Transaction(animation: nil)
@@ -231,6 +235,18 @@ struct MiniPlayer: View {
             if frame.motion {
                 let offset = dragOffset(dx: dx, width: width, frame: frame)
                 if shift != offset { shift = offset }
+            }
+        }
+        let token = generation
+        Task { @MainActor [weak pan] in
+            while generation == token, touching, !settling {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, generation == token, touching, !settling else { return }
+                if pan?.view?.window == nil || (pan?.state != .began && pan?.state != .changed) {
+                    touching = false
+                    reset()
+                    return
+                }
             }
         }
     }
@@ -300,6 +316,12 @@ struct MiniPlayer: View {
         guard motionEnabled, shift != target else { reset(); return }
         settling = true
         let token = generation
+        // A replaced animation may lose completion. Never reset a newer gesture.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, generation == token, settling else { return }
+            reset()
+        }
         withAnimation(.easeOut(duration: 0.20), completionCriteria: .removed) {
             settleOffset = target
         } completion: {
@@ -340,7 +362,7 @@ private struct MiniDragOffset: ViewModifier {
 /// Стабильный распознаватель на неподвижной рамке капсулы; палец и координаты не зависят
 /// от смещения страниц. Как у свайпа строки трека, вертикаль и левый край отданы родителю.
 private struct MiniHorizontalPan: UIGestureRecognizerRepresentable {
-    let began: @MainActor (CGFloat) -> Void
+    let began: @MainActor (CGFloat, UIPanGestureRecognizer) -> Void
     let changed: @MainActor (CGFloat) -> Void
     let ended: @MainActor (CGFloat, CGFloat, CGFloat) -> Void
     let cancelled: @MainActor () -> Void
@@ -358,7 +380,7 @@ private struct MiniHorizontalPan: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         let translation = recognizer.translation(in: recognizer.view?.window)
         switch recognizer.state {
-        case .began: began(translation.x)
+        case .began: began(translation.x, recognizer)
         case .changed: changed(translation.x)
         case .ended: ended(translation.x, translation.y, recognizer.velocity(in: recognizer.view?.window).x)
         case .cancelled, .failed: cancelled()
