@@ -8,6 +8,7 @@ final class SoundCloudLoginTests: XCTestCase {
     @MainActor @Observable final class LoginState {
         var presented = false
         var dismissals = 0
+        let keyboard = RootKeyboard()
     }
 
     private struct Host: View {
@@ -21,6 +22,7 @@ final class SoundCloudLoginTests: XCTestCase {
                     XCTFail("Пустая страница не должна завершать вход")
                 }
             }
+            .environment(state.keyboard)
         }
     }
 
@@ -64,6 +66,9 @@ final class SoundCloudLoginTests: XCTestCase {
                       let web = webView(in: login.view) else { return false }
                 return web.url != nil && !web.isLoading
             }
+            XCTAssertTrue(state.keyboard.covered)
+            state.keyboard.setVisible(true)
+            XCTAssertFalse(state.keyboard.visible)
             let login = try XCTUnwrap(host.presentedViewController)
             // В 1492 именно пересчёт UISheetPresentationController на смене клавиатуры удерживал главный поток.
             XCTAssertFalse(login.presentationController is UISheetPresentationController)
@@ -92,7 +97,73 @@ final class SoundCloudLoginTests: XCTestCase {
             state.presented = false
             try await waitUntil { state.dismissals >= attempt && host.presentedViewController == nil }
             XCTAssertEqual(state.dismissals, attempt)
+            XCTAssertFalse(state.keyboard.covered)
+            state.keyboard.setVisible(true)
+            XCTAssertTrue(state.keyboard.visible)
+            state.keyboard.setVisible(false)
         }
+    }
+
+    func testFeedChecksOnceThenOffersRetryAndStopsOnCancel() async throws {
+        let state = SoundCloudLoginFeedback()
+        var checks = 0
+        state.check = { checks += 1 }
+        let feed = URL(string: "https://m.soundcloud.com/discover")
+        for page in ["https://soundcloud.com/signin", "https://example.org/", "about:blank"] {
+            state.update(url: URL(string: page), popup: false)
+        }
+        state.update(url: feed, popup: true)
+        XCTAssertEqual(checks, 0)
+        state.update(url: feed, popup: false)
+        state.update(url: feed, popup: false)
+        XCTAssertEqual(checks, 1)
+        XCTAssertFalse(state.showRetry)
+        try await waitUntil { state.showRetry }
+        XCTAssertEqual(checks, 2)
+        state.retry()
+        XCTAssertTrue(state.checking)
+        XCTAssertTrue(state.showRetry)
+        state.retry()
+        XCTAssertEqual(checks, 3)
+        state.stop()
+        XCTAssertFalse(state.checking)
+        state.retry()
+        XCTAssertFalse(state.showRetry)
+        XCTAssertNil(state.check)
+        XCTAssertEqual(checks, 3)
+    }
+
+    func testSamePageNavigationOffersRetryWithoutConfirmingLogin() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let state = LoginState()
+        let host = UIHostingController(rootView: Host(state: state))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        state.presented = true
+        try await waitUntil(timeout: .seconds(15)) {
+            guard let login = host.presentedViewController, !login.isBeingPresented,
+                  let page = webView(in: login.view) else { return false }
+            return page.url != nil && !page.isLoading
+        }
+        let login = try XCTUnwrap(host.presentedViewController)
+        let page = try XCTUnwrap(webView(in: login.view))
+        // Локальная страница без запросов и аккаунта. Навигация внутри документа не вызывает didFinish.
+        page.loadHTMLString("<html><body>test</body></html>", baseURL: URL(string: "https://m.soundcloud.com/signin"))
+        try await waitUntil { page.url?.path == "/signin" && !page.isLoading }
+        let height = page.bounds.height
+        _ = try await page.evaluateJavaScript("history.pushState({}, '', '/'); true")
+        try await waitUntil { page.bounds.height < height - 40 }
+        XCTAssertTrue(state.presented)
+        _ = try await page.evaluateJavaScript("history.replaceState({}, '', '/signin'); true")
+        try await waitUntil { abs(page.bounds.height - height) < 1 }
+        state.presented = false
+        try await waitUntil { state.dismissals == 1 }
     }
 
     /// При входе через провайдера его поля должны быть поверх основной страницы и доступны для касаний.

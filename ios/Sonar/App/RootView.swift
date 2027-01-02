@@ -1,13 +1,31 @@
 import SwiftUI
 import UIKit
 
+/// Клавиатура полноэкранного входа принадлежит WebKit. Скрытые вкладки не должны
+/// перестраивать панели и отступы при переходе с почты на пароль.
+@MainActor @Observable
+final class RootKeyboard {
+    private(set) var covered = false
+    private(set) var visible = false
+
+    func setCovered(_ value: Bool) {
+        covered = value
+        if value { visible = false }
+    }
+
+    func setVisible(_ value: Bool) {
+        guard !covered, visible != value else { return }
+        visible = value
+    }
+}
+
 /// Корень: четыре вкладки (каждая со своим стеком страниц, состояние живёт при переключении) и снизу
 /// своя панель (не системный `TabView`): таб-бар-капсула и мини-плеер, которые при прокрутке вниз
 /// перетекают в одну строку (SPEC §4.5, TZ §4.13, `IMG_6768 → 6769`). Сверху — плашка-подсказка,
 /// над панелью — «Доступно обновление»; лист трека — один на всё приложение.
 struct RootView: View {
     /// Открыта клавиатура — нижняя панель спрятана.
-    @State private var keyboardUp = false
+    @State private var keyboard = RootKeyboard()
     @State private var windowWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var textSize
@@ -42,6 +60,8 @@ struct RootView: View {
             }
         }
         .environment(playlistMenu)
+        .environment(keyboard)
+        .ignoresSafeArea(.keyboard, edges: keyboard.covered ? .bottom : [])
         .onChange(of: buildAccess.session, initial: true) { _, _ in
             buildAccess.refresh()
             SelfUpdater.shared.invalidateRestrictedPayload()
@@ -178,7 +198,7 @@ struct RootView: View {
             }
 
             // друг предложил трек — карточка над нижней панелью, по одной (PACK_2 §13, `SuggestionCard`)
-            if !offline.isOn, checker.popup == nil, !keyboardUp, let item = InboxStore.shared.waiting.first {
+            if !offline.isOn, checker.popup == nil, !keyboard.visible, let item = InboxStore.shared.waiting.first {
                 SuggestionCard(item: item, more: InboxStore.shared.waiting.count - 1)
                     .id(item.id)
                     .padding(.horizontal, Theme.gutter)
@@ -196,10 +216,10 @@ struct RootView: View {
                 .ignoresSafeArea(.keyboard)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardUp = true
+            keyboard.setVisible(true)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardUp = false
+            keyboard.setVisible(false)
         }
     }
 
@@ -211,7 +231,7 @@ struct RootView: View {
     }
 
     /// Панели нет: экран сам её прячет или открыта клавиатура.
-    private var barGone: Bool { chrome.barHidden || keyboardUp }
+    private var barGone: Bool { chrome.barHidden || keyboard.visible }
 
     /// Подсказки первого запуска молчат: панели нет или поверх приложения лист, плеер, вход SoundCloud.
     private var tipsBlocked: Bool {

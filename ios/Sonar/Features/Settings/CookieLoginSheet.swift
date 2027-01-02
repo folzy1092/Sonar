@@ -20,6 +20,7 @@ struct CookieLoginSheet: View {
     var ignore: String? = nil
     let done: @MainActor (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var feedback = SoundCloudLoginFeedback()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,7 +34,22 @@ struct CookieLoginSheet: View {
             }
             .padding(.horizontal, 18)
             .frame(height: 52)
-            CookieLoginWebView(url: url, cookie: cookie, domain: domain, store: store, ignore: ignore, done: done)
+            if feedback.showRetry {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("Sonar пока не подтвердил вход в SoundCloud."))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.text)
+                    Button(t(feedback.checking ? "Проверяю…" : "Проверить вход")) { feedback.retry() }
+                        .disabled(feedback.checking)
+                        .sonarFont(.body, weight: .semibold)
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+            }
+            CookieLoginWebView(url: url, cookie: cookie, domain: domain, store: store, ignore: ignore,
+                               feedback: feedback, done: done)
         }
         .background(Theme.background.ignoresSafeArea())
     }
@@ -44,8 +60,25 @@ extension View {
     /// и блокировал ввод. В обоих сценариях входа прокруткой к полю управляет сам WebKit.
     func soundCloudLogin<Login: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
                                       @ViewBuilder content: @escaping () -> Login) -> some View {
-        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
-            content().ignoresSafeArea(.keyboard, edges: .bottom)
+        modifier(SoundCloudLoginPresentation(isPresented: isPresented, onDismiss: onDismiss, login: content))
+    }
+}
+
+private struct SoundCloudLoginPresentation<Login: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let onDismiss: (() -> Void)?
+    let login: () -> Login
+    @Environment(RootKeyboard.self) private var keyboard: RootKeyboard?
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $isPresented, onDismiss: {
+            // В момент onDismiss дочерняя страница ещё может не получить onDisappear.
+            keyboard?.setCovered(false)
+            onDismiss?()
+        }) {
+            login()
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .onAppear { keyboard?.setCovered(true) }
         }
     }
 }
@@ -80,12 +113,58 @@ enum SoundCloudWebStore {
     }
 }
 
+/// Мобильный сайт может открыть ленту через history.pushState без новой загрузки.
+/// Адрес нужен только для повторной проверки. Сам по себе он не завершает вход.
+@MainActor @Observable
+final class SoundCloudLoginFeedback {
+    private(set) var showRetry = false
+    private(set) var checking = false
+    @ObservationIgnored var check: (() -> Void)?
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var onFeed = false
+
+    func update(url: URL?, popup: Bool) {
+        let feed = !popup && url?.scheme == "https"
+            && ["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"].contains(url?.host?.lowercased() ?? "")
+            && ["", "/", "/discover", "/feed", "/stream", "/you/library"].contains(url?.path ?? "")
+        guard feed != onFeed else { return }
+        onFeed = feed
+        pending?.cancel()
+        checking = false
+        showRetry = false
+        if feed { retry() }
+    }
+
+    func retry() {
+        guard onFeed, !checking, let check else { return }
+        checking = true
+        check()
+        pending = Task { [weak self] in
+            // Дать WebKit закончить переход, не опрашивая его во время ввода.
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.onFeed, !Task.isCancelled else { return }
+            self.check?()
+            self.checking = false
+            self.showRetry = true
+        }
+    }
+
+    func stop() {
+        pending?.cancel()
+        check = nil
+        onFeed = false
+        checking = false
+        showRetry = false
+    }
+}
+
 private struct CookieLoginWebView: UIViewRepresentable {
     let url: URL
     let cookie: String
     let domain: String
     let store: WKWebsiteDataStore?
     let ignore: String?
+    let feedback: SoundCloudLoginFeedback
     let done: @MainActor (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(cookie: cookie, domain: domain, ignore: ignore, done: done) }
@@ -105,7 +184,7 @@ private struct CookieLoginWebView: UIViewRepresentable {
         view.customUserAgent = HTTP.browserAgent
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        context.coordinator.start(view)
+        context.coordinator.start(view, feedback: feedback)
         view.load(URLRequest(url: url))
         return host
     }
@@ -125,6 +204,8 @@ private struct CookieLoginWebView: UIViewRepresentable {
         /// Всплывающее окно входа (Google / Apple / Facebook) — поверх страницы сервиса.
         private var popup: WKWebView?
         private var observedStore: WKHTTPCookieStore?
+        private var pageObservation: NSKeyValueObservation?
+        private var feedback: SoundCloudLoginFeedback?
         private var timer: Timer?
         private weak var view: WKWebView?
         private var finished = false
@@ -138,16 +219,26 @@ private struct CookieLoginWebView: UIViewRepresentable {
 
         /// Основная страница SoundCloud и окно Apple используют общее хранилище.
         /// Пока пользователь печатает, не опрашиваем WebKit по таймеру.
-        func start(_ view: WKWebView) {
+        func start(_ view: WKWebView, feedback: SoundCloudLoginFeedback) {
             self.view = view
             if domain == SoundCloudWebStore.domain {
                 observedStore = view.configuration.websiteDataStore.httpCookieStore
                 observedStore?.add(self)
+                self.feedback = feedback
+                feedback.check = { [weak self] in self?.check() }
+                pageObservation = view.observe(\.url) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.pageChanged() }
+                }
                 return
             }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.check() }
             }
+        }
+
+        private func pageChanged() {
+            guard !finished else { return }
+            feedback?.update(url: view?.url, popup: popup != nil)
         }
 
         nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
@@ -156,6 +247,10 @@ private struct CookieLoginWebView: UIViewRepresentable {
 
         func stop() {
             finished = true
+            pageObservation?.invalidate()
+            pageObservation = nil
+            feedback?.stop()
+            feedback = nil
             observedStore?.remove(self)
             observedStore = nil
             timer?.invalidate()
@@ -181,6 +276,7 @@ private struct CookieLoginWebView: UIViewRepresentable {
             popup?.removeFromSuperview()
             host.addSubview(child)
             popup = child
+            pageChanged()
             return child
         }
 
@@ -188,6 +284,7 @@ private struct CookieLoginWebView: UIViewRepresentable {
             guard webView === popup else { return }
             webView.removeFromSuperview()
             popup = nil
+            pageChanged()
             view?.isUserInteractionEnabled = true
             view?.accessibilityElementsHidden = false
             check()

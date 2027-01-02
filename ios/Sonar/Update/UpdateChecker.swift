@@ -73,7 +73,8 @@ final class UpdateChecker {
                                         hasSession: account.sessionToken != nil)
     }
     static var reviewedAccountID: String? {
-        UpdateFeed.optedInAccount(shared.reviewedOptIn, current: reviewScope)
+        guard let optIn = shared.reviewedOptIn else { return nil }
+        return UpdateFeed.optedInAccount(optIn, current: reviewScope)
     }
     func selectReviewed(_ on: Bool) {
         if on && !offersReviewedBeta { return }
@@ -102,7 +103,10 @@ final class UpdateChecker {
     /// «Архив версий» — сборки iPhone с сервера (запасной путь — changelog.json на GitHub); nil — ещё не загружен.
     private(set) var archive: [ChangelogEntry]?
     /// Всплывашка «Доступно обновление».
-    var popup: UpdateRelease? { matchesDisplayScope ? shownPopup : nil }
+    var popup: UpdateRelease? {
+        guard let shownPopup, matchesDisplayScope else { return nil }
+        return shownPopup
+    }
     /// Пояснение к последней проверке (ключ для `t()`): «Бета недоступна для этого аккаунта» — проверен релиз.
     private(set) var channelNotice: String?
     /// Канал, который проверила последняя проверка: dev / beta / release.
@@ -113,7 +117,8 @@ final class UpdateChecker {
     private static let dismissedKey = "sonar.update.dismissed_build"
 
     var available: UpdateRelease? {
-        if case let .available(release) = status { return release }
+        // При отрисовке корня сверяем аккаунт только для существующего предложения.
+        if case let .available(release) = lastStatus, matchesDisplayScope { return release }
         return nil
     }
 
