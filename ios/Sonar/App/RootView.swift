@@ -387,6 +387,13 @@ struct RootView: View {
                 .settingsProfileReview(enabled: router.playerOpen)
         }
         .modifier(CoverFlightLayer(open: router.playerOpen, enabled: coverFlightEnabled))
+        .overlay(alignment: .top) {
+            if let widget = engine.soundCloudWidget {
+                SoundCloudWidgetPanel(widget: widget) { engine.userResume() }
+                    .id(ObjectIdentifier(widget))
+                    .padding(.top, 52)
+            }
+        }
         .crashReportSheet()
         .approveLoginOverlay()
         .settingsProfileReview(enabled: !router.playerOpen && router.trackMenu == nil && !showUpdate && !SoundCloudRelogin.shared.signingIn)

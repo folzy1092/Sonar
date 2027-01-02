@@ -24,7 +24,7 @@ extension MusicCore {
     /// Поток трека с резервом. fresh/safe — как у `stream`; broken — свой поток уже не открылся в плеере
     /// (и после свежей ссылки): сразу искать замену. pin — «Играть из» этого трека (`TrackSourcePlan`, nil — «Авто»).
     func playable(_ track: Track, fresh: Bool = false, safe: Bool = false, broken: Bool = false,
-                  pin: ServiceID? = nil, editionOnly: Bool = false) async throws -> Playable {
+                  pin: ServiceID? = nil, editionOnly: Bool = false, allowWidget: Bool = false) async throws -> Playable {
         try Task.checkCancellation()
         let ref = track.ref
         guard let from = ServiceRegistry.service(of: ref), from != .local else {
@@ -137,6 +137,11 @@ extension MusicCore {
             }
         }
         try checkOrigin()
+        // Не готовим двойник (в том числе при предзагрузке), пока доступен виджет.
+        // Создать WKWebView может только плеер выбранной строки.
+        if allowWidget, from == .sc, pin == nil || pin == .sc,
+           let widget = (failure as? SoundCloudRepair.PublicAdmissionDenied)?.widget,
+           ref == "sc:\(widget.id)" { throw widget }
         if FallbackGate.keepsCurrent(failure) { throw failure }
         let reason = Unplayable.reason(of: failure)
         let network = FallbackGate.isNetwork(failure)

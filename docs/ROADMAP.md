@@ -1,3 +1,5 @@
+- [ ] 2027-01-02 · [SC-WIDGET-1](SONAR_SOUNDCLOUD_OPTIONAL_ACCOUNT_2026-12-24.md#sc-widget-1--официальный-плеер-на-iphone). Подключён официальный виджет для публичных треков SoundCloud без обычного потока на iPhone. Далее проверить звук и смену трека на телефоне.
+
 - [ ] 2027-01-02 · [SC-3342-1](SONAR_SOUNDCLOUD_OPTIONAL_ACCOUNT_2026-12-24.md#sc-3342-1--проверка-monetize). Исправлена обработка MONETIZE на iPhone и Android. Далее проверить воспроизведение и источник на тестовой копии iPhone.
 
 - [x] 2027-01-02 · [SC-3337-4](SONAR_SOUNDCLOUD_OPTIONAL_ACCOUNT_2026-12-24.md#sc-3337-4--кандидат-iphone-3342). Подготовлен кандидат iPhone 3342. Далее выбор владельцем для беты и проверка SoundCloud на устройстве.

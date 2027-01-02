@@ -22,6 +22,7 @@ enum SoundCloudRepair {
     /// с известной политикой доступна отдельная проверка через подключённый аккаунт.
     struct PublicAdmissionDenied: LocalizedError, Sendable {
         var canCheckAccount = false
+        var widget: SoundCloudWidgetRequest?
         var errorDescription: String? { "SoundCloud: у трека нет доступного потока" }
     }
 

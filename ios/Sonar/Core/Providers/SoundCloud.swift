@@ -209,9 +209,10 @@ struct SoundCloud: Sendable {
     /// Оба клиента получают свою свежую карточку. Только разрешённый вариант
     /// из этой же карточки можно передать запросу потока. Зеркало в Android SoundCloud.kt.
     private func playback(_ id: String, personal: Bool) async throws -> Playback {
-        func reject(_ stage: StaticString, incomplete: Bool = false) -> SoundCloudRepair.PublicAdmissionDenied {
+        func reject(_ stage: StaticString, incomplete: Bool = false,
+                    widget: SoundCloudWidgetRequest? = nil) -> SoundCloudRepair.PublicAdmissionDenied {
             HTTP.playbackObserver?(.init(stage: stage, endpoint: personal ? "account_track" : "tracks", service: "sc"))
-            return .init(canCheckAccount: !personal && incomplete)
+            return .init(canCheckAccount: !personal && incomplete, widget: widget)
         }
         let json = try await HTTP.$fresh.withValue(true) { try await trackJSON(id) }
         try Task.checkCancellation()
@@ -235,7 +236,7 @@ struct SoundCloud: Sendable {
             throw reject("sc.track.streamable", incomplete: true)
         }
         guard json["track_authorization"].string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-            throw reject("sc.track.grant", incomplete: true)
+            throw reject("sc.track.grant", incomplete: true, widget: SoundCloudWidgetRequest(json, id: id))
         }
         // Сначала исключаем неподходящие ссылки, затем сравниваем качество.
         // Иначе верхний вариант без адреса отбрасывал даже рабочий MP3.
@@ -248,7 +249,9 @@ struct SoundCloud: Sendable {
             if previewOnly {
                 throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок")
             }
-            throw reject("sc.track.variant", incomplete: true)
+            // Только публичная карточка с разрешённым встраиванием. Виджет сам
+            // проверяет доступ. Никакие адреса аудио и данные входа ему не передаются.
+            throw reject("sc.track.variant", incomplete: true, widget: SoundCloudWidgetRequest(json, id: id))
         }
         let source = try await HTTP.$fresh.withValue(true) { try await stream(json, transcoding: variant) }
         return Playback(json: json, source: source, preview: previewOnly || variant["snipped"].bool == true)

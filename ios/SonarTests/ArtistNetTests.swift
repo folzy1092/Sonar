@@ -116,6 +116,29 @@ final class ArtistNetTests: XCTestCase {
     }
 
     #if DEBUG
+    func testWidgetPrecedesReserveOnlyAfterNativeSourcesFail() async throws {
+        let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
+                          durationMs: 120000, explicit: false, available: true)
+        let encrypted = publicTrack(policy: "MONETIZE")
+            .replacingOccurrences(of: "progressive", with: "cbc-encrypted-hls")
+            .replacingOccurrences(of: #""sharing":"public""#, with: #""sharing":"public","embeddable_by":"all""#)
+        let noGrant = encrypted.replacingOccurrences(of: #""track_authorization":"public-fixture","#, with: "")
+        for (connected, card) in [(false, encrypted), (true, encrypted), (false, noGrant)] {
+            let s = session([("/tracks/7", card)])
+            let core = MusicCore(testSoundCloud: .init(clientId: "test", oauthToken: connected ? "fixture" : nil), session: s)
+            do { _ = try await core.playable(track, allowWidget: true); XCTFail("Ожидался виджет") }
+            catch let request as SoundCloudWidgetRequest { XCTAssertEqual(request.id, "7") }
+            XCTAssertEqual(Stub.headers.map { $0 != nil }, connected ? [false, true] : [false])
+        }
+
+        let s = session([("account:https://api-v2.soundcloud.com/tracks/7", publicTrack()),
+                         ("/tracks/7", encrypted), ("/media/fixture", #"{"url":"https://fixture.invalid/ok"}"#)])
+        let core = MusicCore(testSoundCloud: .init(clientId: "test", oauthToken: "fixture"), session: s)
+        let original = try await core.playable(track, allowWidget: true)
+        XCTAssertNil(original.via)
+        XCTAssertEqual(Stub.headers.map { $0 != nil }, [false, true, true])
+    }
+
     func testPlayableChecksTheConnectedAccountBeforeLeavingSoundCloud() async throws {
         let track = Track(ref: "sc:7", title: "Fixture", artist: "Artist", artists: [],
                           durationMs: 120000, explicit: false, available: true)

@@ -511,6 +511,7 @@ final class PlaybackEngine {
     /// «Авто похожие» / волна не дописались (сеть) — следующая попытка не раньше этого.
     @ObservationIgnored private var topUpRetryAt = Date.distantPast
     /// Подгрузка следующего упала и со свежей ссылкой — следующая попытка не раньше этого (не каждый тик).
+    @ObservationIgnored private var deferredWidgetRef: String?
     @ObservationIgnored private var preloadRetryAt = Date.distantPast
     /// Кроссфейд идёт: уходящая дека затихает, текущая нарастает.
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
@@ -523,9 +524,11 @@ final class PlaybackEngine {
     @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
     @ObservationIgnored private var naturalEndGate = PlaybackNaturalEndGate()
     @ObservationIgnored private var resolvingTrack: Task<Void, Never>?
+    private(set) var soundCloudWidget: SoundCloudWidgetPlayer?
     @ObservationIgnored private var loadToken = 0 {
         didSet {
             if oldValue != loadToken {
+                stopSoundCloudWidget()
                 endHandoffProbe()
                 discardRoomBlend()
                 resolvingTrack?.cancel()
@@ -1619,7 +1622,7 @@ final class PlaybackEngine {
                 MainActor.assumeIsolated {
                     // receive(on:) can deliver an old pause/play after this slot's state changed.
                     // Reject it before updating the UI, end-of-queue latch or persisted snapshot.
-                    guard let self, self.rendered == nil, index == self.active,
+                    guard let self, self.rendered == nil, self.soundCloudWidget == nil, index == self.active,
                           self.player === deck, status == self.player.timeControlStatus else { return }
                     if let trace = self.currentTrace, trace.generation == self.loadToken {
                         let waiting: StaticString
@@ -2127,6 +2130,13 @@ final class PlaybackEngine {
         sessionActivation.endedInterruption() // explicit Play can retry even if iOS omitted .ended
         pausedOutsideRoom = false
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
+        if let widget = soundCloudWidget {
+            if widget.state == .failed { load(autoplay: true, fresh: true); return }
+            loadIntent = .play
+            if queueEnded { queueEnded = false; widget.seek(0) }
+            if activateSession() { widget.play() }
+            return
+        }
         if resumeParkedNaturalEnd() { return }
         if rendered != nil {
             loadIntent = .play
@@ -2154,6 +2164,12 @@ final class PlaybackEngine {
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
         roomDeck?.output.pause()
+        if let widget = soundCloudWidget {
+            widget.pause()
+            isPlaying = false
+            nativeAdvancing = false
+            lastTick = nil
+        }
         defer { if finishingPlaylistSlot != nil { refreshPlaylistQueue(continuous: false) } }
         handoffPauseSequence &+= 1
         logMarkedAction("pause")
@@ -2361,6 +2377,16 @@ final class PlaybackEngine {
     private func seek(to seconds: Double, internalLoop: Bool) {
         guard refreshPlaylistQueue(continuous: false) else { return }
         guard seconds.isFinite else { return }
+        if let widget = soundCloudWidget {
+            guard widget.state != .failed else { return }
+            if let lyricLoop, !lyricLoop.contains(seconds) { stopLyricLoop() }
+            if !internalLoop { touch(); logMarkedAction("seek") }
+            position = max(0, min(seconds, duration))
+            lastTick = nil
+            widget.seek(position)
+            nowPlaying.update()
+            return
+        }
         let intended = legacySelection
         let item = currentItem
         let destination = PlaybackLegacyOwnership.seek(logical: item.map(ObjectIdentifier.init),
@@ -3115,7 +3141,8 @@ final class PlaybackEngine {
     /// blend — сведение включено: для SoundCloud вместо HLS берётся склеенный файл, если он уже есть
     /// (`BlendStitchCache`, BLEND §13) — тогда звук идёт через `AudioTap` и в переходе слышны фильтры и эхо.
     private static func source(for track: Track, fresh: Bool, safe: Bool = false, broken: Bool = false,
-                               blend: Bool = false, trace: PlaybackTrace.Attempt? = nil) async throws -> MusicCore.Playable {
+                               blend: Bool = false, allowWidget: Bool = false,
+                               trace: PlaybackTrace.Attempt? = nil) async throws -> MusicCore.Playable {
         let epoch = OfflineFlag.revision
         let pin = LibraryStore.shared.source(for: track.ref)
         let censor = UserDefaults.standard.bool(forKey: "service.yandex.censor_tracks")
@@ -3180,7 +3207,7 @@ final class PlaybackEngine {
             let resolved = try await HTTP.$playbackObserver.withValue(observer) {
                 try await OfflineFlag.resolve(at: epoch) {
                     try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken, pin: pin,
-                                                       editionOnly: deferredCache != nil)
+                                                       editionOnly: deferredCache != nil, allowWidget: allowWidget)
                 }
             }
             response = .success(resolved)
@@ -3207,7 +3234,14 @@ final class PlaybackEngine {
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
     /// затихает и встаёт на паузу (следующий сам не стартует).
     func offlineChanged() {
-        if OfflineFlag.isOn { discardRoomBlend() }
+        if OfflineFlag.isOn {
+            discardRoomBlend()
+            if soundCloudWidget != nil {
+                pause()
+                stopSoundCloudWidget()
+                isLoading = false
+            }
+        }
         checkRenderInventory()
         if !OfflineFlag.isOn, holdsOfflineStop, let item = currentItem,
            item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
@@ -3381,7 +3415,7 @@ final class PlaybackEngine {
                     return
                 }
                 if let incoming { playable = incoming.playable }
-                else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, trace: trace) }
+                else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, allowWidget: !self.inRoom, trace: trace) }
                 guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else {
                     Journal.shared.trace(trace, "resolve.stale")
                     Journal.shared.action(.cancel, op: operation)
@@ -3453,6 +3487,17 @@ final class PlaybackEngine {
                 self.topUpAutoplay()
                 self.refreshWaveCache()
             } catch {
+                if let request = error as? SoundCloudWidgetRequest, token == self.loadToken,
+                   self.refreshPlaylistQueue(continuous: false), token == self.loadToken,
+                   self.current?.ref == track.ref, self.editionCurrent(edition),
+                   !OfflineFlag.isOn, !self.inRoom, !self.playbackBlocked, !RemoteControl.shared.isActive {
+                    let target = self.pendingLegacySeek?.target(for: self.legacySelection) ?? start
+                    self.pendingLegacySeek = nil
+                    self.player.removeAllItems()
+                    BackgroundHold.shared.end(&self.loadHold)
+                    self.beginSoundCloudWidget(request, start: target, trace: trace)
+                    return
+                }
                 Journal.shared.trace(trace, token == self.loadToken ? "resolve.failed" : "resolve.stale_error", Self.traceError(error))
                 Journal.shared.action(token == self.loadToken && !(error is CancellationError) ? .error : .cancel, op: operation)
                 guard token == self.loadToken else { return }
@@ -3659,6 +3704,7 @@ final class PlaybackEngine {
     }
 
     private func dropPreload() {
+        deferredWidgetRef = nil
         if rendered != nil, blend.phase != .idle { blend.cancel() }
         cancelPlain()
         preloadLease.invalidate()
@@ -3765,7 +3811,7 @@ final class PlaybackEngine {
         let requestedSlot = order[target]
         guard playlistAllows(requestedSlot) else { return }
         let track = tracks[requestedSlot]
-        guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
+        guard deferredWidgetRef != track.ref, gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
         let edition = editionStamp(for: track.ref)
         let lease = preloadLease.begin(position: target, ref: track.ref)
@@ -3783,8 +3829,13 @@ final class PlaybackEngine {
             guard stillOwnsRequest() else { return }
             let playable: MusicCore.Playable
             do {
-                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
+                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, allowWidget: !self.inRoom, trace: trace)
             } catch {
+                if error is SoundCloudWidgetRequest {
+                    if stillOwnsRequest() { self.deferredWidgetRef = track.ref }
+                    Journal.shared.trace(trace, "sc.widget.deferred")
+                    return
+                }
                 Journal.shared.trace(trace, stillOwnsRequest() ? "resolve.retry" : "resolve.stale_error", Self.traceError(error))
                 guard stillOwnsRequest() else { return }
                 // Строка в журнал без ссылок и повтор со свежим источником, только для текущего запроса.
@@ -3794,7 +3845,7 @@ final class PlaybackEngine {
                 }
                 self.preloadFailure = (track.ref, reason)
                 do {
-                    playable = try await Self.source(for: track, fresh: true, blend: self.blendOn, trace: trace)
+                    playable = try await Self.source(for: track, fresh: true, blend: self.blendOn, allowWidget: !self.inRoom, trace: trace)
                 } catch {
                     Journal.shared.trace(trace, stillOwnsRequest() ? "retry.failed" : "retry.stale_error", Self.traceError(error))
                     if stillOwnsRequest() { self.preloadRetryAt = Date().addingTimeInterval(5) }
@@ -4002,6 +4053,104 @@ final class PlaybackEngine {
                     deck.playImmediately(atRate: self.effectiveRate)
                 }
             }
+    }
+
+    // Виджет существует только для текущей строки. Смена поколения снимает его
+    // обработчики до того, как следующая дека получит право играть.
+    private func stopSoundCloudWidget() {
+        guard let widget = soundCloudWidget else { return }
+        widget.stop()
+        soundCloudWidget = nil
+        nativeAdvancing = false
+        isPlaying = false
+    }
+
+    private func beginSoundCloudWidget(_ request: SoundCloudWidgetRequest, start: Double, trace: PlaybackTrace.Attempt) {
+        let widget = SoundCloudWidgetPlayer(request: request)
+        soundCloudWidget = widget
+        playingPreview = false
+        quality = "SoundCloud"
+        lastFailedRef = nil
+        lastTick = nil
+        nativeAdvancing = false
+        position = start
+        if start > 0 { widget.seek(start) }
+        applyVolumes()
+        Journal.shared.trace(trace, "sc.widget.open")
+        widget.receive = { [weak self, weak widget] event, seconds in
+            guard let self, let widget, self.soundCloudWidget === widget,
+                  self.current?.ref == "sc:\(request.id)", trace.generation == self.loadToken else { return }
+            self.widgetEvent(event, widget: widget, seconds: seconds, trace: trace)
+        }
+        widget.start()
+    }
+
+    private func widgetEvent(_ event: SoundCloudWidgetPlayer.Event, widget: SoundCloudWidgetPlayer,
+                             seconds: Double, trace: PlaybackTrace.Attempt) {
+        guard !OfflineFlag.isOn, !playbackBlocked, InstalledBuildAccess.shared.permitsUse,
+              !inRoom, !RemoteControl.shared.isActive, refreshPlaylistQueue(), soundCloudWidget === widget else {
+            if soundCloudWidget === widget { pause(); stopSoundCloudWidget(); isLoading = false }
+            return
+        }
+        switch event {
+        case .ready:
+            isLoading = false
+            if seconds > 0 { duration = seconds }
+            Journal.shared.trace(trace, "sc.widget.ready")
+            if loadIntent.autoplay, !sessionActivation.interrupted, activateSession() { widget.play() }
+        case .play:
+            guard !sessionActivation.interrupted, activateSession() else { widget.pause(); return }
+            loadIntent = .play
+            queueEnded = false
+            isPlaying = true
+            lastTick = nil
+            Journal.shared.trace(trace, "sc.widget.play")
+        case .pause:
+            isPlaying = false
+            nativeAdvancing = false
+            lastTick = nil
+            saveSnapshot(force: true)
+        case .progress:
+            guard isPlaying, loadIntent.autoplay else { return }
+            nativeAdvancing = seconds > position
+            applyVolumes()
+            listened(at: seconds)
+            position = seconds
+            if keepLyricLoop(at: seconds) { return }
+            saveSnapshot()
+            return
+        case .seek:
+            lastTick = nil
+            position = seconds
+        case .error:
+            loadIntent = .paused
+            isLoading = false
+            isPlaying = false
+            nativeAdvancing = false
+            Journal.shared.trace(trace, "sc.widget.error")
+        case .finish:
+            guard loadIntent.autoplay, !sessionActivation.interrupted, !endPlaylistPass() else { return }
+            Journal.shared.trace(trace, "sc.widget.finish")
+            isPlaying = false
+            nativeAdvancing = false
+            finishPlay(skipped: false)
+            let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode,
+                                           sleepAtEnd: sleep?.isEndOfTrack == true)
+            switch end {
+            case .replay:
+                load(autoplay: true)
+            case .advance:
+                if let next = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) {
+                    pos = next
+                    load(autoplay: true)
+                } else { pause(); queueEnded = true; position = 0 }
+            case .pause(let target):
+                sleep = nil
+                if let target, target != pos { pos = target; load(autoplay: false) }
+                else { pause(); position = 0; queueEnded = target == nil; widget.seek(0) }
+            }
+        }
+        nowPlaying.update()
     }
 
     private func itemEnded(_ id: ObjectIdentifier?) {
@@ -4604,6 +4753,7 @@ final class PlaybackEngine {
                     (ownsNative && lastPlayingGeneration == loadToken))
             }
             sessionActivation.beganInterruption()
+            soundCloudWidget?.pause()
             roomDeck?.output.pause()
             pauseRender()
             stopOutputWatch()
@@ -4645,6 +4795,10 @@ final class PlaybackEngine {
                 rampStart = nil
             }
             if resumeParkedNaturalEnd() { return }
+            if let widget = soundCloudWidget {
+                if activateSession(), loadIntent.autoplay { pausedOutsideRoom = false; widget.play() }
+                return
+            }
             if rendered != nil { resumeRender(); return }
             // The queue can natively advance before didPlayToEnd is delivered. Only our owned item
             // or its known queued successor is entitled to this resume, never an unrelated occupant.
@@ -4769,6 +4923,7 @@ final class PlaybackEngine {
         let now = Date()
         let sleepFactor = sleep?.factor(now: now, position: currentSeconds(), duration: duration) ?? 1
         let volume = fadeFactor(now: now) * sleepFactor * recapGain
+        if let widget = soundCloudWidget { widget.setVolume(player.isMuted ? 0 : volume); return }
         if let rendered { rendered.voice.gain.store(Float(volume), ordering: .releasing); return }
         // HLS в сведении: громкость кривых — у плеера, поверх обычной (`BlendPlayerDeck`)
         let deck = currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
@@ -4796,6 +4951,7 @@ final class PlaybackEngine {
     var exactPosition: Double { currentSeconds() }
 
     private func currentSeconds() -> Double {
+        if soundCloudWidget != nil { return position }
         if let rendered { return rendered.currentTime }
         let time = player.currentTime().seconds
         return time.isFinite ? time : position
@@ -5646,7 +5802,7 @@ extension PlaybackEngine: BlendHost {
             guard stillOwnsRequest() else { done(nil); return }
             let playable: MusicCore.Playable
             do {
-                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
+                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, allowWidget: !self.inRoom, trace: trace)
             } catch {
                 Journal.shared.trace(trace, stillOwnsRequest() ? "resolve.failed" : "resolve.stale_error", Self.traceError(error))
                 done(nil)
@@ -6463,7 +6619,7 @@ private extension PlaybackEngine {
                 if self?.renderRequest == request { self?.renderPreload = nil; done(nil) }
                 return
             }
-            let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true)
+            let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true, allowWidget: self?.inRoom == false)
             guard let self, request == self.renderRequest else { return }
             guard self.editionCurrent(edition), let playable, case let .file(url, label) = playable.source, url == file.url,
                   let stream = try? await RenderStream.prepare(file, seconds: start) else {
